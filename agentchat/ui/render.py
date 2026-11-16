@@ -20,6 +20,11 @@ HELP = ["Enter send · Ctrl+J or Alt+Enter new line · ↑↓ history · Tab com
 PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
 
+def _rows(body, meta=None, band=False):
+    ""
+    return [(row, meta if number == 0 else None, band) for number, row in enumerate(body)]
+
+
 class Renderer:
     ""
 
@@ -98,12 +103,12 @@ class Renderer:
         meta = self._meta(message)
         room = width - text_width(meta) - 2
         sender, kind = message["sender"], message["kind"]
-        rows = []
+        task = TASK.match(message["text"]) if kind in ("claim", "release") else None
         text, quote = self._reply(message, width) if kind == "msg" else (message["text"], [])
         if kind == "msg" and sender == store.USER:
             arrow = self.attr.get("user_band", self.attr["user"])
             body = wrap([("❯ ", arrow)], "  ", self._spans(text), room)
-            rows = quote + [(row, meta if number == 0 else None, True) for number, row in enumerate(body)]
+            rows = quote + _rows(body, meta, band=True)
             events = self.tasks.get(message["id"], [])
             if events:
                 rows.append(([("  └  ", self.attr["dim"]),
@@ -122,14 +127,13 @@ class Renderer:
                                             (f"+{hidden} lines · /open {message['id']}", self.attr["dim"])]]
             if mine:
                 body = [[("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:] for row in body]
-            rows += [(row, None, False) for row in body]
-        elif kind in ("claim", "release") and TASK.match(message["text"]) and \
-                int(TASK.match(message["text"]).group(1)) in self.by_id:
+            rows += _rows(body)
+        elif task and int(task.group(1)) in self.by_id:
             rows = []
         else:
             text, kind_name = self._proto_text(message)
             body = wrap([("  └  ", self.attr["dim"])], "     ", [(text, self.attr[kind_name])], room)
-            rows = [(row, meta if number == 0 else None, False) for number, row in enumerate(body)]
+            rows = _rows(body, meta)
         self.cache[message["id"]] = rows
         return rows
 

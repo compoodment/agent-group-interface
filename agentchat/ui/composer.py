@@ -88,13 +88,9 @@ class Composer:
                     self.pasting = []
                     index += 6
                     continue
-                if rest and rest[0] in ("\r", "\n", curses.KEY_ENTER):
-                    self.insert("\n")
-                    self.interacted = True
-                    index += 2
-                    continue
-                if rest and rest[0] in ("b", "f", "\x7f", curses.KEY_BACKSPACE):
-                    {"b": self.word_left, "f": self.word_right}.get(rest[0], self.delete_word)()
+                alt = self.alt_keys().get(rest[0]) if rest else None
+                if alt:
+                    alt()
                     self.interacted = True
                     index += 2
                     continue
@@ -118,6 +114,11 @@ class Composer:
             index += 1
         self.pending = keys[index:]
         return True
+
+    def alt_keys(self):
+        newline = lambda: self.insert("\n")
+        return {"\r": newline, "\n": newline, curses.KEY_ENTER: newline, "b": self.word_left,
+                "f": self.word_right, "\x7f": self.delete_word, curses.KEY_BACKSPACE: self.delete_word}
 
     def more_input(self):
         ""
