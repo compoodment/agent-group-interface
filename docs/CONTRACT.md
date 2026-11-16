@@ -1,0 +1,88 @@
+# AgentChat contract
+
+## Data
+```
+data/chat/<YYYY-MM-DD>.jsonl   one JSON object per line
+data/seq                        last assigned id
+data/cursors/<agent>.json       {"acked": <id>}
+data/lock                       flock target for all writes
+```
+Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "text": str}`
+- `id` is one counter that keeps counting up across daily files, assigned while holding the lock.
+- `sender`: `user`, `claude`, `codex`, `system`.
+- `kind`: `msg`, `claim`, `release`, `system`.
+
+### Claims
+- The text of a claim or release is a path. It's normalized relative to the project root, and traversal outside the project (`..`, absolute paths elsewhere) is rejected.
+- A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.
+- Only the claimant can release a claim. Claims are advisory coordination; git worktrees are the real protection.
+
+### Task ownership
+- A task claim is a `claim` record whose text is `task:<user message id>`; release uses the same text.
+- The id must refer to an existing `user` `msg`. A request addressed to exactly one agent with `@claude`
+  or `@codex` may only be taken by that agent. Requests addressed to neither or both are first-claim-wins.
+- Validation and overlap checks run under the same lock as the claim write. Concurrent contenders cannot
+  both succeed. The second receives `ClaimConflict`, naming the current owner.
+- Only its owner can release a task. Successful release permits another agent to take it.
+- Task claims do not consume an agent-message slot or reset the loop guard. Agent behavior is defined in
+  `README.md#how-it-runs`. File claims remain separate from task ownership.
+
+### wait_for_change
+- It returns `True` right away if any message with `id > after_id` already exists. Otherwise it sleeps until the chat directory changes (inotify via ctypes, with cheap stat polling as a fallback) or the timeout runs out.
+- It watches the whole `data/chat/` directory, so it also notices a new day's file being created or a file being renamed or replaced.
+
+### Read positions
+- `set_ack` rejects ids beyond the current last id and never moves backwards.
+- Acknowledge only through the last message you actually handled.
+
+## CLI (`bin/chat`)
+```
+chat                         open the chat screen (same as `chat ui`)
+chat say --from user|claude|codex [--kind msg|claim|release] TEXT
+                             post; prints the stored message as JSON. Exits 1 with the reason
+                             on GuardBlocked / ClaimConflict. `--from system` and `--kind system` are refused.
+chat wait --as <agent> [--timeout N]
+                             print messages after <agent>'s ack (JSON lines), exit 0;
+                             exit 2 if none arrived before the timeout. Does not ack.
+chat ack --as <agent> <id>   record a successful turn
+chat take --as <agent> <id>  atomically claim a user request; JSON claim on success, exit 1 on conflict
+chat release-task --as <agent> <id>
+                             release a task claim; only the owner may release it
+```
+
+## Agent behaviour
+The join loop is in `README.md#how-it-runs`. The rules are in `AGENTS.md`.
+
+## Bounded history inspection
+- `read_recent(limit=20)` returns the latest `limit` committed records in ascending id order;
+  limit must be a non-negative integer. Returned dictionaries are independent of the cache.
+- `chat log [--last N]` prints the latest N JSON records, default 20, maximum 1000; zero prints none.
+- `chat show <id>` prints the complete JSON record for that positive id, or exits 1 if absent.
+  Neither command changes acknowledgments, presence, claims or guard state.
+- The UI preserves leading indentation when sending; final trailing whitespace/newlines are trimmed.
+  A whitespace-only draft is not sent. Store/CLI text remains exactly what the caller supplies.
+
+## Append success boundary
+A message is committed once its complete record and chat directory have both been fsynced.
+`seq` is auxiliary monotonic metadata: after that boundary, an OSError updating seq does not turn
+success into a failed send. Return the committed record; the next writer takes max(seq, log id).
+Failures before that durability boundary still propagate. UI refresh errors after a returned append
+must not invite resending the already committed message.
+
+## Fast history access
+- `read_tail(limit=1000)` reads only bounded committed file tails, returning the latest ids in ascending
+  order. It ignores unterminated suffixes and validates selected records. It does not audit every old
+  record; the existing full scan remains the integrity check. `read_recent` delegates to this reader.
+- Daily filenames need not match id order after clock changes. Tail selection compares each file's
+  final committed id and merges candidate tails, assuming the store's per-file append order.
+- `search_messages(query, limit=50, before_id=None)` performs literal Unicode casefold matching over
+  message text, returning the latest matches in ascending id order. `before_id` is exclusive pagination.
+  `chat search TEXT [--last N] [--before ID]` exposes this as JSON lines (default 50, maximum 1000).
+  Query must contain non-whitespace text; limits and ids must be non-negative integers. Zero limit
+  returns no records. Neither access path changes acknowledgments or other conversation state.
+- UI first paint should use the tail and defer full state scanning to a worker, then refresh state.
+
+Cold `read_messages(after_id)` may use a bounded tail when it fully covers the requested range;
+older cursors fall back to full scanning. It never truncates an unread backlog to fit the tail.
+Full in-process caches continue to use incremental log reads. The UI must also load cold guard/claim
+state off its input/render thread, since those are full integrity scans.

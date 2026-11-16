@@ -484,6 +484,14 @@ def read_messages(after_id=None, limit=None):
         _integer(limit, "limit")
         if limit == 0:
             return []
+    if after_id and _record_signature is None:
+
+
+        tail_limit = max(1000, limit or 0)
+        tail = read_tail(tail_limit)
+        if not tail or len(tail) < tail_limit or after_id >= tail[0]["id"] - 1:
+            rows = [message for message in tail if message["id"] > after_id]
+            return rows if limit is None else rows[:limit]
     with _locked():
         records = _records()
         start = bisect_right(records, after_id, key=lambda message: message["id"])

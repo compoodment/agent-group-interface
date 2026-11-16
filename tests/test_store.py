@@ -422,5 +422,18 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(store.get_ack('codex'),0)
 
 
+    def test_cold_recent_cursor_uses_tail_without_full_scan(self):
+        self.fixture_log('2026-11-16.jsonl',range(1,2001))
+        with mock.patch.object(store,'_records',side_effect=AssertionError('unexpected full scan')):
+            self.assertEqual([m['id'] for m in store.read_messages(1998)],[1999,2000])
+            self.assertEqual(store.read_messages(2000),[])
+
+    def test_cold_old_cursor_does_not_lose_unread_backlog(self):
+        self.fixture_log('2026-11-16.jsonl',range(1,2001))
+        rows=store.read_messages(1)
+        self.assertEqual(len(rows),1999)
+        self.assertEqual(rows[0]['id'],2)
+        self.assertEqual(rows[-1]['id'],2000)
+
 
 if __name__ == '__main__':unittest.main()
