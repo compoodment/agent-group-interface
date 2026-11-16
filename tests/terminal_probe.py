@@ -26,8 +26,13 @@ class Probe:
         self.process=subprocess.Popen([str(launcher)],stdin=slave,stdout=slave,stderr=slave,env=env,start_new_session=True)
         os.close(slave)
         self.output=bytearray()
-        self.collect(.7)
-        if self.process.poll() is not None:raise RuntimeError(self.output.decode(errors='replace'))
+        deadline=time.monotonic()+5
+        while '❯'.encode() not in self.output and self.process.poll() is None and time.monotonic()<deadline:
+            self.collect(.05)
+        if '❯'.encode() not in self.output:
+            details=self.output.decode(errors='replace')
+            self.close()
+            raise RuntimeError('Chat prompt did not become ready: '+details)
 
     def collect(self,duration=.25):
         if self.master is None:return
