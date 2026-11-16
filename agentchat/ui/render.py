@@ -246,6 +246,8 @@ class Renderer:
 
 
     def activity(self, width):
+        if not self.presence:
+            return [("○ checking who's here…", self.attr["dim"])]
         parts = []
         now = time.time()
         for agent in store.AGENTS:
