@@ -19,6 +19,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = str(ROOT / "bin" / "chat")
+SCRATCH = "/var/tmp"
 
 
 def _cells(ch):
@@ -239,7 +240,7 @@ def seed(data, count):
 
 class ChatScreenTests(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.TemporaryDirectory(prefix="agentchat-ui-")
+        self.folder = tempfile.TemporaryDirectory(prefix="agentchat-ui-", dir=SCRATCH)
         self.data = os.path.join(self.folder.name, "data")
         self.screen = None
 
