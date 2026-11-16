@@ -458,16 +458,16 @@ class Composer:
             return False
         parts = argument.split()
         if command == "/custom" and parts == ["off"] or command == "/mode" and parts == ["normal"]:
-            self.guard = store.set_policy("normal")
+            self.set_guard(store.set_policy("normal"))
         elif command == "/mode" and parts == ["wait"]:
-            self.guard = store.set_policy("wait")
+            self.set_guard(store.set_policy("wait"))
         elif command == "/pause" and not parts:
-            self.guard = store.set_policy("paused")
+            self.set_guard(store.set_policy("paused"))
         elif command == "/resume" and not parts:
-            self.guard = store.resume_policy()
+            self.set_guard(store.resume_policy())
         elif command == "/custom" and len(parts) == 3 and all(part.isdigit() and int(part) > 0 for part in parts):
             limit, minutes, lasting = (int(part) for part in parts)
-            self.guard = store.set_policy("custom", limit=limit, window_s=minutes * 60, duration_s=lasting * 60)
+            self.set_guard(store.set_policy("custom", limit=limit, window_s=minutes * 60, duration_s=lasting * 60))
         else:
             usage = {"/custom": "/custom 10 1 60 (10 messages per 1 min, for 60 min) · /custom off",
                      "/mode": "/mode normal · /mode wait", "/pause": "/pause", "/resume": "/resume"}[command]

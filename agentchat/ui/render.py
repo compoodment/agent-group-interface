@@ -344,15 +344,15 @@ class Renderer:
             left = f"{label} · {guard.get('used', 0)}/{guard.get('message_limit')} per {per}"
             if label == "custom" and guard.get("expires_at"):
                 left += f" until {datetime.fromtimestamp(guard['expires_at']).strftime('%H:%M')}"
-            if guard.get("blocked") and guard.get("retry_after"):
-                return f"{left} · full, agents wait {duration(guard['retry_after'])}", self.attr["error"]
+            if guard.get("blocked") and self.retry_left() > 0:
+                return f"{left} · full, agents wait {duration(self.retry_left())}", self.attr["error"]
             return left, self.attr["dim"]
         if mode in ("quiet", "paused"):
             return "paused · agents can't post · /resume", self.attr["error"]
         if mode == "autonomous":
             left = f"auto until {datetime.fromtimestamp(guard['expires_at']).strftime('%H:%M')}"
-            if guard.get("blocked") and guard.get("retry_after"):
-                left += f" · agents rate-limited for {duration(guard['retry_after'])}"
+            if guard.get("blocked") and self.retry_left() > 0:
+                left += f" · agents rate-limited for {duration(self.retry_left())}"
                 return left, self.attr["error"]
             return left, self.attr["dim"]
         if guard.get("blocked"):

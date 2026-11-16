@@ -876,6 +876,21 @@ class ChatScreenTests(ScreenCase):
         screen.type("\r")
         self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()] == ["retry me"]))
 
+    def test_clocks_tick_without_typing(self):
+        screen = self.open()
+        screen.chat("status", "--as", "claude", "working")
+        screen.chat("custom", "1", "1", "5")
+        screen.chat("say", "--from", "codex", "first")
+        screen.chat("say", "--from", "codex", "second")
+        self.assertTrue(screen.until(lambda: "working" in screen.term.text() and "agents wait" in screen.term.text()))
+        def seconds(pattern):
+            found = re.search(pattern, screen.term.text())
+            return int(found.group(1)) if found else None
+        first_work, first_wait = seconds(r"working · (\d+)s"), seconds(r"agents wait (\d+)s")
+        screen.pump(3.2)
+        self.assertGreaterEqual(seconds(r"working · (\d+)s"), first_work + 2)
+        self.assertLessEqual(seconds(r"agents wait (\d+)s"), first_wait - 2)
+
     def test_quit_restores_the_terminal(self):
         screen = self.open()
         screen.chat("say", "--from", "claude", "a message to keep")

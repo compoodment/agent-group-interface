@@ -69,7 +69,7 @@ class StatusThread(threading.Thread):
             time.sleep(0.25)
         while True:
             try:
-                self.result = (store.guard_status(), store.active_claims(), store.get_presence())
+                self.result = (store.guard_status(), store.active_claims(), store.get_presence(), store.last_id())
             except Exception as error:
                 self.result = error
             os.write(self.wake_fd, b"s")
@@ -182,9 +182,13 @@ def _loop(win, screen):
             screen.title = title
             sys.stdout.write(f"\x1b]0;{title}\x07")
             sys.stdout.flush()
-        minute = int(time.time()) // 60
-        if dirty or minute != screen.drawn_minute:
-            screen.drawn_minute = minute
+        if screen.guard.get("blocked") and screen.guard_at and screen.retry_left() == 0:
+            screen.guard_at = 0
+            screen.request_status()
+
+        tick = int(time.time()) if screen.ticking() else int(time.time()) // 60
+        if dirty or tick != screen.drawn_minute:
+            screen.drawn_minute = tick
             screen.draw()
 
 

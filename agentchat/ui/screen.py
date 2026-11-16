@@ -16,7 +16,7 @@ from agentchat.ui.text import ME, TASK, clean, fit
 
 
 HISTORY = 1000
-STATUS_EVERY = 5
+STATUS_EVERY = 2
 NOTE_SECONDS = 20
 
 
@@ -79,6 +79,7 @@ class Screen(Renderer, Composer):
         self.cache_width = None
         self.last_id = 0
         self.guard = {"mode": None}
+        self.guard_at = 0
         self.refused = False
         self.claims = {}
         self.presence = {}
@@ -318,9 +319,29 @@ class Screen(Renderer, Composer):
         if isinstance(result, Exception):
             self.note(f"Store error: {result}", "error")
             return True
+        guard, claims, presence, latest = result
         before = (self.guard, self.claims, self.presence)
-        self.guard, self.claims, self.presence = result
-        return result != before
+        self.set_guard(guard)
+        self.claims, self.presence = claims, presence
+        changed = (guard, claims, presence) != before
+        if latest > self.last_id:
+            self.refresh_data()
+            changed = True
+        return changed
+
+    def set_guard(self, guard):
+        ""
+        self.guard, self.guard_at = guard, time.monotonic()
+
+    def retry_left(self):
+        retry = self.guard.get("retry_after") or 0
+        return max(0, retry - (time.monotonic() - getattr(self, "guard_at", time.monotonic())))
+
+    def ticking(self):
+        ""
+        working = any(info.get("state") == "working" and info.get("since")
+                      and time.time() - info["since"] < 3600 for info in self.presence.values())
+        return working or (self.guard.get("blocked") and self.retry_left() > 0)
 
     def note(self, text, kind="dim", sticky=False):
         self.notes = [(text, kind, None if sticky else time.monotonic() + NOTE_SECONDS)]
