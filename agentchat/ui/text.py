@@ -1,0 +1,116 @@
+""
+
+import re
+import unicodedata
+
+
+MENTION = re.compile(r"(?<![\w.])(@[\w-]+)")
+ME = ("@user", "@you", "@all", "@exampleuser")
+TASK = re.compile(r"^task:(\d+)$")
+ISO = re.compile(r"\d{4}-\d\d-\d\dT(\d\d:\d\d)[\d:.]*(?:[+-]\d\d:\d\d|Z)?")
+
+
+
+_widths = {}
+
+
+def cell_width(ch):
+    ""
+    width = _widths.get(ch)
+    if width is None:
+        if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+            width = 0
+        elif unicodedata.east_asian_width(ch) in ("W", "F"):
+            width = 2
+        else:
+            width = 1
+        _widths[ch] = width
+    return width
+
+
+def text_width(text):
+    return sum(cell_width(ch) for ch in text)
+
+
+def clean(text):
+    ""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
+    text = text.replace("\u200d", "").replace("\ufe0f", "")
+    return "".join(ch if ch == "\n" or unicodedata.category(ch) != "Cc" else "\ufffd" for ch in text)
+
+
+def fit(text, width):
+    ""
+    if text_width(text) <= width:
+        return text
+    out, used = "", 0
+    for ch in text:
+        if used + cell_width(ch) > width - 1:
+            break
+        out += ch
+        used += cell_width(ch)
+    return out + "…"
+
+
+def wrap(first, indent, segments, width):
+    ""
+    rows, row = [], list(first)
+    start = text_width(indent)
+    used = sum(text_width(text) for text, _ in first)
+
+    def newline():
+        nonlocal row, used
+        rows.append(row)
+        row, used = [(indent, 0)] if indent else [], start
+
+    for text, attr in segments:
+        for number, line in enumerate(text.split("\n")):
+            if number:
+                newline()
+            for word in re.split(r"(\s+)", line):
+                if not word:
+                    continue
+                size = text_width(word)
+                if word.isspace():
+                    if used > start and used + size <= width:
+                        row.append((word, attr))
+                        used += size
+                    continue
+                if used + size > width and used > start:
+                    newline()
+                if used + size > width:
+                    begin, taken = 0, 0
+                    for index, ch in enumerate(word):
+                        cells = cell_width(ch)
+                        if used + taken + cells > width and index > begin:
+                            row.append((word[begin:index], attr))
+                            newline()
+                            begin, taken = index, 0
+                        taken += cells
+                    word, size = word[begin:], taken
+                if word:
+                    row.append((word, attr))
+                    used += size
+    rows.append(row)
+    return rows
+
+
+def duration(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"
+
+
+def parse_duration(text):
+    ""
+    text = text.strip().lower()
+    if text in ("off", "0", "stop"):
+        return 0
+    parts = re.fullmatch(r"(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?", text)
+    if not text or not parts or not any(parts.groups()):
+        return int(text) * 60 if text.isdigit() else None
+    hours, minutes, seconds = (int(value or 0) for value in parts.groups())
+    return hours * 3600 + minutes * 60 + seconds

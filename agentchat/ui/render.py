@@ -1,0 +1,287 @@
+""
+
+import curses
+import re
+import time
+from datetime import datetime
+
+from agentchat import store
+from agentchat.ui.composer import QUIT_WINDOW
+from agentchat.ui.text import ISO, ME, MENTION, TASK, clean, duration, fit, text_width, wrap
+
+
+COMPOSER_ROWS = 5
+HELP = ["Enter send · Ctrl+J or Alt+Enter new line · ↑↓ history · Tab completes names",
+        "PgUp/PgDn scroll · Esc latest (twice: clear draft) · Ctrl+W word · Ctrl+C ×2 quit",
+        "/auto 2h · /auto off · /claim path · /release path · /claims · /who · /quit"]
+PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
+
+
+class Renderer:
+    ""
+
+
+
+    def _spans(self, text, attr=0):
+        out = []
+        for part in MENTION.split(clean(text)):
+            if not part:
+                continue
+            if MENTION.fullmatch(part):
+                out.append((part, self.attr["me"] if part.lower() in ME else attr | curses.A_BOLD))
+            else:
+                out.append((part, attr))
+        return out
+
+    def _meta(self, message):
+        try:
+            stamp = datetime.fromisoformat(message["ts"]).strftime("%H:%M")
+        except ValueError:
+            stamp = "--:--"
+        return f"#{message['id']} {stamp}"
+
+    def _proto_text(self, message):
+        sender, kind, text = message["sender"], message["kind"], clean(message["text"])
+        if kind == "claim":
+            return f"{sender} claimed {text}", "dim"
+        if kind == "release":
+            return f"{sender} released {text}", "dim"
+        text = ISO.sub(lambda match: match.group(1), text)
+        text = re.sub(r"(\d+) seconds", lambda m: f"{int(m.group(1)) // 60} min" if int(m.group(1)) % 60 == 0
+                      else duration(int(m.group(1))), text)
+        text = text.replace("Agent loop guard: ", "Loop guard: ").replace("Agent rate guard: ", "Rate limit: ")
+        text = text.replace("Autonomous mode enabled until", "Auto mode on until")
+        text = text.replace("Autonomous mode disabled", "Auto mode off").replace(" agent messages per ", " agent messages / ")
+        text = text.replace("; ", " · ").rstrip(".")
+        return text, ("error" if self._is_refusal(message) else "dim")
+
+    def block(self, message, width):
+        ""
+        rows = self.cache.get(message["id"])
+        if rows is not None:
+            return rows
+        meta = self._meta(message)
+        room = width - text_width(meta) - 2
+        sender, kind = message["sender"], message["kind"]
+        rows = []
+        if kind == "msg" and sender == store.USER:
+            arrow = self.attr.get("user_band", self.attr["user"])
+            body = wrap([("❯ ", arrow)], "  ", self._spans(message["text"]), room)
+            rows = [(row, meta if number == 0 else None, True) for number, row in enumerate(body)]
+            events = self.tasks.get(message["id"], [])
+            if events:
+                rows.append(([("  └  ", self.attr["dim"]),
+                              (self._task_summary(events), self.attr["dim"])], None, False))
+        elif kind == "msg" and sender in store.AGENTS:
+            header = [("● " + sender, self.attr[sender])]
+            mine = self.mentions_me(message)
+            if mine:
+                header += [("  ", 0), (" → you ", self.attr["me"])]
+            rows = [(header, meta, False)]
+            body = wrap([("  ", 0)], "  ", self._spans(message["text"]), width)
+            if mine:
+                body = [[("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:] for row in body]
+            rows += [(row, None, False) for row in body]
+        elif kind in ("claim", "release") and TASK.match(message["text"]) and \
+                int(TASK.match(message["text"]).group(1)) in self.by_id:
+            rows = []
+        else:
+            text, kind_name = self._proto_text(message)
+            body = wrap([("  └  ", self.attr["dim"])], "     ", [(text, self.attr[kind_name])], room)
+            rows = [(row, meta if number == 0 else None, False) for number, row in enumerate(body)]
+        self.cache[message["id"]] = rows
+        return rows
+
+    @staticmethod
+    def mentions_me(message):
+        return any(token.lower() in ME for token in MENTION.findall(message["text"]))
+
+    @staticmethod
+    def _task_summary(events):
+        held, order = {}, []
+        for kind, agent in events:
+            if kind == "claim":
+                held[agent] = True
+                order.append(agent)
+            elif agent in held:
+                held[agent] = False
+        names = " → ".join(dict.fromkeys(order))
+        if any(held.values()):
+            return f"{names} is on it" if len(order) == 1 else f"{names} (on it)"
+        return f"{names} took this · done ✓"
+
+    def _is_proto(self, message):
+        return message["kind"] != "msg"
+
+    def _day(self, message):
+        return message["ts"][:10]
+
+    def _date_rule(self, message, width):
+        try:
+            label = datetime.fromisoformat(message["ts"]).strftime("%a %d %b %Y")
+        except ValueError:
+            label = message["ts"][:10]
+        label = f" {label} "
+        side = max(2, (width - text_width(label)) // 2)
+        return ([("─" * side + label + "─" * (width - side - text_width(label)), self.attr["rule"])], None, False)
+
+    def body_rows(self, width, height):
+        ""
+        if width != self.cache_width:
+            self.cache.clear()
+            self.cache_width = width
+        need = height + self.scroll
+        rows = []
+        messages = self.messages
+        index = len(messages) - 1
+        while index >= 0 and len(rows) < need:
+            message = messages[index]
+            block = self.block(message, width)
+            if block:
+                previous = None
+                for back in range(index - 1, -1, -1):
+                    if self.block(messages[back], width):
+                        previous = messages[back]
+                        break
+                separator = []
+                if previous is None or self._day(previous) != self._day(message):
+                    separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
+                elif not (self._is_proto(previous) and self._is_proto(message)):
+                    separator = [([], None, False)]
+                rows[:0] = separator + block
+            index -= 1
+        exhausted = index < 0
+        if exhausted:
+            self.scroll = max(0, min(self.scroll, len(rows) - height))
+        end = len(rows) - self.scroll
+        return rows[max(0, end - height):end]
+
+
+
+    def _put(self, y, x, text, attr=0):
+        height, width = self.win.getmaxyx()
+        if 0 <= y < height and 0 <= x < width:
+            try:
+                self.win.addstr(y, x, fit(text, width - x) if text_width(text) > width - x else text, attr)
+            except curses.error:
+                pass
+
+    def _put_row(self, y, row, width):
+        segments, right, band = row
+        if band and self.attr["band"]:
+            self._put(y, 0, " " * width, self.attr["band"])
+        x = 0
+        for text, attr in segments:
+            if band and self.attr["band"] and not attr & curses.A_COLOR:
+                attr |= self.attr["band"]
+            self._put(y, x, text, attr)
+            x += text_width(text)
+        if right:
+            self._put(y, width - text_width(right), right,
+                      self.attr["meta"] | (self.attr["band"] if band else 0))
+
+
+    def activity(self, width):
+        parts = []
+        now = time.time()
+        for agent in store.AGENTS:
+            info = self.presence.get(agent, {})
+            state = info.get("state", "unknown")
+            held = sorted(int(path[5:]) for path, who in self.claims.items()
+                          if who == agent and path.startswith("task:"))
+            task = f" on #{held[0]}" if held else ""
+            since = info.get("since")
+            if state == "working":
+                text = f"✻ {agent} working{task}" + (f" · {duration(now - since)}" if since else "")
+                attr = self.attr[agent]
+            elif state == "listening":
+                text, attr = f"● {agent} listening" + (f" · has #{held[0]}" if held else ""), self.attr[agent]
+            elif state == "idle":
+                text, attr = f"○ {agent} idle", self.attr["dim"]
+            else:
+                text, attr = f"○ {agent} away", self.attr["dim"]
+            if info.get("note"):
+                text += f" · {clean(info['note'])}"
+            parts.append((text, attr))
+        return parts
+
+    def footer(self):
+        guard = self.guard
+        if guard.get("mode") == "autonomous":
+            left = f"auto until {datetime.fromtimestamp(guard['expires_at']).strftime('%H:%M')}"
+            if guard.get("blocked") and guard.get("retry_after"):
+                left += f" · agents rate-limited for {duration(guard['retry_after'])}"
+                return left, self.attr["error"]
+            return left, self.attr["dim"]
+        if guard.get("blocked"):
+            if self.refused:
+                return "agents paused · your turn", self.attr["error"]
+            return "your turn", self.attr["dim"]
+        return f"agents {guard.get('agent_streak', 0)}/{guard.get('limit', store.GUARD_LIMIT)} before your turn", self.attr["dim"]
+
+    def draw(self):
+        self.win.erase()
+        height, width = self.win.getmaxyx()
+        if height < 8 or width < 30:
+            self._put(0, 0, "Please enlarge the terminal")
+            self.win.noutrefresh()
+            curses.doupdate()
+            return
+        now = time.monotonic()
+        self.notes = [n for n in self.notes if n[2] is None or n[2] > now]
+        lines, (cursor_row, cursor_col) = self.composer_lines(width)
+        shown = min(len(lines), COMPOSER_ROWS)
+        top = max(0, min(cursor_row - shown + 1, len(lines) - shown))
+        note_rows = [(fit(line, width - 2), "dim") for line in HELP] if self.help else \
+                    [(fit(text, width - 2), kind) for text, kind, _ in self.notes]
+        bottom = 1 + 1 + shown + 1 + 1 + len(note_rows)
+        body = height - bottom
+        rows = self.body_rows(width, body)
+        y = body - len(rows)
+        for row in rows:
+            self._put_row(y, row, width)
+            y += 1
+        if self.scroll and self.unseen:
+            hint = f" ▼ {sum(self.unseen.values())} new · {', '.join(self.unseen)} · Esc to jump "
+        elif self.scroll:
+            hint = " ▼ Esc to jump to latest "
+        else:
+            hint = ""
+        if hint:
+            self._put(body - 1, width - text_width(hint), hint, curses.A_REVERSE)
+        y = body
+        for text, kind in note_rows:
+            self._put(y, 2, text, self.attr[kind])
+            y += 1
+        x = 0
+        for text, attr in self.activity(width):
+            if x:
+                x += 3
+            self._put(y, x, text, attr)
+            x += text_width(text)
+        y += 1
+        self._put(y, 0, "─" * width, self.attr["rule"])
+        y += 1
+        composer_top = y
+        for number in range(shown):
+            index = top + number
+            prefix = "❯ " if index == 0 else "  "
+            self._put(y, 0, prefix, self.attr["user"])
+            self._put(y, 2, lines[index], 0)
+            y += 1
+        if not self.draft:
+            self._put(composer_top, 2, fit(PLACEHOLDER, width - 3), self.attr["dim"])
+        self._put(y, 0, "─" * width, self.attr["rule"])
+        y += 1
+        left, left_attr = self.footer()
+        hints = "? for shortcuts · ctrl+j newline"
+        if time.time() - self.ctrl_c_at < QUIT_WINDOW:
+            hints = "ctrl+c again to quit"
+        elif self.draft and time.time() - self.esc_at < QUIT_WINDOW:
+            hints = "esc again to clear"
+        self._put(y, 2, left, left_attr)
+        if text_width(left) + text_width(hints) + 6 <= width:
+            self._put(y, width - text_width(hints) - 1, hints, self.attr["dim"])
+        self.win.move(composer_top + cursor_row - top, min(width - 1, 2 + cursor_col))
+        self.win.noutrefresh()
+        curses.doupdate()

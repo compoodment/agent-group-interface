@@ -1,0 +1,382 @@
+""
+
+import curses
+import difflib
+import os
+import re
+import select
+import sys
+import time
+
+from agentchat import store
+from agentchat.ui.text import cell_width, parse_duration
+
+
+QUIT_WINDOW = 2
+NAMES = ("@claude", "@codex", "@all")
+COMMANDS = ("/auto", "/claim", "/release", "/claims", "/who", "/help", "/quit")
+PASTE_START, PASTE_END = "[200~", "[201~"
+CHIP_CHARS, CHIP_LINES = 1000, 12
+
+
+class Composer:
+    ""
+
+    def composer_lines(self, width):
+        ""
+        room = width - 2
+        rows, cursor = [], None
+        position = 0
+        for line in self.draft.split("\n"):
+            chunk, used, start = "", 0, position
+            for offset, ch in enumerate(line + "\0"):
+                if offset == len(line):
+                    if position + offset == self.cursor and cursor is None:
+                        cursor = (len(rows), used)
+                    break
+                size = cell_width(ch)
+                if used + size > room:
+                    rows.append(chunk)
+                    chunk, used = "", 0
+                if position + offset == self.cursor and cursor is None:
+                    cursor = (len(rows), used)
+                chunk += ch
+                used += size
+            rows.append(chunk)
+            position = start + len(line) + 1
+        return rows, cursor or (len(rows) - 1, 0)
+
+
+
+
+    def read_keys(self):
+        while True:
+            try:
+                self.pending.append(self.win.get_wch())
+            except curses.error:
+                break
+
+    def handle_pending(self):
+        ""
+        keys = self.pending
+        index = 0
+        while index < len(keys):
+            key = keys[index]
+            if self.pasting is not None:
+                if key == "\x1b" and "".join(str(k) for k in keys[index + 1:index + 6]) == PASTE_END:
+                    self.paste("".join(self.pasting).replace("\r\n", "\n").replace("\r", "\n"))
+                    self.pasting = None
+                    index += 6
+                    continue
+                if key == "\x1b" and len(keys) - index < 6:
+                    break
+                if isinstance(key, str):
+                    self.pasting.append(key)
+                index += 1
+                continue
+            if key == "\x1b":
+                rest = keys[index + 1:]
+                started = "".join(k for k in rest[:5] if isinstance(k, str))
+                if len(rest) < 5 and PASTE_START.startswith(started):
+                    if self.more_input():
+                        keys = self.pending = keys + self.pending_tail
+                        continue
+                    if started:
+                        break
+                if "".join(str(k) for k in rest[:5]) == PASTE_START:
+                    self.pasting = []
+                    index += 6
+                    continue
+                if rest and rest[0] in ("\r", "\n", curses.KEY_ENTER):
+                    self.insert("\n")
+                    index += 2
+                    continue
+                if rest and rest[0] in ("b", "f", "\x7f", curses.KEY_BACKSPACE):
+                    {"b": self.word_left, "f": self.word_right}.get(rest[0], self.delete_word)()
+                    index += 2
+                    continue
+                if rest and rest[0] == "[":
+                    end = index + 2
+                    while end < len(keys) and not (isinstance(keys[end], str) and "@" <= keys[end] <= "~"):
+                        end += 1
+                    index = end + 1
+                    continue
+                self.escape()
+                index += 1
+                continue
+            if not self.key(key):
+                self.pending = []
+                return False
+            index += 1
+        self.pending = keys[index:]
+        return True
+
+    def more_input(self):
+        ""
+        self.pending_tail = []
+        if not select.select([sys.stdin], [], [], 0.03)[0]:
+            return False
+        while True:
+            try:
+                self.pending_tail.append(self.win.get_wch())
+            except curses.error:
+                break
+        return bool(self.pending_tail)
+
+    def paste(self, text):
+        ""
+        lines = text.count("\n") + 1
+        if len(text) <= CHIP_CHARS and lines <= CHIP_LINES:
+            self.insert(text)
+            return
+        self.chip_count += 1
+        label = f"[Pasted text #{self.chip_count} · {lines} lines]" if lines > 1 else \
+                f"[Pasted text #{self.chip_count} · {len(text)} chars]"
+        self.chips[label] = text
+        self.insert(label)
+
+    def expand(self, text):
+        ""
+        if not self.chips:
+            return text
+        pattern = "|".join(re.escape(label) for label in sorted(self.chips, key=len, reverse=True))
+        return re.sub(pattern, lambda match: self.chips[match.group(0)], text)
+
+    def chip_spans(self):
+        spans = []
+        for label in self.chips:
+            start = self.draft.find(label)
+            while start >= 0:
+                spans.append((start, start + len(label)))
+                start = self.draft.find(label, start + 1)
+        return spans
+
+    def snap(self, position, forward=True):
+        ""
+        for start, end in self.chip_spans():
+            if start < position < end:
+                return end if forward else start
+        return position
+
+    def cut(self, start, end):
+        ""
+        for chip_start, chip_end in self.chip_spans():
+            if chip_start < end and start < chip_end:
+                start, end = min(start, chip_start), max(end, chip_end)
+        self.draft = self.draft[:start] + self.draft[end:]
+        self.cursor = start
+        self.chips = {label: text for label, text in self.chips.items() if label in self.draft}
+
+    def insert(self, text):
+        self.cursor = self.snap(self.cursor)
+        self.draft = self.draft[:self.cursor] + text + self.draft[self.cursor:]
+        self.cursor += len(text)
+        self.history_pos = None
+
+    def word_left(self):
+        while self.cursor and self.draft[self.cursor - 1].isspace():
+            self.cursor -= 1
+        while self.cursor and not self.draft[self.cursor - 1].isspace():
+            self.cursor -= 1
+
+    def word_right(self):
+        size = len(self.draft)
+        while self.cursor < size and self.draft[self.cursor].isspace():
+            self.cursor += 1
+        while self.cursor < size and not self.draft[self.cursor].isspace():
+            self.cursor += 1
+
+    def delete_word(self):
+        end = self.cursor
+        self.word_left()
+        self.cut(self.cursor, end)
+
+    def escape(self):
+        now = time.time()
+        if self.help:
+            self.help = False
+        elif self.scroll:
+            self.scroll, self.unseen = 0, {}
+        elif self.draft and now - self.esc_at < QUIT_WINDOW:
+            self.stash, self.draft, self.cursor = self.draft, "", 0
+            self.note("Draft cleared · ↑ brings it back")
+            self.esc_at = 0
+            return
+        self.notes = []
+        self.esc_at = now
+
+    def _line_bounds(self):
+        start = self.draft.rfind("\n", 0, self.cursor) + 1
+        end = self.draft.find("\n", self.cursor)
+        return start, len(self.draft) if end < 0 else end
+
+    def vertical(self, step):
+        start, end = self._line_bounds()
+        column = self.cursor - start
+        if step < 0 and start > 0:
+            above = self.draft.rfind("\n", 0, start - 1) + 1
+            self.cursor = min(above + column, start - 1)
+            return
+        if step > 0 and end < len(self.draft):
+            below_end = self.draft.find("\n", end + 1)
+            below_end = len(self.draft) if below_end < 0 else below_end
+            self.cursor = min(end + 1 + column, below_end)
+            return
+        self.recall(step)
+
+    def recall(self, step):
+        if not self.history and not self.stash:
+            return
+        entries = self.history + ([self.stash] if self.stash and self.stash not in self.history[-1:] else [])
+        if self.history_pos is None:
+            if step > 0:
+                return
+            self.saved_draft = self.draft
+            self.history_pos = len(entries)
+        self.history_pos += step
+        if self.history_pos >= len(entries):
+            self.history_pos = None
+            self.draft = self.saved_draft
+        else:
+            self.history_pos = max(0, self.history_pos)
+            self.draft = entries[self.history_pos]
+        self.cursor = len(self.draft)
+
+    def complete(self):
+        start = self.cursor
+        while start and not self.draft[start - 1].isspace():
+            start -= 1
+        token = self.draft[start:self.cursor]
+        if token.startswith("@"):
+            pool = NAMES
+        elif token.startswith("/") and start == 0:
+            pool = COMMANDS
+        else:
+            return
+        matches = [option for option in pool if option.startswith(token.lower())]
+        if len(matches) == 1:
+            self.draft = self.draft[:start] + matches[0] + " " + self.draft[self.cursor:]
+            self.cursor = start + len(matches[0]) + 1
+        elif matches:
+            common = os.path.commonprefix(matches)
+            self.draft = self.draft[:start] + common + self.draft[self.cursor:]
+            self.cursor = start + len(common)
+            self.note("  ".join(matches))
+
+    def key(self, key):
+        ""
+        height = self.win.getmaxyx()[0]
+        if key not in ("\x03",) and self.notes and self.notes[0][2] is not None:
+            self.notes = []
+        if key == "\x03":
+            if time.time() - self.ctrl_c_at < QUIT_WINDOW:
+                return False
+            self.ctrl_c_at = time.time()
+            return True
+        if key == "?" and not self.draft:
+            self.help = not self.help
+            return True
+        self.help = False
+        if key in ("\r", curses.KEY_ENTER):
+            text = self.draft.strip("\n").rstrip()
+            if text.strip():
+                self.submit(text)
+            return self.running
+        if key == "\n":
+            self.insert("\n")
+        elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+            if self.cursor:
+                self.cut(self.cursor - 1, self.cursor)
+        elif key == curses.KEY_DC or key == "\x04":
+            if self.cursor < len(self.draft):
+                self.cut(self.cursor, self.cursor + 1)
+        elif key == curses.KEY_LEFT:
+            self.cursor = self.snap(max(0, self.cursor - 1), forward=False)
+        elif key == curses.KEY_RIGHT:
+            self.cursor = self.snap(min(len(self.draft), self.cursor + 1))
+        elif key in (curses.KEY_HOME, "\x01"):
+            self.cursor = self._line_bounds()[0]
+        elif key in (curses.KEY_END, "\x05"):
+            self.cursor = self._line_bounds()[1]
+        elif key == curses.KEY_UP:
+            self.vertical(-1)
+        elif key == curses.KEY_DOWN:
+            self.vertical(1)
+        elif key == "\x15":
+            self.cut(self._line_bounds()[0], self.cursor)
+        elif key == "\x0b":
+            cursor = self.cursor
+            self.cut(cursor, self._line_bounds()[1])
+            self.cursor = min(cursor, self.cursor)
+        elif key == "\x17":
+            self.delete_word()
+        elif key == "\t":
+            self.complete()
+        elif key == curses.KEY_PPAGE:
+            self.scroll += max(1, (height - 8) // 2)
+        elif key == curses.KEY_NPAGE:
+            self.scroll = max(0, self.scroll - max(1, (height - 8) // 2))
+            if not self.scroll:
+                self.unseen = {}
+        elif key == "\x0c":
+            self.win.clear()
+        elif key == curses.KEY_RESIZE:
+            curses.update_lines_cols()
+            self.win.clear()
+        elif isinstance(key, str) and (key.isprintable() or key == " "):
+            self.insert(key)
+        return True
+
+    def submit(self, text):
+        ""
+        self.running = True
+        command, _, argument = text.strip().partition(" ")
+        argument = argument.strip()
+        changed = False
+        try:
+            if not text.lstrip().startswith("/") or text.startswith("//"):
+                store.append_message(store.USER, self.expand(text[1:] if text.startswith("//") else text))
+                self.scroll, self.unseen = 0, {}
+                changed = True
+            elif command == "/quit":
+                self.running = False
+            elif command == "/auto":
+                seconds = parse_duration(argument)
+                if seconds is None or seconds > 86400:
+                    self.note("Usage: /auto 2h · /auto 90m · /auto off (at most 24h)", "error")
+                    return
+                store.set_autonomy(seconds)
+                changed = True
+            elif command in ("/claim", "/release") and argument:
+                store.append_message(store.USER, argument, command[1:])
+                changed = True
+            elif command == "/claims":
+                self.note("; ".join(f"{path} → {who}" for path, who in sorted(self.claims.items()))
+                          or "No active claims.", sticky=True)
+            elif command == "/who":
+                parts = []
+                for agent in store.AGENTS:
+                    state = self.presence.get(agent, {}).get("state", "unknown")
+                    parts.append(f"{agent} {state}, read up to #{store.get_ack(agent)}")
+                self.note(f"{'; '.join(parts)} · latest is #{self.last_id}", sticky=True)
+            elif command == "/help":
+                self.help = True
+            else:
+                guess = difflib.get_close_matches(command, COMMANDS, n=1)
+                hint = f" · did you mean {guess[0]}?" if guess else " · ? lists commands"
+                self.note(f"Unknown command {command}{hint}", "error")
+                return
+        except (store.GuardBlocked, store.ClaimConflict, ValueError, OSError) as error:
+            reason = error.strerror.lower() if isinstance(error, OSError) and error.strerror else str(error)
+            self.note(f"Not sent: {reason} · your text is still here, press Enter to retry", "error", sticky=True)
+            return
+        if text not in self.history[-1:] and text.startswith("/"):
+            self.history.append(text)
+        self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
+        self.chips = {}
+        self.notes = [n for n in self.notes if n[1] != "error"]
+        if changed:
+            try:
+                self.refresh_data()
+            except (ValueError, OSError) as error:
+                self.note(f"Sent · the screen couldn't refresh yet: {error}", "error", sticky=True)

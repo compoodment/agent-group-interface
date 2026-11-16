@@ -1,0 +1,156 @@
+""
+
+import curses
+import os
+import select
+import signal
+import sys
+import threading
+import time
+
+from agentchat import store
+from agentchat.ui.screen import Screen
+from agentchat.ui.text import clean, fit
+
+
+WATCH_TIMEOUT = 300
+
+
+
+
+class Watcher(threading.Thread):
+    ""
+
+    def __init__(self, seen, wake_fd):
+        super().__init__(daemon=True)
+        self.seen = seen
+        self.wake_fd = wake_fd
+        self.consumed = threading.Event()
+        self.error = None
+
+    def run(self):
+        while True:
+            try:
+                changed = store.wait_for_change(self.seen, WATCH_TIMEOUT)
+            except Exception as error:
+                self.error = error
+                changed = True
+                time.sleep(5)
+            if changed:
+                self.consumed.clear()
+                os.write(self.wake_fd, b".")
+                self.consumed.wait()
+
+    def advance(self, seen):
+        self.seen = seen
+        self.consumed.set()
+
+
+
+def _run(win, screen_box):
+    curses.raw()
+    curses.nonl()
+    curses.curs_set(1)
+    curses.set_escdelay(25)
+    win.nodelay(True)
+    win.keypad(True)
+    sys.stdout.write("\x1b[?2004h\x1b]0;AgentChat\x07")
+    sys.stdout.flush()
+    screen = Screen(win)
+    screen_box.append(screen)
+    screen.refresh_data(initial=True)
+    wake_read, wake_write = os.pipe()
+    os.set_blocking(wake_read, False)
+    resize_read, resize_write = os.pipe()
+    os.set_blocking(resize_read, False)
+    os.set_blocking(resize_write, False)
+    signal.signal(signal.SIGWINCH, lambda signum, frame: os.write(resize_write, b"r"))
+    watcher = Watcher(screen.last_id, wake_write)
+    watcher.start()
+    screen.draw()
+    stdin = sys.stdin.fileno()
+    poller = select.poll()
+    for fd in (stdin, wake_read, resize_read):
+        poller.register(fd, select.POLLIN)
+    hangup = select.POLLHUP | select.POLLERR | select.POLLNVAL
+    while True:
+        try:
+            events = poller.poll(1000)
+        except InterruptedError:
+            events = []
+        if any(fd == stdin and flags & hangup for fd, flags in events):
+            return
+        ready = [fd for fd, flags in events if flags & select.POLLIN]
+        dirty = False
+        if resize_read in ready:
+            try:
+                os.read(resize_read, 4096)
+            except BlockingIOError:
+                pass
+            size = os.get_terminal_size(sys.stdout.fileno())
+            curses.resizeterm(size.lines, size.columns)
+            win.clear()
+            dirty = True
+        if wake_read in ready:
+            try:
+                os.read(wake_read, 4096)
+            except BlockingIOError:
+                pass
+            if watcher.error:
+                screen.note(f"Store error: {watcher.error}", "error")
+                watcher.error = None
+            try:
+                screen.refresh_data()
+            except (ValueError, OSError) as error:
+                screen.note(f"Store error: {error}", "error")
+            watcher.advance(screen.last_id)
+            dirty = True
+        screen.read_keys()
+        if screen.pending:
+            dirty = True
+            if not screen.handle_pending():
+                return
+        if screen.refresh_status():
+            dirty = True
+        if screen.notes and any(expiry and expiry <= time.monotonic() for _, _, expiry in screen.notes):
+            dirty = True
+        minute = int(time.time()) // 60
+        if dirty or minute != screen.drawn_minute:
+            screen.drawn_minute = minute
+            screen.draw()
+
+
+def _goodbye(screen):
+    ""
+    recent = [m for m in list(screen.messages)[-12:] if m["kind"] == "msg"]
+    if not recent:
+        return
+    print("AgentChat · last messages")
+    for message in recent:
+        name = "you" if message["sender"] == store.USER else message["sender"]
+        text = " ".join(clean(message["text"]).split())
+        print(f"  #{message['id']} {name}: {fit(text, 100)}")
+    print("Reopen with: agentchat")
+
+
+def main():
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("chat: the chat screen needs a terminal", file=sys.stderr)
+        return 1
+
+    def stop(signum, frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
+    screen_box = []
+    try:
+        curses.wrapper(_run, screen_box)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sys.stdout.write("\x1b[?2004l")
+        sys.stdout.flush()
+    if screen_box:
+        _goodbye(screen_box[0])
+    return 0
