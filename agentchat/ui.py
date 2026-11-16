@@ -104,21 +104,19 @@ def wrap(first, indent, segments, width):
                     continue
                 if used + size > width and used > start:
                     newline()
-                while text_width(word) > width - used:
-                    piece, size = "", 0
-                    for ch in word:
-                        if used + size + cell_width(ch) > width:
-                            break
-                        piece += ch
-                        size += cell_width(ch)
-                    if not piece:
-                        break
-                    row.append((piece, attr))
-                    word = word[len(piece):]
-                    newline()
+                if used + size > width:
+                    begin, taken = 0, 0
+                    for index, ch in enumerate(word):
+                        cells = cell_width(ch)
+                        if used + taken + cells > width and index > begin:
+                            row.append((word[begin:index], attr))
+                            newline()
+                            begin, taken = index, 0
+                        taken += cells
+                    word, size = word[begin:], taken
                 if word:
                     row.append((word, attr))
-                    used += text_width(word)
+                    used += size
     rows.append(row)
     return rows
 
