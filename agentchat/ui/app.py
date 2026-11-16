@@ -50,13 +50,20 @@ class Watcher(threading.Thread):
 class StatusThread(threading.Thread):
     ""
 
-    def __init__(self, wanted, wake_fd):
+    QUIET = 1.5
+
+    def __init__(self, wanted, wake_fd, last_key_at):
         super().__init__(daemon=True)
         self.wanted = wanted
         self.wake_fd = wake_fd
+        self.last_key_at = last_key_at
         self.result = None
 
     def run(self):
+
+
+        while time.monotonic() - self.last_key_at() < self.QUIET:
+            time.sleep(0.25)
         while True:
             try:
                 self.result = (store.guard_status(), store.active_claims(), store.get_presence())
@@ -97,7 +104,7 @@ def _loop(win, screen):
     watcher.start()
     status_read, status_write = os.pipe()
     os.set_blocking(status_read, False)
-    status = StatusThread(screen.status_wanted, status_write)
+    status = StatusThread(screen.status_wanted, status_write, lambda: screen.last_key_at)
     status.start()
     screen.draw()
     stdin = sys.stdin.fileno()
@@ -139,6 +146,7 @@ def _loop(win, screen):
             dirty = True
         screen.read_keys()
         if screen.pending:
+            screen.last_key_at = time.monotonic()
             dirty = True
             if not screen.handle_pending():
                 screen.capture_seen()

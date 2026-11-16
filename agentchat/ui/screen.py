@@ -34,6 +34,7 @@ class Screen(Renderer, Composer):
         self.seen = 0
         self.seen_written_at = 0
         self.interacted = False
+        self.last_key_at = time.monotonic()
         self.drafts = None
         self.focused = True
         self.saved_state, self.edited_at = None, None
