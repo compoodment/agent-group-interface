@@ -65,6 +65,7 @@ class Composer:
             if self.pasting is not None:
                 if key == "\x1b" and "".join(str(k) for k in keys[index + 1:index + 6]) == PASTE_END:
                     self.paste("".join(self.pasting).replace("\r\n", "\n").replace("\r", "\n"))
+                    self.interacted = True
                     self.pasting = None
                     index += 6
                     continue
@@ -89,11 +90,18 @@ class Composer:
                     continue
                 if rest and rest[0] in ("\r", "\n", curses.KEY_ENTER):
                     self.insert("\n")
+                    self.interacted = True
                     index += 2
                     continue
                 if rest and rest[0] in ("b", "f", "\x7f", curses.KEY_BACKSPACE):
                     {"b": self.word_left, "f": self.word_right}.get(rest[0], self.delete_word)()
+                    self.interacted = True
                     index += 2
+                    continue
+                if rest[:2] in (["[", "I"], ["[", "O"]):
+                    self.focused = rest[1] == "I"
+                    self.interacted |= self.focused
+                    index += 3
                     continue
                 if rest and rest[0] == "[":
                     end = index + 2
@@ -102,6 +110,7 @@ class Composer:
                     index = end + 1
                     continue
                 self.escape()
+                self.interacted = True
                 index += 1
                 continue
             if not self.key(key):
@@ -268,6 +277,16 @@ class Composer:
     def key(self, key):
         ""
         height = self.win.getmaxyx()[0]
+        if isinstance(key, int) and key > 255:
+            try:
+                name = curses.keyname(key)
+            except curses.error:
+                name = b""
+            if name in (b"kxIN", b"kxOUT"):
+                self.focused = name == b"kxIN"
+                self.interacted |= self.focused
+                return True
+        self.interacted = True
         if key not in ("\x03",) and self.notes and self.notes[0][2] is not None:
             self.notes = []
         if key == "\x03":

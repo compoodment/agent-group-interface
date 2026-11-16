@@ -174,9 +174,9 @@ class Terminal:
 class ChatScreen:
     ""
 
-    def __init__(self, data, rows=24, cols=80):
+    def __init__(self, data, rows=24, cols=80, **env):
         self.data = data
-        self.env = dict(os.environ, AGENTCHAT_DATA=data, TERM="xterm-256color")
+        self.env = dict(os.environ, AGENTCHAT_DATA=data, TERM="xterm-256color", **env)
         self.env.pop("NO_COLOR", None)
         self.term = Terminal(rows, cols)
         self.raw = b""
@@ -360,10 +360,10 @@ class ScreenCase(unittest.TestCase):
                 pass
         self.folder.cleanup()
 
-    def open(self, count=0, **size):
+    def open(self, count=0, **options):
         if count:
             seed(self.data, count)
-        self.screen = ChatScreen(self.data, **size)
+        self.screen = ChatScreen(self.data, **options)
         return self.screen
 
 
@@ -499,6 +499,27 @@ class ChatScreenTests(ScreenCase):
         self.assertLess(next(n for n, line in enumerate(lines) if "already read" in line), rule)
         self.assertGreater(next(n for n, line in enumerate(lines) if "arrived while away" in line), rule)
 
+    def test_arrivals_while_away_stay_unread_even_after_a_signal(self):
+        screen = self.open(60)
+        screen.chat("say", "--from", "codex", "seen this one")
+        screen.until(lambda: "seen this one" in screen.term.text())
+        screen.type("x\x7f")
+        screen.pump(0.3)
+        screen.chat("say", "--from", "claude", "came in while away")
+        screen.until(lambda: "came in while away" in screen.term.text())
+        screen.type("\x1b[5~")
+        self.assertTrue(screen.until(lambda: "Esc to jump" in screen.term.text()))
+        screen.type("y\x7f")
+        screen.pump(2.5)
+        os.kill(screen.pid, signal.SIGTERM)
+        os.waitpid(screen.pid, 0)
+        self.screen = again = ChatScreen(self.data)
+        self.assertTrue(again.until(lambda: "came in while away" in again.term.text()))
+        lines = again.term.text().splitlines()
+        rule = next(n for n, line in enumerate(lines) if " new " in line and "─" in line)
+        self.assertLess(next(n for n, line in enumerate(lines) if "seen this one" in line), rule)
+        self.assertGreater(next(n for n, line in enumerate(lines) if "came in while away" in line), rule)
+
     def test_find_opens_history_older_than_the_screen_holds(self):
         seed(self.data, 1200)
         log = next((Path(self.data) / "chat").glob("*.jsonl"))
@@ -513,6 +534,23 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("History view", screen.term.text())
         screen.type("\x1b")
         self.assertTrue(screen.until(lambda: "History view" not in screen.term.text()))
+
+    def test_mentions_notify_the_desktop_only_when_unfocused(self):
+        record = os.path.join(self.folder.name, "notified.txt")
+        fake = os.path.join(self.folder.name, "fake-notify")
+        Path(fake).write_text(f"#!/bin/sh\nprintf '%s|' \"$@\" >> {record}\necho >> {record}\n")
+        os.chmod(fake, 0o755)
+        screen = self.open(AGENTCHAT_NOTIFY_CMD=fake)
+        screen.type("\x1b[O")
+        screen.chat("say", "--from", "codex", "@user are you there?")
+        self.assertTrue(screen.until(lambda: os.path.exists(record) and "are you there" in Path(record).read_text()))
+        self.assertIn("codex mentioned you", Path(record).read_text())
+        screen.type("\x1b[I")
+        screen.chat("say", "--from", "claude", "@user second ping")
+        self.assertTrue(screen.until(lambda: "second ping" in screen.term.text()))
+        screen.pump(0.3)
+        self.assertNotIn("second ping", Path(record).read_text())
+        self.assertNotIn("[O", screen.term.text())
 
     def test_quit_restores_the_terminal(self):
         screen = self.open()

@@ -74,7 +74,7 @@ def _run(win, screen_box):
     curses.set_escdelay(25)
     win.nodelay(True)
     win.keypad(True)
-    sys.stdout.write("\x1b[?2004h\x1b]0;AgentChat\x07")
+    sys.stdout.write("\x1b[?2004h\x1b[?1004h\x1b]0;AgentChat\x07")
     sys.stdout.flush()
     screen = Screen(win)
     screen_box.append(screen)
@@ -141,8 +141,10 @@ def _loop(win, screen):
         if screen.pending:
             dirty = True
             if not screen.handle_pending():
+                screen.capture_seen()
                 return
-            screen.mark_seen()
+        screen.capture_seen()
+        screen.flush_seen()
         screen.save_draft()
         if status_read in ready:
             try:
@@ -188,7 +190,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        sys.stdout.write("\x1b[?2004l")
+        sys.stdout.write("\x1b[?2004l\x1b[?1004l")
         sys.stdout.flush()
     if screen_box:
         _goodbye(screen_box[0])

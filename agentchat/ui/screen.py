@@ -2,6 +2,8 @@
 
 import curses
 import os
+import shutil
+import subprocess
 import threading
 import time
 from collections import deque
@@ -9,7 +11,7 @@ from collections import deque
 from agentchat import store, ui_state
 from agentchat.ui.composer import Composer
 from agentchat.ui.render import Renderer
-from agentchat.ui.text import ME, TASK
+from agentchat.ui.text import ME, TASK, clean, fit
 
 
 HISTORY = 1000
@@ -28,8 +30,12 @@ class Screen(Renderer, Composer):
         self.found = None
         self.view = None
         self.new_after = None
-        self.marked = self.marked_at = 0
+        self.marked = 0
+        self.seen = 0
+        self.seen_written_at = 0
+        self.interacted = False
         self.drafts = None
+        self.focused = True
         self.saved_state, self.edited_at = None, None
         self.cache = {}
         self.cache_width = None
@@ -87,7 +93,7 @@ class Screen(Renderer, Composer):
             new = store.read_tail(HISTORY)
         else:
             new = store.read_messages(self.last_id)
-        ring = False
+        ring, notify = False, []
         for message in new:
             self._add(message)
             if not initial and message["sender"] != store.USER:
@@ -95,12 +101,16 @@ class Screen(Renderer, Composer):
                     self.unseen[message["sender"]] = self.unseen.get(message["sender"], 0) + 1
                 if self.mentions_me(message) or self._is_refusal(message):
                     ring = True
+                if self.mentions_me(message) and not self.focused:
+                    notify.append(message)
         if new:
             self.last_id = new[-1]["id"]
         if not initial:
             self.refresh_status(force=True)
         if ring:
             curses.beep()
+        if notify:
+            self.desktop_notify(notify)
 
     def _add(self, message):
         if len(self.messages) >= HISTORY:
@@ -125,12 +135,24 @@ class Screen(Renderer, Composer):
     def _is_refusal(message):
         return message["sender"] == "system" and message["text"].startswith(("Agent loop guard", "Agent rate guard"))
 
+    def desktop_notify(self, messages):
+        ""
+        command = os.environ.get("AGENTCHAT_NOTIFY_CMD", "notify-send")
+        if os.environ.get("AGENTCHAT_NOTIFY") == "0" or not shutil.which(command):
+            return
+        latest = messages[-1]
+        title = f"{latest['sender']} mentioned you" + (f" (+{len(messages) - 1} more)" if len(messages) > 1 else "")
+        body = fit(" ".join(clean(latest["text"]).split()), 200)
+        argv = [command, "-a", "AgentChat", title, body]
+        threading.Thread(target=subprocess.run, args=(argv,), daemon=True,
+                         kwargs={"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}).start()
+
 
 
     def open_state(self):
         try:
             marker = ui_state.get_read_marker()
-            self.marked = marker
+            self.marked = self.seen = marker
             if self.messages and self.messages[0]["id"] <= marker < self.last_id:
                 self.new_after = marker
         except (ValueError, OSError) as error:
@@ -171,19 +193,31 @@ class Screen(Renderer, Composer):
             self.note(f"Draft not saved: {error}", "error")
             self.edited_at = time.monotonic()
 
-    def mark_seen(self, now=False):
+    def capture_seen(self):
         ""
-        if self.last_id <= self.marked or (not now and time.monotonic() - self.marked_at < 2):
+        if self.interacted and self.view is None and not self.scroll:
+            self.seen = max(self.seen, self.last_id)
+        self.interacted = False
+
+    def flush_seen(self, now=False):
+        ""
+        if self.seen <= self.marked or (not now and time.monotonic() - self.seen_written_at < 2):
             return
-        self.marked_at = time.monotonic()
-        try:
-            self.marked = ui_state.mark_read(self.last_id)
-        except (ValueError, OSError):
-            pass
+        self.seen_written_at, target = time.monotonic(), self.seen
+
+        def write():
+            try:
+                self.marked = max(self.marked, ui_state.mark_read(target))
+            except (ValueError, OSError):
+                pass
+        if now:
+            write()
+        else:
+            threading.Thread(target=write, daemon=True).start()
 
     def close_state(self):
         self.save_draft(now=True)
-        self.mark_seen(now=True)
+        self.flush_seen(now=True)
         if self.drafts:
             self.drafts.close()
 
