@@ -31,6 +31,7 @@ GUARD_LIMIT = 4
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _GUARD_NOTICE = "Agent loop guard: "
 _RATE_NOTICE = "Agent rate guard: "
+_PAUSE_NOTICE = "Agent pause guard: "
 RATE_LIMIT = 50
 RATE_WINDOW = 600
 _cache_lock = threading.RLock()
@@ -320,43 +321,153 @@ def _autonomy_expiry(now):
     return None
 
 
+def _policy(mode="normal", *, start_after_id=0, **values):
+    limit, window = {"normal": (4, 60), "wait": (4, None), "paused": (0, None), "custom": (None, None)}[mode]
+    return dict(version=1, mode=mode, limit=limit, window_s=window, expires_at=None,
+                start_after_id=start_after_id, **values)
+
+
+def _validate_policy(value, *, nested=False):
+    if not isinstance(value, dict) or type(value.get("version")) is not int or value['version'] != 1:
+        raise ValueError("Invalid policy version")
+    mode = value.get("mode")
+    if mode not in ("normal", "custom", "wait", "paused") or (nested and mode == "paused"):
+        raise ValueError("Invalid policy mode")
+    _integer(value.get("start_after_id"), "policy start id")
+    _integer(value.get("limit"), "message limit")
+    if mode == "custom":
+        if value['limit'] < 1:
+            raise ValueError("Message limit must be positive")
+        for name in ("window_s", "expires_at"):
+            number = value.get(name)
+            if type(number) not in (int, float) or not math.isfinite(number) or number <= 0:
+                raise ValueError(f"Invalid policy {name}")
+        if value['expires_at'] > time.time() + 86400:
+            raise ValueError('Policy expiry exceeds one day')
+        if value['window_s'] > 86400:
+            raise ValueError("Policy window exceeds one day")
+    else:
+        default = _policy(mode)
+        if (value.get('limit'), value.get('window_s'), value.get('expires_at')) != (
+                default['limit'], default['window_s'], None):
+            raise ValueError("Invalid fixed policy parameters")
+    if mode == "paused":
+        _validate_policy(value.get('resume'), nested=True)
+    return dict(value)
+
+
+def _current_policy(now):
+    try:
+        value = _validate_policy(json.loads((DATA_DIR / "policy.json").read_text()))
+    except FileNotFoundError:
+        expires = _autonomy_expiry(now)
+        return dict(_policy('custom'), limit=RATE_LIMIT, window_s=RATE_WINDOW, expires_at=expires) if expires else _policy()
+    except (ValueError, KeyError, TypeError):
+        return _policy('wait')
+    if value['mode'] == 'custom' and value['expires_at'] <= now:
+        return _policy()
+    return value
+
+
 def _guard_state(messages):
     now = time.time()
     summary = _summary(messages)
-    streak, noticed = summary["streak"], summary["noticed"]
-    expires = _autonomy_expiry(now)
-    result = {"blocked": streak >= GUARD_LIMIT, "agent_streak": streak,
-              "limit": GUARD_LIMIT, "mode": "supervised", "expires_at": None,
-              "retry_after": None if streak >= GUARD_LIMIT else 0,
-              "window_seconds": RATE_WINDOW, "message_limit": RATE_LIMIT}
-    if expires is None:
-        return result, noticed
-    times = summary["times"]
-    start = bisect_right(times, now - RATE_WINDOW)
-    blocked = len(times) - start >= RATE_LIMIT
-    delay = max(0, times[-RATE_LIMIT] + RATE_WINDOW - now) if blocked else 0
-
-    delay = min(delay, expires - now)
-    notices = summary["rate_notices"]
-    noticed = blocked and bool(notices) and notices[-1] >= times[-RATE_LIMIT]
-    result.update(blocked=blocked, mode="autonomous", expires_at=expires, retry_after=delay)
+    policy = _current_policy(now)
+    if policy['start_after_id'] > (messages[-1]['id'] if messages else 0):
+        policy = _policy('wait')
+    mode, limit, window, expires = (policy[k] for k in ('mode', 'limit', 'window_s', 'expires_at'))
+    result = dict(mode=mode, blocked=False, used=0, limit=limit, message_limit=limit,
+                  window_seconds=window, expires_at=expires, retry_after=0,
+                  agent_streak=summary['streak'])
+    if mode == 'paused':
+        noticed = any(m['id'] > policy['start_after_id'] and m['sender'] == 'system'
+                      and m['text'].startswith(_PAUSE_NOTICE) for m in reversed(messages))
+        result.update(blocked=True, retry_after=None)
+    elif mode == 'wait':
+        used, noticed = 0, False
+        for message in reversed(messages):
+            if message['id'] <= policy['start_after_id'] or (message['kind'] == 'msg' and message['sender'] == USER):
+                break
+            if message['kind'] == 'msg' and message['sender'] in AGENTS:
+                used += 1
+            if message['sender'] == 'system' and message['text'].startswith(_GUARD_NOTICE):
+                noticed = True
+        result.update(used=used, blocked=used >= limit, retry_after=None if used >= limit else 0)
+    else:
+        times = summary['times']
+        active = times[bisect_right(times, now-window):bisect_right(times, now)]
+        blocked = len(active) >= limit
+        delay = max(0, active[-limit] + window-now) if blocked else 0
+        if expires is not None:
+            delay = min(delay, expires-now)
+        notices = summary['rate_notices']
+        noticed = blocked and bool(notices) and notices[-1] >= active[-limit]
+        result.update(used=len(active), blocked=blocked, retry_after=delay)
     return result, noticed
 
 
-def set_autonomy(seconds):
-    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
-            or not math.isfinite(seconds) or not 0 <= seconds <= 86400):
-        raise ValueError("Autonomy duration must be finite, from 0 through 86400 seconds")
+def _save_policy(policy, messages):
+    _atomic_json(DATA_DIR / "policy.json", policy)
+    description = f"Posting policy: {policy['mode']}"
+    if policy['window_s'] is not None:
+        description += f"; {policy['limit']} agent messages per {policy['window_s']:g} seconds"
+    if policy['expires_at'] is not None:
+        description += f"; until {datetime.fromtimestamp(policy['expires_at']).astimezone().isoformat()}"
+    try:
+        _write_record('system', description + '.', 'system', messages)
+    except OSError:
+        pass
+    return _guard_state(_records())[0]
+
+
+def set_policy(mode, *, limit=None, window_s=None, duration_s=None):
+    if not isinstance(mode, str):
+        raise ValueError('Policy mode must be a string')
+    mode = {'auto': 'custom', 'quiet': 'paused'}.get(mode, mode)
+    if mode not in ('normal', 'custom', 'wait', 'paused'):
+        raise ValueError("Policy mode must be normal, custom, wait or paused")
+    if mode == 'custom':
+        _integer(limit, 'message limit')
+        if limit < 1:
+            raise ValueError('Message limit must be positive')
+        for name, number in [('window', window_s), ('duration', duration_s)]:
+            if type(number) not in (int, float) or not math.isfinite(number) or not 0 < number <= 86400:
+                raise ValueError(f'Policy {name} must be finite, positive and at most 86400 seconds')
+    elif any(value is not None for value in (limit, window_s, duration_s)):
+        raise ValueError('Only custom accepts custom rate/duration parameters')
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
-        expires = time.time() + seconds if seconds else None
-        _atomic_json(DATA_DIR / "autonomy.json", {"expires_at": expires})
-        text = (f"Autonomous mode enabled until {datetime.fromtimestamp(expires).astimezone().isoformat()}; "
-                f"{RATE_LIMIT} agent messages per {RATE_WINDOW} seconds."
-                if expires else "Autonomous mode disabled; supervised guard restored.")
-        _write_record("system", text, "system", messages)
-        return _guard_state(_records())[0]
+        current = _current_policy(time.time())
+        if mode == 'paused' and current['mode'] == 'paused':
+            return _guard_state(messages)[0]
+        policy = _policy(mode, start_after_id=messages[-1]['id'] if messages else 0)
+        if mode == 'custom':
+            policy.update(limit=limit, window_s=window_s, expires_at=time.time()+duration_s)
+        elif mode == 'paused':
+            policy['resume'] = current
+        return _save_policy(policy, messages)
+
+
+def resume_policy():
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        current = _current_policy(time.time())
+        if current['mode'] != 'paused':
+            return _guard_state(messages)[0]
+        policy = dict(current['resume'])
+        if policy['mode'] == 'custom' and policy['expires_at'] <= time.time():
+            policy = _policy()
+        policy['start_after_id'] = messages[-1]['id'] if messages else 0
+        return _save_policy(policy, messages)
+
+
+def set_autonomy(seconds):
+    ""
+    if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0 <= seconds <= 86400:
+        raise ValueError('Autonomy duration must be finite, from 0 through 86400 seconds')
+    return set_policy('custom', limit=RATE_LIMIT, window_s=RATE_WINDOW, duration_s=seconds) if seconds else set_policy('normal')
 
 
 def _claims(messages):
@@ -501,15 +612,16 @@ def append_message(sender, text, kind="msg", *, request_id=None):
                 raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}")
         status, noticed = _guard_state(messages)
         if kind == "msg" and sender in AGENTS and status["blocked"]:
-            autonomous = status["mode"] == "autonomous"
+            if status['mode'] in ('normal', 'custom'):
+                prefix = _RATE_NOTICE
+                reason = f"retry after {math.ceil(status['retry_after'])} seconds"
+            elif status['mode'] == 'paused':
+                prefix, reason = _PAUSE_NOTICE, 'posting is paused; use /resume or change policy'
+            else:
+                prefix, reason = _GUARD_NOTICE, 'wait for a user message'
             if not noticed:
-                _write_record("system", (_RATE_NOTICE if autonomous else _GUARD_NOTICE) +
-                              (f"{sender} was refused; retry after {math.ceil(status['retry_after'])} seconds."
-                               if autonomous else f"{sender} was refused; waiting for a user message."),
-                              "system", messages)
-            if autonomous:
-                raise GuardBlocked(f"Agent rate limit reached; retry after {math.ceil(status['retry_after'])} seconds")
-            raise GuardBlocked("Agent message limit reached; wait for a user message")
+                _write_record('system', f'{prefix}{sender} was refused; {reason}.', 'system', messages)
+            raise GuardBlocked(f'Agent message limit reached; {reason}')
         if kind in ("claim", "release"):
             claims = _claims(messages)
             if kind == "claim":

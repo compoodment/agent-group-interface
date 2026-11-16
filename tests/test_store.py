@@ -15,7 +15,7 @@ from unittest import mock
 from agentchat import store
 
 
-class StoreTests(unittest.TestCase):
+class StoreFixture(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='agentchat-test-', dir='/var/tmp')
         self.environment = mock.patch.dict(os.environ, AGENTCHAT_DATA=self.directory.name)
@@ -29,14 +29,16 @@ class StoreTests(unittest.TestCase):
     def user(self, text='hello'):
         return store.append_message('user', text)
 
+class StoreTests(StoreFixture):
     def test_guard_four_and_once_per_episode(self):
+        store.set_policy('wait')
         self.user()
         for index in range(4):
             store.append_message(store.AGENTS[index % 2], str(index))
         for _ in range(3):
             with self.assertRaises(store.GuardBlocked):
                 store.append_message('codex', 'blocked')
-        notices = [m for m in store.read_messages() if m['kind'] == 'system']
+        notices = [m for m in store.read_messages() if m['text'].startswith(store._GUARD_NOTICE)]
         self.assertEqual(len(notices), 1)
         self.assertTrue(store.guard_status()['blocked'])
         self.user('reset')
@@ -199,7 +201,7 @@ class StoreTests(unittest.TestCase):
             store.set_autonomy(3600)
         for index in range(store.RATE_LIMIT):store.append_message(store.AGENTS[index % 2],str(index))
         status=store.guard_status()
-        self.assertEqual(status['mode'],'autonomous')
+        self.assertEqual(status['mode'],'custom')
         self.assertTrue(status['blocked'])
         self.assertGreater(status['retry_after'],590)
         self.user('user still allowed')
@@ -217,14 +219,14 @@ class StoreTests(unittest.TestCase):
         store.set_autonomy(30)
         for i in range(4):store.append_message('codex',str(i))
         with mock.patch.object(store.time,'time',return_value=start+31):
-            self.assertEqual(store.guard_status()['mode'],'supervised')
+            self.assertEqual(store.guard_status()['mode'],'normal')
             self.assertTrue(store.guard_status()['blocked'])
         store.set_autonomy(100)
         store.set_autonomy(0)
-        self.assertEqual(store.guard_status()['mode'],'supervised')
+        self.assertEqual(store.guard_status()['mode'],'normal')
         for text in ['null','[]','{','{"expires_at":"forever"}']:
-            (store.DATA_DIR/'autonomy.json').write_text(text)
-            self.assertEqual(store.guard_status()['mode'],'supervised')
+            (store.DATA_DIR/'policy.json').write_text(text)
+            self.assertEqual(store.guard_status()['mode'],'wait')
         for value in [-1,86401,True,float('inf'),float('nan')]:
             with self.assertRaises(ValueError):store.set_autonomy(value)
 
@@ -474,5 +476,111 @@ class StoreTests(unittest.TestCase):
                 store.append_message('user','one durable intent',request_id=token)
         self.assertEqual(len(store.read_messages()),1)
 
+
+
+class PolicyTests(StoreFixture):
+    def test_default_normal_refills_without_user_reset(self):
+        self.assertEqual(store.guard_status()['mode'], 'normal')
+        for i in range(4):store.append_message(store.AGENTS[i%2], str(i))
+        self.user('does not reset the rolling window')
+        store.append_message('codex', 'README.md', 'claim')
+        status=store.guard_status()
+        self.assertTrue(status['blocked']);self.assertEqual(status['used'], 4)
+        self.assertEqual(status['window_seconds'], 60)
+        with self.assertRaises(store.GuardBlocked):store.append_message('claude', 'fifth')
+        with mock.patch.object(store.time, 'time', return_value=time.time()+61):
+            self.assertFalse(store.guard_status()['blocked'])
+
+    def test_custom_limit_window_duration_and_expiry(self):
+        start=time.time();store.set_policy('custom', limit=10, window_s=60, duration_s=3600)
+        for i in range(10):store.append_message(store.AGENTS[i%2], str(i))
+        status=store.guard_status();self.assertEqual(status['used'],10)
+        self.assertTrue(status['blocked']);self.assertGreater(status['retry_after'],0)
+        self.user('still does not reset')
+        self.assertTrue(store.guard_status()['blocked'])
+        with mock.patch.object(store.time,'time',return_value=start+61):
+            self.assertFalse(store.guard_status()['blocked'])
+        with mock.patch.object(store.time,'time',return_value=start+3601):
+            self.assertEqual(store.guard_status()['mode'],'normal')
+
+    def test_expiry_keeps_recent_message_usage(self):
+        start=time.time();store.set_policy('custom',limit=10,window_s=60,duration_s=5)
+        for i in range(6):store.append_message('codex',str(i))
+        with mock.patch.object(store.time,'time',return_value=start+6):
+            status=store.guard_status();self.assertEqual(status['mode'],'normal')
+            self.assertTrue(status['blocked']);self.assertEqual(status['used'],6)
+
+    def test_wait_starts_fresh_and_user_resets_it(self):
+        for i in range(4):store.append_message('codex',str(i))
+        store.set_policy('wait')
+        for i in range(4):store.append_message('codex',str(i))
+        self.assertTrue(store.guard_status()['blocked'])
+        self.user();self.assertFalse(store.guard_status()['blocked'])
+        store.append_message('claude','after user')
+
+    def test_pause_does_not_resume_on_user_and_keeps_target(self):
+        store.set_policy('custom',limit=10,window_s=60,duration_s=3600)
+        first=store.set_policy('paused');again=store.set_policy('paused')
+        self.assertEqual(first,again)
+        for _ in range(2):
+            self.user()
+            with self.assertRaisesRegex(store.GuardBlocked,'paused'):store.append_message('codex','no')
+        notices=[m for m in store.read_messages() if m['text'].startswith(store._PAUSE_NOTICE)]
+        self.assertEqual(len(notices),1)
+        status=store.resume_policy();self.assertEqual(status['mode'],'custom')
+        self.assertEqual(status['limit'],10)
+        store.append_message('codex','resumed')
+
+    def test_expired_custom_resumes_as_normal(self):
+        start=time.time();store.set_policy('custom',limit=10,window_s=60,duration_s=5)
+        store.set_policy('paused')
+        with mock.patch.object(store.time,'time',return_value=start+6):
+            self.assertEqual(store.resume_policy()['mode'],'normal')
+
+    def test_malformed_and_future_epoch_fail_closed(self):
+        store.set_policy('normal')
+        value=json.loads((store.DATA_DIR/'policy.json').read_text());value['start_after_id']=999999
+        (store.DATA_DIR/'policy.json').write_text(json.dumps(value))
+        self.assertEqual(store.guard_status()['mode'],'wait')
+        value['start_after_id']=0;value['version']=True
+        (store.DATA_DIR/'policy.json').write_text(json.dumps(value))
+        self.assertEqual(store.guard_status()['mode'],'wait')
+
+    def test_invalid_policy_has_no_side_effect(self):
+        for mode,kwargs in [('wrong',{}),(None,{}),([],{}),('normal',{'limit':5}),
+                ('custom',{}),('custom',dict(limit=True,window_s=60,duration_s=60)),
+                ('custom',dict(limit=0,window_s=60,duration_s=60)),
+                ('custom',dict(limit=5,window_s=float('nan'),duration_s=60)),
+                ('custom',dict(limit=5,window_s=60,duration_s=86401))]:
+            with self.assertRaises(ValueError):store.set_policy(mode,**kwargs)
+        self.assertEqual(store.read_messages(),[])
+
+    def test_durable_policy_survives_auxiliary_notice_failure(self):
+        with mock.patch.object(store,'_write_record',side_effect=OSError('notice unavailable')):
+            status=store.set_policy('paused')
+        self.assertEqual(status['mode'],'paused')
+        self.assertTrue(store.guard_status()['blocked'])
+
+    def test_cli_custom_pause_resume(self):
+        launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
+        def command(*args):
+            result=subprocess.run([str(launcher),*args],capture_output=True,text=True,check=True)
+            return json.loads(result.stdout)
+        self.assertEqual(command('custom','10','1','60')['limit'],10)
+        self.assertEqual(command('pause')['mode'],'paused')
+        self.assertEqual(command('resume')['mode'],'custom')
+        self.assertEqual(command('mode','normal')['mode'],'normal')
+
+    def test_shared_normal_rate_is_atomic_between_processes(self):
+        launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
+        children=[subprocess.Popen([str(launcher),'say','--from','codex',str(i)],
+                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) for i in range(8)]
+        self.assertEqual(sorted(p.wait(timeout=15) for p in children),[0]*4+[1]*4)
+        self.assertEqual(len([m for m in store.read_messages() if m['kind']=='msg']),4)
+        self.assertEqual(len([m for m in store.read_messages() if m['text'].startswith(store._RATE_NOTICE)]),1)
+
+    def test_in_progress_ui_aliases_return_canonical_modes(self):
+        self.assertEqual(store.set_policy('auto',limit=10,window_s=60,duration_s=60)['mode'],'custom')
+        self.assertEqual(store.set_policy('quiet')['mode'],'paused')
 
 if __name__ == '__main__':unittest.main()

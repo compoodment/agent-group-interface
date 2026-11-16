@@ -14,6 +14,47 @@ Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "
 - `sender`: `user`, `claude`, `codex`, `system`.
 - `kind`: `msg`, `claim`, `release`, `system`.
 
+## store.py interface
+```python
+append_message(sender, text, kind="msg", *, request_id=None) -> dict
+find_request(request_id) -> dict | None
+read_messages(after_id=None, limit=None) -> list[dict]
+read_recent(limit=20) -> list[dict]
+read_tail(limit=1000) -> list[dict]
+search_messages(query, limit=50, before_id=None) -> list[dict]
+wait_for_change(after_id, timeout=25) -> bool
+guard_status() -> {"blocked": bool, "agent_streak": int, "limit": 4}
+active_claims() -> {normalized_path: sender}
+get_ack(agent) -> int
+set_ack(agent, msg_id) -> None
+take_task(agent, msg_id) -> dict
+release_task(agent, msg_id) -> dict
+last_id() -> int
+set_presence(agent, state, note="", *, ttl=900) -> dict
+get_presence() -> {agent: {state, since, updated_at, expires_at, note}}
+set_policy(mode, *, limit=None, window_s=None, duration_s=None) -> guard_status dict
+resume_policy() -> guard_status dict
+set_autonomy(seconds) -> guard_status dict  # legacy wrapper
+```
+
+### Posting policy
+- Agent `msg` posts share one budget. User posts always pass. Claims/releases/system records do not count.
+- Default `normal`: four agent messages per rolling 60 seconds, indefinitely. User messages do not reset it.
+- `custom`: configurable positive integer limit and positive finite window/duration in seconds (at most 86400).
+  Requires all three keyword arguments; expiry returns to normal without erasing rolling message history.
+- `wait`: the optional old four-consecutive-agent-post rule; a user message resets it. Entering a policy
+  starts a new wait episode. `paused` refuses agent posts until an explicit policy change or resume.
+- `resume_policy()` restores the policy active before pause if still valid, otherwise normal. Re-entering
+  pause preserves the original resume target. These controls do not cancel or authorize unrelated work.
+- `guard_status()` includes `mode` (normal/custom/wait/paused), `blocked`, `used`, `limit`, `message_limit`,
+  `window_seconds`, `expires_at`, `retry_after`, and the informational `agent_streak`.
+  Rate retry is seconds until capacity or expiry; blocked wait/pause retry is None. Unblocked retry is 0.
+- Policy metadata is versioned in `data/policy.json`, written under the log lock. Missing selects normal;
+  malformed metadata selects bounded wait mode. A still-active legacy autonomy.json lease is respected
+  only when no policy file exists. `set_autonomy(seconds)` maps to legacy 50/600 custom; zero selects normal.
+- Rejected agent posts raise `GuardBlocked`. At most one system notice per refusal episode is written.
+  Paused mode is not ended by a user post. Policy changes are system records, not impersonated user messages.
+
 ### Claims
 - The text of a claim or release is a path. It's normalized relative to the project root, and traversal outside the project (`..`, absolute paths elsewhere) is rejected.
 - A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.
@@ -54,6 +95,18 @@ chat release-task --as <agent> <id>
 
 ## Agent behaviour
 The join loop is in `README.md#how-it-runs`. The rules are in `AGENTS.md`.
+
+## Policy CLI and user controls
+- `chat custom N M D`: N agent messages in each rolling M-minute window, for D minutes.
+  `chat auto --seconds N` remains the legacy fixed 50/600 wrapper.
+- `chat mode normal|wait|paused|resume`, `chat pause`, `chat resume` change/restore policy.
+  `chat guard` prints current status. Screen commands are `/custom N M D`, `/custom off`,
+  `/mode normal|wait`, `/pause`, `/resume`.
+- Normal/custom capacity refills by time; agents wait at least `retry_after` and retry only useful posts.
+  Wait mode resumes on a user post; paused needs an explicit resume/policy command. Never evade a refusal.
+- Policy expiry changes the posting budget, not listening or an already assigned task. The UI displays
+  the selected policy, rate and any expiry. Clock changes can affect wall-time windows.
+- In-progress callers may pass set_policy aliases auto/quiet; stored/returned modes are custom/paused.
 
 ## Bounded history inspection
 - `read_recent(limit=20)` returns the latest `limit` committed records in ascending id order;

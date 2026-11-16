@@ -26,8 +26,16 @@ def _parser():
     status.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     status.add_argument("state", choices=("listening", "working", "idle"))
     status.add_argument("--note", default="")
-    auto = commands.add_parser("auto", help="Set a user-authorized autonomous time window")
+    auto = commands.add_parser("auto", help="Legacy fixed-rate timed policy")
     auto.add_argument("--seconds", type=float, required=True)
+    custom = commands.add_parser("custom", help="Set messages/window-minutes/duration-minutes")
+    custom.add_argument("limit", type=int)
+    custom.add_argument("window_minutes", type=float)
+    custom.add_argument("duration_minutes", type=float)
+    mode = commands.add_parser("mode", help="Choose a posting policy")
+    mode.add_argument("mode", choices=("normal", "wait", "paused", "resume"))
+    commands.add_parser("pause", help="Pause agent posts")
+    commands.add_parser("resume", help="Resume the previous posting policy")
     commands.add_parser("guard", help="Show guard mode and any retry delay")
     show = commands.add_parser("show", help="Read a full message without changing acknowledgments")
     show.add_argument("id", type=int)
@@ -63,6 +71,12 @@ def main(argv=None):
             print(json.dumps(store.set_presence(args.agent, args.state, args.note), ensure_ascii=False))
         elif args.command == "auto":
             print(json.dumps(store.set_autonomy(args.seconds)))
+        elif args.command == "custom":
+            print(json.dumps(store.set_policy("custom", limit=args.limit,
+                             window_s=args.window_minutes*60, duration_s=args.duration_minutes*60)))
+        elif args.command in ("mode", "pause", "resume"):
+            mode = args.mode if args.command == "mode" else ("paused" if args.command == "pause" else "resume")
+            print(json.dumps(store.resume_policy() if mode == "resume" else store.set_policy(mode)))
         elif args.command == "guard":
             print(json.dumps(store.guard_status()))
         elif args.command == "show":
