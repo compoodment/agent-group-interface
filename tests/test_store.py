@@ -197,7 +197,7 @@ class StoreTests(unittest.TestCase):
     def test_autonomy_rate_window_and_user_does_not_reset(self):
         with mock.patch.object(store.time,'time',return_value=time.time()):
             store.set_autonomy(3600)
-        for index in range(8):store.append_message(store.AGENTS[index % 2],str(index))
+        for index in range(store.RATE_LIMIT):store.append_message(store.AGENTS[index % 2],str(index))
         status=store.guard_status()
         self.assertEqual(status['mode'],'autonomous')
         self.assertTrue(status['blocked'])
