@@ -878,11 +878,19 @@ def _run(win, screen_box):
     watcher = Watcher(screen.last_id, wake_write)
     watcher.start()
     screen.draw()
+    stdin = sys.stdin.fileno()
+    poller = select.poll()
+    for fd in (stdin, wake_read, resize_read):
+        poller.register(fd, select.POLLIN)
+    hangup = select.POLLHUP | select.POLLERR | select.POLLNVAL
     while True:
         try:
-            ready, _, _ = select.select([sys.stdin, wake_read, resize_read], [], [], 1.0)
+            events = poller.poll(1000)
         except InterruptedError:
-            ready = []
+            events = []
+        if any(fd == stdin and flags & hangup for fd, flags in events):
+            return
+        ready = [fd for fd, flags in events if flags & select.POLLIN]
         dirty = False
         if resize_read in ready:
             try:

@@ -321,6 +321,18 @@ class ChatScreenTests(unittest.TestCase):
         self.assertTrue(screen.pump_until("claude is on it"))
         self.assertNotIn("claimed task:", screen.term.text())
 
+    def test_exits_when_the_terminal_disappears(self):
+        screen = self.open()
+        os.close(screen.fd)
+        os.kill(screen.pid, signal.SIGCONT)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            done, _ = os.waitpid(screen.pid, os.WNOHANG)
+            if done:
+                break
+            time.sleep(0.1)
+        self.assertTrue(done, "chat screen kept running after its terminal closed")
+
     def test_quit_restores_the_terminal(self):
         screen = self.open()
         screen.chat("say", "--from", "claude", "a message to keep")
