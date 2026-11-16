@@ -214,6 +214,8 @@ class Composer:
 
     def cut(self, start, end):
         ""
+        if self.busy():
+            return
         for chip_start, chip_end in self.chip_spans():
             if chip_start < end and start < chip_end:
                 start, end = min(start, chip_start), max(end, chip_end)
@@ -221,7 +223,17 @@ class Composer:
         self.cursor = start
         self.chips = {label: text for label, text in self.chips.items() if label in self.draft}
 
+    def busy(self):
+        ""
+        if self.sending:
+            if not any(n[1] == "sending" for n in self.notes):
+                self.notes.append(("sending…", "sending", None))
+            return True
+        return False
+
     def insert(self, text):
+        if self.busy():
+            return
         self.menu_index, self.menu_closed = 0, False
         self.cursor = self.snap(self.cursor)
         self.draft = self.draft[:self.cursor] + text + self.draft[self.cursor:]
@@ -380,6 +392,8 @@ class Composer:
             self.menu_pick(run=key != "\t")
             return self.running
         if key in ("\r", curses.KEY_ENTER):
+            if self.busy():
+                return True
             text = self.draft.strip("\n").rstrip()
             if text.strip():
                 self.submit(text)
@@ -551,6 +565,17 @@ class Composer:
         try:
             if not text.lstrip().startswith("/") or text.startswith("//"):
                 final = self.expand(text[1:] if text.startswith("//") else text)
+                if self.writer:
+                    self.sending = self._draft_state()
+                    if self.drafts:
+                        self.writer.submit("send", self.drafts.send, final, self.draft, self.cursor,
+                                           self.chips, self.chip_count)
+                    else:
+                        self.writer.submit("send", store.append_message, store.USER, final)
+                    self.set_highlight(None)
+                    self.notes = [n for n in self.notes if n[1] != "error"]
+                    self.notes.append(("sending…", "sending", None))
+                    return
                 if self.drafts:
                     self.drafts.send(final, self.draft, self.cursor, self.chips, self.chip_count)
                     self.saved_state = ("", 0, {}, self.chip_count)

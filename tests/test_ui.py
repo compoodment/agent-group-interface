@@ -257,6 +257,24 @@ class ChatScreen:
         return None
 
 
+JOURNAL_SHIM = """
+import os, time
+from agentchat import store
+_atomic_json = store._atomic_json
+
+def _journal(path, value):
+    # Only the pending-send journal write, where the real stall happened.
+    if isinstance(value, dict) and "pending_send" in value:
+        while os.path.exists(os.environ["AGENTCHAT_TEST_GATE"]):
+            time.sleep(0.05)
+        if os.path.exists(os.environ["AGENTCHAT_TEST_FAIL"]):
+            raise OSError(5, "injected journal failure")
+    return _atomic_json(path, value)
+
+store._atomic_json = _journal
+"""
+
+
 def seed(data, count):
     ""
     folder = Path(data) / "chat"
@@ -282,6 +300,7 @@ class SubmitTests(unittest.TestCase):
         from agentchat import store, ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight, screen.cache = None, {}
+        screen.writer, screen.sending = None, None
         screen.draft, screen.cursor, screen.history, screen.notes = "hello", 5, [], []
         screen.history_pos, screen.stash, screen.scroll, screen.unseen = None, "", 0, {}
         screen.chips, screen.chip_count = {}, 0
@@ -304,6 +323,7 @@ class ChipTests(unittest.TestCase):
         from agentchat import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight, screen.cache = None, {}
+        screen.writer, screen.sending = None, None
         screen.draft, screen.cursor, screen.history_pos = "", 0, None
         screen.chips, screen.chip_count = {}, 0
         screen.notes, screen.help, screen.ctrl_c_at, screen.running = [], False, 0, True
@@ -349,6 +369,7 @@ class GroupingTests(unittest.TestCase):
         from agentchat import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight, screen.cache = None, {}
+        screen.writer, screen.sending = None, None
         aware = {"kind": "msg", "sender": "codex", "text": "a", "ts": "2026-11-16T10:00:00+01:00"}
         naive = dict(aware, ts="2026-11-16T10:00:30")
         self.assertFalse(screen._continues(aware, naive))
@@ -363,6 +384,7 @@ class ReplyCommandTests(unittest.TestCase):
         from agentchat import store, ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight, screen.cache = None, {}
+        screen.writer, screen.sending = None, None
         screen.draft, screen.cursor, screen.history, screen.notes = "", 0, [], []
         screen.history_pos, screen.stash, screen.scroll, screen.unseen = None, "", 0, {}
         screen.chips, screen.chip_count, screen.drafts, screen.view = {}, 0, None, None
@@ -387,6 +409,7 @@ class ModeTests(unittest.TestCase):
         from agentchat import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight, screen.cache = None, {}
+        screen.writer, screen.sending = None, None
         screen.notes, screen.refused = [], False
         screen.attr = {"dim": 1, "error": 2}
         return screen
@@ -486,7 +509,7 @@ class ChatScreenTests(ScreenCase):
         screen.type("a")
         self.assertLess(time.time() - start, 3)
         screen.type("\x7f\r")
-        screen.until(lambda: screen.messages())
+        self.assertTrue(screen.until(lambda: screen.messages()), "the send never reached the log")
         self.assertEqual(screen.messages()[-1]["text"], big)
 
     def test_pasted_code_keeps_its_indentation(self):
@@ -781,6 +804,43 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "the dark one" in screen.term.text()
                                      and f"↪ #{mine['id']} you: which theme" in screen.term.text()
                                      and "→ you" in screen.term.text()))
+
+    def journal_shim(self):
+        ""
+        shim = os.path.join(self.folder.name, "shim")
+        os.makedirs(shim)
+        Path(shim, "sitecustomize.py").write_text(JOURNAL_SHIM)
+        gate, fail = os.path.join(shim, "gate"), os.path.join(shim, "fail")
+        return dict(PYTHONPATH=shim, AGENTCHAT_TEST_GATE=gate, AGENTCHAT_TEST_FAIL=fail), gate, fail
+
+    def test_a_stalled_send_keeps_the_screen_responsive(self):
+        env, gate, _ = self.journal_shim()
+        Path(gate).touch()
+        screen = self.open(60, **env)
+        screen.type("hello\r")
+        self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
+        start = time.time()
+        screen.type("\x1b[5~")
+        self.assertTrue(screen.until(lambda: "Esc to jump" in screen.term.text(), 3))
+        self.assertLess(time.time() - start, 1.0)
+        self.assertFalse([m for m in screen.messages() if m["text"] == "hello"])
+        os.remove(gate)
+        self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()].count("hello") == 1))
+        self.assertTrue(screen.until(lambda: "sending…" not in screen.term.text()))
+        screen.pump(0.5)
+        self.assertEqual([m["text"] for m in screen.messages()].count("hello"), 1)
+
+    def test_a_failed_journal_write_keeps_the_draft_for_retry(self):
+        env, _, fail = self.journal_shim()
+        Path(fail).touch()
+        screen = self.open(**env)
+        screen.type("retry me\r")
+        self.assertTrue(screen.until(lambda: "Not sent: injected journal failure" in screen.term.text()
+                                     and "❯ retry me" in screen.term.text()))
+        self.assertEqual(screen.messages(), [])
+        os.remove(fail)
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()] == ["retry me"]))
 
     def test_quit_restores_the_terminal(self):
         screen = self.open()

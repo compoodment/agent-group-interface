@@ -2,6 +2,7 @@
 
 import curses
 import os
+import queue
 import shutil
 import subprocess
 import threading
@@ -17,6 +18,37 @@ from agentchat.ui.text import ME, TASK, clean, fit
 HISTORY = 1000
 STATUS_EVERY = 5
 NOTE_SECONDS = 20
+
+
+class Writer(threading.Thread):
+    ""
+
+    def __init__(self, wake_fd):
+        super().__init__(daemon=True)
+        self.jobs, self.done, self.wake_fd = queue.Queue(), queue.Queue(), wake_fd
+
+    def submit(self, kind, function, *args):
+        self.jobs.put((kind, function, args))
+
+    def run(self):
+        while True:
+            kind, function, args = self.jobs.get()
+            try:
+                self.done.put((kind, function(*args), None))
+            except Exception as error:
+                self.done.put((kind, None, error))
+            self.jobs.task_done()
+            try:
+                os.write(self.wake_fd, b"w")
+            except BlockingIOError:
+                pass
+
+    def drain(self, timeout):
+        ""
+        deadline = time.monotonic() + timeout
+        while self.jobs.unfinished_tasks and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return not self.jobs.unfinished_tasks
 
 
 class Screen(Renderer, Composer):
@@ -41,6 +73,8 @@ class Screen(Renderer, Composer):
         self.away = 0
         self.title = "AgentChat"
         self.saved_state, self.edited_at = None, None
+        self.writer = None
+        self.sending = None
         self.cache = {}
         self.cache_width = None
         self.last_id = 0
@@ -73,7 +107,7 @@ class Screen(Renderer, Composer):
         self.attr = {"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
                      "error": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
                      "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
-                     "found": A.A_REVERSE}
+                     "found": A.A_REVERSE, "sending": A.A_DIM}
         if os.environ.get("NO_COLOR") or not curses.has_colors():
             return
         curses.use_default_colors()
@@ -200,12 +234,43 @@ class Screen(Renderer, Composer):
             self.edited_at = time.monotonic()
         if not now and time.monotonic() - self.edited_at < 1:
             return
+        if self.writer:
+            self.writer.submit("save", self.drafts.save, *state)
+            self.saved_state, self.edited_at = state, None
+            return
         try:
             self.drafts.save(*state)
             self.saved_state, self.edited_at = state, None
         except (ValueError, OSError) as error:
             self.note(f"Draft not saved: {error}", "error")
             self.edited_at = time.monotonic()
+
+    def apply_writes(self):
+        ""
+        changed = False
+        while self.writer and not self.writer.done.empty():
+            kind, _, error = self.writer.done.get()
+            changed = True
+            if kind == "save":
+                if error:
+                    self.note(f"Draft not saved: {error}", "error")
+                    self.saved_state = None
+                continue
+            snapshot, self.sending = self.sending, None
+            self.notes = [n for n in self.notes if n[1] != "sending"]
+            if error:
+                reason = error.strerror.lower() if isinstance(error, OSError) and error.strerror else str(error)
+                self.note(f"Not sent: {reason} · your text is still here, press Enter to retry", "error", sticky=True)
+                continue
+            self.draft, self.cursor, self.history_pos, self.stash, self.chips = "", 0, None, "", {}
+            self.saved_state = self._draft_state()
+            self.scroll, self.unseen, self.view = 0, {}, None
+            self.notes = [n for n in self.notes if n[1] != "error"]
+            try:
+                self.refresh_data()
+            except (ValueError, OSError) as error:
+                self.note(f"Sent · the screen couldn't refresh yet: {error}", "error", sticky=True)
+        return changed
 
     def capture_seen(self):
         ""
@@ -230,6 +295,15 @@ class Screen(Renderer, Composer):
             threading.Thread(target=write, daemon=True).start()
 
     def close_state(self):
+        if self.writer:
+            finished = self.writer.drain(15)
+            self.apply_writes()
+            self.writer = None
+            if not finished:
+
+
+                self.flush_seen(now=True)
+                return
         self.save_draft(now=True)
         self.flush_seen(now=True)
         if self.drafts:

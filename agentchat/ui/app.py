@@ -12,7 +12,7 @@ import time
 import tty
 
 from agentchat import store
-from agentchat.ui.screen import STATUS_EVERY, Screen
+from agentchat.ui.screen import STATUS_EVERY, Screen, Writer
 from agentchat.ui.text import clean, fit
 
 
@@ -120,12 +120,15 @@ def _loop(win, screen):
     watcher = Watcher(screen.last_id, wake_write)
     watcher.start()
     status_read, status_write = _pipe()
+    writes_read, writes_write = _pipe()
+    screen.writer = Writer(writes_write)
+    screen.writer.start()
     status = StatusThread(screen.status_wanted, status_write, lambda: screen.last_key_at)
     status.start()
     screen.draw()
     stdin = sys.stdin.fileno()
     poller = select.poll()
-    for fd in (stdin, wake_read, resize_read, status_read):
+    for fd in (stdin, wake_read, resize_read, status_read, writes_read):
         poller.register(fd, select.POLLIN)
     hangup = select.POLLHUP | select.POLLERR | select.POLLNVAL
     while True:
@@ -164,6 +167,10 @@ def _loop(win, screen):
         screen.capture_seen()
         screen.flush_seen()
         screen.save_draft()
+        if writes_read in ready:
+            _drain(writes_read)
+            if screen.apply_writes():
+                dirty = True
         if status_read in ready:
             _drain(status_read)
             if screen.apply_status(status.result):
