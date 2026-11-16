@@ -238,6 +238,26 @@ def seed(data, count):
     (Path(data) / "seq").write_text(f"{count}\n")
 
 
+class SubmitTests(unittest.TestCase):
+    ""
+
+    def test_refresh_failure_after_a_successful_send_clears_the_draft(self):
+        import sys
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from agentchat import store, ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.draft, screen.cursor, screen.history, screen.notes = "hello", 5, [], []
+        screen.history_pos, screen.stash, screen.scroll, screen.unseen = None, "", 0, {}
+        sent = []
+        with mock.patch.object(store, "append_message", lambda *a: sent.append(a)), \
+                mock.patch.object(screen, "refresh_data", side_effect=OSError(5, "Input/output error"), create=True):
+            screen.submit("hello")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(screen.draft, "")
+        self.assertIn("Sent", screen.notes[0][0])
+
+
 class ChatScreenTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="agentchat-ui-", dir=SCRATCH)

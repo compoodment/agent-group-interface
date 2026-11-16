@@ -814,11 +814,12 @@ class Screen:
         self.running = True
         command, _, argument = text.strip().partition(" ")
         argument = argument.strip()
+        changed = False
         try:
             if not text.lstrip().startswith("/") or text.startswith("//"):
                 store.append_message(store.USER, text[1:] if text.startswith("//") else text)
                 self.scroll, self.unseen = 0, {}
-                self.refresh_data()
+                changed = True
             elif command == "/quit":
                 self.running = False
             elif command == "/auto":
@@ -827,10 +828,10 @@ class Screen:
                     self.note("Usage: /auto 2h · /auto 90m · /auto off (at most 24h)", "error")
                     return
                 store.set_autonomy(seconds)
-                self.refresh_data()
+                changed = True
             elif command in ("/claim", "/release") and argument:
                 store.append_message(store.USER, argument, command[1:])
-                self.refresh_data()
+                changed = True
             elif command == "/claims":
                 self.note("; ".join(f"{path} → {who}" for path, who in sorted(self.claims.items()))
                           or "No active claims.", sticky=True)
@@ -855,6 +856,11 @@ class Screen:
             self.history.append(text)
         self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
         self.notes = [n for n in self.notes if n[1] != "error"]
+        if changed:
+            try:
+                self.refresh_data()
+            except (ValueError, OSError) as error:
+                self.note(f"Sent · the screen couldn't refresh yet: {error}", "error", sticky=True)
 
 
 def _run(win, screen_box):
