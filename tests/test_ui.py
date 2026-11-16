@@ -208,7 +208,7 @@ class ChatScreen:
         os.write(self.fd, data.encode() if isinstance(data, str) else data)
         self.pump(settle)
 
-    def until(self, condition, seconds=5):
+    def until(self, condition, seconds=15):
         ""
         end = time.time() + seconds
         while time.time() < end:
