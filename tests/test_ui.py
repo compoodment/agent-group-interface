@@ -330,6 +330,18 @@ def curses_key(name):
     return getattr(curses, name)
 
 
+class GroupingTests(unittest.TestCase):
+    def test_mixed_timestamp_kinds_never_group_or_crash(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        aware = {"kind": "msg", "sender": "codex", "text": "a", "ts": "2026-11-16T10:00:00+01:00"}
+        naive = dict(aware, ts="2026-11-16T10:00:30")
+        self.assertFalse(screen._continues(aware, naive))
+        self.assertTrue(screen._continues(aware, dict(aware, ts="2026-11-16T10:01:00+01:00")))
+
+
 class MentionTests(unittest.TestCase):
     def test_only_exact_mentions_of_the_user_count(self):
         import sys
@@ -565,7 +577,8 @@ class ChatScreenTests(ScreenCase):
 
     def test_close_messages_from_one_agent_share_a_header(self):
         screen = self.open()
-        ids = [screen.chat("say", "--from", "codex", text)["id"] for text in ("first", "second", "third")]
+        long = "a sentence that is long enough to fill the whole first row of the transcript at eighty columns"
+        ids = [screen.chat("say", "--from", "codex", text)["id"] for text in ("first", long, "third " + long)]
         screen.chat("say", "--from", "claude", "different sender")
         self.assertTrue(screen.until(lambda: "different sender" in screen.term.text()))
         text = screen.term.text()
@@ -585,6 +598,12 @@ class ChatScreenTests(ScreenCase):
         screen.chat("say", "--from", "claude", f"↪ #{original['id']} agreed")
         self.assertTrue(screen.until(lambda: "agreed" in screen.term.text()))
         self.assertEqual(screen.term.text().count("→ you"), 1)
+
+    def test_oversized_reply_reference_is_plain_text(self):
+        screen = self.open()
+        posted = screen.chat("say", "--from", "codex", "↪ #" + "9" * 5000 + " still readable")
+        self.assertTrue(screen.until(lambda: f"/open {posted['id']}" in screen.term.text()))
+        self.assertIsNone(os.waitpid(screen.pid, os.WNOHANG)[0] or None)
 
     def test_quit_restores_the_terminal(self):
         screen = self.open()

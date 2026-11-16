@@ -52,16 +52,17 @@ def fit(text, width):
     return out + "…"
 
 
-def wrap(first, indent, segments, width):
+def wrap(first, indent, segments, width, first_width=None):
     ""
+    limit = width if first_width is None else min(width, first_width)
     rows, row = [], list(first)
     start = text_width(indent)
     used = sum(text_width(text) for text, _ in first)
 
     def newline():
-        nonlocal row, used
+        nonlocal row, used, limit
         rows.append(row)
-        row, used = [(indent, 0)] if indent else [], start
+        row, used, limit = [(indent, 0)] if indent else [], start, width
 
     for text, attr in segments:
         for number, line in enumerate(text.split("\n")):
@@ -72,17 +73,17 @@ def wrap(first, indent, segments, width):
                     continue
                 size = text_width(word)
                 if word.isspace():
-                    if used > start and used + size <= width:
+                    if used > start and used + size <= limit:
                         row.append((word, attr))
                         used += size
                     continue
-                if used + size > width and used > start:
+                if used + size > limit and used > start:
                     newline()
-                if used + size > width:
+                if used + size > limit:
                     begin, taken = 0, 0
                     for index, ch in enumerate(word):
                         cells = cell_width(ch)
-                        if used + taken + cells > width and index > begin:
+                        if used + taken + cells > limit and index > begin:
                             row.append((word[begin:index], attr))
                             newline()
                             begin, taken = index, 0

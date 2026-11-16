@@ -10,7 +10,7 @@ from agentchat.ui.composer import QUIT_WINDOW
 from agentchat.ui.text import ISO, ME, MENTION, TASK, clean, duration, fit, text_width, wrap
 
 
-REPLY = re.compile(r"^↪ #(\d+)\s*")
+REPLY = re.compile(r"^↪ #(\d{1,12})(?!\d)\s*")
 FOLD_ROWS, FOLD_SHOW = 16, 12
 INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*)")
 COMPOSER_ROWS = 5
@@ -114,7 +114,8 @@ class Renderer:
             if mine:
                 header += [("  ", 0), (" → you ", self.attr["me"])]
             rows = [(header, meta, False)] + quote
-            body = wrap([("  ", 0)], "  ", self._spans(text), width)
+
+            body = wrap([("  ", 0)], "  ", self._spans(text), width, first_width=room)
             if len(body) > FOLD_ROWS and message["id"] not in self.expanded:
                 hidden = len(body) - FOLD_SHOW
                 body = body[:FOLD_SHOW] + [[("  … ", self.attr["dim"]),
@@ -220,7 +221,7 @@ class Renderer:
             return False
         try:
             gap = datetime.fromisoformat(message["ts"]) - datetime.fromisoformat(previous["ts"])
-        except ValueError:
+        except (ValueError, TypeError):
             return False
         return 0 <= gap.total_seconds() <= self.GROUP_SECONDS
 
