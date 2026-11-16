@@ -387,7 +387,12 @@ class Composer:
         changed = False
         try:
             if not text.lstrip().startswith("/") or text.startswith("//"):
-                store.append_message(store.USER, self.expand(text[1:] if text.startswith("//") else text))
+                final = self.expand(text[1:] if text.startswith("//") else text)
+                if self.drafts:
+                    self.drafts.send(final, self.draft, self.cursor, self.chips, self.chip_count)
+                    self.saved_state = ("", 0, {}, self.chip_count)
+                else:
+                    store.append_message(store.USER, final)
                 self.scroll, self.unseen, self.view = 0, {}, None
                 changed = True
             elif command == "/quit":
