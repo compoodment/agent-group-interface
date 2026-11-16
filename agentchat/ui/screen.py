@@ -37,6 +37,8 @@ class Screen(Renderer, Composer):
         self.last_key_at = time.monotonic()
         self.drafts = None
         self.focused = True
+        self.away = 0
+        self.title = "AgentChat"
         self.saved_state, self.edited_at = None, None
         self.cache = {}
         self.cache_width = None
@@ -104,6 +106,8 @@ class Screen(Renderer, Composer):
                     ring = True
                 if self.mentions_me(message) and not self.focused:
                     notify.append(message)
+                if not self.focused and message["kind"] == "msg":
+                    self.away += 1
         if new:
             self.last_id = new[-1]["id"]
         if not initial:

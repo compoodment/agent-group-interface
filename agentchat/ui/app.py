@@ -163,6 +163,11 @@ def _loop(win, screen):
                 dirty = True
         if screen.notes and any(expiry and expiry <= time.monotonic() for _, _, expiry in screen.notes):
             dirty = True
+        title = f"AgentChat ({screen.away})" if screen.away else "AgentChat"
+        if title != screen.title:
+            screen.title = title
+            sys.stdout.write(f"\x1b]0;{title}\x07")
+            sys.stdout.flush()
         minute = int(time.time()) // 60
         if dirty or minute != screen.drawn_minute:
             screen.drawn_minute = minute

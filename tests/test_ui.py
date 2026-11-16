@@ -553,6 +553,16 @@ class ChatScreenTests(ScreenCase):
         self.assertNotIn("second ping", Path(record).read_text())
         self.assertNotIn("[O", screen.term.text())
 
+    def test_window_title_counts_messages_while_away(self):
+        screen = self.open()
+        screen.type("\x1b[O")
+        screen.chat("say", "--from", "codex", "one")
+        screen.chat("say", "--from", "claude", "two")
+        self.assertTrue(screen.until(lambda: b"\x1b]0;AgentChat (2)\x07" in screen.raw))
+        screen.type("\x1b[I")
+        self.assertTrue(screen.until(lambda: screen.raw.rfind(b"\x1b]0;AgentChat\x07")
+                                     > screen.raw.rfind(b"AgentChat (2)")))
+
     def test_quit_restores_the_terminal(self):
         screen = self.open()
         screen.chat("say", "--from", "claude", "a message to keep")

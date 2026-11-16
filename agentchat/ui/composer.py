@@ -101,6 +101,7 @@ class Composer:
                 if rest[:2] in (["[", "I"], ["[", "O"]):
                     self.focused = rest[1] == "I"
                     self.interacted |= self.focused
+                    self.away = 0 if self.focused else self.away
                     index += 3
                     continue
                 if rest and rest[0] == "[":
@@ -285,6 +286,7 @@ class Composer:
             if name in (b"kxIN", b"kxOUT"):
                 self.focused = name == b"kxIN"
                 self.interacted |= self.focused
+                self.away = 0 if self.focused else self.away
                 return True
         self.interacted = True
         if key not in ("\x03",) and self.notes and self.notes[0][2] is not None:
