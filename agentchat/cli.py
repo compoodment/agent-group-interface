@@ -29,6 +29,10 @@ def _parser():
     auto = commands.add_parser("auto", help="Set a user-authorized autonomous time window")
     auto.add_argument("--seconds", type=float, required=True)
     commands.add_parser("guard", help="Show guard mode and any retry delay")
+    show = commands.add_parser("show", help="Read a full message without changing acknowledgments")
+    show.add_argument("id", type=int)
+    log = commands.add_parser("log", help="Read a bounded recent history without acknowledging it")
+    log.add_argument("--last", type=int, default=20, metavar="N")
     for command, help_text in [("take", "Atomically claim a user request before starting work"),
                                ("release-task", "Release a completed or handed-off request")]:
         task = commands.add_parser(command, help=help_text)
@@ -57,6 +61,18 @@ def main(argv=None):
             print(json.dumps(store.set_autonomy(args.seconds)))
         elif args.command == "guard":
             print(json.dumps(store.guard_status()))
+        elif args.command == "show":
+            if args.id < 1:
+                raise ValueError("Message id must be positive")
+            messages = store.read_messages(args.id - 1, limit=1)
+            if not messages or messages[0]["id"] != args.id:
+                raise ValueError(f"Message #{args.id} does not exist")
+            print(json.dumps(messages[0], ensure_ascii=False))
+        elif args.command == "log":
+            if not 0 <= args.last <= 1000:
+                raise ValueError("--last must be between 0 and 1000")
+            for message in store.read_recent(args.last):
+                print(json.dumps(message, ensure_ascii=False))
         elif args.command == "wait":
             after = store.get_ack(args.agent)
             if args.timeout < 0 or not math.isfinite(args.timeout):

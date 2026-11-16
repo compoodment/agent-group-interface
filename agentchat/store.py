@@ -464,6 +464,15 @@ def last_id():
         return messages[-1]["id"] if messages else 0
 
 
+def read_recent(limit=20):
+    ""
+    _integer(limit, "limit")
+    if limit == 0:
+        return []
+    with _locked():
+        return [dict(message) for message in _records()[-limit:]]
+
+
 def set_presence(agent, state, note="", *, ttl=900):
     _agent(agent)
     if state not in ("listening", "working", "idle"):
