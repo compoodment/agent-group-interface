@@ -21,7 +21,7 @@ STATUS_EVERY = 5
 NOTE_SECONDS = 20
 COMPOSER_ROWS = 5
 QUIT_WINDOW = 2
-MENTION = re.compile(r"(@[\w-]+)")
+MENTION = re.compile(r"(?<![\w.])(@[\w-]+)")
 ME = ("@user", "@you", "@all", "@exampleuser")
 TASK = re.compile(r"^task:(\d+)$")
 ISO = re.compile(r"\d{4}-\d\d-\d\dT(\d\d:\d\d)[\d:.]*(?:[+-]\d\d:\d\d|Z)?")
@@ -358,8 +358,7 @@ class Screen:
 
     @staticmethod
     def mentions_me(message):
-        lowered = message["text"].lower()
-        return any(re.search(re.escape(name) + r"\b", lowered) for name in ME)
+        return any(token.lower() in ME for token in MENTION.findall(message["text"]))
 
     @staticmethod
     def _task_summary(events):

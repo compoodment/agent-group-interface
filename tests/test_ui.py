@@ -258,6 +258,20 @@ class SubmitTests(unittest.TestCase):
         self.assertIn("Sent", screen.notes[0][0])
 
 
+class MentionTests(unittest.TestCase):
+    def test_only_exact_mentions_of_the_user_count(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat import ui
+        def mine(text):
+            return ui.Screen.mentions_me({"text": text})
+        self.assertTrue(mine("@user look"))
+        self.assertTrue(mine("ping @ALL."))
+        self.assertFalse(mine("@user-name is someone else"))
+        self.assertFalse(mine("@all-team"))
+        self.assertFalse(mine("mail user@all.example"))
+
+
 class ChatScreenTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="agentchat-ui-", dir=SCRATCH)
