@@ -197,6 +197,7 @@ class Screen:
         self.help = False
         self.esc_at = self.ctrl_c_at = 0
         self.pending = []
+        self.pending_tail = []
         self.pasting = None
         self.saved_draft = ""
         self.drawn_minute = 0
@@ -602,6 +603,13 @@ class Screen:
                 continue
             if key == "\x1b":
                 rest = keys[index + 1:]
+                started = "".join(k for k in rest[:5] if isinstance(k, str))
+                if len(rest) < 5 and PASTE_START.startswith(started):
+                    if self.more_input():
+                        keys = self.pending = keys + self.pending_tail
+                        continue
+                    if started:
+                        break
                 if "".join(str(k) for k in rest[:5]) == PASTE_START:
                     self.pasting = ""
                     index += 6
@@ -629,6 +637,18 @@ class Screen:
             index += 1
         self.pending = keys[index:]
         return True
+
+    def more_input(self):
+        ""
+        self.pending_tail = []
+        if not select.select([sys.stdin], [], [], 0.03)[0]:
+            return False
+        while True:
+            try:
+                self.pending_tail.append(self.win.get_wch())
+            except curses.error:
+                break
+        return bool(self.pending_tail)
 
     def insert(self, text):
         self.draft = self.draft[:self.cursor] + text + self.draft[self.cursor:]
@@ -740,8 +760,8 @@ class Screen:
             return True
         self.help = False
         if key in ("\r", curses.KEY_ENTER):
-            text = self.draft.strip()
-            if text:
+            text = self.draft.strip("\n").rstrip()
+            if text.strip():
                 self.submit(text)
             return self.running
         if key == "\n":
@@ -792,10 +812,10 @@ class Screen:
     def submit(self, text):
         ""
         self.running = True
-        command, _, argument = text.partition(" ")
+        command, _, argument = text.strip().partition(" ")
         argument = argument.strip()
         try:
-            if not text.startswith("/") or text.startswith("//"):
+            if not text.lstrip().startswith("/") or text.startswith("//"):
                 store.append_message(store.USER, text[1:] if text.startswith("//") else text)
                 self.scroll, self.unseen = 0, {}
                 self.refresh_data()
