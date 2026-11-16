@@ -286,5 +286,39 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(store.active_claims(),{})
         self.assertEqual(store.guard_status()['agent_streak'],0)
 
+    def test_committed_log_survives_sequence_metadata_failure(self):
+        original=store._atomic_write
+        def fail_sequence(path,data):
+            if path.name=='seq':raise OSError('simulated interruption after log commit')
+            original(path,data)
+        with mock.patch.object(store,'_atomic_write',side_effect=fail_sequence):
+            with self.assertRaises(OSError):self.user('committed despite metadata failure')
+        self.assertEqual(store.last_id(),1)
+        self.assertEqual(self.user('next')['id'],2)
+
+    def test_failed_recovery_save_never_truncates_original_tail(self):
+        self.user()
+        path=next(store.CHAT_DIR.glob('*.jsonl'))
+        with path.open('ab') as stream:stream.write(b'partial suffix')
+        original=path.read_bytes()
+        with mock.patch.object(store,'_atomic_write',side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):self.user('cannot recover yet')
+        self.assertEqual(path.read_bytes(),original)
+        self.assertEqual(self.user('retry after space restored')['id'],2)
+
+    def test_dead_writer_releases_advisory_lock(self):
+        store.get_ack('codex')
+        code='from agentchat import store; import time; ctx=store._locked(exclusive=True); ctx.__enter__(); print("locked",flush=True); time.sleep(20)'
+        env=dict(os.environ,PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
+        process=subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.PIPE,text=True)
+        try:
+            self.assertEqual(process.stdout.readline().strip(),'locked')
+            process.kill()
+            process.wait(timeout=3)
+            self.assertEqual(self.user('after dead writer')['id'],1)
+        finally:
+            if process.poll() is None:process.kill();process.wait(timeout=3)
+            process.stdout.close()
+
 
 if __name__ == '__main__':unittest.main()
