@@ -24,7 +24,7 @@ USER = "user"
 AGENTS = ("claude", "codex")
 SENDERS = (USER, "system") + AGENTS
 KINDS = ("msg", "claim", "release", "system")
-GUARD_LIMIT = 2
+GUARD_LIMIT = 4
 _GUARD_NOTICE = "Agent loop guard: "
 
 
