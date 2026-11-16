@@ -367,5 +367,60 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):store._prepare()
         self.assertEqual(store.CHAT_DIR.read_text(),'not a directory')
 
+    def fixture_log(self,name,ids):
+        store._prepare()
+        path=store.CHAT_DIR/name
+        with path.open('w') as stream:
+            for number in ids:
+                stream.write(json.dumps({'id':number,'ts':'2026-11-16T10:00:00+01:00',
+                                         'sender':'user','kind':'msg','text':'fixture '+str(number)})+'\n')
+        return path
+
+    def test_tail_decodes_only_bounded_rows(self):
+        self.fixture_log('2026-11-16.jsonl',range(1,1001))
+        with mock.patch.object(store,'_parse_record',wraps=store._parse_record) as parse:
+            rows=store.read_tail(10)
+            self.assertEqual([m['id'] for m in rows],list(range(991,1001)))
+            self.assertEqual(parse.call_count,11)
+        self.assertEqual(store._record_cache,[])
+        rows[0]['text']='changed'
+        self.assertNotEqual(store.read_tail(10)[0]['text'],'changed')
+
+    def test_tail_merges_clock_rollback_files_by_id(self):
+        self.fixture_log('2026-11-18.jsonl',[1,4,7])
+        self.fixture_log('2026-11-16.jsonl',[2,5,8])
+        self.fixture_log('2026-11-17.jsonl',[3,6,9])
+        self.assertEqual([m['id'] for m in store.read_tail(4)],[6,7,8,9])
+        self.assertEqual(len(store.read_tail(20)),9)
+
+    def test_tail_ignores_partial_suffix_and_empty_files(self):
+        path=self.fixture_log('2026-11-16.jsonl',[1,2])
+        with path.open('ab') as stream:stream.write(b'{"id":3')
+        (store.CHAT_DIR/'2026-11-17.jsonl').write_bytes(b'')
+        self.assertEqual([m['id'] for m in store.read_tail(2)],[1,2])
+        self.assertEqual(store.read_tail(0),[])
+
+    def test_tail_rejects_selected_corruption(self):
+        path=self.fixture_log('2026-11-16.jsonl',[1,2])
+        with path.open('ab') as stream:stream.write(b'not json\n')
+        with self.assertRaisesRegex(ValueError,'Invalid log record'):store.read_tail(2)
+        self.fixture_log('2026-11-16.jsonl',[2,1])
+        with self.assertRaisesRegex(ValueError,'must increase'):store.read_tail(2)
+
+    def test_search_literal_casefold_pagination_without_ack(self):
+        self.user('Straße [literal] one');self.user('other');self.user('STRASSE [literal] two')
+        self.assertEqual([m['id'] for m in store.search_messages('strasse')],[1,3])
+        self.assertEqual([m['id'] for m in store.search_messages('[literal]',limit=1)],[3])
+        self.assertEqual([m['id'] for m in store.search_messages('strasse',before_id=3)],[1])
+        self.assertEqual(store.search_messages('strasse',limit=0),[])
+        self.assertEqual(store.get_ack('codex'),0)
+        with self.assertRaises(ValueError):store.search_messages('   ')
+        launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
+        result=subprocess.run([str(launcher),'search','strasse','--last','1','--before','3'],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(result.stdout)['id'],1)
+        self.assertEqual(store.get_ack('codex'),0)
+
+
 
 if __name__ == '__main__':unittest.main()

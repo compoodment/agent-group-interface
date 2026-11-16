@@ -138,21 +138,42 @@ def _read_file(path, messages, offset, line_number):
             if not line.endswith(b"\n"):
                 break
             line_number += 1
-            try:
-                message = json.loads(line)
-                if (not isinstance(message, dict)
-                        or type(message.get("id")) is not int
-                        or message["id"] < 1
-                        or message.get("sender") not in SENDERS
-                        or message.get("kind") not in KINDS
-                        or not isinstance(message.get("ts"), str)
-                        or not isinstance(message.get("text"), str)):
-                    raise ValueError("invalid message fields")
-            except (ValueError, UnicodeError) as error:
-                raise ValueError(f"Invalid log record at {path.name}:{line_number}: {error}") from error
-            messages.append(message)
+            messages.append(_parse_record(line, f"{path.name}:{line_number}"))
             offset += len(line)
     return messages, offset, line_number
+
+
+def _parse_record(line, location):
+    try:
+        message = json.loads(line)
+        if (not isinstance(message, dict) or type(message.get("id")) is not int
+                or message["id"] < 1 or message.get("sender") not in SENDERS
+                or message.get("kind") not in KINDS
+                or not isinstance(message.get("ts"), str)
+                or not isinstance(message.get("text"), str)):
+            raise ValueError("invalid message fields")
+        return message
+    except (ValueError, UnicodeError) as error:
+        raise ValueError(f"Invalid log record at {location}: {error}") from error
+
+
+def _file_tail(path, limit):
+    chunks, newlines = [], 0
+    with path.open("rb") as stream:
+        position = stream.seek(0, os.SEEK_END)
+        while position and newlines <= limit:
+            start = max(0, position - 8192)
+            stream.seek(start)
+            chunk = stream.read(position - start)
+            chunks.append(chunk)
+            newlines += chunk.count(b"\n")
+            position = start
+
+    lines = b"".join(reversed(chunks)).split(b"\n")[:-1][-limit:]
+    rows = [_parse_record(line, f"{path.name}:tail") for line in lines]
+    if any(a["id"] >= b["id"] for a, b in zip(rows, rows[1:])):
+        raise ValueError(f"Invalid log record at {path.name}: tail ids must increase")
+    return rows
 
 
 def _sync_directory(path):
@@ -479,11 +500,48 @@ def last_id():
 
 def read_recent(limit=20):
     ""
+    return read_tail(limit)
+
+
+def read_tail(limit=1000):
+    ""
     _integer(limit, "limit")
     if limit == 0:
         return []
     with _locked():
-        return [dict(message) for message in _records()[-limit:]]
+        files = []
+        for path in CHAT_DIR.glob("*.jsonl"):
+            end = _file_tail(path, 1)
+            if end:
+                files.append((end[0]["id"], path))
+        candidates, seen = [], set()
+        for maximum, path in sorted(files, reverse=True):
+            if len(candidates) >= limit and maximum < candidates[0]["id"]:
+                break
+            for message in _file_tail(path, limit):
+                if message["id"] in seen:
+                    raise ValueError(f"Invalid log record at {path.name}: duplicate message id")
+                seen.add(message["id"])
+                candidates.append(message)
+            candidates.sort(key=lambda message: message["id"])
+            candidates = candidates[-limit:]
+        return candidates
+
+
+def search_messages(query, limit=50, before_id=None):
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Search query must contain text")
+    _integer(limit, "limit")
+    if before_id is not None:
+        _integer(before_id, "before_id")
+    if limit == 0:
+        return []
+    needle = query.casefold()
+    with _locked():
+        matches = [message for message in _records()
+                   if (before_id is None or message["id"] < before_id)
+                   and needle in message["text"].casefold()]
+        return [dict(message) for message in matches[-limit:]]
 
 
 def set_presence(agent, state, note="", *, ttl=900):

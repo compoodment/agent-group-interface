@@ -33,6 +33,10 @@ def _parser():
     show.add_argument("id", type=int)
     log = commands.add_parser("log", help="Read a bounded recent history without acknowledging it")
     log.add_argument("--last", type=int, default=20, metavar="N")
+    search = commands.add_parser("search", help="Search full history without changing acknowledgments")
+    search.add_argument("text", nargs="+", metavar="TEXT")
+    search.add_argument("--last", type=int, default=50, metavar="N")
+    search.add_argument("--before", type=int, dest="before_id", metavar="ID")
     for command, help_text in [("take", "Atomically claim a user request before starting work"),
                                ("release-task", "Release a completed or handed-off request")]:
         task = commands.add_parser(command, help=help_text)
@@ -72,6 +76,11 @@ def main(argv=None):
             if not 0 <= args.last <= 1000:
                 raise ValueError("--last must be between 0 and 1000")
             for message in store.read_recent(args.last):
+                print(json.dumps(message, ensure_ascii=False))
+        elif args.command == "search":
+            if not 0 <= args.last <= 1000:
+                raise ValueError("--last must be between 0 and 1000")
+            for message in store.search_messages(" ".join(args.text), args.last, args.before_id):
                 print(json.dumps(message, ensure_ascii=False))
         elif args.command == "wait":
             after = store.get_ack(args.agent)
