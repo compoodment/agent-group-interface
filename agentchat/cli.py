@@ -1,14 +1,57 @@
 ""
 
+import argparse
+import json
 import sys
+
+from agentchat import store
+
+
+def _parser():
+    parser = argparse.ArgumentParser(prog="chat", description="A tiny local agent group chat")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("ui", help="Open the user's chat screen")
+    say = commands.add_parser("say", help="Append a message")
+    say.add_argument("--from", dest="sender", choices=store.SENDERS, required=True)
+    say.add_argument("--kind", choices=store.KINDS, default="msg")
+    say.add_argument("text", nargs="+", metavar="TEXT")
+    wait = commands.add_parser("wait", help="Wait for messages after an agent's last ack")
+    wait.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
+    wait.add_argument("--timeout", type=float, default=25)
+    ack = commands.add_parser("ack", help="Acknowledge messages after handling them")
+    ack.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
+    ack.add_argument("id", type=int)
+    return parser
 
 
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if not argv or argv[0] == "ui":
-        from agentchat import ui
-        return ui.main()
-    raise NotImplementedError(argv[0])
+    args = _parser().parse_args(argv)
+    try:
+        if args.command in (None, "ui"):
+            from agentchat import ui
+            return ui.main()
+        if args.command == "say":
+            message = store.append_message(args.sender, " ".join(args.text), args.kind)
+            print(json.dumps(message, ensure_ascii=False))
+        elif args.command == "ack":
+            store.set_ack(args.agent, args.id)
+        elif args.command == "wait":
+            after = store.get_ack(args.agent)
+            if not store.wait_for_change(after, args.timeout):
+                return 2
+            messages = store.read_messages(after)
+            if not messages:
+                return 2
+            for message in messages:
+                print(json.dumps(message, ensure_ascii=False))
+        return 0
+    except BrokenPipeError:
+        return 1
+    except (store.GuardBlocked, store.ClaimConflict, ValueError, OSError, KeyError) as error:
+        print(f"chat: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":
