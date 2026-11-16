@@ -386,8 +386,9 @@ class Composer:
     def submit(self, text):
         ""
         self.running = True
-        if text.split(maxsplit=1)[0] == "/reply":
-            target, _, rest = text[len("/reply"):].strip().partition(" ")
+        command, _, argument = text.strip().partition(" ")
+        if command == "/reply":
+            target, _, rest = argument.strip().partition(" ")
             if not target.lstrip("#").isdigit() or not rest.strip():
                 self.note("Usage: /reply 42 your answer", "error")
                 return

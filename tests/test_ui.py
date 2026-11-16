@@ -357,9 +357,10 @@ class ReplyCommandTests(unittest.TestCase):
         with mock.patch.object(store, "append_message", lambda *a: sent.append(a[1])), \
                 mock.patch.object(screen, "refresh_data", create=True):
             screen.submit("/reply 7 sure")
+            screen.submit("  /reply 8   with spaces")
             screen.submit("/reply7 nope")
             screen.submit("/replying")
-        self.assertEqual(sent, ["↪ #7 sure"])
+        self.assertEqual(sent, ["↪ #7 sure", "↪ #8 with spaces"])
         self.assertIn("Unknown command", screen.notes[0][0])
 
 
