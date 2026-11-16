@@ -71,8 +71,11 @@ def main():
             results['background_arrival_not_marked_read']=marker(root)==0
             probe.send(b'x')
             two=chat(launcher,root,'say','--from','codex','@user second background message')
-            probe.collect(1.5)
+            until(probe,lambda:marker(root)>=one['id'])
             results['debounced_read_marker_uses_interaction_snapshot']=marker(root)==one['id']
+            before_exit=marker(root)
+            probe.stop(signal.SIGTERM)
+            results['exit_does_not_mark_new_background_arrival_read']=marker(root)==before_exit
         finally:probe.close()
     Terminal=runpy.run_path(str(Path(__file__).with_name('test_ui.py')))['Terminal']
     def rendered(probe):
@@ -93,10 +96,14 @@ def main():
             results['older_history_match_visible']=until(probe,lambda:'ancientneedle' in rendered(probe))
             if 'OLD_MESSAGE_END' not in rendered(probe):probe.send(b'\x1b[6~')
             results['older_message_readable_in_full']='OLD_MESSAGE_END' in rendered(probe)
+            before_browsing_key=marker(root)
             chat(launcher,root,'say','--from','codex','LATEST_LIVE_SENTINEL')
             probe.collect(.25)
             view=rendered(probe)
             results['arrival_preserves_history_view']='ancientneedle' in view or 'OLD_MESSAGE_END' in view
+            probe.collect(2.1)
+            probe.send(b'\x1b[5~')
+            results['history_keys_do_not_mark_unseen_live_arrivals']=marker(root)==before_browsing_key
             probe.send(b'\x1b')
             results['escape_returns_to_live_history']=until(probe,lambda:'LATEST_LIVE_SENTINEL' in rendered(probe))
             probe.send(b'back at latest\r')
