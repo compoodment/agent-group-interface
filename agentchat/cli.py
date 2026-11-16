@@ -50,6 +50,10 @@ def _parser():
         task = commands.add_parser(command, help=help_text)
         task.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
         task.add_argument("id", type=int, help="User message id")
+    bridge = commands.add_parser("bridge", help="Manage the same-session Codex watcher")
+    bridge.add_argument("action", choices=("start", "status", "stop", "retry", "probe", "confirm"))
+    bridge.add_argument("wake_id", nargs="?")
+    bridge.add_argument("--thread")
     return parser
 
 
@@ -62,6 +66,21 @@ def main(argv=None):
         if args.command == "say":
             message = store.append_message(args.sender, " ".join(args.text), args.kind)
             print(json.dumps(message, ensure_ascii=False))
+        elif args.command == "bridge":
+            from agentchat import bridge
+            if args.action == "start":
+                if args.wake_id is not None:
+                    raise ValueError("Start requires --thread, not a wake id")
+                value = bridge.start(args.thread)
+            elif args.action == "confirm":
+                if args.thread is not None:
+                    raise ValueError("Confirm accepts a wake id, not --thread")
+                value = bridge.confirm(args.wake_id)
+            else:
+                if args.thread is not None or args.wake_id is not None:
+                    raise ValueError("Only start accepts --thread; only confirm accepts a wake id")
+                value = getattr(bridge, args.action)()
+            print(json.dumps(value, ensure_ascii=False))
         elif args.command in ("take", "release-task"):
             action = store.take_task if args.command == "take" else store.release_task
             print(json.dumps(action(args.agent, args.id), ensure_ascii=False))

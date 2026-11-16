@@ -1,0 +1,220 @@
+""
+import base64
+import hashlib
+import importlib
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agentchat import store, bridge
+from agentchat.codex_client import CodexSession, MAX_MESSAGE, session_id
+
+THREAD = '11111111-1111-4111-8111-111111111111'
+
+
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.folder=tempfile.TemporaryDirectory(prefix='agentchat-bridge-',dir='/var/tmp')
+        self.env=mock.patch.dict(os.environ,AGENTCHAT_DATA=self.folder.name,CODEX_THREAD_ID=THREAD,AGENTCHAT_CODEX_SOCKET=str(Path(self.folder.name)/'absent.sock'));self.env.start();importlib.reload(store)
+        bridge._update(enabled=True,thread=THREAD)
+        self.now=1000.;self.calls=[];self.native=mock.Mock();self.native.status.return_value='idle'
+        self.controller=bridge.Controller(self.native,enqueue=self.enqueue,clock=lambda:self.now)
+
+    def tearDown(self):
+        self.env.stop();self.folder.cleanup()
+
+    def enqueue(self,thread,pending):
+        self.calls.append((thread,dict(pending)));return ''
+
+    def user(self,text='please respond'):
+        return store.append_message('user',text)
+
+    def test_silence_self_posts_and_control_records_never_wake_model(self):
+        self.controller.tick();store.append_message('codex','self echo')
+        store.append_message('codex','README.md','claim');store.append_message('codex','README.md','release')
+        for _ in range(5):self.controller.tick()
+        self.assertEqual(self.calls,[]);self.assertEqual(self.native.status.call_count,1)
+        self.assertEqual(store.get_ack('codex'),0)
+
+    def test_active_turn_prevents_queue_and_ack_clears_one_wake(self):
+        message=self.user();self.native.status.return_value='active';self.controller.tick()
+        self.assertEqual(self.calls,[])
+        self.native.status.return_value='idle';self.controller.tick();self.controller.tick()
+        self.assertEqual(len(self.calls),1);self.assertEqual(self.calls[0][0],THREAD)
+        store.set_ack('codex',message['id']);self.controller.tick()
+        self.assertIsNone(bridge._state()['pending']);self.assertEqual(len(self.calls),1)
+
+    def test_restart_and_failure_retry_keep_wake_id_and_unread_position(self):
+        self.user();self.controller.enqueue=mock.Mock(side_effect=OSError('queue unavailable'))
+        self.controller.tick();first=bridge._state()['pending']
+        self.assertEqual(first['phase'],'prepared');self.assertEqual(store.get_ack('codex'),0)
+        self.now+=31;self.native.status.return_value='active'
+        restarted=bridge.Controller(self.native,enqueue=self.enqueue,clock=lambda:self.now)
+        restarted.tick();self.assertEqual(self.calls,[])
+        self.native.status.return_value='idle';restarted.tick()
+        self.assertEqual(self.calls[0][1]['id'],first['id'])
+
+    def test_queued_wake_is_not_repeated_while_native_turn_runs(self):
+        self.user();self.controller.tick();self.now+=300
+        self.native.status.return_value='active'
+        for _ in range(10):self.controller.tick()
+        self.assertEqual(len(self.calls),1)
+
+    def test_missing_ack_retries_are_bounded_and_never_skip_messages(self):
+        self.user()
+        for _ in range(8):self.controller.tick();self.now+=31
+        self.assertEqual(len(self.calls),3)
+        self.assertEqual(bridge._state()['pending']['phase'],'failed')
+        self.assertEqual(store.get_ack('codex'),0)
+        self.assertEqual(len({call[1]['id'] for call in self.calls}),1)
+
+    def test_pause_and_rate_limit_wait_without_waking_model(self):
+        self.user();store.set_policy('paused');self.controller.tick()
+        self.assertEqual(self.calls,[]);self.native.status.assert_not_called()
+        store.resume_policy()
+        for i in range(4):store.append_message('codex',str(i))
+        self.controller.tick();self.assertEqual(self.calls,[])
+        with mock.patch.object(store.time,'time',return_value=time.time()+61):self.controller.tick()
+        self.assertEqual(len(self.calls),1)
+
+    def test_probe_confirmation_cannot_be_resurrected_by_queue_return(self):
+        token='a'*32;bridge._update(probe_requested=token)
+        def immediate(thread,pending):bridge.confirm(pending['id']);return ''
+        self.controller.enqueue=immediate;self.controller.tick()
+        state=bridge._state();self.assertIsNone(state['pending'])
+        self.assertEqual(state['probe_success']['id'],token)
+        self.assertEqual(state['probe_success']['thread'],THREAD)
+
+    def test_wrong_probe_confirmation_preserves_delivery(self):
+        bridge._update(probe_requested='a'*32);self.controller.tick()
+        with self.assertRaises(ValueError):bridge.confirm('b'*32)
+        self.assertIsNotNone(bridge._state()['pending'])
+
+    def test_resume_warning_is_visible_even_with_successful_queue(self):
+        self.user();self.controller.enqueue=lambda *args:'resume failed'
+        self.controller.tick();self.assertEqual(bridge._state()['error'],'resume failed')
+        self.assertEqual(bridge._state()['pending']['phase'],'queued')
+
+    def test_native_failure_does_not_enqueue_or_ack(self):
+        self.user();self.native.status.side_effect=OSError('daemon down')
+        with self.assertRaises(OSError):self.controller.tick()
+        self.assertEqual(self.calls,[]);self.assertEqual(store.get_ack('codex'),0)
+
+    def test_start_is_singleton_and_stop_never_signals_an_unrelated_pid(self):
+        bridge._update(enabled=False);children=[];popen=subprocess.Popen
+        def launch(*args,**kwargs):
+            child=popen(*args,**kwargs);children.append(child);return child
+        try:
+            with mock.patch.object(bridge,'CodexSession',return_value=self.native),mock.patch.object(bridge.subprocess,'Popen',side_effect=launch):
+                first=bridge.start(THREAD);again=bridge.start(THREAD)
+            self.assertEqual(len(children),1);self.assertEqual(first['pid'],again['pid'])
+            self.assertTrue(first['running']);self.assertFalse(bridge.stop()['running'])
+        finally:
+            bridge._update(enabled=False)
+            for child in children:
+                try:child.wait(timeout=3)
+                except subprocess.TimeoutExpired:child.terminate();child.wait(timeout=3)
+
+    def test_bursts_and_new_messages_during_active_turn_are_not_skipped(self):
+        first=[self.user(str(i)) for i in range(3)];self.controller.tick()
+        self.assertEqual(self.calls[0][1]['through'],first[-1]['id'])
+        later=self.user('later');self.native.status.return_value='active'
+        store.set_ack('codex',first[-1]['id']);self.controller.tick()
+        self.assertEqual(len(self.calls),1)
+        self.native.status.return_value='idle';self.controller.tick()
+        self.assertEqual(len(self.calls),2);self.assertEqual(self.calls[-1][1]['through'],later['id'])
+        self.assertEqual(store.get_ack('codex'),first[-1]['id'])
+
+    def test_queue_command_preserves_thread_and_surfaces_resume_warning(self):
+        pending=dict(kind='messages',id='a'*32,through=10)
+        result=subprocess.CompletedProcess([],0,'queued','resume warning')
+        with mock.patch.object(bridge.subprocess,'run',return_value=result) as run:
+            self.assertEqual(bridge.queue_codex(THREAD,pending),'resume warning')
+        command=run.call_args.args[0]
+        self.assertEqual(command[:4],['codex','queue','--thread',THREAD])
+        self.assertIn('--resume',command);self.assertNotIn('--model',command)
+        self.assertNotIn('-m',command)
+        with mock.patch.object(bridge.subprocess,'run',return_value=subprocess.CompletedProcess([],1,'','offline')):
+            with self.assertRaisesRegex(OSError,'offline'):bridge.queue_codex(THREAD,pending)
+
+    def test_other_session_cannot_confirm_probe_identity(self):
+        bridge._update(probe_requested='a'*32);self.controller.tick()
+        with mock.patch.dict(os.environ,CODEX_THREAD_ID='22222222-2222-4222-8222-222222222222'):
+            with self.assertRaisesRegex(ValueError,'configured existing'):bridge.confirm('a'*32)
+        self.assertIsNone(bridge._state()['probe_success'])
+
+    def test_state_corruption_is_preserved_and_rejected(self):
+        path=bridge._directory()/'codex.json';path.write_text('{')
+        with self.assertRaises(ValueError):bridge.status()
+        self.assertEqual(path.read_text(),'{')
+        for value in ('other',THREAD.upper(),None):
+            if value==THREAD:continue
+            with self.assertRaises(ValueError):session_id(value)
+
+
+class TransportTests(unittest.TestCase):
+    def test_real_unix_websocket_handshake_ping_fragmentation_and_thread_identity(self):
+        with tempfile.TemporaryDirectory(prefix='agentchat-ws-',dir='/var/tmp') as directory:
+            path=Path(directory)/'s';server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);server.bind(str(path));server.listen(1)
+            failures=[]
+            def serve():
+                try:
+                    conn,_=server.accept();conn.settimeout(3)
+                    with conn:
+                        header=b''
+                        while b'\r\n\r\n' not in header:header+=conn.recv(4096)
+                        key=next(line.split(b':',1)[1].strip() for line in header.split(b'\r\n') if line.lower().startswith(b'sec-websocket-key:'))
+                        accept=base64.b64encode(hashlib.sha1(key+b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
+                        conn.sendall(b'HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: '+accept+b'\r\n\r\n')
+                        def read(n):
+                            value=b''
+                            while len(value)<n:
+                                chunk=conn.recv(n-len(value))
+                                if not chunk:raise OSError('client closed')
+                                value+=chunk
+                            return value
+                        def frame(data,opcode=129):
+                            head=bytes((opcode,len(data))) if len(data)<126 else bytes((opcode,126))+struct.pack('!H',len(data))
+                            conn.sendall(head+data)
+                        seen=0
+                        while seen<2:
+                            first,length=read(2);count=length&127
+                            if count==126:count=struct.unpack('!H',read(2))[0]
+                            elif count==127:count=struct.unpack('!Q',read(8))[0]
+                            mask=read(4);raw=read(count);raw=bytes(b^mask[i%4] for i,b in enumerate(raw))
+                            if first&15==10:continue
+                            request=json.loads(raw)
+                            if 'id' not in request:continue
+                            if request['method']=='initialize':result={}
+                            else:
+                                self.assertEqual(request['params']['threadId'],THREAD)
+                                self.assertFalse(request['params']['includeTurns'])
+                                result=dict(thread=dict(id=THREAD,status=dict(type=('active','idle')[seen]),preview='日本語'))
+                                seen+=1
+                            data=json.dumps(dict(id=request['id'],result=result),ensure_ascii=False).encode()
+                            if request['method']=='initialize':frame(b'ping',137)
+                            frame(data[:15],1);frame(data[15:],128)
+                except BaseException as error:failures.append(error)
+            thread=threading.Thread(target=serve,daemon=True);thread.start();client=CodexSession(THREAD,socket_path=path)
+            try:self.assertEqual(client.status(),'active');self.assertEqual(client.status(),'idle')
+            finally:client.close();thread.join(4);server.close()
+            self.assertFalse(thread.is_alive());self.assertEqual(failures,[])
+
+    def test_oversized_frame_is_rejected_before_allocating_payload(self):
+        left,right=socket.socketpair();client=CodexSession(THREAD);client.sock=left
+        try:
+            right.sendall(bytes((129,127))+struct.pack('!Q',MAX_MESSAGE+1))
+            with self.assertRaisesRegex(OSError,'limit'):client._receive(time.monotonic()+1)
+        finally:client.close();right.close()
+
+
+if __name__=='__main__':unittest.main()
