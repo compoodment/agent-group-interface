@@ -10,12 +10,13 @@ from agentchat.ui.composer import QUIT_WINDOW
 from agentchat.ui.text import ISO, ME, MENTION, TASK, clean, duration, fit, text_width, wrap
 
 
+REPLY = re.compile(r"^↪ #(\d+)\s*")
 FOLD_ROWS, FOLD_SHOW = 16, 12
 INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*)")
 COMPOSER_ROWS = 5
 HELP = ["Enter send · Ctrl+J or Alt+Enter new line · ↑↓ history · Tab completes names",
         "PgUp/PgDn scroll · Esc latest (twice: clear draft) · Ctrl+W word · Ctrl+C ×2 quit",
-        "/find words · /open N · /auto 2h|off · /claim path · /release path · /who · /quit"]
+        "/reply N text · /find words · /open N · /auto 2h|off · /claim path · /who · /quit"]
 PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
 
@@ -98,10 +99,11 @@ class Renderer:
         room = width - text_width(meta) - 2
         sender, kind = message["sender"], message["kind"]
         rows = []
+        text, quote = self._reply(message, width) if kind == "msg" else (message["text"], [])
         if kind == "msg" and sender == store.USER:
             arrow = self.attr.get("user_band", self.attr["user"])
-            body = wrap([("❯ ", arrow)], "  ", self._spans(message["text"]), room)
-            rows = [(row, meta if number == 0 else None, True) for number, row in enumerate(body)]
+            body = wrap([("❯ ", arrow)], "  ", self._spans(text), room)
+            rows = quote + [(row, meta if number == 0 else None, True) for number, row in enumerate(body)]
             events = self.tasks.get(message["id"], [])
             if events:
                 rows.append(([("  └  ", self.attr["dim"]),
@@ -111,8 +113,8 @@ class Renderer:
             mine = self.mentions_me(message)
             if mine:
                 header += [("  ", 0), (" → you ", self.attr["me"])]
-            rows = [(header, meta, False)]
-            body = wrap([("  ", 0)], "  ", self._spans(message["text"]), width)
+            rows = [(header, meta, False)] + quote
+            body = wrap([("  ", 0)], "  ", self._spans(text), width)
             if len(body) > FOLD_ROWS and message["id"] not in self.expanded:
                 hidden = len(body) - FOLD_SHOW
                 body = body[:FOLD_SHOW] + [[("  … ", self.attr["dim"]),
@@ -129,6 +131,19 @@ class Renderer:
             rows = [(row, meta if number == 0 else None, False) for number, row in enumerate(body)]
         self.cache[message["id"]] = rows
         return rows
+
+    def _reply(self, message, width):
+        ""
+        match = REPLY.match(message["text"])
+        if not match:
+            return message["text"], []
+        target = self.by_id.get(int(match.group(1)))
+        label = f"↪ #{match.group(1)}"
+        if target:
+            name = "you" if target["sender"] == store.USER else target["sender"]
+            snippet = " ".join(REPLY.sub("", clean(target["text"])).split())
+            label = fit(f"{label} {name}: {snippet}", width - 4)
+        return message["text"][match.end():], [([("  ", 0), (label, self.attr["dim"])], None, False)]
 
     @staticmethod
     def mentions_me(message):
@@ -188,11 +203,37 @@ class Renderer:
                 separator = [([], None, False), self._rule("new", self.attr["user"], width), ([], None, False)]
             elif previous is None or self._day(previous) != self._day(message):
                 separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
+            elif self._continues(previous, message):
+                separator, block = [], self._without_header(block, width)
             elif not (self._is_proto(previous) and self._is_proto(message)):
                 separator = [([], None, False)]
             else:
                 separator = []
             yield message, separator + block
+
+    GROUP_SECONDS = 180
+
+    def _continues(self, previous, message):
+        ""
+        if not (message["kind"] == previous["kind"] == "msg" and message["sender"] == previous["sender"]
+                and message["sender"] in store.AGENTS and not self.mentions_me(message)):
+            return False
+        try:
+            gap = datetime.fromisoformat(message["ts"]) - datetime.fromisoformat(previous["ts"])
+        except ValueError:
+            return False
+        return 0 <= gap.total_seconds() <= self.GROUP_SECONDS
+
+    def _without_header(self, block, width):
+        ""
+        header, body = block[0], block[1:]
+        meta = header[1]
+        if not body or not meta:
+            return block
+        segments, _, band = body[0]
+        if sum(text_width(text) for text, _ in segments) + text_width(meta) + 2 > width:
+            return block
+        return [(segments, meta, band)] + body[1:]
 
     def body_rows(self, width, height):
         ""

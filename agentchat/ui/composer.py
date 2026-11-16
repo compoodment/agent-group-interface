@@ -14,7 +14,7 @@ from agentchat.ui.text import cell_width, clean, fit, parse_duration
 
 QUIT_WINDOW = 2
 NAMES = ("@claude", "@codex", "@all")
-COMMANDS = ("/auto", "/claim", "/release", "/claims", "/find", "/open", "/who", "/help", "/quit")
+COMMANDS = ("/auto", "/claim", "/release", "/claims", "/find", "/open", "/reply", "/who", "/help", "/quit")
 PASTE_START, PASTE_END = "[200~", "[201~"
 CHIP_CHARS, CHIP_LINES = 1000, 12
 
@@ -386,6 +386,12 @@ class Composer:
     def submit(self, text):
         ""
         self.running = True
+        if text.startswith("/reply"):
+            target, _, rest = text[len("/reply"):].strip().partition(" ")
+            if not target.lstrip("#").isdigit() or not rest.strip():
+                self.note("Usage: /reply 42 your answer", "error")
+                return
+            text = f"↪ #{target.lstrip('#')} {rest.strip()}"
         command, _, argument = text.strip().partition(" ")
         argument = argument.strip()
         changed = False

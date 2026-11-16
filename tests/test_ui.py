@@ -563,6 +563,29 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: screen.raw.rfind(b"\x1b]0;AgentChat\x07")
                                      > screen.raw.rfind(b"AgentChat (2)")))
 
+    def test_close_messages_from_one_agent_share_a_header(self):
+        screen = self.open()
+        ids = [screen.chat("say", "--from", "codex", text)["id"] for text in ("first", "second", "third")]
+        screen.chat("say", "--from", "claude", "different sender")
+        self.assertTrue(screen.until(lambda: "different sender" in screen.term.text()))
+        text = screen.term.text()
+        self.assertEqual(text.count("● codex"), 1)
+        self.assertEqual(text.count("● claude"), 1)
+        for message_id in ids:
+            self.assertIn(f"#{message_id} ", text)
+
+    def test_reply_quotes_its_target_without_borrowing_its_mentions(self):
+        screen = self.open()
+        original = screen.chat("say", "--from", "codex", "@user should we ship the store fix?")
+        screen.until(lambda: "ship the store fix" in screen.term.text())
+        screen.type(f"/reply {original['id']} yes, ship it\r")
+        self.assertTrue(screen.until(lambda: screen.messages()[-1]["sender"] == "user"))
+        self.assertEqual(screen.messages()[-1]["text"], f"↪ #{original['id']} yes, ship it")
+        self.assertTrue(screen.until(lambda: f"↪ #{original['id']} codex: @user should we ship" in screen.term.text()))
+        screen.chat("say", "--from", "claude", f"↪ #{original['id']} agreed")
+        self.assertTrue(screen.until(lambda: "agreed" in screen.term.text()))
+        self.assertEqual(screen.term.text().count("→ you"), 1)
+
     def test_quit_restores_the_terminal(self):
         screen = self.open()
         screen.chat("say", "--from", "claude", "a message to keep")
