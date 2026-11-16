@@ -815,7 +815,7 @@ def set_ack(agent, msg_id):
         _atomic_json(CURSOR_DIR / f"{agent}.json", {"acked": msg_id})
 
 
-def _inotify(directories=None):
+def _inotify(directories=None, *, event_mask=0x00000FCE):
     ""
     try:
         libc = ctypes.CDLL(None, use_errno=True)
@@ -830,7 +830,7 @@ def _inotify(directories=None):
             return None
 
         for directory in ((CHAT_DIR,) if directories is None else directories):
-            if add(fd, os.fsencode(directory), 0x00000FCE) < 0:
+            if add(fd, os.fsencode(directory), event_mask) < 0:
                 os.close(fd)
                 return None
         return fd

@@ -15,6 +15,9 @@ from agentchat.codex_client import CodexSession, session_id
 
 RETRY_SECONDS = 30
 MAX_ATTEMPTS = 3
+
+
+WATCH_MASK = 0x00000FC6
 MENTION = re.compile(r'(?<![\w.])@(codex|all)(?![\w-])', re.I)
 REPLY = re.compile(r'^↪ #([0-9]{1,12})(?![0-9])\s+')
 
@@ -213,7 +216,7 @@ def run():
         try:
             while True:
                 if watch is None:
-                    watch = store._inotify((store.CHAT_DIR, store.CURSOR_DIR, store.DATA_DIR, _directory()))
+                    watch = store._inotify((store.CHAT_DIR, store.CURSOR_DIR, store.DATA_DIR, _directory()), event_mask=WATCH_MASK)
                 try:
                     delay = controller.tick()
                     if delay is None:

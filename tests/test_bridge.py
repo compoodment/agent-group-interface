@@ -4,6 +4,7 @@ import hashlib
 import importlib
 import json
 import os
+import select
 from pathlib import Path
 import socket
 import struct
@@ -173,6 +174,17 @@ class BridgeTests(unittest.TestCase):
         with mock.patch.dict(os.environ,CODEX_THREAD_ID='22222222-2222-4222-8222-222222222222'):
             with self.assertRaisesRegex(ValueError,'configured existing'):bridge.confirm('a'*32)
         self.assertIsNone(bridge._state()['probe_success'])
+
+    def test_lock_reads_do_not_wake_control_watcher_but_real_changes_do(self):
+        store.get_ack('codex');bridge.running();bridge._update(status='listening')
+        watch=store._inotify((store.CHAT_DIR,store.CURSOR_DIR,store.DATA_DIR,bridge._directory()),event_mask=bridge.WATCH_MASK)
+        if watch is None:self.skipTest('inotify unavailable')
+        try:
+            store.get_ack('codex');bridge.running();bridge._update(status='listening')
+            self.assertFalse(select.select([watch],[],[],.1)[0], 'lock close created a self-wake')
+            bridge._update(enabled=False)
+            self.assertTrue(select.select([watch],[],[],.5)[0], 'real stop update did not wake watcher')
+        finally:os.close(watch)
 
     def test_state_corruption_is_preserved_and_rejected(self):
         path=bridge._directory()/'codex.json';path.write_text('{')
