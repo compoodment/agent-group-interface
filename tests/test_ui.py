@@ -175,9 +175,13 @@ class Terminal:
 class ChatScreen:
     ""
 
-    def __init__(self, data, rows=24, cols=80, **env):
+    def __init__(self, data, rows=24, cols=80, background=None, **env):
         self.data = data
         self.env = dict(os.environ, AGENTCHAT_DATA=data, TERM="xterm-256color", **env)
+        if background is None:
+            self.env.setdefault("AGENTCHAT_THEME", "dark")
+        else:
+            self.env.pop("AGENTCHAT_THEME", None)
         self.env.pop("NO_COLOR", None)
         self.term = Terminal(rows, cols)
         self.raw = b""
@@ -186,6 +190,9 @@ class ChatScreen:
         if self.pid == 0:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
             os.execve(LAUNCHER, [LAUNCHER], self.env)
+        if background:
+            self.until(lambda: b"\x1b]11;?" in self.raw, 10)
+            os.write(self.fd, f"\x1b]11;rgb:{background}\x07".encode())
         self.pump_until("❯", 20)
 
     def pump(self, seconds):
@@ -651,6 +658,24 @@ class ChatScreenTests(ScreenCase):
         for _ in range(4):
             screen.type("\x1b[<65;10;5M")
         self.assertTrue(screen.until(lambda: "Esc to jump" not in screen.term.text()))
+
+    def test_light_terminal_gets_the_light_palette(self):
+        self.screen = screen = ChatScreen(self.data, background="ffff/ffff/ffff")
+        screen.type("hello\r")
+        self.assertTrue(screen.until(lambda: b"48;5;254" in screen.raw))
+        self.assertNotIn(b"48;5;236", screen.raw)
+
+    def test_dark_terminal_gets_the_dark_palette(self):
+        self.screen = screen = ChatScreen(self.data, background="1616/1616/1d1d")
+        screen.type("hello\r")
+        self.assertTrue(screen.until(lambda: b"48;5;236" in screen.raw))
+
+    def test_late_colour_reply_never_reaches_the_draft(self):
+        screen = self.open()
+        screen.type("\x1b]11;rgb:0000/0000/0000\x07")
+        screen.type("x")
+        self.assertTrue(screen.until(lambda: "❯ x" in screen.term.text()))
+        self.assertNotIn("rgb:", screen.term.text())
 
     def test_quit_restores_the_terminal(self):
         screen = self.open()

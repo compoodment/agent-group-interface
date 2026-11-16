@@ -95,6 +95,14 @@ class Composer:
                     self.interacted = True
                     index += 2
                     continue
+                if rest and rest[0] == "]":
+                    end = index + 2
+                    while end < len(keys) and keys[end] != "\x07" and not (keys[end] == "\\" and keys[end - 1] == "\x1b"):
+                        end += 1
+                    if end >= len(keys):
+                        break
+                    index = end + 1
+                    continue
                 if rest[:2] in (["[", "I"], ["[", "O"]):
                     self.focus(rest[1] == "I")
                     index += 3

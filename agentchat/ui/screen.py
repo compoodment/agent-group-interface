@@ -74,19 +74,21 @@ class Screen(Renderer, Composer):
             return
         curses.use_default_colors()
         rich = curses.COLORS >= 256
-        palette = {"user": curses.COLOR_GREEN,
-                   "claude": 173 if rich else curses.COLOR_YELLOW,
-                   "codex": 140 if rich else curses.COLOR_MAGENTA,
+        light = os.environ.get("AGENTCHAT_THEME") == "light"
+        palette = {"user": 28 if rich and light else curses.COLOR_GREEN,
+                   "claude": (166 if light else 173) if rich else curses.COLOR_YELLOW,
+                   "codex": (91 if light else 140) if rich else curses.COLOR_MAGENTA,
                    "error": curses.COLOR_RED}
         for number, (name, color) in enumerate(palette.items(), 1):
             curses.init_pair(number, color, -1)
             self.attr[name] |= curses.color_pair(number)
-        curses.init_pair(10, 110 if rich else curses.COLOR_CYAN, -1)
+        curses.init_pair(10, (25 if light else 110) if rich else curses.COLOR_CYAN, -1)
         self.attr["code"] = curses.color_pair(10)
-        if rich and os.environ.get("AGENTCHAT_THEME", "dark") != "light":
-            curses.init_pair(8, -1, 236)
+        if rich:
+            band = 254 if light else 236
+            curses.init_pair(8, -1, band)
             self.attr["band"] = curses.color_pair(8)
-            curses.init_pair(9, curses.COLOR_GREEN, 236)
+            curses.init_pair(9, palette["user"], band)
             self.attr["user_band"] = curses.color_pair(9) | curses.A_BOLD
 
 

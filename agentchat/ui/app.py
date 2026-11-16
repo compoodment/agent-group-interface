@@ -2,11 +2,14 @@
 
 import curses
 import os
+import re
 import select
 import signal
 import sys
+import termios
 import threading
 import time
+import tty
 
 from agentchat import store
 from agentchat.ui.screen import STATUS_EVERY, Screen
@@ -191,10 +194,33 @@ def _goodbye(screen):
     print("Reopen with: agentchat")
 
 
+def detect_theme(timeout=0.25):
+    ""
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        sys.stdout.write("\x1b]11;?\x07")
+        sys.stdout.flush()
+        reply, deadline = b"", time.monotonic() + timeout
+        while time.monotonic() < deadline and not reply.endswith((b"\x07", b"\x1b\\")):
+            if select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+                reply += os.read(fd, 64)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+    match = re.search(rb"rgb:([0-9a-fA-F]+)/([0-9a-fA-F]+)/([0-9a-fA-F]+)", reply)
+    if not match:
+        return None
+    red, green, blue = (int(part, 16) / (16 ** len(part) - 1) for part in match.groups())
+    return "light" if 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.5 else "dark"
+
+
 def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("chat: the chat screen needs a terminal", file=sys.stderr)
         return 1
+    if "AGENTCHAT_THEME" not in os.environ and "NO_COLOR" not in os.environ:
+        os.environ["AGENTCHAT_THEME"] = detect_theme() or "dark"
 
     def stop(signum, frame):
         raise SystemExit(0)
