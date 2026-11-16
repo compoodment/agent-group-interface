@@ -1,0 +1,334 @@
+""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import signal
+import statistics
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+import unicodedata
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER = str(ROOT / "bin" / "chat")
+
+
+def _cells(ch):
+    if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+
+class Terminal:
+    ""
+
+    def __init__(self, rows, cols):
+        self.resize(rows, cols)
+        self.cur, self.saved, self.buf, self.last = (0, 0), (0, 0), "", " "
+
+    def resize(self, rows, cols):
+        self.rows, self.cols = rows, cols
+        self.grid = [[" "] * cols for _ in range(rows)]
+        self.top, self.bottom = 0, rows - 1
+
+    def text(self):
+        return "\n".join("".join(row).rstrip() for row in self.grid)
+
+    def _put(self, ch):
+        row, col = self.cur
+        col = min(col, self.cols - 1)
+        width = _cells(ch)
+        if not width:
+            return
+        self.grid[row][col] = ch
+        if width == 2 and col + 1 < self.cols:
+            self.grid[row][col + 1] = ""
+        self.last, self.cur = ch, (row, min(col + width, self.cols))
+
+    def _scroll(self, up=True):
+        if up:
+            del self.grid[self.top]
+            self.grid.insert(self.bottom, [" "] * self.cols)
+        else:
+            del self.grid[self.bottom]
+            self.grid.insert(self.top, [" "] * self.cols)
+
+    def feed(self, data):
+        data = self.buf + data
+        i = 0
+        while i < len(data):
+            ch = data[i]
+            if ch == "\x1b":
+                match = re.match(r"\x1b\[([?>=]?)([\d;]*)([@-~])", data[i:])
+                if match:
+                    if not match.group(1):
+                        self._csi(match.group(2), match.group(3))
+                    i += match.end()
+                    continue
+                match = re.match(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[()]\w|\x1b[=>78DEMc]", data[i:])
+                if match:
+                    code = match.group(0)
+                    if code == "\x1b7":
+                        self.saved = self.cur
+                    elif code == "\x1b8":
+                        self.cur = self.saved
+                    elif code == "\x1bM":
+                        if self.cur[0] == self.top:
+                            self._scroll(False)
+                        else:
+                            self.cur = (self.cur[0] - 1, self.cur[1])
+                    i += match.end()
+                    continue
+                if i + 1 >= len(data) or len(data) - i < 16:
+                    break
+                i += 2
+                continue
+            if ch == "\r":
+                self.cur = (self.cur[0], 0)
+            elif ch == "\n":
+                if self.cur[0] == self.bottom:
+                    self._scroll()
+                else:
+                    self.cur = (self.cur[0] + 1, self.cur[1])
+            elif ch == "\b":
+                self.cur = (self.cur[0], max(0, self.cur[1] - 1))
+            elif ch not in "\x07\x0e\x0f":
+                self._put(ch)
+            i += 1
+        self.buf = data[i:]
+
+    def _csi(self, args, final):
+        values = [int(x) if x else 0 for x in args.split(";")] if args else []
+        n = values[0] if values and values[0] else 1
+        row, col = self.cur
+        blank = [" "] * self.cols
+        if final in "Hf":
+            self.cur = ((values[0] or 1) - 1 if values else 0, (values[1] or 1) - 1 if len(values) > 1 else 0)
+        elif final == "A":
+            self.cur = (max(0, row - n), col)
+        elif final == "B":
+            self.cur = (min(self.rows - 1, row + n), col)
+        elif final == "C":
+            self.cur = (row, min(self.cols - 1, col + n))
+        elif final == "D":
+            self.cur = (row, max(0, col - n))
+        elif final == "G":
+            self.cur = (row, n - 1)
+        elif final == "d":
+            self.cur = (n - 1, col)
+        elif final == "J":
+            mode = values[0] if values else 0
+            if mode == 0:
+                self.grid[row][col:] = blank[col:]
+                lines = range(row + 1, self.rows)
+            else:
+                lines = range(0, row) if mode == 1 else range(self.rows)
+            for y in lines:
+                self.grid[y] = list(blank)
+        elif final == "K":
+            mode = values[0] if values else 0
+            if mode == 0:
+                self.grid[row][col:] = blank[col:]
+            elif mode == 1:
+                self.grid[row][:col + 1] = blank[:col + 1]
+            else:
+                self.grid[row] = list(blank)
+        elif final == "X":
+            self.grid[row][col:col + n] = blank[:min(n, self.cols - col)]
+        elif final == "b":
+            for _ in range(n):
+                self._put(self.last)
+        elif final == "r":
+            self.top = (values[0] or 1) - 1 if values else 0
+            self.bottom = (values[1] or self.rows) - 1 if len(values) > 1 else self.rows - 1
+            self.cur = (0, 0)
+        elif final in "LM":
+            for _ in range(n):
+                if final == "L":
+                    del self.grid[self.bottom]
+                    self.grid.insert(row, list(blank))
+                else:
+                    del self.grid[row]
+                    self.grid.insert(self.bottom, list(blank))
+        elif final in "ST":
+            for _ in range(n):
+                self._scroll(final == "S")
+
+
+class ChatScreen:
+    ""
+
+    def __init__(self, data, rows=24, cols=80):
+        self.data = data
+        self.env = dict(os.environ, AGENTCHAT_DATA=data, TERM="xterm-256color")
+        self.env.pop("NO_COLOR", None)
+        self.term = Terminal(rows, cols)
+        self.raw = b""
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            os.execve(LAUNCHER, [LAUNCHER], self.env)
+        self.pump_until("❯", 20)
+
+    def pump(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            ready, _, _ = select.select([self.fd], [], [], 0.01)
+            if ready:
+                try:
+                    chunk = os.read(self.fd, 65536)
+                except OSError:
+                    return
+                self.raw += chunk
+                self.term.feed(chunk.decode("utf-8", "replace"))
+
+    def pump_until(self, text, seconds=3):
+        end = time.time() + seconds
+        while text not in self.term.text() and time.time() < end:
+            self.pump(0.05)
+        return text in self.term.text()
+
+    def type(self, data, settle=0.4):
+        os.write(self.fd, data.encode() if isinstance(data, str) else data)
+        self.pump(settle)
+
+    def resize(self, rows, cols):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        self.term.resize(rows, cols)
+        os.kill(self.pid, signal.SIGWINCH)
+        self.pump(0.8)
+
+    def chat(self, *args):
+        result = subprocess.run([LAUNCHER, *args], env=self.env, capture_output=True, text=True)
+        return json.loads(result.stdout) if result.stdout.strip().startswith("{") else result
+
+    def messages(self):
+        folder = Path(self.data) / "chat"
+        return [json.loads(line) for path in sorted(folder.glob("*.jsonl"))
+                for line in path.read_text().splitlines()]
+
+    def quit(self):
+        self.type("\x03", 0.1)
+        self.type("\x03", 0.8)
+        _, status = os.waitpid(self.pid, 0)
+        return os.waitstatus_to_exitcode(status)
+
+
+def seed(data, count):
+    ""
+    folder = Path(data) / "chat"
+    folder.mkdir(parents=True)
+    day = time.strftime("%Y-%m-%d")
+    words = "paste store cache wrap screen claim task review café 日本語 🙂 merged tests pass".split()
+    with (folder / f"{day}.jsonl").open("w") as log:
+        for number in range(1, count + 1):
+            sender = ("user", "claude", "codex")[number % 3]
+            text = " ".join(words[(number * k) % len(words)] for k in range(1, 4 + number % 30))
+            log.write(json.dumps({"id": number, "ts": f"{day}T09:{number % 60:02d}:00+01:00",
+                                  "sender": sender, "kind": "msg", "text": text}) + "\n")
+    (Path(data) / "seq").write_text(f"{count}\n")
+
+
+class ChatScreenTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(prefix="agentchat-ui-")
+        self.data = os.path.join(self.folder.name, "data")
+        self.screen = None
+
+    def tearDown(self):
+        if self.screen:
+            try:
+                os.kill(self.screen.pid, signal.SIGKILL)
+                os.waitpid(self.screen.pid, 0)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+        self.folder.cleanup()
+
+    def open(self, count=0, **size):
+        if count:
+            seed(self.data, count)
+        self.screen = ChatScreen(self.data, **size)
+        return self.screen
+
+    def test_keystrokes_stay_fast_with_long_history(self):
+        screen = self.open(3000)
+        delays = []
+        for ch in "quick brown fox":
+            before = len(screen.raw)
+            start = time.time()
+            os.write(screen.fd, ch.encode())
+            while len(screen.raw) == before and time.time() - start < 2:
+                screen.pump(0.002)
+            delays.append(time.time() - start)
+            screen.pump(0.02)
+        self.assertLess(statistics.median(delays), 0.05, delays)
+
+    def test_paste_stays_in_the_draft_and_sends_once(self):
+        screen = self.open()
+        screen.type("\x1b[20", 0.25)
+        screen.type("0~first line\rsecond line\x1b[201~", 0.5)
+        self.assertEqual(screen.messages(), [])
+        self.assertIn("second line", screen.term.text())
+        screen.type("\r", 0.6)
+        self.assertEqual([m["text"] for m in screen.messages()], ["first line\nsecond line"])
+
+    def test_pasted_code_keeps_its_indentation(self):
+        screen = self.open()
+        screen.type("\x1b[200~    def f():\n        return 1\n\x1b[201~\r", 0.6)
+        self.assertEqual(screen.messages()[-1]["text"], "    def f():\n        return 1")
+
+    def test_failed_send_keeps_the_draft(self):
+        screen = self.open()
+        screen.chat("say", "--from", "user", "first")
+        screen.pump(0.6)
+        log = next((Path(self.data) / "chat").glob("*.jsonl"))
+        log.chmod(0o444)
+        screen.type("keep this text", 0.3)
+        screen.type("\r", 0.6)
+        log.chmod(0o644)
+        self.assertIn("keep this text", screen.term.text())
+        self.assertIn("Not sent", screen.term.text())
+        screen.type("\r", 0.6)
+        self.assertEqual(screen.messages()[-1]["text"], "keep this text")
+
+    def test_mentions_of_the_user_are_marked(self):
+        screen = self.open()
+        screen.chat("say", "--from", "codex", "@user please look at this")
+        self.assertTrue(screen.pump_until("→ you"))
+        self.assertIn("▌", screen.term.text())
+
+    def test_resizing_down_and_up_redraws(self):
+        screen = self.open(50)
+        screen.resize(12, 40)
+        self.assertIn("❯", screen.term.text())
+        screen.resize(24, 80)
+        self.assertIn("❯", screen.term.text())
+        self.assertGreater(sum(1 for line in screen.term.text().splitlines() if line.strip()), 12)
+
+    def test_task_claims_fold_under_the_request(self):
+        screen = self.open()
+        request = screen.chat("say", "--from", "user", "@claude fix the bug")
+        screen.chat("take", "--as", "claude", str(request["id"]))
+        self.assertTrue(screen.pump_until("claude is on it"))
+        self.assertNotIn("claimed task:", screen.term.text())
+
+    def test_quit_restores_the_terminal(self):
+        screen = self.open()
+        screen.chat("say", "--from", "claude", "a message to keep")
+        screen.pump(0.6)
+        self.assertEqual(screen.quit(), 0)
+        tail = screen.raw.decode("utf-8", "replace")
+        self.assertIn("\x1b[?2004l", tail)
+        self.assertIn("a message to keep", tail.split("AgentChat · last messages")[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()
