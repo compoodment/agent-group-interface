@@ -542,5 +542,19 @@ class LatencyTests(ScreenCase):
         self.assertLess(statistics.median(delays), 0.05, delays)
 
 
+def _selected(latency):
+    ""
+    loader, suite = unittest.TestLoader(), unittest.TestSuite()
+    for case in globals().values():
+        if isinstance(case, type) and issubclass(case, unittest.TestCase) and case is not ScreenCase:
+            if issubclass(case, LatencyTests) == latency:
+                suite.addTests(loader.loadTestsFromTestCase(case))
+    return suite
+
+
 if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] in (["--functional"], ["--latency"]):
+        result = unittest.TextTestRunner().run(_selected(sys.argv[1] == "--latency"))
+        sys.exit(0 if result.wasSuccessful() else 1)
     unittest.main()
