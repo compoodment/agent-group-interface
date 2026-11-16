@@ -93,17 +93,28 @@ def _run(win, screen_box):
         screen.close_state()
 
 
+def _pipe():
+    ""
+    read, write = os.pipe()
+    os.set_blocking(read, False)
+    os.set_blocking(write, False)
+    return read, write
+
+
+def _drain(fd):
+    try:
+        os.read(fd, 4096)
+    except BlockingIOError:
+        pass
+
+
 def _loop(win, screen):
-    wake_read, wake_write = os.pipe()
-    os.set_blocking(wake_read, False)
-    resize_read, resize_write = os.pipe()
-    os.set_blocking(resize_read, False)
-    os.set_blocking(resize_write, False)
+    wake_read, wake_write = _pipe()
+    resize_read, resize_write = _pipe()
     signal.signal(signal.SIGWINCH, lambda signum, frame: os.write(resize_write, b"r"))
     watcher = Watcher(screen.last_id, wake_write)
     watcher.start()
-    status_read, status_write = os.pipe()
-    os.set_blocking(status_read, False)
+    status_read, status_write = _pipe()
     status = StatusThread(screen.status_wanted, status_write, lambda: screen.last_key_at)
     status.start()
     screen.draw()
@@ -122,19 +133,13 @@ def _loop(win, screen):
         ready = [fd for fd, flags in events if flags & select.POLLIN]
         dirty = False
         if resize_read in ready:
-            try:
-                os.read(resize_read, 4096)
-            except BlockingIOError:
-                pass
+            _drain(resize_read)
             size = os.get_terminal_size(sys.stdout.fileno())
             curses.resizeterm(size.lines, size.columns)
             win.clear()
             dirty = True
         if wake_read in ready:
-            try:
-                os.read(wake_read, 4096)
-            except BlockingIOError:
-                pass
+            _drain(wake_read)
             if watcher.error:
                 screen.note(f"Store error: {watcher.error}", "error")
                 watcher.error = None
@@ -155,10 +160,7 @@ def _loop(win, screen):
         screen.flush_seen()
         screen.save_draft()
         if status_read in ready:
-            try:
-                os.read(status_read, 4096)
-            except BlockingIOError:
-                pass
+            _drain(status_read)
             if screen.apply_status(status.result):
                 dirty = True
         if screen.notes and any(expiry and expiry <= time.monotonic() for _, _, expiry in screen.notes):
