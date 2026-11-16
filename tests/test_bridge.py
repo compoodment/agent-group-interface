@@ -195,6 +195,111 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):session_id(value)
 
 
+class ProcessDeliveryTests(unittest.TestCase):
+    ""
+    def setUp(self):
+        from bridge_native_fixture import NativeFixture
+        self.folder = tempfile.TemporaryDirectory(prefix='agentchat-delivery-', dir='/var/tmp')
+        self.native = NativeFixture(self.folder.name, THREAD)
+        self.env = mock.patch.dict(os.environ, AGENTCHAT_DATA=self.folder.name,
+            CODEX_THREAD_ID=THREAD, AGENTCHAT_CODEX_SOCKET=str(self.native.path),
+            FAKE_NATIVE_ROOT=self.folder.name, PATH=str(self.native.bin)+os.pathsep+os.environ['PATH'])
+        self.env.start(); importlib.reload(store)
+        self.children=[]
+        self.popen=subprocess.Popen
+        def launch(*args, **kwargs):
+            child=self.popen(*args, **kwargs); self.children.append(child); return child
+        self.launch=mock.patch.object(bridge.subprocess,'Popen',side_effect=launch)
+        self.launch.start()
+
+    def tearDown(self):
+        try:
+            bridge.stop()
+            for child in self.children:
+                try: child.wait(timeout=4)
+                except subprocess.TimeoutExpired: child.terminate();child.wait(timeout=4)
+        finally:
+            self.launch.stop();self.native.close();self.env.stop();self.folder.cleanup()
+
+    def until(self, predicate):
+        deadline=time.monotonic()+8
+        while time.monotonic()<deadline:
+            result=predicate()
+            if result:return result
+            time.sleep(.025)
+        self.fail('delivery condition timed out: '+json.dumps(bridge.status()))
+
+    def cli(self, *args, code=0):
+        result=subprocess.run([sys.executable,'-m','agentchat.cli',*args],
+            cwd=store.CHECKOUT_ROOT,capture_output=True,text=True,timeout=8)
+        self.assertEqual(result.returncode,code,result.stderr)
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def test_real_wake_inbox_ack_restart_and_new_arrival_during_active_turn(self):
+        first=store.append_message('user','first request')
+        started=bridge.start(THREAD)
+        self.assertTrue(started['running'])
+        self.until(lambda:len(self.native.queues())==1)
+        queued=self.until(lambda:(bridge.status()['pending'] or {}).get('phase')=='queued')
+        args=self.native.queues()[0]
+        self.assertEqual(args[:3],['queue','--thread',THREAD])
+        self.assertIn('--resume',args);self.assertNotIn('--model',args)
+        self.assertIn('unix://'+str(self.native.path),args)
+        prompt=args[args.index('--message')+1]
+        self.assertIn('through at least #'+str(first['id']),prompt)
+        self.assertEqual(store.get_ack('codex'),0)
+        self.assertEqual(self.cli('wait','--as','codex','--timeout','0'),[first])
+        later=store.append_message('user','arrived while the model is active')
+        self.cli('ack','--as','codex',str(first['id']))
+        self.until(lambda:bridge.status()['pending'] is None)
+        self.assertEqual(len(self.native.queues()),1)
+        bridge.stop()
+        self.assertEqual(store.get_ack('codex'),first['id'])
+        self.native.active.unlink()
+        bridge.start(THREAD)
+        self.until(lambda:len(self.native.queues())==2)
+        pending=self.until(lambda:bridge.status()['pending'])
+        self.assertEqual(pending['through'],later['id'])
+        self.assertEqual(self.cli('wait','--as','codex','--timeout','0'),[later])
+        self.cli('ack','--as','codex',str(later['id']))
+        self.until(lambda:bridge.status()['pending'] is None)
+        self.cli('wait','--as','codex','--timeout','0',code=2)
+        self.assertEqual(len(self.native.queues()),2)
+        self.assertEqual(self.native.errors,[])
+
+    def test_process_restart_retains_unacknowledged_wake_identity(self):
+        message=store.append_message('user','must survive a watcher restart')
+        bridge.start(THREAD)
+        self.until(lambda:len(self.native.queues())==1)
+        self.until(lambda:(bridge.status()['pending'] or {}).get('phase')=='queued')
+        original=bridge.status()['pending']['id']
+        bridge.stop();bridge.start(THREAD)
+        self.assertEqual(bridge.status()['pending']['id'],original)
+        self.assertEqual(len(self.native.queues()),1)
+        self.assertEqual(store.get_ack('codex'),0)
+        self.native.active.unlink()
+        self.cli('bridge','retry')
+        self.until(lambda:len(self.native.queues())==2)
+        self.assertIn(original,self.native.queues()[1][4])
+        self.assertEqual(self.cli('wait','--as','codex','--timeout','0'),[message])
+        self.cli('ack','--as','codex',str(message['id']))
+        self.until(lambda:bridge.status()['pending'] is None)
+        self.assertEqual(self.native.errors,[])
+
+    def test_probe_through_real_queue_process_confirms_only_same_session(self):
+        bridge.start(THREAD)
+        probe=bridge.probe()['probe_requested']
+        self.until(lambda:len(self.native.queues())==1)
+        self.until(lambda:(bridge.status()['pending'] or {}).get('phase')=='queued')
+        self.assertIn('bridge confirm '+probe,self.native.queues()[0][4])
+        proof=self.cli('bridge','confirm',probe)[0]
+        self.assertEqual(proof['thread'],THREAD)
+        self.assertEqual(proof['id'],probe)
+        self.assertIsNone(bridge.status()['pending'])
+        self.assertEqual(store.get_ack('codex'),0)
+        self.assertEqual(self.native.errors,[])
+
+
 class TransportTests(unittest.TestCase):
     def test_real_unix_websocket_handshake_ping_fragmentation_and_thread_identity(self):
         with tempfile.TemporaryDirectory(prefix='agentchat-ws-',dir='/var/tmp') as directory:
