@@ -16,7 +16,7 @@ INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*)")
 COMPOSER_ROWS = 5
 HELP = ["Enter send · Ctrl+J or Alt+Enter new line · ↑↓ history · Tab completes names",
         "Scroll/PgUp/PgDn · Shift+drag selects · Esc to latest · Ctrl+W word · Ctrl+C ×2",
-        "/reply N text · /find words · /open N · /mouse on|off · /auto 2h · /who · /quit"]
+        "/reply N · /find · /custom 10 1 60 · /mode normal|wait · /pause · /resume"]
 PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
 
@@ -318,7 +318,20 @@ class Renderer:
 
     def footer(self):
         guard = self.guard
-        if guard.get("mode") == "autonomous":
+        mode = guard.get("mode")
+        if mode in ("normal", "auto", "custom"):
+            label = "custom" if mode == "auto" else mode
+            window = guard.get("window_seconds") or 60
+            per = "min" if window == 60 else f"{window // 60} min" if window % 60 == 0 else f"{window} s"
+            left = f"{label} · {guard.get('used', 0)}/{guard.get('message_limit')} per {per}"
+            if label == "custom" and guard.get("expires_at"):
+                left += f" until {datetime.fromtimestamp(guard['expires_at']).strftime('%H:%M')}"
+            if guard.get("blocked") and guard.get("retry_after"):
+                return f"{left} · full, agents wait {duration(guard['retry_after'])}", self.attr["error"]
+            return left, self.attr["dim"]
+        if mode in ("quiet", "paused"):
+            return "paused · agents can't post · /resume", self.attr["error"]
+        if mode == "autonomous":
             left = f"auto until {datetime.fromtimestamp(guard['expires_at']).strftime('%H:%M')}"
             if guard.get("blocked") and guard.get("retry_after"):
                 left += f" · agents rate-limited for {duration(guard['retry_after'])}"

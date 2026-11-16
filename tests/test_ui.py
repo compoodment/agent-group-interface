@@ -373,6 +373,44 @@ class ReplyCommandTests(unittest.TestCase):
         self.assertIn("Unknown command", screen.notes[0][0])
 
 
+class ModeTests(unittest.TestCase):
+    ""
+
+    def screen(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.notes, screen.refused = [], False
+        screen.attr = {"dim": 1, "error": 2}
+        return screen
+
+    def test_mode_commands_call_the_policy(self):
+        from unittest import mock
+        from agentchat import store
+        screen, calls = self.screen(), []
+        policy = lambda mode, **kw: calls.append((mode, kw))
+        with mock.patch.object(store, "set_policy", policy, create=True), \
+                mock.patch.object(store, "resume_policy", lambda: calls.append(("resume", {})), create=True):
+            for command, argument in [("/custom", "10 1 60"), ("/custom", "off"), ("/mode", "wait"),
+                                      ("/pause", ""), ("/resume", ""), ("/custom", "2h"), ("/custom", "0 1 5")]:
+                screen.set_mode(command, argument)
+        self.assertEqual(calls, [("auto", {"limit": 10, "window_s": 60, "duration_s": 3600}), ("normal", {}),
+                                 ("wait", {}), ("quiet", {}), ("resume", {})])
+        self.assertIn("Usage: /custom 10 1 60", screen.notes[-1][0])
+
+    def test_footer_describes_each_mode(self):
+        screen = self.screen()
+        screen.guard = {"mode": "normal", "used": 1, "message_limit": 4, "window_seconds": 60}
+        self.assertEqual(screen.footer()[0], "normal · 1/4 per min")
+        screen.guard = {"mode": "auto", "used": 3, "message_limit": 10, "window_seconds": 120,
+                        "expires_at": 1794837600, "blocked": True, "retry_after": 30}
+        self.assertTrue(screen.footer()[0].startswith("custom · 3/10 per 2 min until "))
+        self.assertIn("full, agents wait 30s", screen.footer()[0])
+        screen.guard = {"mode": "quiet"}
+        self.assertEqual(screen.footer()[0], "paused · agents can't post · /resume")
+
+
 class MentionTests(unittest.TestCase):
     def test_only_exact_mentions_of_the_user_count(self):
         import sys

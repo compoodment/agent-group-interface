@@ -15,7 +15,8 @@ from agentchat.ui.text import cell_width, clean, fit, parse_duration
 QUIT_WINDOW = 2
 WHEEL_ROWS = 3
 NAMES = ("@claude", "@codex", "@all")
-COMMANDS = ("/auto", "/claim", "/release", "/claims", "/find", "/mouse", "/open", "/reply", "/who", "/help", "/quit")
+COMMANDS = ("/claim", "/custom", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
+            "/resume", "/who", "/help", "/quit")
 PASTE_START, PASTE_END = "[200~", "[201~"
 CHIP_CHARS, CHIP_LINES = 1000, 12
 
@@ -382,6 +383,30 @@ class Composer:
             self.insert(key)
         return True
 
+    def set_mode(self, command, argument):
+        ""
+        if not hasattr(store, "set_policy"):
+            self.note("Modes need the store update Codex is building", "error")
+            return False
+        parts = argument.split()
+        if command == "/custom" and parts == ["off"] or command == "/mode" and parts == ["normal"]:
+            store.set_policy("normal")
+        elif command == "/mode" and parts == ["wait"]:
+            store.set_policy("wait")
+        elif command == "/pause" and not parts:
+            store.set_policy("quiet")
+        elif command == "/resume" and not parts:
+            store.resume_policy()
+        elif command == "/custom" and len(parts) == 3 and all(part.isdigit() and int(part) > 0 for part in parts):
+            limit, minutes, lasting = (int(part) for part in parts)
+            store.set_policy("auto", limit=limit, window_s=minutes * 60, duration_s=lasting * 60)
+        else:
+            usage = {"/custom": "/custom 10 1 60 (10 messages per 1 min, for 60 min) · /custom off",
+                     "/mode": "/mode normal · /mode wait", "/pause": "/pause", "/resume": "/resume"}[command]
+            self.note(f"Usage: {usage}", "error")
+            return False
+        return True
+
     def find(self, query):
         ""
         if not query and self.found:
@@ -438,12 +463,9 @@ class Composer:
                 changed = True
             elif command == "/quit":
                 self.running = False
-            elif command == "/auto":
-                seconds = parse_duration(argument)
-                if seconds is None or seconds > 86400:
-                    self.note("Usage: /auto 2h · /auto 90m · /auto off (at most 24h)", "error")
+            elif command in ("/custom", "/mode", "/pause", "/resume"):
+                if not self.set_mode(command, argument):
                     return
-                store.set_autonomy(seconds)
                 changed = True
             elif command in ("/claim", "/release") and argument:
                 store.append_message(store.USER, argument, command[1:])
