@@ -105,5 +105,37 @@ class UIStateTests(unittest.TestCase):
             with self.assertRaises(ValueError):draft.save('abc',True)
             with self.assertRaises(ValueError):draft.save('abc',1,{'label':False})
 
+    def test_send_clear_failure_does_not_restore_a_committed_draft(self):
+        with ui_state.DraftSession() as draft:
+            draft.save('sent before cleanup failure',6)
+            with mock.patch.object(draft,'save',side_effect=OSError('cleanup unavailable')):
+                message=draft.send('sent before cleanup failure','sent before cleanup failure',6)
+            self.assertEqual(message['id'],1)
+            self.assertTrue(draft.path.exists())
+        with ui_state.DraftSession() as recovered:self.assertIsNone(recovered.restored)
+        self.assertEqual(len(store.read_messages()),1)
+
+    def test_uncommitted_pending_send_restores_and_retries_same_token(self):
+        with ui_state.DraftSession() as draft:
+            with mock.patch.object(store,'append_message',side_effect=OSError('before append')):
+                with self.assertRaises(OSError):draft.send('safe retry','safe retry',4)
+            token=json.loads(draft.path.read_text())['pending_send']['request_id']
+        with ui_state.DraftSession() as recovered:
+            self.assertEqual(recovered.restored['draft'],'safe retry')
+            message=recovered.send('safe retry','safe retry',4)
+            self.assertEqual(message['request_id'],token)
+        self.assertEqual(len(store.read_messages()),1)
+
+    def test_pending_draft_survives_uncertain_log_confirmation(self):
+        with ui_state.DraftSession() as draft:
+            with mock.patch.object(draft,'save',side_effect=OSError('cleanup unavailable')):
+                draft.send('already committed','already committed',5)
+        with mock.patch.object(store,'find_request',side_effect=OSError('temporary read error')):
+            with ui_state.DraftSession() as recovered:
+                self.assertEqual(recovered.restored['draft'],'already committed')
+                self.assertTrue(recovered.warnings)
+                recovered.send('already committed','already committed',5)
+        self.assertEqual(len(store.read_messages()),1)
+
 
 if __name__=='__main__':unittest.main()

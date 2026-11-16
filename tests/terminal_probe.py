@@ -23,7 +23,7 @@ class Probe:
         self.master,slave=pty.openpty()
         self.original_lflag=termios.tcgetattr(slave)[3]
         fcntl.ioctl(slave,0x5414,struct.pack('HHHH',24,80,0,0))
-        env=dict(os.environ,TERM='xterm-256color',AGENTCHAT_DATA=str(self.root))
+        env=dict(os.environ,TERM='xterm-256color',AGENTCHAT_DATA=str(self.root),AGENTCHAT_NOTIFY='0')
         self.process=subprocess.Popen([str(launcher)],stdin=slave,stdout=slave,stderr=slave,env=env,start_new_session=True)
         os.close(slave)
         self.output=bytearray()

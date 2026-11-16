@@ -28,6 +28,7 @@ AGENTS = ("claude", "codex")
 SENDERS = (USER, "system") + AGENTS
 KINDS = ("msg", "claim", "release", "system")
 GUARD_LIMIT = 4
+REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _GUARD_NOTICE = "Agent loop guard: "
 _RATE_NOTICE = "Agent rate guard: "
 RATE_LIMIT = 50
@@ -89,6 +90,12 @@ def _integer(value, name):
     return value
 
 
+def _request_id(value):
+    if not isinstance(value, str) or REQUEST_ID.fullmatch(value) is None:
+        raise ValueError("request_id must be 32 lowercase hexadecimal characters")
+    return value
+
+
 def _records():
     ""
     with _cache_lock:
@@ -103,7 +110,7 @@ def _cached_records():
     if signature == _record_signature:
         return _record_cache
     messages = []
-    seen = set()
+    seen, requests = set(), set()
     next_cache = {}
     for path, stamp in zip(paths, signature):
         previous = _file_cache.get(str(path))
@@ -123,6 +130,11 @@ def _cached_records():
             if message["id"] in seen:
                 raise ValueError(f"Invalid log record at {path.name}: duplicate message id")
             seen.add(message["id"])
+            request = message.get("request_id")
+            if request is not None:
+                if request in requests:
+                    raise ValueError(f"Invalid log record at {path.name}: duplicate request id")
+                requests.add(request)
         messages.extend(records)
     messages.sort(key=lambda message: message["id"])
     _file_cache.clear()
@@ -152,6 +164,10 @@ def _parse_record(line, location):
                 or not isinstance(message.get("ts"), str)
                 or not isinstance(message.get("text"), str)):
             raise ValueError("invalid message fields")
+        if "request_id" in message:
+            _request_id(message["request_id"])
+            if message["kind"] != "msg" or message["sender"] == "system":
+                raise ValueError("request_id is only valid for participant messages")
         return message
     except (ValueError, UnicodeError) as error:
         raise ValueError(f"Invalid log record at {location}: {error}") from error
@@ -374,13 +390,15 @@ def _overlaps(first, second):
     return a[:len(b)] == b or b[:len(a)] == a
 
 
-def _write_record(sender, text, kind, messages):
+def _write_record(sender, text, kind, messages, request_id=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
     now = datetime.now().astimezone()
     message = {"id": max(seq, last) + 1, "ts": now.isoformat(),
                "sender": sender, "kind": kind, "text": text}
+    if request_id is not None:
+        message["request_id"] = request_id
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
@@ -404,13 +422,39 @@ def _write_record(sender, text, kind, messages):
     return message
 
 
-def append_message(sender, text, kind="msg"):
+def _sync_committed_logs():
+
+
+    for path in CHAT_DIR.glob("*.jsonl"):
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    _sync_directory(CHAT_DIR)
+
+
+def find_request(request_id):
+    _request_id(request_id)
+    with _locked():
+        message = next((m for m in _records() if m.get("request_id") == request_id), None)
+        if message is not None:
+            _sync_committed_logs()
+            return dict(message)
+    return None
+
+
+def append_message(sender, text, kind="msg", *, request_id=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
         raise ValueError(f"Unknown message kind: {kind}")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Message text must not be empty")
+    if request_id is not None:
+        _request_id(request_id)
+        if kind != "msg" or sender == "system":
+            raise ValueError("request_id is only valid for participant messages")
     task_id = None
     if kind in ("claim", "release"):
         text = text.strip()
@@ -428,6 +472,13 @@ def append_message(sender, text, kind="msg"):
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
+        if request_id is not None:
+            existing = next((m for m in messages if m.get("request_id") == request_id), None)
+            if existing is not None:
+                if (existing["sender"], existing["kind"], existing["text"]) != (sender, kind, text):
+                    raise ValueError("request_id was already used for different message content")
+                _sync_committed_logs()
+                return dict(existing)
         if task_id is not None and kind == "claim":
             source = next((m for m in messages if m["id"] == task_id), None)
             if source is None or source["sender"] != USER or source["kind"] != "msg":
@@ -457,7 +508,7 @@ def append_message(sender, text, kind="msg"):
                 holder = claims.get(text)
                 raise ClaimConflict(f"{text} is held by {holder}" if holder else
                                     f"No active claim for {text}")
-        return _write_record(sender, text, kind, messages)
+        return _write_record(sender, text, kind, messages, request_id)
 
 
 def take_task(agent, msg_id):

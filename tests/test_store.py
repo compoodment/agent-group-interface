@@ -435,5 +435,44 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(rows[0]['id'],2)
         self.assertEqual(rows[-1]['id'],2000)
 
+    def test_request_retry_returns_original_without_second_post(self):
+        token='a'*32
+        first=store.append_message('user','one delivery',request_id=token)
+        again=store.append_message('user','one delivery',request_id=token)
+        self.assertEqual(first,again)
+        self.assertEqual(len(store.read_messages()),1)
+        self.assertEqual(store.find_request(token),first)
+        with self.assertRaisesRegex(ValueError,'different message'):
+            store.append_message('user','changed',request_id=token)
+        legacy=store.append_message('user','legacy call')
+        self.assertNotIn('request_id',legacy)
+
+    def test_concurrent_request_retries_have_one_id(self):
+        token='b'*32
+        code=f'from agentchat import store; print(store.append_message("user","concurrent intent",request_id="{token}")["id"])'
+        env=dict(os.environ,PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
+        processes=[subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.PIPE,text=True) for _ in range(2)]
+        ids=[]
+        for process in processes:
+            output,_=process.communicate(timeout=10)
+            self.assertEqual(process.returncode,0);ids.append(int(output))
+        self.assertEqual(ids,[1,1])
+        self.assertEqual(len(store.read_messages()),1)
+
+    def test_duplicate_request_ids_in_log_are_rejected(self):
+        message=store.append_message('user','original',request_id='c'*32)
+        message['id']=2
+        path=next(store.CHAT_DIR.glob('*.jsonl'))
+        with path.open('a') as stream:stream.write(json.dumps(message)+'\n')
+        with self.assertRaisesRegex(ValueError,'duplicate request id'):store.read_messages()
+
+    def test_request_retry_must_confirm_durability(self):
+        token='d'*32
+        store.append_message('user','one durable intent',request_id=token)
+        with mock.patch.object(store,'_sync_committed_logs',side_effect=OSError('sync unavailable')):
+            with self.assertRaises(OSError):
+                store.append_message('user','one durable intent',request_id=token)
+        self.assertEqual(len(store.read_messages()),1)
+
 
 if __name__ == '__main__':unittest.main()

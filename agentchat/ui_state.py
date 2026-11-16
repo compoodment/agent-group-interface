@@ -83,7 +83,18 @@ def _saved_payload(path):
     updated = value.get('updated_at')
     if type(updated) not in (int, float) or not math.isfinite(updated):
         raise ValueError('invalid draft timestamp')
-    return _payload(value['draft'], value['cursor'], value['chips'], value['chip_count'])
+    payload = _payload(value['draft'], value['cursor'], value['chips'], value['chip_count'])
+    pending = value.get('pending_send')
+    if pending is not None:
+        if not isinstance(pending, dict) or not isinstance(pending.get('text'), str) or not pending['text'].strip():
+            raise ValueError('invalid pending send')
+        store._request_id(pending.get('request_id'))
+        pending = dict(pending)
+    return payload, pending
+
+
+def _same_content(first, second):
+    return first['draft'] == second['draft'] and first['chips'] == second['chips']
 
 
 class DraftSession:
@@ -100,6 +111,7 @@ class DraftSession:
         if created:
             store._sync_directory(root)
         self._lock = None
+        self._pending = None
         candidates = []
         for path in self.directory.glob('*.json'):
             if SESSION_ID.fullmatch(path.stem):
@@ -116,7 +128,7 @@ class DraftSession:
                 self.warnings.append(f'Saved draft {path.name} could not be locked; preserved ({type(error).__name__})')
                 continue
             try:
-                saved = _saved_payload(path)
+                saved, pending = _saved_payload(path)
                 if not saved['draft']:
                     lock.close()
                     continue
@@ -127,6 +139,22 @@ class DraftSession:
                 lock.close()
                 self.warnings.append(f'Saved draft {path.name} could not be read; preserved ({type(error).__name__})')
                 continue
+            if pending is not None:
+                try:
+                    committed = store.find_request(pending['request_id'])
+                    if committed is not None:
+                        if committed['sender'] != store.USER or committed['text'] != pending['text']:
+                            raise ValueError('pending send does not match its committed record')
+                        try:
+                            path.unlink()
+                            store._sync_directory(self.directory)
+                        except OSError:
+                            self.warnings.append('An already sent draft could not be cleaned up; it was not restored')
+                        lock.close()
+                        continue
+                except (ValueError, OSError) as error:
+                    self.warnings.append(f'Draft delivery could not be confirmed; preserved ({type(error).__name__})')
+            self._pending = pending
             self.path, self._lock, self.restored = path, lock, saved
             break
         if self._lock is None:
@@ -152,9 +180,39 @@ class DraftSession:
                     pass
             else:
                 record = dict(payload, version=VERSION, updated_at=time.time())
+                if self._pending is not None and self._last_payload and _same_content(payload, self._last_payload):
+                    record['pending_send'] = self._pending
+                else:
+                    self._pending = None
                 store._atomic_write(self.path, (json.dumps(record, ensure_ascii=False)+'\n').encode())
+            if not draft:
+                self._pending = None
             self._last_payload = payload
             self.restored = None
+
+    def send(self, text, draft, cursor, chips=None, chip_count=0):
+        ""
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError('Message text must not be empty')
+        payload = _payload(draft, cursor, chips, chip_count)
+        if not draft:
+            raise ValueError('Sending requires a nonempty saved draft')
+        with self._mutex:
+            if self._lock is None:
+                raise ValueError('Draft session is closed')
+            store._prepare()
+            pending = self._pending
+            if pending is None or pending['text'] != text:
+                pending = {'request_id': uuid.uuid4().hex, 'text': text}
+            record = dict(payload, version=VERSION, updated_at=time.time(), pending_send=pending)
+            store._atomic_write(self.path, (json.dumps(record, ensure_ascii=False)+'\n').encode())
+            self._pending, self._last_payload, self.restored = pending, payload, None
+            message = store.append_message(store.USER, text, request_id=pending['request_id'])
+            try:
+                self.save('', 0)
+            except OSError:
+                pass
+            return message
 
     def close(self):
         with self._mutex:
