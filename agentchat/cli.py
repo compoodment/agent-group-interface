@@ -72,15 +72,12 @@ def main(argv=None):
             if not messages or messages[0]["id"] != args.id:
                 raise ValueError(f"Message #{args.id} does not exist")
             print(json.dumps(messages[0], ensure_ascii=False))
-        elif args.command == "log":
+        elif args.command in ("log", "search"):
             if not 0 <= args.last <= 1000:
                 raise ValueError("--last must be between 0 and 1000")
-            for message in store.read_recent(args.last):
-                print(json.dumps(message, ensure_ascii=False))
-        elif args.command == "search":
-            if not 0 <= args.last <= 1000:
-                raise ValueError("--last must be between 0 and 1000")
-            for message in store.search_messages(" ".join(args.text), args.last, args.before_id):
+            messages = (store.read_recent(args.last) if args.command == "log" else
+                        store.search_messages(" ".join(args.text), args.last, args.before_id))
+            for message in messages:
                 print(json.dumps(message, ensure_ascii=False))
         elif args.command == "wait":
             after = store.get_ack(args.agent)

@@ -73,15 +73,24 @@ def _prepare():
                     raise
 
 
+def _file_lock(path, *, exclusive=True, nonblocking=False):
+    ""
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    stream = os.fdopen(fd, "r+b")
+    try:
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        fcntl.flock(fd, mode | (fcntl.LOCK_NB if nonblocking else 0))
+        return stream
+    except BaseException:
+        stream.close()
+        raise
+
+
 @contextmanager
 def _locked(exclusive=False):
     _prepare()
-    fd = os.open(DATA_DIR / "lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    with _file_lock(DATA_DIR / "lock", exclusive=exclusive):
         yield
-    finally:
-        os.close(fd)
 
 
 def _integer(value, name):
@@ -214,6 +223,10 @@ def _atomic_write(path, data):
             os.unlink(name)
 
 
+def _atomic_json(path, value):
+    _atomic_write(path, (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
 def _repair_tails():
 
     for path in CHAT_DIR.glob("*.jsonl"):
@@ -338,8 +351,7 @@ def set_autonomy(seconds):
         _repair_tails()
         messages = _records()
         expires = time.time() + seconds if seconds else None
-        _atomic_write(DATA_DIR / "autonomy.json",
-                      (json.dumps({"expires_at": expires}) + "\n").encode())
+        _atomic_json(DATA_DIR / "autonomy.json", {"expires_at": expires})
         text = (f"Autonomous mode enabled until {datetime.fromtimestamp(expires).astimezone().isoformat()}; "
                 f"{RATE_LIMIT} agent messages per {RATE_WINDOW} seconds."
                 if expires else "Autonomous mode disabled; supervised guard restored.")
@@ -614,19 +626,14 @@ def set_presence(agent, state, note="", *, ttl=900):
     _prepare()
     directory = DATA_DIR / "presence"
     directory.mkdir(exist_ok=True, mode=0o700)
-    fd = os.open(directory / f"{agent}.lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with _file_lock(directory / f"{agent}.lock"):
         now = time.time()
         previous = get_presence()[agent]
         since = previous["since"] if previous["state"] == state else now
         presence = {"state": state, "since": since, "updated_at": now,
                     "expires_at": now + ttl, "note": note}
-        _atomic_write(directory / f"{agent}.json",
-                      (json.dumps(presence, ensure_ascii=False) + "\n").encode())
+        _atomic_json(directory / f"{agent}.json", presence)
         return presence
-    finally:
-        os.close(fd)
 
 
 def get_presence():
@@ -693,8 +700,7 @@ def set_ack(agent, msg_id):
             raise ValueError(f"Cannot acknowledge {msg_id}; last message is {last}")
         if msg_id < _ack(agent):
             raise ValueError("Acknowledgments cannot move backwards")
-        _atomic_write(CURSOR_DIR / f"{agent}.json",
-                      (json.dumps({"acked": msg_id}) + "\n").encode())
+        _atomic_json(CURSOR_DIR / f"{agent}.json", {"acked": msg_id})
 
 
 def _inotify():

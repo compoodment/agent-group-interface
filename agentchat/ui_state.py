@@ -1,8 +1,6 @@
 ""
-import fcntl
 import json
 import math
-import os
 import re
 import threading
 import time
@@ -24,17 +22,6 @@ def _directory():
     return root
 
 
-def _lock(path, nonblocking=False):
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
-    stream = os.fdopen(fd, 'r+b')
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
-        return stream
-    except BaseException:
-        stream.close()
-        raise
-
-
 def get_read_marker():
     path = _directory() / 'read.json'
     try:
@@ -50,15 +37,14 @@ def get_read_marker():
 
 def mark_read(message_id):
     store._integer(message_id, 'human read marker')
-    with _lock(_directory() / 'read.lock'):
+    with store._file_lock(_directory() / 'read.lock'):
         current = get_read_marker()
         if message_id <= current:
             return current
         tail = store.read_tail(1)
         if not tail or message_id > tail[-1]['id']:
             raise ValueError('Human read marker cannot exceed the latest message')
-        store._atomic_write(_directory() / 'read.json',
-                            (json.dumps({'version': VERSION, 'read_through': message_id})+'\n').encode())
+        store._atomic_json(_directory() / 'read.json', {'version': VERSION, 'read_through': message_id})
         return message_id
 
 
@@ -121,7 +107,7 @@ class DraftSession:
                     pass
         for _, path in sorted(candidates, reverse=True):
             try:
-                lock = _lock(path.with_suffix('.lock'), nonblocking=True)
+                lock = store._file_lock(path.with_suffix('.lock'), nonblocking=True)
             except BlockingIOError:
                 continue
             except OSError as error:
@@ -159,7 +145,7 @@ class DraftSession:
             break
         if self._lock is None:
             self.path = self.directory / (uuid.uuid4().hex + '.json')
-            self._lock = _lock(self.path.with_suffix('.lock'), nonblocking=True)
+            self._lock = store._file_lock(self.path.with_suffix('.lock'), nonblocking=True)
         self.session_id = self.path.stem
         self._last_payload = (dict(self.restored, chips=dict(self.restored['chips']))
                               if self.restored else None)
@@ -184,7 +170,7 @@ class DraftSession:
                     record['pending_send'] = self._pending
                 else:
                     self._pending = None
-                store._atomic_write(self.path, (json.dumps(record, ensure_ascii=False)+'\n').encode())
+                store._atomic_json(self.path, record)
             if not draft:
                 self._pending = None
             self._last_payload = payload
@@ -205,7 +191,7 @@ class DraftSession:
             if pending is None or pending['text'] != text:
                 pending = {'request_id': uuid.uuid4().hex, 'text': text}
             record = dict(payload, version=VERSION, updated_at=time.time(), pending_send=pending)
-            store._atomic_write(self.path, (json.dumps(record, ensure_ascii=False)+'\n').encode())
+            store._atomic_json(self.path, record)
             self._pending, self._last_payload, self.restored = pending, payload, None
             message = store.append_message(store.USER, text, request_id=pending['request_id'])
             try:
