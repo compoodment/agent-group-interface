@@ -250,5 +250,17 @@ class StoreTests(unittest.TestCase):
         finally:thread.join()
         self.assertLess(time.monotonic()-started,2,'watch stayed on the renamed directory')
 
+    def test_malformed_ack_is_an_actionable_error(self):
+        store.get_ack('codex')
+        for text in ['null','[]','{','{}','{"acked":true}','{"acked":-1}']:
+            (store.CURSOR_DIR/'codex.json').write_text(text)
+            with self.assertRaisesRegex(ValueError,'Invalid acknowledgment file for codex'):
+                store.get_ack('codex')
+
+    def test_human_task_claim_has_clear_error(self):
+        task=self.user()['id']
+        with self.assertRaisesRegex(ValueError,'Task ownership is for agents'):
+            store.append_message('user',f'task:{task}','claim')
+
 
 if __name__ == '__main__':unittest.main()

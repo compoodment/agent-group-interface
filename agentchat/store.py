@@ -369,6 +369,8 @@ def append_message(sender, text, kind="msg"):
                 raise ValueError("Task claim must use task:<positive user message id>")
             task_id = int(number)
             text = f"task:{task_id}"
+            if sender == USER:
+                raise ValueError("Task ownership is for agents; use a file path for a user claim")
             _agent(sender)
         else:
             text = _normalize_claim(text)
@@ -513,7 +515,10 @@ def _ack(agent):
     path = CURSOR_DIR / f"{agent}.json"
     if not path.exists():
         return 0
-    return _integer(json.loads(path.read_text())["acked"], "acked id")
+    try:
+        return _integer(json.loads(path.read_text())["acked"], "acked id")
+    except (ValueError, TypeError, KeyError) as error:
+        raise ValueError(f"Invalid acknowledgment file for {agent}: {path}") from error
 
 
 def get_ack(agent):
