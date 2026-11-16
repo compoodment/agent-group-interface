@@ -124,6 +124,28 @@ class BridgeTests(unittest.TestCase):
                 try:child.wait(timeout=3)
                 except subprocess.TimeoutExpired:child.terminate();child.wait(timeout=3)
 
+    def test_new_user_message_recovers_failed_wake_without_skipping_old_inbox(self):
+        first=self.user('first')
+        for _ in range(4):self.controller.tick();self.now+=31
+        old_id=bridge._state()['pending']['id']
+        newer=self.user('please wake up');self.controller.tick()
+        self.assertEqual(len(self.calls),4)
+        self.assertNotEqual(self.calls[-1][1]['id'],old_id)
+        self.assertEqual(self.calls[-1][1]['through'],newer['id'])
+        self.assertEqual(store.get_ack('codex'),0)
+        self.assertEqual([m['id'] for m in store.read_messages() if m['kind']=='msg'],[first['id'],newer['id']])
+
+    def test_peer_updates_only_wake_on_target_mentions_or_replies_to_codex(self):
+        store.set_policy('custom',limit=100,window_s=60,duration_s=3600)
+        own=store.append_message('codex','request to peer')
+        for text in ('FYI for user','me@codex.example','@codex-old'):
+            store.append_message('claude',text)
+        self.controller.tick();self.assertEqual(self.calls,[])
+        directed=store.append_message('claude',f"↪ #{own['id']} done")
+        self.controller.tick();self.assertEqual(self.calls[-1][1]['through'],directed['id'])
+        self.assertTrue(bridge.relevant(dict(kind='msg',sender='claude',text='@CoDeX: please review')))
+        self.assertTrue(bridge.relevant(dict(kind='msg',sender='claude',text='@all update')))
+
     def test_bursts_and_new_messages_during_active_turn_are_not_skipped(self):
         first=[self.user(str(i)) for i in range(3)];self.controller.tick()
         self.assertEqual(self.calls[0][1]['through'],first[-1]['id'])

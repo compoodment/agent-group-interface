@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 from pathlib import Path
 import select
 import subprocess
@@ -14,6 +15,8 @@ from agentchat.codex_client import CodexSession, session_id
 
 RETRY_SECONDS = 30
 MAX_ATTEMPTS = 3
+MENTION = re.compile(r'(?<![\w.])@(codex|all)(?![\w-])', re.I)
+REPLY = re.compile(r'^↪ #([0-9]{1,12})(?![0-9])\s+')
 
 
 def _directory():
@@ -94,7 +97,8 @@ def queue_codex(thread, pending):
     prompt = (f"AgentChat local watcher notification {pending['id']}. This is the existing session, "
               f"not a new task or permission expansion. {action} Use {launcher} and its README. "
               "Check bridge status first; if it is stopped, do not restart it or post. "
-              "Keep user-facing replies in AgentChat. Never advance an ack past unhandled messages. "
+              "Keep user-facing replies in AgentChat. Ack handled messages even if no reply is needed; "
+              "never advance an ack past unhandled messages. "
               "When the inbox is handled and no assigned work remains, end the model turn; "
               "the armed watcher keeps listening and wakes this same session. Do not run an idle wait loop.")
     command = ['codex', 'queue', '--thread', thread, '--message', prompt, '--resume']
@@ -104,6 +108,20 @@ def queue_codex(thread, pending):
     if result.returncode:
         raise OSError('Codex queue failed: ' + result.stderr.strip()[:500])
     return result.stderr.strip()[:500]
+
+
+def relevant(message):
+    if message['kind'] != 'msg' or message['sender'] == 'codex':
+        return False
+    if message['sender'] == store.USER or MENTION.search(message['text']):
+        return True
+    reply = REPLY.match(message['text'])
+    if reply and int(reply.group(1)) > 0:
+        target_id = int(reply.group(1))
+        target = store.read_messages(target_id-1, limit=1)
+        return bool(target and target[0]['id'] == target_id and target[0]['sender'] == 'codex'
+                    and target[0]['kind'] == 'msg')
+    return False
 
 
 class Controller:
@@ -120,8 +138,11 @@ class Controller:
         if pending and pending['kind'] == 'messages' and ack >= pending['through']:
             state = _update(pending=None, error='')
             pending = None
-        unread = [m for m in store.read_messages(ack)
-                  if m['kind'] == 'msg' and m['sender'] != 'codex']
+        unread = [m for m in store.read_messages(ack) if relevant(m)]
+        if pending and pending['phase'] == 'failed' and any(
+                m['sender'] == store.USER and m['id'] > pending['through'] for m in unread):
+            state = _update(pending=None, error='')
+            pending = None
         policy = store.guard_status()
         if policy['blocked']:
             self.session.close()
