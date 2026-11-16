@@ -39,6 +39,8 @@ class Terminal:
         self.rows, self.cols = rows, cols
         self.grid = [[" "] * cols for _ in range(rows)]
         self.top, self.bottom = 0, rows - 1
+        clamp = lambda pos: (min(pos[0], rows - 1), min(pos[1], cols - 1))
+        self.cur, self.saved = clamp(getattr(self, "cur", (0, 0))), clamp(getattr(self, "saved", (0, 0)))
 
     def text(self):
         return "\n".join("".join(row).rstrip() for row in self.grid)
@@ -445,6 +447,34 @@ class ChatScreenTests(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertTrue(done, "chat screen kept running after its terminal closed")
+
+    def test_light_markdown_is_rendered(self):
+        screen = self.open()
+        screen.chat("say", "--from", "codex", "Run `chat show 5` **now**\n- first item\n```py\nx = 1\n```")
+        self.assertTrue(screen.until(lambda: "• first item" in screen.term.text()))
+        text = screen.term.text()
+        self.assertIn("Run chat show 5 now", text)
+        self.assertIn("│ x = 1", text)
+        self.assertNotIn("```", text)
+
+    def test_long_agent_messages_fold_and_open(self):
+        screen = self.open()
+        posted = screen.chat("say", "--from", "claude", "\n".join(f"row {n}" for n in range(40)))
+        fold = f"/open {posted['id']}"
+        self.assertTrue(screen.until(lambda: fold in screen.term.text()))
+        screen.type(fold + "\r")
+        self.assertTrue(screen.until(lambda: "row 39" in screen.term.text() and fold not in screen.term.text()))
+
+    def test_find_jumps_to_an_older_message(self):
+        screen = self.open()
+        screen.chat("say", "--from", "codex", "the needle is here")
+        for n in range(30):
+            screen.chat("say", "--from", "user", f"filler message {n}")
+        self.assertTrue(screen.until(lambda: "filler message 29" in screen.term.text()))
+        self.assertNotIn("the needle is here", screen.term.text())
+        screen.type("/find NEEDLE\r")
+        self.assertTrue(screen.until(lambda: "the needle is here" in screen.term.text()))
+        self.assertIn("Found #1", screen.term.text())
 
     def test_quit_restores_the_terminal(self):
         screen = self.open()

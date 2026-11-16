@@ -9,12 +9,12 @@ import sys
 import time
 
 from agentchat import store
-from agentchat.ui.text import cell_width, parse_duration
+from agentchat.ui.text import cell_width, clean, fit, parse_duration
 
 
 QUIT_WINDOW = 2
 NAMES = ("@claude", "@codex", "@all")
-COMMANDS = ("/auto", "/claim", "/release", "/claims", "/who", "/help", "/quit")
+COMMANDS = ("/auto", "/claim", "/release", "/claims", "/find", "/open", "/who", "/help", "/quit")
 PASTE_START, PASTE_END = "[200~", "[201~"
 CHIP_CHARS, CHIP_LINES = 1000, 12
 
@@ -327,6 +327,37 @@ class Composer:
             self.insert(key)
         return True
 
+    def find(self, query):
+        ""
+        if not query and self.found:
+            query, before = self.found
+        elif query:
+            before = None
+        else:
+            self.note("Usage: /find some words · /find again for older matches", "error")
+            return
+        needle = query.casefold()
+        for message in reversed(self.messages):
+            if before is not None and message["id"] >= before:
+                continue
+            if message["kind"] == "msg" and needle in message["text"].casefold():
+                self.found = (query, message["id"])
+                self.jump_to(message["id"])
+                self.note(f"Found #{message['id']} · /find for older · Esc to return")
+                return
+        older = None
+        if hasattr(store, "search_messages"):
+            oldest = self.messages[0]["id"] if self.messages else None
+            hits = store.search_messages(query, limit=1, before_id=min(filter(None, (before, oldest)), default=None))
+            older = hits[-1] if hits else None
+        if older:
+            self.found = (query, older["id"])
+            name = "you" if older["sender"] == store.USER else older["sender"]
+            self.note(f"#{older['id']} {name}: {fit(' '.join(clean(older['text']).split()), 160)}", sticky=True)
+        else:
+            self.found = None
+            self.note(f"No older message contains \"{query}\"")
+
     def submit(self, text):
         ""
         self.running = True
@@ -350,6 +381,16 @@ class Composer:
             elif command in ("/claim", "/release") and argument:
                 store.append_message(store.USER, argument, command[1:])
                 changed = True
+            elif command == "/open":
+                ids = [int(part.lstrip("#")) for part in argument.split() if part.lstrip("#").isdigit()]
+                if not ids:
+                    self.note("Usage: /open 123 (the number shown on a folded message)", "error")
+                    return
+                for message_id in ids:
+                    self.expanded ^= {message_id}
+                    self.cache.pop(message_id, None)
+            elif command == "/find":
+                self.find(argument)
             elif command == "/claims":
                 self.note("; ".join(f"{path} → {who}" for path, who in sorted(self.claims.items()))
                           or "No active claims.", sticky=True)

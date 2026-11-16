@@ -10,10 +10,12 @@ from agentchat.ui.composer import QUIT_WINDOW
 from agentchat.ui.text import ISO, ME, MENTION, TASK, clean, duration, fit, text_width, wrap
 
 
+FOLD_ROWS, FOLD_SHOW = 16, 12
+INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*)")
 COMPOSER_ROWS = 5
 HELP = ["Enter send · Ctrl+J or Alt+Enter new line · ↑↓ history · Tab completes names",
         "PgUp/PgDn scroll · Esc latest (twice: clear draft) · Ctrl+W word · Ctrl+C ×2 quit",
-        "/auto 2h · /auto off · /claim path · /release path · /claims · /who · /quit"]
+        "/find words · /open N · /auto 2h|off · /claim path · /release path · /who · /quit"]
 PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
 
@@ -22,15 +24,47 @@ class Renderer:
 
 
 
-    def _spans(self, text, attr=0):
-        out = []
-        for part in MENTION.split(clean(text)):
+    def _inline(self, text, attr, out):
+        ""
+        for part in INLINE.split(text):
             if not part:
                 continue
-            if MENTION.fullmatch(part):
-                out.append((part, self.attr["me"] if part.lower() in ME else attr | curses.A_BOLD))
+            if part.startswith("`") and part.endswith("`") and len(part) > 2:
+                out.append((part[1:-1], self.attr["code"]))
+            elif part.startswith("**") and part.endswith("**") and len(part) > 4:
+                self._inline(part[2:-2], attr | curses.A_BOLD, out)
             else:
-                out.append((part, attr))
+                for piece in MENTION.split(part):
+                    if not piece:
+                        continue
+                    if MENTION.fullmatch(piece):
+                        out.append((piece, self.attr["me"] if piece.lower() in ME else attr | curses.A_BOLD))
+                    else:
+                        out.append((piece, attr))
+
+    def _spans(self, text, attr=0):
+        ""
+        out, fenced = [], False
+        for number, line in enumerate(clean(text).split("\n")):
+            if number:
+                out.append(("\n", attr))
+            if line.lstrip().startswith("```"):
+                fenced = not fenced
+                label = line.strip()[3:].strip()
+                out.append((f"── {label} " if fenced and label else "──", self.attr["dim"]))
+                continue
+            if fenced:
+                out += [("│ ", self.attr["dim"]), (line, self.attr["code"])]
+                continue
+            heading = re.match(r"#{1,4} (.*)", line)
+            bullet = re.match(r"(\s*)[-*] (.*)", line)
+            if heading:
+                self._inline(heading.group(1), attr | curses.A_BOLD, out)
+            elif bullet:
+                out.append((bullet.group(1) + "• ", self.attr["dim"]))
+                self._inline(bullet.group(2), attr, out)
+            else:
+                self._inline(line, attr, out)
         return out
 
     def _meta(self, message):
@@ -79,6 +113,10 @@ class Renderer:
                 header += [("  ", 0), (" → you ", self.attr["me"])]
             rows = [(header, meta, False)]
             body = wrap([("  ", 0)], "  ", self._spans(message["text"]), width)
+            if len(body) > FOLD_ROWS and message["id"] not in self.expanded:
+                hidden = len(body) - FOLD_SHOW
+                body = body[:FOLD_SHOW] + [[("  … ", self.attr["dim"]),
+                                            (f"+{hidden} lines · /open {message['id']}", self.attr["dim"])]]
             if mine:
                 body = [[("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:] for row in body]
             rows += [(row, None, False) for row in body]
@@ -125,36 +163,54 @@ class Renderer:
         side = max(2, (width - text_width(label)) // 2)
         return ([("─" * side + label + "─" * (width - side - text_width(label)), self.attr["rule"])], None, False)
 
-    def body_rows(self, width, height):
+    def blocks_backward(self, width):
         ""
         if width != self.cache_width:
             self.cache.clear()
             self.cache_width = width
-        need = height + self.scroll
-        rows = []
         messages = self.messages
-        index = len(messages) - 1
-        while index >= 0 and len(rows) < need:
+        for index in range(len(messages) - 1, -1, -1):
             message = messages[index]
             block = self.block(message, width)
-            if block:
-                previous = None
-                for back in range(index - 1, -1, -1):
-                    if self.block(messages[back], width):
-                        previous = messages[back]
-                        break
+            if not block:
+                continue
+            previous = None
+            for back in range(index - 1, -1, -1):
+                if self.block(messages[back], width):
+                    previous = messages[back]
+                    break
+            if previous is None or self._day(previous) != self._day(message):
+                separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
+            elif not (self._is_proto(previous) and self._is_proto(message)):
+                separator = [([], None, False)]
+            else:
                 separator = []
-                if previous is None or self._day(previous) != self._day(message):
-                    separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
-                elif not (self._is_proto(previous) and self._is_proto(message)):
-                    separator = [([], None, False)]
-                rows[:0] = separator + block
-            index -= 1
-        exhausted = index < 0
+            yield message, separator + block
+
+    def body_rows(self, width, height):
+        ""
+        need = height + self.scroll
+        rows, exhausted = [], True
+        for _, block in self.blocks_backward(width):
+            rows[:0] = block
+            if len(rows) >= need:
+                exhausted = False
+                break
         if exhausted:
             self.scroll = max(0, min(self.scroll, len(rows) - height))
         end = len(rows) - self.scroll
         return rows[max(0, end - height):end]
+
+    def jump_to(self, message_id):
+        ""
+        below = 0
+        for message, block in self.blocks_backward(self.cache_width or 80):
+            below += len(block)
+            if message["id"] == message_id:
+                separator = next((n for n, row in enumerate(block) if row[0]), 0)
+                self.scroll = max(0, below - separator - self.body_height)
+                return True
+        return False
 
 
 
@@ -236,6 +292,7 @@ class Renderer:
                     [(fit(text, width - 2), kind) for text, kind, _ in self.notes]
         bottom = 1 + 1 + shown + 1 + 1 + len(note_rows)
         body = height - bottom
+        self.body_height = body
         rows = self.body_rows(width, body)
         y = body - len(rows)
         for row in rows:

@@ -22,6 +22,9 @@ class Screen(Renderer, Composer):
         self.messages = deque()
         self.by_id = {}
         self.tasks = {}
+        self.expanded = set()
+        self.body_height = 20
+        self.found = None
         self.cache = {}
         self.cache_width = None
         self.last_id = 0
@@ -51,7 +54,7 @@ class Screen(Renderer, Composer):
         A = curses
         self.attr = {"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
                      "error": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
-                     "band": 0, "rule": A.A_DIM, "key": A.A_BOLD}
+                     "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD}
         if os.environ.get("NO_COLOR") or not curses.has_colors():
             return
         curses.use_default_colors()
@@ -63,6 +66,8 @@ class Screen(Renderer, Composer):
         for number, (name, color) in enumerate(palette.items(), 1):
             curses.init_pair(number, color, -1)
             self.attr[name] |= curses.color_pair(number)
+        curses.init_pair(10, 110 if rich else curses.COLOR_CYAN, -1)
+        self.attr["code"] = curses.color_pair(10)
         if rich and os.environ.get("AGENTCHAT_THEME", "dark") != "light":
             curses.init_pair(8, -1, 236)
             self.attr["band"] = curses.color_pair(8)
