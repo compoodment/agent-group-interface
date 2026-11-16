@@ -280,6 +280,9 @@ def _journal(path, value):
             time.sleep(0.05)
         if os.path.exists(os.environ["AGENTCHAT_TEST_FAIL"]):
             raise OSError(5, "injected journal failure")
+    elif isinstance(value, dict) and "draft" in value:      # an ordinary draft save
+        if os.path.exists(os.environ["AGENTCHAT_TEST_FAIL"] + "-saves"):
+            raise OSError(5, "injected save failure")
     return _atomic_json(path, value)
 
 store._atomic_json = _journal
@@ -940,6 +943,24 @@ class ChatScreenTests(ScreenCase):
         os.kill(again.pid, signal.SIGTERM)
         self.assertEqual(again.quit_wait(), 0)
         self.assertIn("more fresh words", again.raw.decode("utf-8", "replace").split("NOT sent or saved")[-1])
+
+    def test_a_failed_final_save_keeps_the_screen_open(self):
+        env, _, fail = self.journal_shim()
+        Path(fail + "-saves").touch()
+        screen = self.open(**env)
+        screen.type("unsaved thought")
+        screen.type("\x03\x03", 0)
+        self.assertTrue(screen.until(lambda: "Draft not saved: injected save failure" in screen.term.text()))
+        screen.pump(1.0)
+        self.assertEqual(os.waitpid(screen.pid, os.WNOHANG)[0], 0, "quit with unsaved text")
+        self.assertIn("❯ unsaved thought", screen.term.text())
+        os.remove(fail + "-saves")
+        screen.type("\x03\x03", 0)
+        self.assertEqual(screen.quit_wait(), 0)
+        os.close(screen.fd)
+        self.screen = again = ChatScreen(self.data, **env)
+        self.assertTrue(again.until(lambda: "unsaved thought" in again.term.text()
+                                    and "Restored your unsent draft" in again.term.text()))
 
     def test_a_failed_journal_write_keeps_the_draft_for_retry(self):
         env, _, fail = self.journal_shim()

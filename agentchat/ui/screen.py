@@ -255,10 +255,18 @@ class Screen(Renderer, Composer):
         while self.writer and not self.writer.done.empty():
             kind, _, error = self.writer.done.get()
             changed = True
+            if kind == "seen":
+                continue
             if kind == "save":
                 if error:
-                    self.note(f"Draft not saved: {error}", "error")
                     self.saved_state = None
+                    reason = error.strerror.lower() if isinstance(error, OSError) and error.strerror else str(error)
+                    if self.closing:
+                        self.closing = False
+                        self.note(f"Draft not saved: {reason} · your text is still here; Ctrl+C twice to retry",
+                                  "error", sticky=True)
+                    else:
+                        self.note(f"Draft not saved: {reason}", "error")
                 continue
             snapshot, self.sending = self.sending, None
             self.notes = [n for n in self.notes if n[1] != "sending"]

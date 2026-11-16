@@ -170,8 +170,10 @@ def _loop(win, screen):
                 screen.closing = True
                 screen.notes = [("still saving your message… · Ctrl+C again to quit anyway", "error", None)]
                 dirty = True
-        if screen.closing and not screen.writes_pending():
-            return
+        if screen.closing:
+            dirty |= screen.apply_writes()
+            if screen.closing and not screen.writes_pending():
+                return
         screen.capture_seen()
         screen.flush_seen()
         screen.save_draft()
