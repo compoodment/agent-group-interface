@@ -182,8 +182,8 @@ def _loop(win, screen):
             screen.title = title
             sys.stdout.write(f"\x1b]0;{title}\x07")
             sys.stdout.flush()
-        if screen.guard.get("blocked") and screen.guard_at and screen.retry_left() == 0:
-            screen.guard_at = 0
+        if screen.retry_deadline and screen.retry_left() == 0:
+            screen.retry_deadline = None
             screen.request_status()
 
         tick = int(time.time()) if screen.ticking() else int(time.time()) // 60

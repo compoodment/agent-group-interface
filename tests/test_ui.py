@@ -418,9 +418,9 @@ class ModeTests(unittest.TestCase):
         from unittest import mock
         from agentchat import store
         screen, calls = self.screen(), []
-        policy = lambda mode, **kw: calls.append((mode, kw))
+        policy = lambda mode, **kw: calls.append((mode, kw)) or {"mode": mode}
         with mock.patch.object(store, "set_policy", policy, create=True), \
-                mock.patch.object(store, "resume_policy", lambda: calls.append(("resume", {})), create=True):
+                mock.patch.object(store, "resume_policy", lambda: calls.append(("resume", {})) or {}, create=True):
             for command, argument in [("/custom", "10 1 60"), ("/custom", "off"), ("/mode", "wait"),
                                       ("/pause", ""), ("/resume", ""), ("/custom", "2h"), ("/custom", "0 1 5")]:
                 screen.set_mode(command, argument)
@@ -430,13 +430,13 @@ class ModeTests(unittest.TestCase):
 
     def test_footer_describes_each_mode(self):
         screen = self.screen()
-        screen.guard = {"mode": "normal", "used": 1, "message_limit": 4, "window_seconds": 60}
+        screen.set_guard({"mode": "normal", "used": 1, "message_limit": 4, "window_seconds": 60})
         self.assertEqual(screen.footer()[0], "normal · 1/4 per min")
-        screen.guard = {"mode": "auto", "used": 3, "message_limit": 10, "window_seconds": 120,
-                        "expires_at": 1794837600, "blocked": True, "retry_after": 30}
+        screen.set_guard({"mode": "auto", "used": 3, "message_limit": 10, "window_seconds": 120,
+                          "expires_at": 1794837600, "blocked": True, "retry_after": 30})
         self.assertTrue(screen.footer()[0].startswith("custom · 3/10 per 2 min until "))
-        self.assertIn("full, agents wait 30s", screen.footer()[0])
-        screen.guard = {"mode": "quiet"}
+        self.assertRegex(screen.footer()[0], r"full, agents wait (29|30)s")
+        screen.set_guard({"mode": "quiet"})
         self.assertEqual(screen.footer()[0], "paused · agents can't post · /resume")
 
 
@@ -890,6 +890,22 @@ class ChatScreenTests(ScreenCase):
         screen.pump(3.2)
         self.assertGreaterEqual(seconds(r"working · (\d+)s"), first_work + 2)
         self.assertLessEqual(seconds(r"agents wait (\d+)s"), first_wait - 2)
+
+    def test_paused_and_wait_modes_stay_idle(self):
+        screen = self.open()
+        for mode in ("/pause", "/mode wait"):
+            screen.type(mode + "\r")
+            screen.pump(1.5)
+            ticks = lambda: sum(map(int, open(f"/proc/{screen.pid}/stat").read().split()[13:15]))
+            before = ticks()
+            screen.pump(4.0)
+            self.assertLess(ticks() - before, 40, f"{mode}: busy while idle")
+
+    def test_two_press_hints_expire_without_typing(self):
+        screen = self.open()
+        screen.type("\x03")
+        self.assertTrue(screen.until(lambda: "ctrl+c again to quit" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "ctrl+c again to quit" not in screen.term.text(), 5))
 
     def test_quit_restores_the_terminal(self):
         screen = self.open()

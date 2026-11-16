@@ -10,7 +10,7 @@ import time
 from collections import deque
 
 from agentchat import store, ui_state
-from agentchat.ui.composer import Composer
+from agentchat.ui.composer import QUIT_WINDOW, Composer
 from agentchat.ui.render import Renderer
 from agentchat.ui.text import ME, TASK, clean, fit
 
@@ -79,7 +79,7 @@ class Screen(Renderer, Composer):
         self.cache_width = None
         self.last_id = 0
         self.guard = {"mode": None}
-        self.guard_at = 0
+        self.retry_deadline = None
         self.refused = False
         self.claims = {}
         self.presence = {}
@@ -331,17 +331,22 @@ class Screen(Renderer, Composer):
 
     def set_guard(self, guard):
         ""
-        self.guard, self.guard_at = guard, time.monotonic()
+        self.guard = guard
+        retry = guard.get("retry_after")
+        rate = guard.get("mode") in ("normal", "custom", "auto", "autonomous")
+        timed = guard.get("blocked") and rate and isinstance(retry, (int, float)) and retry > 0
+        self.retry_deadline = time.monotonic() + retry if timed else None
 
     def retry_left(self):
-        retry = self.guard.get("retry_after") or 0
-        return max(0, retry - (time.monotonic() - getattr(self, "guard_at", time.monotonic())))
+        deadline = getattr(self, "retry_deadline", None)
+        return max(0, deadline - time.monotonic()) if deadline else 0
 
     def ticking(self):
         ""
         working = any(info.get("state") == "working" and info.get("since")
                       and time.time() - info["since"] < 3600 for info in self.presence.values())
-        return working or (self.guard.get("blocked") and self.retry_left() > 0)
+        hint = time.time() - max(self.ctrl_c_at, self.esc_at) < QUIT_WINDOW + 1
+        return working or self.retry_left() > 0 or hint
 
     def note(self, text, kind="dim", sticky=False):
         self.notes = [(text, kind, None if sticky else time.monotonic() + NOTE_SECONDS)]
