@@ -315,6 +315,17 @@ class ChatScreenTests(unittest.TestCase):
         screen.type("\r", 0.6)
         self.assertEqual([m["text"] for m in screen.messages()], ["first line\nsecond line"])
 
+    def test_large_paste_becomes_a_chip_and_sends_in_full(self):
+        screen = self.open()
+        big = "\n".join(f"line {n} " + "x" * 60 for n in range(200))
+        start = time.time()
+        screen.type("\x1b[200~" + big + "\x1b[201~", 0.3)
+        self.assertTrue(screen.pump_until("[Pasted text #1 · 200 lines]"))
+        screen.type("a", 0.2)
+        self.assertLess(time.time() - start, 3)
+        screen.type("\x7f\r", 0.8)
+        self.assertEqual(screen.messages()[-1]["text"], big)
+
     def test_pasted_code_keeps_its_indentation(self):
         screen = self.open()
         screen.type("\x1b[200~    def f():\n        return 1\n\x1b[201~\r", 0.6)

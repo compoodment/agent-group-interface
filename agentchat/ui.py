@@ -32,6 +32,7 @@ HELP = ["Enter send · Ctrl+J or Alt+Enter new line · ↑↓ history · Tab com
         "PgUp/PgDn scroll · Esc latest (twice: clear draft) · Ctrl+W word · Ctrl+C ×2 quit",
         "/auto 2h · /auto off · /claim path · /release path · /claims · /who · /quit"]
 PASTE_START, PASTE_END = "[200~", "[201~"
+CHIP_CHARS, CHIP_LINES = 1000, 12
 
 
 
@@ -199,6 +200,7 @@ class Screen:
         self.pending = []
         self.pending_tail = []
         self.pasting = None
+        self.chips = {}
         self.saved_draft = ""
         self.drawn_minute = 0
         self.running = True
@@ -590,14 +592,14 @@ class Screen:
             key = keys[index]
             if self.pasting is not None:
                 if key == "\x1b" and "".join(str(k) for k in keys[index + 1:index + 6]) == PASTE_END:
-                    self.insert(self.pasting.replace("\r\n", "\n").replace("\r", "\n"))
+                    self.paste("".join(self.pasting).replace("\r\n", "\n").replace("\r", "\n"))
                     self.pasting = None
                     index += 6
                     continue
                 if key == "\x1b" and len(keys) - index < 6:
                     break
                 if isinstance(key, str):
-                    self.pasting += key
+                    self.pasting.append(key)
                 index += 1
                 continue
             if key == "\x1b":
@@ -610,7 +612,7 @@ class Screen:
                     if started:
                         break
                 if "".join(str(k) for k in rest[:5]) == PASTE_START:
-                    self.pasting = ""
+                    self.pasting = []
                     index += 6
                     continue
                 if rest and rest[0] in ("\r", "\n", curses.KEY_ENTER):
@@ -648,6 +650,23 @@ class Screen:
             except curses.error:
                 break
         return bool(self.pending_tail)
+
+    def paste(self, text):
+        ""
+        lines = text.count("\n") + 1
+        if len(text) <= CHIP_CHARS and lines <= CHIP_LINES:
+            self.insert(text)
+            return
+        self.chips = getattr(self, "chips", {})
+        label = f"[Pasted text #{len(self.chips) + 1} · {lines} lines]" if lines > 1 else \
+                f"[Pasted text #{len(self.chips) + 1} · {len(text)} chars]"
+        self.chips[label] = text
+        self.insert(label)
+
+    def expand(self, text):
+        for label, pasted in getattr(self, "chips", {}).items():
+            text = text.replace(label, pasted)
+        return text
 
     def insert(self, text):
         self.draft = self.draft[:self.cursor] + text + self.draft[self.cursor:]
@@ -766,7 +785,12 @@ class Screen:
         if key == "\n":
             self.insert("\n")
         elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
-            if self.cursor:
+            chip = next((label for label in getattr(self, "chips", {})
+                         if self.draft[:self.cursor].endswith(label)), None)
+            if chip:
+                self.draft = self.draft[:self.cursor - len(chip)] + self.draft[self.cursor:]
+                self.cursor -= len(chip)
+            elif self.cursor:
                 self.draft = self.draft[:self.cursor - 1] + self.draft[self.cursor:]
                 self.cursor -= 1
         elif key == curses.KEY_DC or key == "\x04":
@@ -816,7 +840,7 @@ class Screen:
         changed = False
         try:
             if not text.lstrip().startswith("/") or text.startswith("//"):
-                store.append_message(store.USER, text[1:] if text.startswith("//") else text)
+                store.append_message(store.USER, self.expand(text[1:] if text.startswith("//") else text))
                 self.scroll, self.unseen = 0, {}
                 changed = True
             elif command == "/quit":
@@ -854,6 +878,7 @@ class Screen:
         if text not in self.history[-1:] and text.startswith("/"):
             self.history.append(text)
         self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
+        self.chips = {}
         self.notes = [n for n in self.notes if n[1] != "error"]
         if changed:
             try:
