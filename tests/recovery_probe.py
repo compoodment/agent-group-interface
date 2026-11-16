@@ -63,6 +63,29 @@ def main():
         finally:
             for probe in (first,second,third):
                 if probe:probe.close()
+
+    for committed in (False, True):
+        with tempfile.TemporaryDirectory(prefix='agentchat-send-boundary-',dir='/var/tmp') as directory:
+            root=Path(directory);data=root/'data';data.mkdir()
+            wrapper=root/'crash-chat'
+            wrapper.write_text("#!/usr/bin/python3\nimport sys, os\nsys.path.insert(0, "+repr(str(launcher.parent.parent))+")\nfrom agentchat import store\noriginal=store.append_message\ndef crash(*args, **kwargs):\n    "+("original(*args, **kwargs)" if committed else "pass")+"\n    os._exit(0)\nstore.append_message=crash\nfrom agentchat.cli import main\nmain()\n")
+            wrapper.chmod(0o700)
+            probe=Probe(wrapper,data)
+            try:
+                probe.send(b'boundary intent\r')
+                probe.process.wait(timeout=4)
+                records=probe.messages()
+                results[f'boundary_{committed}_correct_commit_count']=len(records)==int(committed)
+            finally:probe.close()
+            probe=Probe(launcher,data)
+            try:
+                restored=b'Restored your unsent draft' in probe.output
+                results[f'boundary_{committed}_correct_restore']=restored is (not committed)
+                probe.send(b'fresh after commit\r' if committed else b'\r')
+                records=probe.messages()
+                expected=['boundary intent','fresh after commit'] if committed else ['boundary intent']
+                results[f'boundary_{committed}_exactly_once']=[m['text'] for m in records]==expected
+            finally:probe.close()
     with tempfile.TemporaryDirectory(prefix='agentchat-read-marker-',dir='/var/tmp') as directory:
         root=Path(directory);probe=Probe(launcher,root)
         try:
