@@ -52,6 +52,19 @@ class Probe:
         os.write(self.master,data)
         self.collect()
 
+    def until(self,predicate,timeout=3):
+        ""
+        deadline=time.monotonic()+timeout
+        while not predicate():
+            if self.process.poll() is not None or time.monotonic()>=deadline:
+                return False
+            self.collect(min(.02,max(0,deadline-time.monotonic())))
+        return True
+
+    def wait_messages(self,count,timeout=3):
+        self.until(lambda:len(self.messages())>=count,timeout)
+        return self.messages()
+
     def messages(self):
         result=[]
         for path in sorted((self.root/'chat').glob('*.jsonl')):
@@ -89,7 +102,7 @@ def main():
         p.send(b'\x1b[200~first line\nsecond line\x1b[201~')
         results['paste_stays_draft']=not p.messages()
         p.send(b'\r')
-        messages=p.messages()
+        messages=p.wait_messages(1)
         results['paste_sends_one_message']=len(messages)==1 and messages[0]['text']=='first line\nsecond line'
     finally:p.close()
     p=Probe(launcher)
@@ -98,7 +111,7 @@ def main():
         p.send(b'0~first line\rsecond line\x1b[201~')
         results['fragmented_start_stays_draft']=not p.messages()
         p.send(b'\r')
-        messages=p.messages()
+        messages=p.wait_messages(1)
         results['fragmented_start_sends_one_message']=len(messages)==1 and messages[0]['text']=='first line\nsecond line'
     finally:p.close()
     p=Probe(launcher)
@@ -106,7 +119,7 @@ def main():
         text='    indented line\nsecond line\n'
         p.send(b'\x1b[200~'+text.encode()+b'\x1b[201~')
         p.send(b'\r')
-        messages=p.messages()
+        messages=p.wait_messages(1)
         results['paste_preserves_indentation']=len(messages)==1 and messages[0]['text']==text.rstrip()
     finally:p.close()
     p=Probe(launcher)
@@ -114,9 +127,10 @@ def main():
         broken=p.root/'chat/2000-01-01.jsonl'
         broken.write_text('invalid committed record\n')
         p.send(b'hello\r')
+        results['failed_send_error_visible']=p.until(lambda:b'Not sent:' in p.output)
         broken.unlink()
         p.send(b'\x7f\r')
-        messages=p.messages()
+        messages=p.wait_messages(1)
         results['failed_send_keeps_editable_draft']=len(messages)==1 and messages[0]['text']=='hell'
     finally:p.close()
     p=Probe(launcher)
@@ -124,7 +138,7 @@ def main():
         p.resize(3,10)
         p.resize(24,80)
         p.send(b'after resize\r')
-        results['interactive_after_small_resize']=any(m['text']=='after resize' for m in p.messages())
+        results['interactive_after_small_resize']=any(m['text']=='after resize' for m in p.wait_messages(1))
         results['no_traceback_on_resize']=b'Traceback' not in p.output
         p.stop(signal.SIGTERM)
         results['sigterm_restores_alt_screen']=p.output.rfind(b'\x1b[?1049l') > p.output.rfind(b'\x1b[?1049h')
