@@ -12,7 +12,7 @@ def _parser():
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("ui", help="Open the user's chat screen")
     say = commands.add_parser("say", help="Append a message")
-    say.add_argument("--from", dest="sender", choices=store.SENDERS, required=True)
+    say.add_argument("--from", dest="sender", choices=(store.USER,) + store.AGENTS, required=True)
     say.add_argument("--kind", choices=store.KINDS, default="msg")
     say.add_argument("text", nargs="+", metavar="TEXT")
     wait = commands.add_parser("wait", help="Wait for messages after an agent's last ack")
