@@ -30,6 +30,7 @@ class Probe:
         if self.process.poll() is not None:raise RuntimeError(self.output.decode(errors='replace'))
 
     def collect(self,duration=.25):
+        if self.master is None:return
         deadline=time.monotonic()+duration
         while time.monotonic()<deadline:
             ready,_,_=select.select([self.master],[],[],max(0,deadline-time.monotonic()))
@@ -67,7 +68,7 @@ class Probe:
 
     def close(self):
         self.stop()
-        os.close(self.master)
+        if self.master is not None:os.close(self.master)
         self.directory.cleanup()
 
 
@@ -126,6 +127,16 @@ def main():
         results['sigterm_exit_code']=p.process.returncode
         results['paste_mode_enabled']=b'\x1b[?2004h' in p.output
         results['sigterm_restores_paste_mode']=b'\x1b[?2004l' in p.output if results['paste_mode_enabled'] else False
+    finally:p.close()
+    p=Probe(launcher)
+    try:
+        os.close(p.master)
+        p.master=None
+        try:
+            p.process.wait(timeout=2)
+            results['terminal_hangup_exits_promptly']=True
+        except subprocess.TimeoutExpired:
+            results['terminal_hangup_exits_promptly']=False
     finally:p.close()
     print(json.dumps(results,indent=2))
     if any(value is False for value in results.values()):
