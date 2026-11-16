@@ -168,7 +168,7 @@ class Renderer:
         if width != self.cache_width:
             self.cache.clear()
             self.cache_width = width
-        messages = self.messages
+        messages = self.view if self.view is not None else self.messages
         for index in range(len(messages) - 1, -1, -1):
             message = messages[index]
             block = self.block(message, width)
@@ -179,13 +179,21 @@ class Renderer:
                 if self.block(messages[back], width):
                     previous = messages[back]
                     break
-            if previous is None or self._day(previous) != self._day(message):
+            if (self.view is None and previous is not None and self.new_after is not None
+                    and previous["id"] <= self.new_after < message["id"]):
+                separator = [([], None, False), self._new_rule(width), ([], None, False)]
+            elif previous is None or self._day(previous) != self._day(message):
                 separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
             elif not (self._is_proto(previous) and self._is_proto(message)):
                 separator = [([], None, False)]
             else:
                 separator = []
             yield message, separator + block
+
+    def _new_rule(self, width):
+        label = " new "
+        side = max(2, (width - len(label)) // 2)
+        return ([("─" * side + label + "─" * (width - side - len(label)), self.attr["user"])], None, False)
 
     def body_rows(self, width, height):
         ""
@@ -298,7 +306,10 @@ class Renderer:
         for row in rows:
             self._put_row(y, row, width)
             y += 1
-        if self.scroll and self.unseen:
+        if self.view is not None:
+            waiting = sum(self.unseen.values())
+            hint = f" History view{f' · {waiting} new' if waiting else ''} · Esc returns to latest "
+        elif self.scroll and self.unseen:
             hint = f" ▼ {sum(self.unseen.values())} new · {', '.join(self.unseen)} · Esc to jump "
         elif self.scroll:
             hint = " ▼ Esc to jump to latest "

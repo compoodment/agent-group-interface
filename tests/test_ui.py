@@ -275,6 +275,7 @@ class SubmitTests(unittest.TestCase):
         screen.draft, screen.cursor, screen.history, screen.notes = "hello", 5, [], []
         screen.history_pos, screen.stash, screen.scroll, screen.unseen = None, "", 0, {}
         screen.chips, screen.chip_count = {}, 0
+        screen.drafts, screen.view = None, None
         sent = []
         with mock.patch.object(store, "append_message", lambda *a: sent.append(a)), \
                 mock.patch.object(screen, "refresh_data", side_effect=OSError(5, "Input/output error"), create=True):
@@ -480,6 +481,47 @@ class ChatScreenTests(unittest.TestCase):
         screen.type("/find NEEDLE\r")
         self.assertTrue(screen.until(lambda: "the needle is here" in screen.term.text()))
         self.assertIn("Found #1", screen.term.text())
+
+    def test_unsent_draft_survives_a_crash(self):
+        screen = self.open()
+        screen.type("half-written thought")
+        time.sleep(1.6)
+        screen.pump(0.3)
+        os.kill(screen.pid, signal.SIGKILL)
+        os.waitpid(screen.pid, 0)
+        self.screen = again = ChatScreen(self.data)
+        self.assertTrue(again.until(lambda: "Restored your unsent draft" in again.term.text()))
+        self.assertIn("half-written thought", again.term.text())
+
+    def test_new_rule_marks_where_the_user_stopped_reading(self):
+        screen = self.open()
+        screen.chat("say", "--from", "codex", "already read")
+        screen.until(lambda: "already read" in screen.term.text())
+        screen.type("x\x7f")
+        screen.pump(0.3)
+        self.assertEqual(screen.quit(), 0)
+        screen.chat("say", "--from", "claude", "arrived while away")
+        self.screen = again = ChatScreen(self.data)
+        self.assertTrue(again.until(lambda: "arrived while away" in again.term.text()))
+        lines = again.term.text().splitlines()
+        rule = next(n for n, line in enumerate(lines) if " new " in line and "─" in line)
+        self.assertLess(next(n for n, line in enumerate(lines) if "already read" in line), rule)
+        self.assertGreater(next(n for n, line in enumerate(lines) if "arrived while away" in line), rule)
+
+    def test_find_opens_history_older_than_the_screen_holds(self):
+        seed(self.data, 1200)
+        log = next((Path(self.data) / "chat").glob("*.jsonl"))
+        lines = log.read_text().splitlines()
+        record = json.loads(lines[4])
+        record["text"] = "ancient needle here"
+        lines[4] = json.dumps(record)
+        log.write_text("\n".join(lines) + "\n")
+        screen = self.open()
+        screen.type("/find ancient needle\r")
+        self.assertTrue(screen.until(lambda: "ancient needle here" in screen.term.text()))
+        self.assertIn("History view", screen.term.text())
+        screen.type("\x1b")
+        self.assertTrue(screen.until(lambda: "History view" not in screen.term.text()))
 
     def test_quit_restores_the_terminal(self):
         screen = self.open()

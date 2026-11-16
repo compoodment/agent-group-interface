@@ -79,6 +79,14 @@ def _run(win, screen_box):
     screen = Screen(win)
     screen_box.append(screen)
     screen.refresh_data(initial=True)
+    screen.open_state()
+    try:
+        _loop(win, screen)
+    finally:
+        screen.close_state()
+
+
+def _loop(win, screen):
     wake_read, wake_write = os.pipe()
     os.set_blocking(wake_read, False)
     resize_read, resize_write = os.pipe()
@@ -134,6 +142,8 @@ def _run(win, screen_box):
             dirty = True
             if not screen.handle_pending():
                 return
+            screen.mark_seen()
+        screen.save_draft()
         if status_read in ready:
             try:
                 os.read(status_read, 4096)

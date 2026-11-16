@@ -6,7 +6,7 @@ import threading
 import time
 from collections import deque
 
-from agentchat import store
+from agentchat import store, ui_state
 from agentchat.ui.composer import Composer
 from agentchat.ui.render import Renderer
 from agentchat.ui.text import ME, TASK
@@ -26,6 +26,11 @@ class Screen(Renderer, Composer):
         self.expanded = set()
         self.body_height = 20
         self.found = None
+        self.view = None
+        self.new_after = None
+        self.marked = self.marked_at = 0
+        self.drafts = None
+        self.saved_state, self.edited_at = None, None
         self.cache = {}
         self.cache_width = None
         self.last_id = 0
@@ -86,7 +91,7 @@ class Screen(Renderer, Composer):
         for message in new:
             self._add(message)
             if not initial and message["sender"] != store.USER:
-                if self.scroll:
+                if self.scroll or self.view is not None:
                     self.unseen[message["sender"]] = self.unseen.get(message["sender"], 0) + 1
                 if self.mentions_me(message) or self._is_refusal(message):
                     ring = True
@@ -119,6 +124,68 @@ class Screen(Renderer, Composer):
     @staticmethod
     def _is_refusal(message):
         return message["sender"] == "system" and message["text"].startswith(("Agent loop guard", "Agent rate guard"))
+
+
+
+    def open_state(self):
+        try:
+            marker = ui_state.get_read_marker()
+            self.marked = marker
+            if self.messages and self.messages[0]["id"] <= marker < self.last_id:
+                self.new_after = marker
+        except (ValueError, OSError) as error:
+            self.note(f"Read marker unavailable: {error}", "error")
+        try:
+            self.drafts = ui_state.DraftSession()
+        except (ValueError, OSError) as error:
+            self.note(f"Draft saving unavailable: {error}", "error")
+            return
+        for warning in self.drafts.warnings:
+            self.note(warning, "error", sticky=True)
+        restored = self.drafts.restored
+        if restored:
+            self.draft, self.cursor = restored["draft"], restored["cursor"]
+            self.chips, self.chip_count = dict(restored["chips"]), restored["chip_count"]
+            self.note("Restored your unsent draft")
+        self.saved_state = self._draft_state()
+
+    def _draft_state(self):
+        return (self.draft, self.cursor, dict(self.chips), self.chip_count)
+
+    def save_draft(self, now=False):
+        ""
+        if not self.drafts:
+            return
+        state = self._draft_state()
+        if state == self.saved_state:
+            self.edited_at = None
+            return
+        if self.edited_at is None:
+            self.edited_at = time.monotonic()
+        if not now and time.monotonic() - self.edited_at < 1:
+            return
+        try:
+            self.drafts.save(*state)
+            self.saved_state, self.edited_at = state, None
+        except (ValueError, OSError) as error:
+            self.note(f"Draft not saved: {error}", "error")
+            self.edited_at = time.monotonic()
+
+    def mark_seen(self, now=False):
+        ""
+        if self.last_id <= self.marked or (not now and time.monotonic() - self.marked_at < 2):
+            return
+        self.marked_at = time.monotonic()
+        try:
+            self.marked = ui_state.mark_read(self.last_id)
+        except (ValueError, OSError):
+            pass
+
+    def close_state(self):
+        self.save_draft(now=True)
+        self.mark_seen(now=True)
+        if self.drafts:
+            self.drafts.close()
 
     def refresh_status(self, force=False):
         ""

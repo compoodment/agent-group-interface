@@ -195,6 +195,8 @@ class Composer:
         now = time.time()
         if self.help:
             self.help = False
+        elif self.view is not None:
+            self.view, self.scroll, self.unseen = None, 0, {}
         elif self.scroll:
             self.scroll, self.unseen = 0, {}
         elif self.draft and now - self.esc_at < QUIT_WINDOW:
@@ -337,7 +339,7 @@ class Composer:
             self.note("Usage: /find some words · /find again for older matches", "error")
             return
         needle = query.casefold()
-        for message in reversed(self.messages):
+        for message in reversed(self.view if self.view is not None else self.messages):
             if before is not None and message["id"] >= before:
                 continue
             if message["kind"] == "msg" and needle in message["text"].casefold():
@@ -345,15 +347,15 @@ class Composer:
                 self.jump_to(message["id"])
                 self.note(f"Found #{message['id']} · /find for older · Esc to return")
                 return
-        older = None
-        if hasattr(store, "search_messages"):
-            oldest = self.messages[0]["id"] if self.messages else None
-            hits = store.search_messages(query, limit=1, before_id=min(filter(None, (before, oldest)), default=None))
-            older = hits[-1] if hits else None
+        shown = self.view if self.view is not None else self.messages
+        oldest = shown[0]["id"] if shown else None
+        hits = store.search_messages(query, limit=1, before_id=min(filter(None, (before, oldest)), default=None))
+        older = hits[-1] if hits else None
         if older:
             self.found = (query, older["id"])
-            name = "you" if older["sender"] == store.USER else older["sender"]
-            self.note(f"#{older['id']} {name}: {fit(' '.join(clean(older['text']).split()), 160)}", sticky=True)
+            self.view = store.read_messages(max(0, older["id"] - 15), limit=40)
+            self.jump_to(older["id"])
+            self.note(f"Found #{older['id']} in history · /find for older · Esc returns to latest")
         else:
             self.found = None
             self.note(f"No older message contains \"{query}\"")
@@ -367,7 +369,7 @@ class Composer:
         try:
             if not text.lstrip().startswith("/") or text.startswith("//"):
                 store.append_message(store.USER, self.expand(text[1:] if text.startswith("//") else text))
-                self.scroll, self.unseen = 0, {}
+                self.scroll, self.unseen, self.view = 0, {}, None
                 changed = True
             elif command == "/quit":
                 self.running = False
@@ -416,6 +418,7 @@ class Composer:
         self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
         self.chips = {}
         self.notes = [n for n in self.notes if n[1] != "error"]
+        self.save_draft(now=True)
         if changed:
             try:
                 self.refresh_data()
