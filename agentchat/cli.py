@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import sys
 
 from agentchat import store
@@ -21,6 +22,10 @@ def _parser():
     ack = commands.add_parser("ack", help="Acknowledge messages after handling them")
     ack.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     ack.add_argument("id", type=int)
+    status = commands.add_parser("status", help="Publish a bounded presence lease")
+    status.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
+    status.add_argument("state", choices=("listening", "working", "idle"))
+    status.add_argument("--note", default="")
     for command, help_text in [("take", "Atomically claim a user request before starting work"),
                                ("release-task", "Release a completed or handed-off request")]:
         task = commands.add_parser(command, help=help_text)
@@ -43,13 +48,19 @@ def main(argv=None):
             print(json.dumps(action(args.agent, args.id), ensure_ascii=False))
         elif args.command == "ack":
             store.set_ack(args.agent, args.id)
+        elif args.command == "status":
+            print(json.dumps(store.set_presence(args.agent, args.state, args.note), ensure_ascii=False))
         elif args.command == "wait":
             after = store.get_ack(args.agent)
+            if args.timeout < 0 or not math.isfinite(args.timeout):
+                raise ValueError("timeout must be a finite non-negative number")
+            store.set_presence(args.agent, "listening", ttl=args.timeout + 60)
             if not store.wait_for_change(after, args.timeout):
                 return 2
             messages = store.read_messages(after)
             if not messages:
                 return 2
+            store.set_presence(args.agent, "working")
             for message in messages:
                 print(json.dumps(message, ensure_ascii=False))
         return 0

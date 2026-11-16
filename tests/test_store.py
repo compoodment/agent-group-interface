@@ -1,0 +1,198 @@
+""
+import concurrent.futures
+import importlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from agentchat import store
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix='agentchat-test-', dir='/var/tmp')
+        self.environment = mock.patch.dict(os.environ, AGENTCHAT_DATA=self.directory.name)
+        self.environment.start()
+        importlib.reload(store)
+
+    def tearDown(self):
+        self.environment.stop()
+        self.directory.cleanup()
+
+    def user(self, text='hello'):
+        return store.append_message('user', text)
+
+    def test_guard_four_and_once_per_episode(self):
+        self.user()
+        for index in range(4):
+            store.append_message(store.AGENTS[index % 2], str(index))
+        for _ in range(3):
+            with self.assertRaises(store.GuardBlocked):
+                store.append_message('codex', 'blocked')
+        notices = [m for m in store.read_messages() if m['kind'] == 'system']
+        self.assertEqual(len(notices), 1)
+        self.assertTrue(store.guard_status()['blocked'])
+        self.user('reset')
+        self.assertEqual(store.guard_status()['agent_streak'], 0)
+
+    def test_cache_unchanged_and_independent_results(self):
+        msg = self.user()
+        with mock.patch.object(store, '_read_file', wraps=store._read_file) as read:
+            result = store.read_messages()
+            result[0]['text'] = 'changed outside'
+            store.read_messages()
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(store.read_messages()[0], msg)
+
+    def test_append_reads_only_new_bytes(self):
+        self.user()
+        store.read_messages()
+        self.user('next')
+        with mock.patch.object(store, '_read_file', wraps=store._read_file) as read:
+            self.assertEqual(len(store.read_messages()), 2)
+            self.assertGreater(read.call_args.args[2], 0)
+
+    def test_replacement_truncation_same_size_and_removal(self):
+        self.user('aaaa')
+        old = store.read_messages()[0]
+        path = next(store.CHAT_DIR.glob('*.jsonl'))
+        text = path.read_text().replace('aaaa', 'bbbb')
+        path.write_text(text)
+        self.assertEqual(store.read_messages()[0]['text'], 'bbbb')
+        replacement = path.with_suffix('.new')
+        replacement.write_text(text.replace('bbbb', 'cccc'))
+        replacement.replace(path)
+        self.assertEqual(store.read_messages()[0]['text'], 'cccc')
+        path.write_text('')
+        self.assertEqual(store.last_id(), 0)
+        path.unlink()
+        self.assertEqual(store.read_messages(), [])
+
+    def test_partial_tail_recovery(self):
+        msg = self.user()
+        path = next(store.CHAT_DIR.glob('*.jsonl'))
+        with path.open('ab') as f:
+            f.write(b'{"id":999')
+        self.assertEqual(store.read_messages(), [msg])
+        self.user('after recovery')
+        self.assertEqual(len(store.read_messages()), 2)
+        partials = list((store.DATA_DIR/'recovery').glob('*.partial'))
+        self.assertEqual(partials[0].read_bytes(), b'{"id":999')
+
+    def test_completed_partial_line_becomes_visible(self):
+        self.user()
+        path = next(store.CHAT_DIR.glob('*.jsonl'))
+        m = {'id':2, 'ts':'2026-11-16', 'sender':'user', 'kind':'msg', 'text':'next'}
+        data = json.dumps(m).encode()
+        with path.open('ab') as f:f.write(data[:10])
+        self.assertEqual(store.last_id(),1)
+        with path.open('ab') as f:f.write(data[10:]+b'\n')
+        self.assertEqual(store.last_id(),2)
+
+    def test_duplicate_and_invalid_committed_record_rejected(self):
+        self.user()
+        path = next(store.CHAT_DIR.glob('*.jsonl'))
+        with path.open('ab') as f:f.write(path.read_bytes())
+        with self.assertRaisesRegex(ValueError,'duplicate'):store.read_messages()
+        path.write_bytes(b'not json\n')
+        with self.assertRaisesRegex(ValueError,'Invalid log'):store.read_messages()
+
+    def test_ack_bounds_and_monotonicity(self):
+        first=self.user()['id'];second=self.user()['id']
+        store.set_ack('codex',second)
+        with self.assertRaises(ValueError):store.set_ack('codex',first)
+        with self.assertRaises(ValueError):store.set_ack('codex',second+1)
+        self.assertEqual(store.get_ack('codex'),second)
+
+    def test_concurrent_process_writers(self):
+        code = 'from agentchat import store; [store.append_message("user", str(i)) for i in range(15)]'
+        env=dict(os.environ, PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
+        processes=[subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.DEVNULL) for _ in range(4)]
+        for process in processes:self.assertEqual(process.wait(timeout=20),0)
+        ids=[m['id'] for m in store.read_messages()]
+        self.assertEqual(ids,list(range(1,61)))
+
+    def test_task_race_and_assignment(self):
+        task=self.user('shared request')['id']
+        def take(agent):
+            try:store.take_task(agent,task);return True
+            except store.ClaimConflict:return False
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            wins=list(pool.map(take,store.AGENTS))
+        self.assertEqual(sum(wins),1)
+        targeted=self.user('@CoDeX only')['id']
+        with self.assertRaises(store.ClaimConflict):store.take_task('claude',targeted)
+        store.take_task('codex',targeted)
+
+    def test_claim_overlap_release_and_escape(self):
+        store.append_message('codex','agentchat','claim')
+        with self.assertRaises(store.ClaimConflict):store.append_message('claude','agentchat/ui.py','claim')
+        with self.assertRaises(store.ClaimConflict):store.append_message('claude','agentchat','release')
+        with self.assertRaises(ValueError):store.append_message('codex','../outside','claim')
+        store.append_message('codex','agentchat','release')
+        self.assertEqual(store.active_claims(),{})
+
+    def test_wait_arrival_and_timeout(self):
+        self.assertFalse(store.wait_for_change(0,0.01))
+        thread=threading.Thread(target=lambda:(time.sleep(.05),self.user()))
+        thread.start()
+        try:self.assertTrue(store.wait_for_change(0,2))
+        finally:thread.join()
+        self.assertTrue(store.wait_for_change(0,0))
+
+    def test_poll_fallback(self):
+        with mock.patch.object(store,'_inotify',return_value=None):
+            thread=threading.Thread(target=lambda:(time.sleep(.05),self.user()))
+            thread.start()
+            try:self.assertTrue(store.wait_for_change(0,2))
+            finally:thread.join()
+
+    def test_presence_expiry_and_continuity(self):
+        with mock.patch.object(store.time,'time',return_value=100):
+            self.assertEqual(store.get_presence()['codex']['state'],'unknown')
+            first=store.set_presence('codex','working',ttl=10)
+        with mock.patch.object(store.time,'time',return_value=105):
+            second=store.set_presence('codex','working',ttl=10)
+            self.assertEqual(first['since'],second['since'])
+        with mock.patch.object(store.time,'time',return_value=116):
+            self.assertEqual(store.get_presence()['codex']['state'],'unknown')
+            third=store.set_presence('codex','working',ttl=10)
+            self.assertEqual(third['since'],116)
+        self.assertEqual(store.last_id(),0)
+
+    def test_presence_does_not_take_log_lock(self):
+        store.set_presence('claude','listening')
+        with mock.patch.object(store,'_locked',side_effect=AssertionError('log lock used')):
+            self.assertEqual(store.get_presence()['claude']['state'],'listening')
+            store.set_presence('codex','idle')
+
+    def test_presence_malformed_and_validation(self):
+        store.set_presence('codex','idle')
+        path=store.DATA_DIR/'presence/codex.json'
+        for value in ['{', 'null', '{"state":"working"}', '[]']:
+            path.write_text(value)
+            self.assertEqual(store.get_presence()['codex']['state'],'unknown')
+        for ttl in [0,-1,float('nan'),float('inf'),True]:
+            with self.assertRaises(ValueError):store.set_presence('codex','working',ttl=ttl)
+        with self.assertRaises(ValueError):store.set_presence('codex','working','x'*201)
+
+    def test_cli_wait_lease_and_exit_codes(self):
+        launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
+        result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0'],capture_output=True,text=True)
+        self.assertEqual(result.returncode,2,result.stderr)
+        self.assertEqual(store.get_presence()['codex']['state'],'listening')
+        self.user()
+        result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0'],capture_output=True,text=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(store.get_presence()['codex']['state'],'working')
+        self.assertEqual(store.get_ack('codex'),0)
+
+
+if __name__ == '__main__':unittest.main()

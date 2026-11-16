@@ -1,5 +1,6 @@
 ""
 
+from bisect import bisect_right
 import ctypes
 import fcntl
 import json
@@ -8,6 +9,7 @@ import os
 import re
 import select
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -26,6 +28,10 @@ SENDERS = (USER, "system") + AGENTS
 KINDS = ("msg", "claim", "release", "system")
 GUARD_LIMIT = 4
 _GUARD_NOTICE = "Agent loop guard: "
+_cache_lock = threading.RLock()
+_file_cache = {}
+_record_signature = None
+_record_cache = []
 
 
 class GuardBlocked(Exception):
@@ -72,31 +78,68 @@ def _integer(value, name):
 
 def _records():
     ""
+    with _cache_lock:
+        return _cached_records()
+
+
+def _cached_records():
+    global _record_signature, _record_cache
+    paths = sorted(CHAT_DIR.glob("*.jsonl"))
+    signature = tuple((str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns,
+                       st.st_ctime_ns) for path in paths for st in [path.stat()])
+    if signature == _record_signature:
+        return _record_cache
     messages = []
     seen = set()
-    for path in sorted(CHAT_DIR.glob("*.jsonl")):
-        with path.open("rb") as stream:
-            for line_number, line in enumerate(stream, 1):
-                if not line.endswith(b"\n"):
-                    continue
-                try:
-                    message = json.loads(line)
-                    if (not isinstance(message, dict)
-                            or type(message.get("id")) is not int
-                            or message["id"] < 1
-                            or message.get("sender") not in SENDERS
-                            or message.get("kind") not in KINDS
-                            or not isinstance(message.get("ts"), str)
-                            or not isinstance(message.get("text"), str)):
-                        raise ValueError("invalid message fields")
-                    if message["id"] in seen:
-                        raise ValueError("duplicate message id")
-                except (ValueError, UnicodeError) as error:
-                    raise ValueError(f"Invalid log record at {path.name}:{line_number}: {error}") from error
-                seen.add(message["id"])
-                messages.append(message)
+    next_cache = {}
+    for path, stamp in zip(paths, signature):
+        previous = _file_cache.get(str(path))
+
+
+        incremental = (previous is not None and previous[0][1:3] == stamp[1:3]
+                       and stamp[3] > previous[0][3])
+        if previous is not None and previous[0] == stamp:
+            records, offset, line_number = previous[1:]
+        else:
+            records = list(previous[1]) if incremental else []
+            offset = previous[2] if incremental else 0
+            line_number = previous[3] if incremental else 0
+            records, offset, line_number = _read_file(path, records, offset, line_number)
+        next_cache[str(path)] = (stamp, records, offset, line_number)
+        for message in records:
+            if message["id"] in seen:
+                raise ValueError(f"Invalid log record at {path.name}: duplicate message id")
+            seen.add(message["id"])
+        messages.extend(records)
     messages.sort(key=lambda message: message["id"])
+    _file_cache.clear()
+    _file_cache.update(next_cache)
+    _record_signature, _record_cache = signature, messages
     return messages
+
+
+def _read_file(path, messages, offset, line_number):
+    with path.open("rb") as stream:
+        stream.seek(offset)
+        for line in stream:
+            if not line.endswith(b"\n"):
+                break
+            line_number += 1
+            try:
+                message = json.loads(line)
+                if (not isinstance(message, dict)
+                        or type(message.get("id")) is not int
+                        or message["id"] < 1
+                        or message.get("sender") not in SENDERS
+                        or message.get("kind") not in KINDS
+                        or not isinstance(message.get("ts"), str)
+                        or not isinstance(message.get("text"), str)):
+                    raise ValueError("invalid message fields")
+            except (ValueError, UnicodeError) as error:
+                raise ValueError(f"Invalid log record at {path.name}:{line_number}: {error}") from error
+            messages.append(message)
+            offset += len(line)
+    return messages, offset, line_number
 
 
 def _sync_directory(path):
@@ -319,8 +362,66 @@ def read_messages(after_id=None, limit=None):
         if limit == 0:
             return []
     with _locked():
-        messages = [message for message in _records() if message["id"] > after_id]
-    return messages if limit is None else messages[:limit]
+        records = _records()
+        start = bisect_right(records, after_id, key=lambda message: message["id"])
+        messages = records[start:] if limit is None else records[start:start + limit]
+    return [dict(message) for message in messages]
+
+
+def last_id():
+    ""
+    with _locked():
+        messages = _records()
+        return messages[-1]["id"] if messages else 0
+
+
+def set_presence(agent, state, note="", *, ttl=900):
+    _agent(agent)
+    if state not in ("listening", "working", "idle"):
+        raise ValueError("Presence state must be listening, working or idle")
+    if not isinstance(note, str) or len(note) > 200:
+        raise ValueError("Presence note must be a string of at most 200 characters")
+    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or not math.isfinite(ttl) or ttl <= 0:
+        raise ValueError("Presence lease must be finite and positive")
+    _prepare()
+    directory = DATA_DIR / "presence"
+    directory.mkdir(exist_ok=True, mode=0o700)
+    fd = os.open(directory / f"{agent}.lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        now = time.time()
+        previous = get_presence()[agent]
+        since = previous["since"] if previous["state"] == state else now
+        presence = {"state": state, "since": since, "updated_at": now,
+                    "expires_at": now + ttl, "note": note}
+        _atomic_write(directory / f"{agent}.json",
+                      (json.dumps(presence, ensure_ascii=False) + "\n").encode())
+        return presence
+    finally:
+        os.close(fd)
+
+
+def get_presence():
+    ""
+    _prepare()
+    result = {}
+    now = time.time()
+    for agent in AGENTS:
+        unknown = {"state": "unknown", "since": None, "updated_at": None,
+                   "expires_at": None, "note": ""}
+        try:
+            value = json.loads((DATA_DIR / "presence" / f"{agent}.json").read_text())
+            valid = (isinstance(value, dict)
+                     and value.get("state") in ("listening", "working", "idle")
+                     and isinstance(value.get("note"), str) and len(value["note"]) <= 200
+                     and all(type(value.get(key)) in (int, float) and math.isfinite(value[key])
+                             for key in ("since", "updated_at", "expires_at"))
+                     and value["since"] <= value["updated_at"] < value["expires_at"]
+                     and value["updated_at"] <= now < value["expires_at"])
+            result[agent] = value if valid else unknown
+        except (FileNotFoundError, ValueError, UnicodeError):
+            result[agent] = unknown
+    return result
 
 
 def guard_status():
