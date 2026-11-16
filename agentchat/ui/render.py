@@ -319,6 +319,8 @@ class Renderer:
     def footer(self):
         guard = self.guard
         mode = guard.get("mode")
+        if mode is None:
+            return "checking mode…", self.attr["dim"]
         if mode in ("normal", "auto", "custom"):
             label = "custom" if mode == "auto" else mode
             window = guard.get("window_seconds") or 60

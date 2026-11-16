@@ -715,6 +715,14 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "❯ x" in screen.term.text()))
         self.assertNotIn("rgb:", screen.term.text())
 
+    def test_mode_commands_update_the_footer_at_once(self):
+        screen = self.open()
+        footer = lambda: screen.term.text().splitlines()[-1]
+        for command, expect in [("/custom 10 1 60", "custom · 0/10 per min until"), ("/pause", "paused ·"),
+                                ("/resume", "custom · "), ("/custom off", "normal · 0/4 per min")]:
+            screen.type(command + "\r")
+            self.assertTrue(screen.until(lambda: expect in footer(), 5), f"{command}: {footer()}")
+
     def test_quit_restores_the_terminal(self):
         screen = self.open()
         screen.chat("say", "--from", "claude", "a message to keep")

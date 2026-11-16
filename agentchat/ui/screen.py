@@ -43,7 +43,7 @@ class Screen(Renderer, Composer):
         self.cache = {}
         self.cache_width = None
         self.last_id = 0
-        self.guard = {"blocked": False, "agent_streak": 0, "limit": store.GUARD_LIMIT, "mode": "supervised"}
+        self.guard = {"mode": None}
         self.refused = False
         self.claims = {}
         self.presence = {}
