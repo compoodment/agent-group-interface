@@ -245,6 +245,17 @@ class ChatScreen:
         return [json.loads(line) for path in sorted(folder.glob("*.jsonl"))
                 for line in path.read_text().splitlines()]
 
+    def quit_wait(self, seconds=10):
+        ""
+        end = time.time() + seconds
+        while time.time() < end:
+            done, status = os.waitpid(self.pid, os.WNOHANG)
+            if done:
+                self.pump(0.05)
+                return os.waitstatus_to_exitcode(status)
+            self.pump(0.02)
+        return None
+
     def quit(self):
         self.type("\x03\x03", 0)
         end = time.time() + 5
@@ -864,6 +875,36 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()][-1] == "new one"))
         self.assertTrue(screen.until(lambda: "Message claude and codex" in screen.term.text().splitlines()[-3]))
 
+    def test_quitting_during_a_stuck_send_waits_then_exits(self):
+        env, gate, _ = self.journal_shim()
+        Path(gate).touch()
+        screen = self.open(**env)
+        screen.type("keep me safe\r")
+        self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
+        screen.type("\x03\x03", 0)
+        self.assertTrue(screen.until(lambda: "still saving your message" in screen.term.text()))
+        screen.pump(16)
+        self.assertEqual(os.waitpid(screen.pid, os.WNOHANG)[0], 0, "quit before the send was saved")
+        self.assertIn("still saving your message", screen.term.text())
+        os.remove(gate)
+        self.assertEqual(screen.quit_wait(), 0)
+        self.assertEqual([m["text"] for m in screen.messages()], ["keep me safe"])
+
+    def test_forcing_quit_during_a_stuck_send_prints_the_unsent_text(self):
+        env, gate, _ = self.journal_shim()
+        Path(gate).touch()
+        screen = self.open(**env)
+        screen.type("do not lose this\r")
+        self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
+        screen.type("\x03\x03", 0)
+        self.assertTrue(screen.until(lambda: "still saving your message" in screen.term.text()))
+        screen.type("\x03", 0)
+        self.assertEqual(screen.quit_wait(), 0)
+        tail = screen.raw.decode("utf-8", "replace")
+        self.assertIn("NOT sent or saved", tail)
+        self.assertIn("do not lose this", tail.split("NOT sent or saved")[-1])
+        os.remove(gate)
+
     def test_a_failed_journal_write_keeps_the_draft_for_retry(self):
         env, _, fail = self.journal_shim()
         Path(fail).touch()
@@ -896,7 +937,7 @@ class ChatScreenTests(ScreenCase):
         for mode in ("/pause", "/mode wait"):
             screen.type(mode + "\r")
             screen.pump(1.5)
-            ticks = lambda: sum(map(int, open(f"/proc/{screen.pid}/stat").read().split()[13:15]))
+            ticks = lambda: sum(map(int, Path(f"/proc/{screen.pid}/stat").read_text().split()[13:15]))
             before = ticks()
             screen.pump(4.0)
             self.assertLess(ticks() - before, 40, f"{mode}: busy while idle")

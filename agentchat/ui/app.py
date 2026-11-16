@@ -163,7 +163,13 @@ def _loop(win, screen):
             dirty = True
             if not screen.handle_pending():
                 screen.capture_seen()
-                return
+                if screen.force_quit or not screen.writes_pending():
+                    return
+                screen.closing = True
+                screen.notes = [("still saving your message… · Ctrl+C again to quit anyway", "error", None)]
+                dirty = True
+        if screen.closing and not screen.writes_pending():
+            return
         screen.capture_seen()
         screen.flush_seen()
         screen.save_draft()
@@ -194,6 +200,10 @@ def _loop(win, screen):
 
 def _goodbye(screen):
     ""
+    if screen.unsaved:
+        print("AgentChat · NOT sent or saved (the disk was still busy when you quit). Your text:")
+        print(screen.unsaved)
+        print()
     recent = [m for m in list(screen.messages)[-12:] if m["kind"] == "msg"]
     if not recent:
         return

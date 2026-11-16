@@ -75,6 +75,9 @@ class Screen(Renderer, Composer):
         self.saved_state, self.edited_at = None, None
         self.writer = None
         self.sending = None
+        self.closing = False
+        self.force_quit = False
+        self.unsaved = ""
         self.cache = {}
         self.cache_width = None
         self.last_id = 0
@@ -295,14 +298,18 @@ class Screen(Renderer, Composer):
         else:
             threading.Thread(target=write, daemon=True).start()
 
+    def writes_pending(self):
+        return bool(self.writer and (self.sending or self.writer.jobs.unfinished_tasks))
+
     def close_state(self):
         if self.writer:
-            finished = self.writer.drain(15)
+            finished = self.writer.drain(0 if self.force_quit else 15)
             self.apply_writes()
             self.writer = None
             if not finished:
 
 
+                self.unsaved = (self.sending or self._draft_state())[0]
                 self.flush_seen(now=True)
                 return
         self.save_draft(now=True)

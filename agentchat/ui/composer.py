@@ -383,6 +383,9 @@ class Composer:
         if key not in ("\x03",) and self.notes and self.notes[0][2] is not None:
             self.notes = []
         if key == "\x03":
+            if self.closing:
+                self.force_quit = True
+                return False
             if time.time() - self.ctrl_c_at < QUIT_WINDOW:
                 return False
             self.ctrl_c_at = time.time()
