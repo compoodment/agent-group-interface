@@ -26,6 +26,9 @@ def _parser():
     status.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     status.add_argument("state", choices=("listening", "working", "idle"))
     status.add_argument("--note", default="")
+    auto = commands.add_parser("auto", help="Set a user-authorized autonomous time window")
+    auto.add_argument("--seconds", type=float, required=True)
+    commands.add_parser("guard", help="Show guard mode and any retry delay")
     for command, help_text in [("take", "Atomically claim a user request before starting work"),
                                ("release-task", "Release a completed or handed-off request")]:
         task = commands.add_parser(command, help=help_text)
@@ -50,6 +53,10 @@ def main(argv=None):
             store.set_ack(args.agent, args.id)
         elif args.command == "status":
             print(json.dumps(store.set_presence(args.agent, args.state, args.note), ensure_ascii=False))
+        elif args.command == "auto":
+            print(json.dumps(store.set_autonomy(args.seconds)))
+        elif args.command == "guard":
+            print(json.dumps(store.guard_status()))
         elif args.command == "wait":
             after = store.get_ack(args.agent)
             if args.timeout < 0 or not math.isfinite(args.timeout):

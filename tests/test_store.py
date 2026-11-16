@@ -194,5 +194,39 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(store.get_presence()['codex']['state'],'working')
         self.assertEqual(store.get_ack('codex'),0)
 
+    def test_autonomy_rate_window_and_user_does_not_reset(self):
+        with mock.patch.object(store.time,'time',return_value=time.time()):
+            store.set_autonomy(3600)
+        for index in range(8):store.append_message(store.AGENTS[index % 2],str(index))
+        status=store.guard_status()
+        self.assertEqual(status['mode'],'autonomous')
+        self.assertTrue(status['blocked'])
+        self.assertGreater(status['retry_after'],590)
+        self.user('user still allowed')
+        for _ in range(2):
+            with self.assertRaisesRegex(store.GuardBlocked,'retry after'):
+                store.append_message('codex','blocked')
+        notices=[m for m in store.read_messages() if m['text'].startswith(store._RATE_NOTICE)]
+        self.assertEqual(len(notices),1)
+        with mock.patch.object(store.time,'time',return_value=time.time()+601):
+            self.assertFalse(store.guard_status()['blocked'])
+            store.append_message('codex','resumed without user')
+
+    def test_autonomy_expiry_disable_and_malformed(self):
+        start=time.time()
+        store.set_autonomy(30)
+        for i in range(4):store.append_message('codex',str(i))
+        with mock.patch.object(store.time,'time',return_value=start+31):
+            self.assertEqual(store.guard_status()['mode'],'supervised')
+            self.assertTrue(store.guard_status()['blocked'])
+        store.set_autonomy(100)
+        store.set_autonomy(0)
+        self.assertEqual(store.guard_status()['mode'],'supervised')
+        for text in ['null','[]','{','{"expires_at":"forever"}']:
+            (store.DATA_DIR/'autonomy.json').write_text(text)
+            self.assertEqual(store.guard_status()['mode'],'supervised')
+        for value in [-1,86401,True,float('inf'),float('nan')]:
+            with self.assertRaises(ValueError):store.set_autonomy(value)
+
 
 if __name__ == '__main__':unittest.main()

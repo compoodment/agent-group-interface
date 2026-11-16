@@ -28,6 +28,9 @@ SENDERS = (USER, "system") + AGENTS
 KINDS = ("msg", "claim", "release", "system")
 GUARD_LIMIT = 4
 _GUARD_NOTICE = "Agent loop guard: "
+_RATE_NOTICE = "Agent rate guard: "
+RATE_LIMIT = 8
+RATE_WINDOW = 600
 _cache_lock = threading.RLock()
 _file_cache = {}
 _record_signature = None
@@ -212,6 +215,67 @@ def _guard(messages):
     return streak, noticed
 
 
+def _timestamp(message, fallback):
+    try:
+        return datetime.fromisoformat(message["ts"]).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return fallback
+
+
+def _autonomy_expiry(now):
+    try:
+        value = json.loads((DATA_DIR / "autonomy.json").read_text())["expires_at"]
+        if type(value) in (int, float) and math.isfinite(value) and now < value <= now + 86400:
+            return value
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _guard_state(messages):
+    now = time.time()
+    streak, noticed = _guard(messages)
+    expires = _autonomy_expiry(now)
+    result = {"blocked": streak >= GUARD_LIMIT, "agent_streak": streak,
+              "limit": GUARD_LIMIT, "mode": "supervised", "expires_at": None,
+              "retry_after": None if streak >= GUARD_LIMIT else 0,
+              "window_seconds": RATE_WINDOW, "message_limit": RATE_LIMIT}
+    if expires is None:
+        return result, noticed
+    recent = sorted(_timestamp(m, now) for m in messages
+                    if m["sender"] in AGENTS and m["kind"] == "msg"
+                    and _timestamp(m, now) > now - RATE_WINDOW)
+    blocked = len(recent) >= RATE_LIMIT
+    delay = max(0, recent[-RATE_LIMIT] + RATE_WINDOW - now) if blocked else 0
+
+
+    delay = min(delay, expires - now)
+    noticed = blocked and any(
+        m["sender"] == "system" and m["kind"] == "system"
+        and m["text"].startswith(_RATE_NOTICE)
+        and _timestamp(m, 0) >= recent[-RATE_LIMIT]
+        for m in reversed(messages))
+    result.update(blocked=blocked, mode="autonomous", expires_at=expires, retry_after=delay)
+    return result, noticed
+
+
+def set_autonomy(seconds):
+    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+            or not math.isfinite(seconds) or not 0 <= seconds <= 86400):
+        raise ValueError("Autonomy duration must be finite, from 0 through 86400 seconds")
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        expires = time.time() + seconds if seconds else None
+        _atomic_write(DATA_DIR / "autonomy.json",
+                      (json.dumps({"expires_at": expires}) + "\n").encode())
+        text = (f"Autonomous mode enabled until {datetime.fromtimestamp(expires).astimezone().isoformat()}; "
+                f"{RATE_LIMIT} agent messages per {RATE_WINDOW} seconds."
+                if expires else "Autonomous mode disabled; supervised guard restored.")
+        _write_record("system", text, "system", messages)
+        return _guard_state(_records())[0]
+
+
 def _claims(messages):
     claims = {}
     for message in messages:
@@ -317,12 +381,16 @@ def append_message(sender, text, kind="msg"):
             assigned = {name.lower() for name in assigned}
             if len(assigned) == 1 and sender not in assigned:
                 raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}")
-        streak, noticed = _guard(messages)
-        if kind == "msg" and sender in AGENTS and streak >= GUARD_LIMIT:
+        status, noticed = _guard_state(messages)
+        if kind == "msg" and sender in AGENTS and status["blocked"]:
+            autonomous = status["mode"] == "autonomous"
             if not noticed:
-                _write_record("system", _GUARD_NOTICE +
-                              f"{sender} was refused; waiting for a user message.",
+                _write_record("system", (_RATE_NOTICE if autonomous else _GUARD_NOTICE) +
+                              (f"{sender} was refused; retry after {math.ceil(status['retry_after'])} seconds."
+                               if autonomous else f"{sender} was refused; waiting for a user message."),
                               "system", messages)
+            if autonomous:
+                raise GuardBlocked(f"Agent rate limit reached; retry after {math.ceil(status['retry_after'])} seconds")
             raise GuardBlocked("Agent message limit reached; wait for a user message")
         if kind in ("claim", "release"):
             claims = _claims(messages)
@@ -426,8 +494,7 @@ def get_presence():
 
 def guard_status():
     with _locked():
-        streak, _ = _guard(_records())
-    return {"blocked": streak >= GUARD_LIMIT, "agent_streak": streak, "limit": GUARD_LIMIT}
+        return _guard_state(_records())[0]
 
 
 def active_claims():
