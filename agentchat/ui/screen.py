@@ -77,7 +77,10 @@ class Screen(Renderer, Composer):
 
 
     def refresh_data(self, initial=False):
-        new = store.read_messages(self.last_id)
+        if initial and hasattr(store, "read_tail"):
+            new = store.read_tail(HISTORY)
+        else:
+            new = store.read_messages(self.last_id)
         ring = False
         for message in new:
             self._add(message)
