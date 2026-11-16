@@ -774,6 +774,14 @@ class ChatScreenTests(ScreenCase):
         screen.pump(0.3)
         self.assertNotIn(b"48;5;220", screen.raw[mark:])
 
+    def test_a_reply_to_the_user_counts_as_addressed_to_them(self):
+        screen = self.open()
+        mine = screen.chat("say", "--from", "user", "which theme should we use?")
+        screen.chat("say", "--from", "codex", f"↪ #{mine['id']} the dark one")
+        self.assertTrue(screen.until(lambda: "the dark one" in screen.term.text()
+                                     and f"↪ #{mine['id']} you: which theme" in screen.term.text()
+                                     and "→ you" in screen.term.text()))
+
     def test_quit_restores_the_terminal(self):
         screen = self.open()
         screen.chat("say", "--from", "claude", "a message to keep")

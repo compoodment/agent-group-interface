@@ -120,7 +120,7 @@ class Renderer:
                               (self._task_summary(events), self.attr["dim"])], None, False))
         elif kind == "msg" and sender in store.AGENTS:
             header = [("● " + sender, self.attr[sender])]
-            mine = self.mentions_me(message)
+            mine = self.addressed_to_me(message)
             if mine:
                 header += [("  ", 0), (" → you ", self.attr["me"])]
             rows = [(header, meta, False)] + quote
@@ -148,12 +148,23 @@ class Renderer:
         if not match:
             return message["text"], []
         target = self.by_id.get(int(match.group(1)))
-        label = f"↪ #{match.group(1)}"
+        quote = [("  ", 0), (f"↪ #{match.group(1)}", self.attr["dim"])]
         if target:
-            name = "you" if target["sender"] == store.USER else target["sender"]
+            mine = target["sender"] == store.USER
+            name = "you" if mine else target["sender"]
             snippet = " ".join(REPLY.sub("", clean(target["text"])).split())
-            label = fit(f"{label} {name}: {snippet}", width - 4)
-        return message["text"][match.end():], [([("  ", 0), (label, self.attr["dim"])], None, False)]
+            used = 2 + text_width(quote[1][0]) + 1 + text_width(name) + 2
+            quote += [(" ", 0), (name, self.attr["me"] if mine else self.attr["dim"]),
+                      (": " + fit(snippet, max(1, width - used - 2)), self.attr["dim"])]
+        return message["text"][match.end():], [(quote, None, False)]
+
+    def addressed_to_me(self, message):
+        ""
+        if self.mentions_me(message):
+            return True
+        match = REPLY.match(message["text"]) if message.get("kind") == "msg" else None
+        target = self.by_id.get(int(match.group(1))) if match else None
+        return bool(target) and target["sender"] == store.USER and message["sender"] != store.USER
 
     @staticmethod
     def mentions_me(message):
@@ -226,7 +237,7 @@ class Renderer:
     def _continues(self, previous, message):
         ""
         if not (message["kind"] == previous["kind"] == "msg" and message["sender"] == previous["sender"]
-                and message["sender"] in store.AGENTS and not self.mentions_me(message)):
+                and message["sender"] in store.AGENTS and not self.addressed_to_me(message)):
             return False
         try:
             gap = datetime.fromisoformat(message["ts"]) - datetime.fromisoformat(previous["ts"])

@@ -111,9 +111,9 @@ class Screen(Renderer, Composer):
             if not initial and message["sender"] != store.USER:
                 if self.scroll or self.view is not None:
                     self.unseen[message["sender"]] = self.unseen.get(message["sender"], 0) + 1
-                if self.mentions_me(message) or self._is_refusal(message):
+                if self.addressed_to_me(message) or self._is_refusal(message):
                     ring = True
-                if self.mentions_me(message) and not self.focused:
+                if self.addressed_to_me(message) and not self.focused:
                     notify.append(message)
                 if not self.focused and message["kind"] == "msg":
                     self.away += 1
