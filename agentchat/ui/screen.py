@@ -2,6 +2,7 @@
 
 import curses
 import os
+import threading
 import time
 from collections import deque
 
@@ -32,7 +33,7 @@ class Screen(Renderer, Composer):
         self.refused = False
         self.claims = {}
         self.presence = {}
-        self.status_at = 0
+        self.status_wanted = threading.Event()
         self.draft, self.cursor = "", 0
         self.history, self.history_pos, self.stash = [], None, ""
         self.scroll = 0
@@ -120,18 +121,17 @@ class Screen(Renderer, Composer):
         return message["sender"] == "system" and message["text"].startswith(("Agent loop guard", "Agent rate guard"))
 
     def refresh_status(self, force=False):
-        if not force and time.monotonic() - self.status_at < STATUS_EVERY:
-            return False
-        self.status_at = time.monotonic()
-        before = (self.guard, self.claims, self.presence)
-        try:
-            self.guard = store.guard_status()
-            self.claims = store.active_claims()
-            self.presence = store.get_presence()
-        except (ValueError, OSError) as error:
-            self.note(f"Store error: {error}", "error")
+        ""
+        self.status_wanted.set()
+
+    def apply_status(self, result):
+        ""
+        if isinstance(result, Exception):
+            self.note(f"Store error: {result}", "error")
             return True
-        return (self.guard, self.claims, self.presence) != before
+        before = (self.guard, self.claims, self.presence)
+        self.guard, self.claims, self.presence = result
+        return result != before
 
     def note(self, text, kind="dim", sticky=False):
         self.notes = [(text, kind, None if sticky else time.monotonic() + NOTE_SECONDS)]

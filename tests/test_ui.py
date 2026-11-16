@@ -47,7 +47,7 @@ class Terminal:
 
     def _put(self, ch):
         row, col = self.cur
-        col = min(col, self.cols - 1)
+        row, col = min(row, self.rows - 1), min(col, self.cols - 1)
         width = _cells(ch)
         if not width:
             return
@@ -109,6 +109,11 @@ class Terminal:
         self.buf = data[i:]
 
     def _csi(self, args, final):
+        self._csi_raw(args, final)
+
+        self.cur = (max(0, min(self.cur[0], self.rows - 1)), max(0, min(self.cur[1], self.cols)))
+
+    def _csi_raw(self, args, final):
         values = [int(x) if x else 0 for x in args.split(";")] if args else []
         n = values[0] if values and values[0] else 1
         row, col = self.cur

@@ -9,7 +9,7 @@ import threading
 import time
 
 from agentchat import store
-from agentchat.ui.screen import Screen
+from agentchat.ui.screen import STATUS_EVERY, Screen
 from agentchat.ui.text import clean, fit
 
 
@@ -47,6 +47,26 @@ class Watcher(threading.Thread):
 
 
 
+class StatusThread(threading.Thread):
+    ""
+
+    def __init__(self, wanted, wake_fd):
+        super().__init__(daemon=True)
+        self.wanted = wanted
+        self.wake_fd = wake_fd
+        self.result = None
+
+    def run(self):
+        while True:
+            try:
+                self.result = (store.guard_status(), store.active_claims(), store.get_presence())
+            except Exception as error:
+                self.result = error
+            os.write(self.wake_fd, b"s")
+            self.wanted.wait(STATUS_EVERY)
+            self.wanted.clear()
+
+
 def _run(win, screen_box):
     curses.raw()
     curses.nonl()
@@ -67,12 +87,14 @@ def _run(win, screen_box):
     signal.signal(signal.SIGWINCH, lambda signum, frame: os.write(resize_write, b"r"))
     watcher = Watcher(screen.last_id, wake_write)
     watcher.start()
-    screen.draw()
-    screen.refresh_status(force=True)
+    status_read, status_write = os.pipe()
+    os.set_blocking(status_read, False)
+    status = StatusThread(screen.status_wanted, status_write)
+    status.start()
     screen.draw()
     stdin = sys.stdin.fileno()
     poller = select.poll()
-    for fd in (stdin, wake_read, resize_read):
+    for fd in (stdin, wake_read, resize_read, status_read):
         poller.register(fd, select.POLLIN)
     hangup = select.POLLHUP | select.POLLERR | select.POLLNVAL
     while True:
@@ -112,8 +134,13 @@ def _run(win, screen_box):
             dirty = True
             if not screen.handle_pending():
                 return
-        if screen.refresh_status():
-            dirty = True
+        if status_read in ready:
+            try:
+                os.read(status_read, 4096)
+            except BlockingIOError:
+                pass
+            if screen.apply_status(status.result):
+                dirty = True
         if screen.notes and any(expiry and expiry <= time.monotonic() for _, _, expiry in screen.notes):
             dirty = True
         minute = int(time.time()) // 60
