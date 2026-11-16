@@ -927,6 +927,20 @@ class ChatScreenTests(ScreenCase):
             os.close(screen.fd)
             self.screen = None
 
+    def test_fresh_text_survives_quit_and_is_printed_on_a_signal(self):
+        screen = self.open()
+        screen.type("fresh words")
+        screen.type("\x03\x03", 0)
+        self.assertEqual(screen.quit_wait(), 0)
+        os.close(screen.fd)
+        self.screen = again = ChatScreen(self.data)
+        self.assertTrue(again.until(lambda: "Restored your unsent draft" in again.term.text()
+                                    and "fresh words" in again.term.text()))
+        again.type("\x15more fresh words")
+        os.kill(again.pid, signal.SIGTERM)
+        self.assertEqual(again.quit_wait(), 0)
+        self.assertIn("more fresh words", again.raw.decode("utf-8", "replace").split("NOT sent or saved")[-1])
+
     def test_a_failed_journal_write_keeps_the_draft_for_retry(self):
         env, _, fail = self.journal_shim()
         Path(fail).touch()

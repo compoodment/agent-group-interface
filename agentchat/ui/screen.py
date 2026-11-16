@@ -301,18 +301,32 @@ class Screen(Renderer, Composer):
     def writes_pending(self):
         return bool(self.writer and (self.sending or self.writer.jobs.unfinished_tasks))
 
+    def queue_final_writes(self):
+        ""
+        if not self.writer:
+            return
+        self.save_draft(now=True)
+        if self.seen > self.marked:
+            self.writer.submit("seen", ui_state.mark_read, self.seen)
+            self.marked = self.seen
+
     def close_state(self):
         if self.writer:
             finished = self.writer.drain(0 if self.force_quit else 15)
             self.apply_writes()
             self.writer = None
-            if not finished:
+            dirty = bool(self.draft) and self._draft_state() != self.saved_state
+            if self.force_quit or not finished:
 
 
-                draft, _, chips, _ = self.sending or self._draft_state()
-                self.chips = chips
-                self.unsaved = self.expand(draft)
+                if self.sending or dirty or not finished:
+                    draft, _, chips, _ = self.sending or self._draft_state()
+                    self.chips = chips
+                    self.unsaved = self.expand(draft)
                 return
+            if self.drafts:
+                self.drafts.close()
+            return
         self.save_draft(now=True)
         self.flush_seen(now=True)
         if self.drafts:

@@ -163,6 +163,8 @@ def _loop(win, screen):
             dirty = True
             if not screen.handle_pending():
                 screen.capture_seen()
+                if not screen.force_quit:
+                    screen.queue_final_writes()
                 if screen.force_quit or not screen.writes_pending():
                     return
                 screen.closing = True
