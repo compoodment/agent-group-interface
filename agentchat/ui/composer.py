@@ -178,6 +178,8 @@ class Composer:
             self.interacted, self.away = True, 0
 
     def paste(self, text):
+        if self.busy():
+            return
         ""
         lines = text.count("\n") + 1
         if len(text) <= CHIP_CHARS and lines <= CHIP_LINES:
@@ -267,6 +269,8 @@ class Composer:
 
     def menu_pick(self, run):
         ""
+        if self.busy():
+            return True
         options = self.menu()
         name = options[min(self.menu_index, len(options) - 1)]
         if run and not COMMAND_HELP[name][0]:
@@ -291,7 +295,7 @@ class Composer:
             self.view, self.scroll, self.unseen = None, 0, {}
         elif self.scroll:
             self.scroll, self.unseen = 0, {}
-        elif self.draft and now - self.esc_at < QUIT_WINDOW:
+        elif self.draft and now - self.esc_at < QUIT_WINDOW and not self.busy():
             self.stash, self.draft, self.cursor = self.draft, "", 0
             self.note("Draft cleared · ↑ brings it back")
             self.esc_at = 0
@@ -319,6 +323,8 @@ class Composer:
         self.recall(step)
 
     def recall(self, step):
+        if self.busy():
+            return
         if not self.history and not self.stash:
             return
         entries = self.history + ([self.stash] if self.stash and self.stash not in self.history[-1:] else [])
@@ -337,6 +343,8 @@ class Composer:
         self.cursor = len(self.draft)
 
     def complete(self):
+        if self.busy():
+            return
         start = self.cursor
         while start and not self.draft[start - 1].isspace():
             start -= 1

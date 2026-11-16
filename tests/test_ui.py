@@ -830,6 +830,40 @@ class ChatScreenTests(ScreenCase):
         screen.pump(0.5)
         self.assertEqual([m["text"] for m in screen.messages()].count("hello"), 1)
 
+    def test_a_slow_send_leaves_no_ghost_draft(self):
+        env, gate, _ = self.journal_shim()
+        Path(gate).touch()
+        screen = self.open(**env)
+        screen.type("ghost check\r")
+        self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
+        screen.pump(2.0)
+        os.remove(gate)
+        self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()] == ["ghost check"]))
+        self.assertTrue(screen.until(lambda: "sending…" not in screen.term.text()))
+        screen.pump(1.5)
+        os.kill(screen.pid, signal.SIGKILL)
+        os.waitpid(screen.pid, 0)
+        self.screen = again = ChatScreen(self.data, **env)
+        again.pump(1.5)
+        self.assertNotIn("Restored your unsent draft", again.term.text())
+        composer = again.term.text().splitlines()[-3]
+        self.assertIn("Message claude and codex", composer)
+
+    def test_history_recall_waits_while_a_send_is_in_flight(self):
+        env, gate, _ = self.journal_shim()
+        screen = self.open(**env)
+        screen.chat("say", "--from", "user", "an older message")
+        screen.until(lambda: "an older message" in screen.term.text())
+        Path(gate).touch()
+        screen.type("new one\r")
+        self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
+        screen.type("\x1bOA\t\x1b\x1b")
+        screen.pump(0.5)
+        self.assertIn("❯ new one", screen.term.text().splitlines()[-3])
+        os.remove(gate)
+        self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()][-1] == "new one"))
+        self.assertTrue(screen.until(lambda: "Message claude and codex" in screen.term.text().splitlines()[-3]))
+
     def test_a_failed_journal_write_keeps_the_draft_for_retry(self):
         env, _, fail = self.journal_shim()
         Path(fail).touch()

@@ -224,7 +224,7 @@ class Screen(Renderer, Composer):
 
     def save_draft(self, now=False):
         ""
-        if not self.drafts:
+        if not self.drafts or self.sending:
             return
         state = self._draft_state()
         if state == self.saved_state:
