@@ -476,8 +476,9 @@ class ChatScreenTests(ScreenCase):
     def test_unsent_draft_survives_a_crash(self):
         screen = self.open()
         screen.type("half-written thought")
-        time.sleep(1.6)
-        screen.pump(0.3)
+        drafts = Path(self.data) / "ui" / "drafts"
+        saved = lambda: any("half-written thought" in path.read_text() for path in drafts.glob("*.json"))
+        self.assertTrue(screen.until(saved, 5))
         os.kill(screen.pid, signal.SIGKILL)
         os.waitpid(screen.pid, 0)
         self.screen = again = ChatScreen(self.data)
