@@ -13,7 +13,7 @@ def _parser():
     commands.add_parser("ui", help="Open the user's chat screen")
     say = commands.add_parser("say", help="Append a message")
     say.add_argument("--from", dest="sender", choices=(store.USER,) + store.AGENTS, required=True)
-    say.add_argument("--kind", choices=store.KINDS, default="msg")
+    say.add_argument("--kind", choices=("msg", "claim", "release"), default="msg")
     say.add_argument("text", nargs="+", metavar="TEXT")
     wait = commands.add_parser("wait", help="Wait for messages after an agent's last ack")
     wait.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
@@ -21,6 +21,11 @@ def _parser():
     ack = commands.add_parser("ack", help="Acknowledge messages after handling them")
     ack.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     ack.add_argument("id", type=int)
+    for command, help_text in [("take", "Atomically claim a user request before starting work"),
+                               ("release-task", "Release a completed or handed-off request")]:
+        task = commands.add_parser(command, help=help_text)
+        task.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
+        task.add_argument("id", type=int, help="User message id")
     return parser
 
 
@@ -33,6 +38,9 @@ def main(argv=None):
         if args.command == "say":
             message = store.append_message(args.sender, " ".join(args.text), args.kind)
             print(json.dumps(message, ensure_ascii=False))
+        elif args.command in ("take", "release-task"):
+            action = store.take_task if args.command == "take" else store.release_task
+            print(json.dumps(action(args.agent, args.id), ensure_ascii=False))
         elif args.command == "ack":
             store.set_ack(args.agent, args.id)
         elif args.command == "wait":

@@ -5,6 +5,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import select
 import tempfile
 import time
@@ -212,6 +213,8 @@ def _normalize_claim(text):
 
 
 def _overlaps(first, second):
+    if first.startswith("task:") or second.startswith("task:"):
+        return first == second
     a, b = Path(first).parts, Path(second).parts
     return a[:len(b)] == b or b[:len(a)] == a
 
@@ -248,11 +251,29 @@ def append_message(sender, text, kind="msg"):
         raise ValueError(f"Unknown message kind: {kind}")
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Message text must not be empty")
+    task_id = None
     if kind in ("claim", "release"):
-        text = _normalize_claim(text.strip())
+        text = text.strip()
+        if text.startswith("task:"):
+            number = text[5:]
+            if not number.isascii() or not number.isdigit() or int(number) < 1:
+                raise ValueError("Task claim must use task:<positive user message id>")
+            task_id = int(number)
+            text = f"task:{task_id}"
+            _agent(sender)
+        else:
+            text = _normalize_claim(text)
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
+        if task_id is not None and kind == "claim":
+            source = next((m for m in messages if m["id"] == task_id), None)
+            if source is None or source["sender"] != USER or source["kind"] != "msg":
+                raise ValueError(f"Task {task_id} must refer to a user message")
+            assigned = set(re.findall(r"@(claude|codex)\b", source["text"], re.I))
+            assigned = {name.lower() for name in assigned}
+            if len(assigned) == 1 and sender not in assigned:
+                raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}")
         streak, noticed = _guard(messages)
         if kind == "msg" and sender in AGENTS and streak >= GUARD_LIMIT:
             if not noticed:
@@ -271,6 +292,24 @@ def append_message(sender, text, kind="msg"):
                 raise ClaimConflict(f"{text} is held by {holder}" if holder else
                                     f"No active claim for {text}")
         return _write_record(sender, text, kind, messages)
+
+
+def take_task(agent, msg_id):
+    ""
+    _agent(agent)
+    _integer(msg_id, "task id")
+    if msg_id == 0:
+        raise ValueError("Task id must be positive")
+    return append_message(agent, f"task:{msg_id}", kind="claim")
+
+
+def release_task(agent, msg_id):
+    ""
+    _agent(agent)
+    _integer(msg_id, "task id")
+    if msg_id == 0:
+        raise ValueError("Task id must be positive")
+    return append_message(agent, f"task:{msg_id}", kind="release")
 
 
 def read_messages(after_id=None, limit=None):
