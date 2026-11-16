@@ -126,6 +126,16 @@ class UIStateTests(unittest.TestCase):
             self.assertEqual(message['request_id'],token)
         self.assertEqual(len(store.read_messages()),1)
 
+    def test_new_identical_draft_is_not_a_retry_after_cleanup_failure(self):
+        with ui_state.DraftSession() as draft:
+            with mock.patch.object(draft,'save',side_effect=OSError('cleanup unavailable')):
+                first=draft.send('same text','same text',4)
+            draft.save('same text',4)
+            self.assertNotIn('pending_send',json.loads(draft.path.read_text()))
+            second=draft.send('same text','same text',4)
+            self.assertNotEqual(first['request_id'],second['request_id'])
+        self.assertEqual(len(store.read_messages()),2)
+
     def test_pending_draft_survives_uncertain_log_confirmation(self):
         with ui_state.DraftSession() as draft:
             with mock.patch.object(draft,'save',side_effect=OSError('cleanup unavailable')):

@@ -211,7 +211,10 @@ class DraftSession:
             try:
                 self.save('', 0)
             except OSError:
-                pass
+
+
+
+                self._pending = self._last_payload = self.restored = None
             return message
 
     def close(self):
