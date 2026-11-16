@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import subprocess
 import tempfile
@@ -40,7 +41,12 @@ def main():
             first.send(b'Please review:\n')
             first.send(b'\x1b[200~'+payload.encode()+b'\x1b[201~')
             first.send(b'\x01')
-            results['draft_saved_before_crash']=until(first,lambda:bool(list((root/'ui/drafts').glob('*.json'))))
+            def saved():
+                for path in (root/'ui/drafts').glob('*.json'):
+                    value=json.loads(path.read_text())
+                    if value['cursor']==len(prefix) and payload in value['chips'].values():return True
+                return False
+            results['draft_saved_before_crash']=until(first,saved)
             first.process.kill();first.process.wait(timeout=3)
             first.close();first=None
             second=Probe(launcher,root)
@@ -67,6 +73,35 @@ def main():
             two=chat(launcher,root,'say','--from','codex','@user second background message')
             probe.collect(1.5)
             results['debounced_read_marker_uses_interaction_snapshot']=marker(root)==one['id']
+        finally:probe.close()
+    Terminal=runpy.run_path(str(Path(__file__).with_name('test_ui.py')))['Terminal']
+    def rendered(probe):
+        terminal=Terminal(24,80)
+        terminal.feed(bytes(probe.output).decode('utf-8','replace'))
+        return terminal.text()
+    with tempfile.TemporaryDirectory(prefix='agentchat-history-review-',dir='/var/tmp') as directory:
+        root=Path(directory);(root/'chat').mkdir()
+        with (root/'chat/2026-11-16.jsonl').open('w') as stream:
+            for number in range(1,2001):
+                text='ordinary history '+str(number)
+                if number==10:text='ancientneedle '+'full context words '*20+' OLD_MESSAGE_END'
+                stream.write(json.dumps({'id':number,'ts':'2026-11-16T11:00:00+01:00',
+                                         'sender':'codex' if number==10 else 'user','kind':'msg','text':text})+'\n')
+        probe=Probe(launcher,root)
+        try:
+            probe.send(b'/find ancientneedle\r')
+            results['older_history_match_visible']=until(probe,lambda:'ancientneedle' in rendered(probe))
+            if 'OLD_MESSAGE_END' not in rendered(probe):probe.send(b'\x1b[6~')
+            results['older_message_readable_in_full']='OLD_MESSAGE_END' in rendered(probe)
+            chat(launcher,root,'say','--from','codex','LATEST_LIVE_SENTINEL')
+            probe.collect(.25)
+            view=rendered(probe)
+            results['arrival_preserves_history_view']='ancientneedle' in view or 'OLD_MESSAGE_END' in view
+            probe.send(b'\x1b')
+            results['escape_returns_to_live_history']=until(probe,lambda:'LATEST_LIVE_SENTINEL' in rendered(probe))
+            probe.send(b'back at latest\r')
+            messages=probe.messages()
+            results['browse_does_not_reset_live_cursor']=len(messages)==2002 and messages[-1]['text']=='back at latest'
         finally:probe.close()
     print(json.dumps(results,indent=2))
     if not all(results.values()):raise SystemExit(1)
