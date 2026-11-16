@@ -36,6 +36,7 @@ _cache_lock = threading.RLock()
 _file_cache = {}
 _record_signature = None
 _record_cache = []
+_summary_cache = None
 
 
 class GuardBlocked(Exception):
@@ -203,18 +204,45 @@ def _repair_tails():
             os.fsync(stream.fileno())
 
 
-def _guard(messages):
-    streak = 0
-    noticed = False
-    for message in messages:
-        if message["kind"] == "msg" and message["sender"] == USER:
-            streak, noticed = 0, False
-        elif message["kind"] == "msg" and message["sender"] in AGENTS:
-            streak += 1
-        elif (message["kind"] == "system" and message["sender"] == "system"
-              and message["text"].startswith(_GUARD_NOTICE)):
-            noticed = True
-    return streak, noticed
+def _summary(messages):
+    ""
+    global _summary_cache
+    with _cache_lock:
+        if _summary_cache is not None and _summary_cache[0] is messages:
+            return _summary_cache[1]
+        previous = _summary_cache
+        incremental = (previous is not None and len(messages) >= len(previous[0])
+                       and all(a is b for a, b in zip(messages, previous[0])))
+        if incremental:
+            old = previous[1]
+            result = dict(old, claims=dict(old["claims"]), times=list(old["times"]),
+                          rate_notices=list(old["rate_notices"]))
+            tail = messages[len(previous[0]):]
+        else:
+            result = {"streak": 0, "noticed": False, "claims": {},
+                      "times": [], "rate_notices": []}
+            tail = messages
+        now = time.time()
+        for message in tail:
+            sender, kind, text = message["sender"], message["kind"], message["text"]
+            if kind == "msg" and sender == USER:
+                result["streak"], result["noticed"] = 0, False
+            elif kind == "msg" and sender in AGENTS:
+                result["streak"] += 1
+                result["times"].append(_timestamp(message, now))
+            elif kind == "system" and sender == "system":
+                if text.startswith(_GUARD_NOTICE):
+                    result["noticed"] = True
+                elif text.startswith(_RATE_NOTICE):
+                    result["rate_notices"].append(_timestamp(message, 0))
+            if kind == "claim":
+                result["claims"][text] = sender
+            elif kind == "release" and result["claims"].get(text) == sender:
+                del result["claims"][text]
+        result["times"].sort()
+        result["rate_notices"].sort()
+        _summary_cache = (messages, result)
+        return result
 
 
 def _timestamp(message, fallback):
@@ -236,7 +264,8 @@ def _autonomy_expiry(now):
 
 def _guard_state(messages):
     now = time.time()
-    streak, noticed = _guard(messages)
+    summary = _summary(messages)
+    streak, noticed = summary["streak"], summary["noticed"]
     expires = _autonomy_expiry(now)
     result = {"blocked": streak >= GUARD_LIMIT, "agent_streak": streak,
               "limit": GUARD_LIMIT, "mode": "supervised", "expires_at": None,
@@ -244,19 +273,14 @@ def _guard_state(messages):
               "window_seconds": RATE_WINDOW, "message_limit": RATE_LIMIT}
     if expires is None:
         return result, noticed
-    recent = sorted(_timestamp(m, now) for m in messages
-                    if m["sender"] in AGENTS and m["kind"] == "msg"
-                    and _timestamp(m, now) > now - RATE_WINDOW)
-    blocked = len(recent) >= RATE_LIMIT
-    delay = max(0, recent[-RATE_LIMIT] + RATE_WINDOW - now) if blocked else 0
-
+    times = summary["times"]
+    start = bisect_right(times, now - RATE_WINDOW)
+    blocked = len(times) - start >= RATE_LIMIT
+    delay = max(0, times[-RATE_LIMIT] + RATE_WINDOW - now) if blocked else 0
 
     delay = min(delay, expires - now)
-    noticed = blocked and any(
-        m["sender"] == "system" and m["kind"] == "system"
-        and m["text"].startswith(_RATE_NOTICE)
-        and _timestamp(m, 0) >= recent[-RATE_LIMIT]
-        for m in reversed(messages))
+    notices = summary["rate_notices"]
+    noticed = blocked and bool(notices) and notices[-1] >= times[-RATE_LIMIT]
     result.update(blocked=blocked, mode="autonomous", expires_at=expires, retry_after=delay)
     return result, noticed
 
@@ -279,14 +303,7 @@ def set_autonomy(seconds):
 
 
 def _claims(messages):
-    claims = {}
-    for message in messages:
-        if message["kind"] == "claim":
-            claims[message["text"]] = message["sender"]
-        elif message["kind"] == "release":
-            if claims.get(message["text"]) == message["sender"]:
-                del claims[message["text"]]
-    return claims
+    return dict(_summary(messages)["claims"])
 
 
 def _main_root():

@@ -36,6 +36,7 @@ def run(path, name, count):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--baseline', type=Path, required=True)
+    parser.add_argument('--autonomous', action='store_true', help='Use mixed agent history and autonomous mode')
     args = parser.parse_args()
     candidate = Path(__file__).resolve().parents[1]/'agentchat/store.py'
     results = {}
@@ -47,7 +48,9 @@ def main():
             with (chat/'2026-11-16.jsonl').open('w') as stream:
                 for number in range(1, count+1):
                     stream.write(json.dumps({'id':number,'ts':'2026-11-16T10:00:00+01:00',
-                                             'sender':'user','kind':'msg','text':'message '+str(number)})+'\n')
+                                             'sender':('codex' if args.autonomous and number % 3 else 'user'),'kind':'msg','text':'message '+str(number)})+'\n')
+            if args.autonomous:
+                (Path(directory)/'autonomy.json').write_text(json.dumps({'expires_at':time.time()+3600}))
             results[count] = {'baseline':run(args.baseline, 'baseline', count),
                               'candidate':run(candidate, 'candidate', count)}
     print(json.dumps(results, indent=2))

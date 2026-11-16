@@ -262,5 +262,29 @@ class StoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Task ownership is for agents'):
             store.append_message('user',f'task:{task}','claim')
 
+    def test_derived_state_only_parses_new_agent_timestamps(self):
+        self.user()
+        store.append_message('codex','one')
+        store.guard_status()
+        with mock.patch.object(store,'_timestamp',wraps=store._timestamp) as stamp:
+            store.guard_status()
+            self.assertEqual(stamp.call_count,0)
+            store.append_message('claude','two')
+            self.assertEqual(store.guard_status()['agent_streak'],2)
+            store.active_claims()
+            self.assertEqual(stamp.call_count,1)
+
+    def test_derived_claims_rebuild_on_replacement(self):
+        store.append_message('codex','README.md','claim')
+        claims=store.active_claims()
+        claims.clear()
+        self.assertEqual(store.active_claims(),{'README.md':'codex'})
+        path=next(store.CHAT_DIR.glob('*.jsonl'))
+        replacement=path.with_suffix('.new')
+        replacement.write_text('')
+        replacement.replace(path)
+        self.assertEqual(store.active_claims(),{})
+        self.assertEqual(store.guard_status()['agent_streak'],0)
+
 
 if __name__ == '__main__':unittest.main()
