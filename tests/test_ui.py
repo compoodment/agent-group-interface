@@ -342,6 +342,27 @@ class GroupingTests(unittest.TestCase):
         self.assertTrue(screen._continues(aware, dict(aware, ts="2026-11-16T10:01:00+01:00")))
 
 
+class ReplyCommandTests(unittest.TestCase):
+    def test_only_the_exact_reply_command_is_rewritten(self):
+        import sys
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from agentchat import store, ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.draft, screen.cursor, screen.history, screen.notes = "", 0, [], []
+        screen.history_pos, screen.stash, screen.scroll, screen.unseen = None, "", 0, {}
+        screen.chips, screen.chip_count, screen.drafts, screen.view = {}, 0, None, None
+        screen.running, screen.claims, screen.presence, screen.found = True, {}, {}, None
+        sent = []
+        with mock.patch.object(store, "append_message", lambda *a: sent.append(a[1])), \
+                mock.patch.object(screen, "refresh_data", create=True):
+            screen.submit("/reply 7 sure")
+            screen.submit("/reply7 nope")
+            screen.submit("/replying")
+        self.assertEqual(sent, ["↪ #7 sure"])
+        self.assertIn("Unknown command", screen.notes[0][0])
+
+
 class MentionTests(unittest.TestCase):
     def test_only_exact_mentions_of_the_user_count(self):
         import sys
