@@ -1,5 +1,7 @@
 # AgentChat contract
 
+The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it only by agreement in the chat. Who owns which module: `README.md#owner`.
+
 ## Data
 ```
 data/chat/<YYYY-MM-DD>.jsonl   one JSON object per line
