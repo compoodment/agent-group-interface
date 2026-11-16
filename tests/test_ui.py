@@ -723,6 +723,24 @@ class ChatScreenTests(ScreenCase):
             screen.type(command + "\r")
             self.assertTrue(screen.until(lambda: expect in footer(), 5), f"{command}: {footer()}")
 
+    def test_export_writes_a_markdown_range_and_who_counts_unread(self):
+        exports = os.path.join(self.folder.name, "exports")
+        screen = self.open(AGENTCHAT_EXPORTS=exports)
+        for text in ("first", "second", "third"):
+            screen.chat("say", "--from", "codex", text)
+        screen.until(lambda: "third" in screen.term.text())
+        screen.type("/export 2-3\r")
+        self.assertTrue(screen.until(lambda: "Saved to" in screen.term.text()))
+        [name] = os.listdir(exports)
+        text = Path(exports, name).read_text()
+        self.assertIn("**#2 codex**", text)
+        self.assertIn("third", text)
+        self.assertNotIn("first", text)
+        screen.type("/who\r")
+        self.assertTrue(screen.until(lambda: "claude:" in screen.term.text() and "unread" in screen.term.text()))
+        self.assertIn("claude: ", screen.term.text())
+        self.assertIn("3 unread", screen.term.text())
+
     def test_quit_restores_the_terminal(self):
         screen = self.open()
         screen.chat("say", "--from", "claude", "a message to keep")

@@ -16,7 +16,7 @@ INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*)")
 COMPOSER_ROWS = 5
 HELP = ["Enter send · Ctrl+J or Alt+Enter new line · ↑↓ history · Tab completes names",
         "Scroll/PgUp/PgDn · Shift+drag selects · Esc to latest · Ctrl+W word · Ctrl+C ×2",
-        "/reply N · /find · /custom 10 1 60 · /mode normal|wait · /pause · /resume"]
+        "/reply N · /find · /custom 10 1 60 · /mode normal|wait · /pause · /export"]
 PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
 

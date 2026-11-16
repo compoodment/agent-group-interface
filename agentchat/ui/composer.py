@@ -7,15 +7,16 @@ import re
 import select
 import sys
 import time
+from datetime import datetime
 
 from agentchat import store
-from agentchat.ui.text import cell_width, clean, fit, parse_duration
+from agentchat.ui.text import cell_width, clean, duration, fit, parse_duration
 
 
 QUIT_WINDOW = 2
 WHEEL_ROWS = 3
 NAMES = ("@claude", "@codex", "@all")
-COMMANDS = ("/claim", "/custom", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
+COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
             "/resume", "/who", "/help", "/quit")
 PASTE_START, PASTE_END = "[200~", "[201~"
 CHIP_CHARS, CHIP_LINES = 1000, 12
@@ -407,6 +408,55 @@ class Composer:
             return False
         return True
 
+    EXPORTS = os.environ.get("AGENTCHAT_EXPORTS", "/srv/workspace/Projects/AgentChat/exports")
+
+    def export(self, argument):
+        ""
+        first, last = 1, None
+        if argument:
+            bounds = re.fullmatch(r"#?(\d{1,12})\s*-\s*#?(\d{1,12})", argument)
+            if not bounds or int(bounds.group(1)) > int(bounds.group(2)):
+                self.note("Usage: /export (everything) · /export 300-404", "error")
+                return None
+            first, last = int(bounds.group(1)), int(bounds.group(2))
+        messages = [m for m in store.read_messages(first - 1) if last is None or m["id"] <= last]
+        if not messages:
+            self.note("Nothing to export in that range", "error")
+            return None
+        lines = [f"# AgentChat #{messages[0]['id']}–#{messages[-1]['id']}", ""]
+        for message in messages:
+            name = "you" if message["sender"] == store.USER else message["sender"]
+            when = message["ts"][:16].replace("T", " ")
+            if message["kind"] == "msg":
+                lines += [f"**#{message['id']} {name}** · {when}", "", message["text"], ""]
+            else:
+                lines += [f"*#{message['id']} {name} {message['kind']}: {message['text']}* · {when}", ""]
+        os.makedirs(self.EXPORTS, exist_ok=True)
+        path = os.path.join(self.EXPORTS, f"{datetime.now():%Y-%m-%d-%H%M}-chat-{messages[0]['id']}-{messages[-1]['id']}.md")
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("\n".join(lines))
+        return path
+
+    def who(self):
+        ""
+        parts = []
+        for agent in store.AGENTS:
+            state = self.presence.get(agent, {}).get("state", "unknown")
+            acked = store.get_ack(agent)
+            unread = sum(1 for m in self.messages if m["id"] > acked and m["kind"] == "msg" and m["sender"] != agent)
+            spoke = next((m for m in reversed(self.messages) if m["sender"] == agent and m["kind"] == "msg"), None)
+            ago = "not yet" if spoke is None else self._ago(spoke)
+            parts.append(f"{agent}: {state} · {unread} unread · spoke {ago}")
+        return "   ".join(parts)
+
+    @staticmethod
+    def _ago(message):
+        try:
+            seconds = time.time() - datetime.fromisoformat(message["ts"]).timestamp()
+        except ValueError:
+            return f"at #{message['id']}"
+        return "just now" if seconds < 60 else f"{duration(seconds)} ago"
+
     def find(self, query):
         ""
         if not query and self.found:
@@ -487,12 +537,12 @@ class Composer:
             elif command == "/claims":
                 self.note("; ".join(f"{path} → {who}" for path, who in sorted(self.claims.items()))
                           or "No active claims.", sticky=True)
+            elif command == "/export":
+                path = self.export(argument)
+                if path:
+                    self.note(f"Saved to {path}", sticky=True)
             elif command == "/who":
-                parts = []
-                for agent in store.AGENTS:
-                    state = self.presence.get(agent, {}).get("state", "unknown")
-                    parts.append(f"{agent} {state}, read up to #{store.get_ack(agent)}")
-                self.note(f"{'; '.join(parts)} · latest is #{self.last_id}", sticky=True)
+                self.note(self.who(), sticky=True)
             elif command == "/help":
                 self.help = True
             else:
