@@ -394,12 +394,12 @@ class Composer:
         elif command == "/mode" and parts == ["wait"]:
             store.set_policy("wait")
         elif command == "/pause" and not parts:
-            store.set_policy("quiet")
+            store.set_policy("paused")
         elif command == "/resume" and not parts:
             store.resume_policy()
         elif command == "/custom" and len(parts) == 3 and all(part.isdigit() and int(part) > 0 for part in parts):
             limit, minutes, lasting = (int(part) for part in parts)
-            store.set_policy("auto", limit=limit, window_s=minutes * 60, duration_s=lasting * 60)
+            store.set_policy("custom", limit=limit, window_s=minutes * 60, duration_s=lasting * 60)
         else:
             usage = {"/custom": "/custom 10 1 60 (10 messages per 1 min, for 60 min) · /custom off",
                      "/mode": "/mode normal · /mode wait", "/pause": "/pause", "/resume": "/resume"}[command]

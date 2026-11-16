@@ -395,8 +395,8 @@ class ModeTests(unittest.TestCase):
             for command, argument in [("/custom", "10 1 60"), ("/custom", "off"), ("/mode", "wait"),
                                       ("/pause", ""), ("/resume", ""), ("/custom", "2h"), ("/custom", "0 1 5")]:
                 screen.set_mode(command, argument)
-        self.assertEqual(calls, [("auto", {"limit": 10, "window_s": 60, "duration_s": 3600}), ("normal", {}),
-                                 ("wait", {}), ("quiet", {}), ("resume", {})])
+        self.assertEqual(calls, [("custom", {"limit": 10, "window_s": 60, "duration_s": 3600}), ("normal", {}),
+                                 ("wait", {}), ("paused", {}), ("resume", {})])
         self.assertIn("Usage: /custom 10 1 60", screen.notes[-1][0])
 
     def test_footer_describes_each_mode(self):
