@@ -344,7 +344,8 @@ class MentionTests(unittest.TestCase):
         self.assertFalse(mine("mail user@all.example"))
 
 
-class ChatScreenTests(unittest.TestCase):
+class ScreenCase(unittest.TestCase):
+    ""
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="agentchat-ui-", dir=SCRATCH)
         self.data = os.path.join(self.folder.name, "data")
@@ -365,19 +366,9 @@ class ChatScreenTests(unittest.TestCase):
         self.screen = ChatScreen(self.data, **size)
         return self.screen
 
-    def test_keystrokes_stay_fast_with_long_history(self):
-        screen = self.open(3000)
-        delays = []
-        for ch in "quick brown fox":
-            before = len(screen.raw)
-            start = time.time()
-            os.write(screen.fd, ch.encode())
-            while len(screen.raw) == before and time.time() - start < 2:
-                screen.pump(0.002)
-            delays.append(time.time() - start)
-            screen.pump(0.02)
-        self.assertLess(statistics.median(delays), 0.05, delays)
 
+class ChatScreenTests(ScreenCase):
+    ""
     def test_paste_stays_in_the_draft_and_sends_once(self):
         screen = self.open()
         screen.type("\x1b[20", 0.25)
@@ -531,6 +522,24 @@ class ChatScreenTests(unittest.TestCase):
         tail = screen.raw.decode("utf-8", "replace")
         self.assertIn("\x1b[?2004l", tail)
         self.assertIn("a message to keep", tail.split("AgentChat · last messages")[-1])
+
+
+
+class LatencyTests(ScreenCase):
+    ""
+
+    def test_keystrokes_stay_fast_with_long_history(self):
+        screen = self.open(3000)
+        delays = []
+        for ch in "quick brown fox":
+            before = len(screen.raw)
+            start = time.time()
+            os.write(screen.fd, ch.encode())
+            while len(screen.raw) == before and time.time() - start < 2:
+                screen.pump(0.002)
+            delays.append(time.time() - start)
+            screen.pump(0.02)
+        self.assertLess(statistics.median(delays), 0.05, delays)
 
 
 if __name__ == "__main__":
