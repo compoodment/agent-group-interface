@@ -305,6 +305,7 @@ class ChipTests(unittest.TestCase):
         screen.draft, screen.cursor, screen.history_pos = "", 0, None
         screen.chips, screen.chip_count = {}, 0
         screen.notes, screen.help, screen.ctrl_c_at, screen.running = [], False, 0, True
+        screen.menu_index, screen.menu_closed = 0, False
         screen.win = type("Window", (), {"getmaxyx": lambda self: (24, 80)})()
         return screen
 
@@ -740,6 +741,21 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "claude:" in screen.term.text() and "unread" in screen.term.text()))
         self.assertIn("claude: ", screen.term.text())
         self.assertIn("3 unread", screen.term.text())
+
+    def test_slash_opens_a_command_menu(self):
+        screen = self.open()
+        screen.type("/")
+        self.assertTrue(screen.until(lambda: "/reply N text" in screen.term.text()
+                                     and "answer message N" in screen.term.text()))
+        screen.type("re")
+        self.assertTrue(screen.until(lambda: "/find" not in screen.term.text() and "/resume" in screen.term.text()))
+        screen.type("\x1bOB")
+        screen.type("\t")
+
+        self.assertTrue(screen.until(lambda: "❯ /resume" in screen.term.text()
+                                     and "let agents post again" not in screen.term.text()))
+        screen.type("\x15/wh\r")
+        self.assertTrue(screen.until(lambda: "unread" in screen.term.text()))
 
     def test_quit_restores_the_terminal(self):
         screen = self.open()

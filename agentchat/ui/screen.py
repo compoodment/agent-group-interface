@@ -57,6 +57,8 @@ class Screen(Renderer, Composer):
         self.esc_at = self.ctrl_c_at = 0
         self.pending = []
         self.pending_tail = []
+        self.menu_index = 0
+        self.menu_closed = False
         self.pasting = None
         self.chips = {}
         self.chip_count = 0
@@ -69,7 +71,7 @@ class Screen(Renderer, Composer):
         A = curses
         self.attr = {"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
                      "error": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
-                     "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD}
+                     "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE}
         if os.environ.get("NO_COLOR") or not curses.has_colors():
             return
         curses.use_default_colors()

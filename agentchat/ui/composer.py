@@ -14,6 +14,17 @@ from agentchat.ui.text import cell_width, clean, duration, fit, parse_duration
 
 
 QUIT_WINDOW = 2
+MENU_ROWS = 6
+COMMAND_HELP = {
+    "/reply": ("N text", "answer message N with a quote"), "/find": ("words", "jump to older messages"),
+    "/open": ("N", "unfold long message N"), "/export": ("[A-B]", "save the chat as Markdown"),
+    "/custom": ("N M D | off", "N agent messages per M min, for D min"),
+    "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
+    "/resume": ("", "let agents post again"), "/who": ("", "agents' state and unread counts"),
+    "/mouse": ("on | off", "scroll the chat, or select text normally"),
+    "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
+    "/claims": ("", "list claimed files"), "/help": ("", "keys and commands"), "/quit": ("", "leave"),
+}
 WHEEL_ROWS = 3
 NAMES = ("@claude", "@codex", "@all")
 COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
@@ -211,6 +222,7 @@ class Composer:
         self.chips = {label: text for label, text in self.chips.items() if label in self.draft}
 
     def insert(self, text):
+        self.menu_index, self.menu_closed = 0, False
         self.cursor = self.snap(self.cursor)
         self.draft = self.draft[:self.cursor] + text + self.draft[self.cursor:]
         self.cursor += len(text)
@@ -234,10 +246,29 @@ class Composer:
         self.word_left()
         self.cut(self.cursor, end)
 
+    def menu(self):
+        ""
+        if (self.menu_closed or not self.draft.startswith("/") or self.draft.startswith("//")
+                or any(c.isspace() for c in self.draft)):
+            return []
+        return [name for name in COMMAND_HELP if name.startswith(self.draft.lower())]
+
+    def menu_pick(self, run):
+        ""
+        options = self.menu()
+        name = options[min(self.menu_index, len(options) - 1)]
+        if run and not COMMAND_HELP[name][0]:
+            self.draft, self.cursor = name, len(name)
+            return self.submit(name)
+        self.draft, self.cursor, self.menu_index = name + " ", len(name) + 1, 0
+        return True
+
     def escape(self):
         now = time.time()
         if self.help:
             self.help = False
+        elif self.menu():
+            self.menu_closed = True
         elif self.view is not None:
             self.view, self.scroll, self.unseen = None, 0, {}
         elif self.scroll:
@@ -334,6 +365,14 @@ class Composer:
             self.help = not self.help
             return True
         self.help = False
+        options = self.menu()
+        if options and key in (curses.KEY_UP, curses.KEY_DOWN):
+            step = 1 if key == curses.KEY_DOWN else -1
+            self.menu_index = (min(self.menu_index, len(options) - 1) + step) % len(options)
+            return True
+        if options and key in ("\t", "\r", curses.KEY_ENTER):
+            self.menu_pick(run=key != "\t")
+            return self.running
         if key in ("\r", curses.KEY_ENTER):
             text = self.draft.strip("\n").rstrip()
             if text.strip():

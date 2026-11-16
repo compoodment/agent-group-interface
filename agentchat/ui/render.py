@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 
 from agentchat import store
-from agentchat.ui.composer import QUIT_WINDOW
+from agentchat.ui.composer import COMMAND_HELP, MENU_ROWS, QUIT_WINDOW
 from agentchat.ui.text import ISO, ME, MENTION, TASK, clean, duration, fit, text_width, wrap
 
 
@@ -358,8 +358,17 @@ class Renderer:
         lines, (cursor_row, cursor_col) = self.composer_lines(width)
         shown = min(len(lines), COMPOSER_ROWS)
         top = max(0, min(cursor_row - shown + 1, len(lines) - shown))
-        note_rows = [(fit(line, width - 2), "dim") for line in HELP] if self.help else \
-                    [(fit(text, width - 2), kind) for text, kind, _ in self.notes]
+        options = self.menu()
+        if options:
+            selected = min(self.menu_index, len(options) - 1)
+            first = max(0, min(selected - MENU_ROWS + 1, len(options) - MENU_ROWS))
+            note_rows = [(fit(f"{name} {COMMAND_HELP[name][0]}".ljust(22) + COMMAND_HELP[name][1], width - 2),
+                          "menu_on" if number == selected else "dim")
+                         for number, name in enumerate(options) if first <= number < first + MENU_ROWS]
+        elif self.help:
+            note_rows = [(fit(line, width - 2), "dim") for line in HELP]
+        else:
+            note_rows = [(fit(text, width - 2), kind) for text, kind, _ in self.notes]
         bottom = 1 + 1 + shown + 1 + 1 + len(note_rows)
         body = height - bottom
         self.body_height = body
