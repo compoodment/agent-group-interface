@@ -1,5 +1,6 @@
 ""
 
+import codecs
 import fcntl
 import json
 import os
@@ -180,6 +181,7 @@ class ChatScreen:
         self.env.pop("NO_COLOR", None)
         self.term = Terminal(rows, cols)
         self.raw = b""
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -196,7 +198,7 @@ class ChatScreen:
                 except OSError:
                     return
                 self.raw += chunk
-                self.term.feed(chunk.decode("utf-8", "replace"))
+                self.term.feed(self.decoder.decode(chunk))
 
     def pump_until(self, text, seconds=3):
         end = time.time() + seconds
@@ -398,6 +400,10 @@ class ScreenCase(unittest.TestCase):
                 os.kill(self.screen.pid, signal.SIGKILL)
                 os.waitpid(self.screen.pid, 0)
             except (ProcessLookupError, ChildProcessError):
+                pass
+            try:
+                os.close(self.screen.fd)
+            except OSError:
                 pass
         self.folder.cleanup()
 
