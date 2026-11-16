@@ -627,6 +627,18 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: f"/open {posted['id']}" in screen.term.text()))
         self.assertIsNone(os.waitpid(screen.pid, os.WNOHANG)[0] or None)
 
+    def test_touchpad_scrolls_the_chat_not_the_history(self):
+        screen = self.open(60)
+        screen.chat("say", "--from", "user", "an earlier message of mine")
+        screen.until(lambda: "an earlier message of mine" in screen.term.text())
+        self.assertIn(b"\x1b[?1006", screen.raw)
+        screen.type("\x1b[<64;10;5M\x1b[<64;10;5M")
+        self.assertTrue(screen.until(lambda: "Esc to jump" in screen.term.text()))
+        self.assertNotIn("❯ an earlier message of mine", screen.term.text().splitlines()[-3])
+        for _ in range(4):
+            screen.type("\x1b[<65;10;5M")
+        self.assertTrue(screen.until(lambda: "Esc to jump" not in screen.term.text()))
+
     def test_quit_restores_the_terminal(self):
         screen = self.open()
         screen.chat("say", "--from", "claude", "a message to keep")

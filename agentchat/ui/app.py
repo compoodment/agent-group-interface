@@ -81,11 +81,13 @@ def _run(win, screen_box):
     curses.set_escdelay(25)
     win.nodelay(True)
     win.keypad(True)
+    curses.mouseinterval(0)
     sys.stdout.write("\x1b[?2004h\x1b[?1004h\x1b]0;AgentChat\x07")
     sys.stdout.flush()
     screen = Screen(win)
     screen_box.append(screen)
     screen.refresh_data(initial=True)
+    screen.set_mouse(os.environ.get("AGENTCHAT_MOUSE") != "0")
     screen.open_state()
     try:
         _loop(win, screen)

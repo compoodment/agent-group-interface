@@ -13,8 +13,9 @@ from agentchat.ui.text import cell_width, clean, fit, parse_duration
 
 
 QUIT_WINDOW = 2
+WHEEL_ROWS = 3
 NAMES = ("@claude", "@codex", "@all")
-COMMANDS = ("/auto", "/claim", "/release", "/claims", "/find", "/open", "/reply", "/who", "/help", "/quit")
+COMMANDS = ("/auto", "/claim", "/release", "/claims", "/find", "/mouse", "/open", "/reply", "/who", "/help", "/quit")
 PASTE_START, PASTE_END = "[200~", "[201~"
 CHIP_CHARS, CHIP_LINES = 1000, 12
 
@@ -131,6 +132,23 @@ class Composer:
             except curses.error:
                 break
         return bool(self.pending_tail)
+
+    def wheel(self):
+        try:
+            _, _, _, _, buttons = curses.getmouse()
+        except curses.error:
+            return
+        if buttons & curses.BUTTON4_PRESSED:
+            self.scroll += WHEEL_ROWS
+        elif buttons & curses.BUTTON5_PRESSED:
+            self.scroll = max(0, self.scroll - WHEEL_ROWS)
+            if not self.scroll:
+                self.unseen = {}
+
+    def set_mouse(self, on):
+        ""
+        self.mouse = on
+        curses.mousemask(curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED if on else 0)
 
     def focus(self, gained):
         ""
@@ -292,6 +310,9 @@ class Composer:
                 self.focus(name == b"kxIN")
                 return True
         self.interacted = True
+        if key == curses.KEY_MOUSE:
+            self.wheel()
+            return True
         if key not in ("\x03",) and self.notes and self.notes[0][2] is not None:
             self.notes = []
         if key == "\x03":
@@ -427,6 +448,10 @@ class Composer:
                 for message_id in ids:
                     self.expanded ^= {message_id}
                     self.cache.pop(message_id, None)
+            elif command == "/mouse" and argument in ("on", "off"):
+                self.set_mouse(argument == "on")
+                self.note("Scrolling moves the chat · Shift+drag selects text" if self.mouse
+                          else "Mouse off · normal selection · PgUp/PgDn scroll")
             elif command == "/find":
                 self.find(argument)
             elif command == "/claims":
