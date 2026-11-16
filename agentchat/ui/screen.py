@@ -83,7 +83,8 @@ class Screen(Renderer, Composer):
                     ring = True
         if new:
             self.last_id = new[-1]["id"]
-        self.refresh_status(force=True)
+        if not initial:
+            self.refresh_status(force=True)
         if ring:
             curses.beep()
 

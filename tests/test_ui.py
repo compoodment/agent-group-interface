@@ -197,15 +197,28 @@ class ChatScreen:
             self.pump(0.05)
         return text in self.term.text()
 
-    def type(self, data, settle=0.4):
+    def type(self, data, settle=0.05):
         os.write(self.fd, data.encode() if isinstance(data, str) else data)
         self.pump(settle)
+
+    def until(self, condition, seconds=5):
+        ""
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                if condition():
+                    return True
+            except (IndexError, KeyError, ValueError, OSError):
+                pass
+            self.pump(0.02)
+        return condition()
 
     def resize(self, rows, cols):
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         self.term.resize(rows, cols)
         os.kill(self.pid, signal.SIGWINCH)
-        self.pump(0.8)
+        self.until(lambda: "─" * min(cols, 20) in self.term.text() and "❯" in self.term.text())
+        self.pump(0.1)
 
     def chat(self, *args):
         result = subprocess.run([LAUNCHER, *args], env=self.env, capture_output=True, text=True)
@@ -217,10 +230,15 @@ class ChatScreen:
                 for line in path.read_text().splitlines()]
 
     def quit(self):
-        self.type("\x03", 0.1)
-        self.type("\x03", 0.8)
-        _, status = os.waitpid(self.pid, 0)
-        return os.waitstatus_to_exitcode(status)
+        self.type("\x03\x03", 0)
+        end = time.time() + 5
+        while time.time() < end:
+            done, status = os.waitpid(self.pid, os.WNOHANG)
+            if done:
+                self.pump(0.05)
+                return os.waitstatus_to_exitcode(status)
+            self.pump(0.02)
+        return None
 
 
 def seed(data, count):
@@ -355,40 +373,44 @@ class ChatScreenTests(unittest.TestCase):
     def test_paste_stays_in_the_draft_and_sends_once(self):
         screen = self.open()
         screen.type("\x1b[20", 0.25)
-        screen.type("0~first line\rsecond line\x1b[201~", 0.5)
+        screen.type("0~first line\rsecond line\x1b[201~")
+        self.assertTrue(screen.until(lambda: "second line" in screen.term.text()))
         self.assertEqual(screen.messages(), [])
-        self.assertIn("second line", screen.term.text())
-        screen.type("\r", 0.6)
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: screen.messages()))
         self.assertEqual([m["text"] for m in screen.messages()], ["first line\nsecond line"])
 
     def test_large_paste_becomes_a_chip_and_sends_in_full(self):
         screen = self.open()
         big = "\n".join(f"line {n} " + "x" * 60 for n in range(200))
         start = time.time()
-        screen.type("\x1b[200~" + big + "\x1b[201~", 0.3)
+        screen.type("\x1b[200~" + big + "\x1b[201~")
         self.assertTrue(screen.pump_until("[Pasted text #1 · 200 lines]"))
-        screen.type("a", 0.2)
+        screen.type("a")
         self.assertLess(time.time() - start, 3)
-        screen.type("\x7f\r", 0.8)
+        screen.type("\x7f\r")
+        screen.until(lambda: screen.messages())
         self.assertEqual(screen.messages()[-1]["text"], big)
 
     def test_pasted_code_keeps_its_indentation(self):
         screen = self.open()
-        screen.type("\x1b[200~    def f():\n        return 1\n\x1b[201~\r", 0.6)
+        screen.type("\x1b[200~    def f():\n        return 1\n\x1b[201~\r")
+        screen.until(lambda: screen.messages())
         self.assertEqual(screen.messages()[-1]["text"], "    def f():\n        return 1")
 
     def test_failed_send_keeps_the_draft(self):
         screen = self.open()
         screen.chat("say", "--from", "user", "first")
-        screen.pump(0.6)
+        screen.until(lambda: "first" in screen.term.text())
         log = next((Path(self.data) / "chat").glob("*.jsonl"))
         log.chmod(0o444)
-        screen.type("keep this text", 0.3)
-        screen.type("\r", 0.6)
+        screen.type("keep this text")
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "Not sent" in screen.term.text()))
         log.chmod(0o644)
         self.assertIn("keep this text", screen.term.text())
-        self.assertIn("Not sent", screen.term.text())
-        screen.type("\r", 0.6)
+        screen.type("\r")
+        screen.until(lambda: screen.messages()[-1]["text"] == "keep this text")
         self.assertEqual(screen.messages()[-1]["text"], "keep this text")
 
     def test_mentions_of_the_user_are_marked(self):
@@ -427,7 +449,7 @@ class ChatScreenTests(unittest.TestCase):
     def test_quit_restores_the_terminal(self):
         screen = self.open()
         screen.chat("say", "--from", "claude", "a message to keep")
-        screen.pump(0.6)
+        screen.until(lambda: "a message to keep" in screen.term.text())
         self.assertEqual(screen.quit(), 0)
         tail = screen.raw.decode("utf-8", "replace")
         self.assertIn("\x1b[?2004l", tail)

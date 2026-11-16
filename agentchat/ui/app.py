@@ -68,6 +68,8 @@ def _run(win, screen_box):
     watcher = Watcher(screen.last_id, wake_write)
     watcher.start()
     screen.draw()
+    screen.refresh_status(force=True)
+    screen.draw()
     stdin = sys.stdin.fileno()
     poller = select.poll()
     for fd in (stdin, wake_read, resize_read):
