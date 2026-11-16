@@ -244,6 +244,8 @@ def main():
         os.environ["AGENTCHAT_THEME"] = detect_theme() or "dark"
 
     def stop(signum, frame):
+        if screen_box:
+            screen_box[0].force_quit = True
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, stop)
@@ -256,6 +258,6 @@ def main():
     finally:
         sys.stdout.write("\x1b[?2004l\x1b[?1004l")
         sys.stdout.flush()
-    if screen_box:
-        _goodbye(screen_box[0])
+        if screen_box:
+            _goodbye(screen_box[0])
     return 0

@@ -309,8 +309,9 @@ class Screen(Renderer, Composer):
             if not finished:
 
 
-                self.unsaved = (self.sending or self._draft_state())[0]
-                self.flush_seen(now=True)
+                draft, _, chips, _ = self.sending or self._draft_state()
+                self.chips = chips
+                self.unsaved = self.expand(draft)
                 return
         self.save_draft(now=True)
         self.flush_seen(now=True)

@@ -894,7 +894,11 @@ class ChatScreenTests(ScreenCase):
         env, gate, _ = self.journal_shim()
         Path(gate).touch()
         screen = self.open(**env)
-        screen.type("do not lose this\r")
+        big = "\n".join(f"pasted line {n} " + "y" * 50 for n in range(40))
+        screen.type("do not lose this ")
+        screen.type("\x1b[200~" + big + "\x1b[201~")
+        self.assertTrue(screen.until(lambda: "[Pasted text #1" in screen.term.text()))
+        screen.type("\r")
         self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
         screen.type("\x03\x03", 0)
         self.assertTrue(screen.until(lambda: "still saving your message" in screen.term.text()))
@@ -902,8 +906,26 @@ class ChatScreenTests(ScreenCase):
         self.assertEqual(screen.quit_wait(), 0)
         tail = screen.raw.decode("utf-8", "replace")
         self.assertIn("NOT sent or saved", tail)
-        self.assertIn("do not lose this", tail.split("NOT sent or saved")[-1])
+        printed = tail.split("NOT sent or saved")[-1]
+        self.assertIn("do not lose this", printed)
+        self.assertIn("pasted line 39", printed)
+        self.assertNotIn("[Pasted text #1", printed)
         os.remove(gate)
+
+    def test_signals_during_a_stuck_send_print_the_unsent_text(self):
+        env, gate, _ = self.journal_shim()
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            Path(gate).touch()
+            self.screen = screen = ChatScreen(self.data, **env)
+            screen.type(f"text before {sig.name}\r")
+            self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
+            os.kill(screen.pid, sig)
+            self.assertEqual(screen.quit_wait(), 0, f"{sig.name}: did not exit promptly")
+            printed = screen.raw.decode("utf-8", "replace").split("NOT sent or saved")[-1]
+            self.assertIn(f"text before {sig.name}", printed, sig.name)
+            os.remove(gate)
+            os.close(screen.fd)
+            self.screen = None
 
     def test_a_failed_journal_write_keeps_the_draft_for_retry(self):
         env, _, fail = self.journal_shim()
