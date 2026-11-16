@@ -238,7 +238,7 @@ class StoreTests(unittest.TestCase):
         def producer():
             installed.wait(2)
             store.CHAT_DIR.rename(store.DATA_DIR/'old-chat')
-            store.CHAT_DIR.mkdir()
+            store.CHAT_DIR.mkdir(exist_ok=True)
             time.sleep(.15)
             self.user('new directory')
         thread=threading.Thread(target=producer)
@@ -338,6 +338,23 @@ class StoreTests(unittest.TestCase):
             result=subprocess.run([str(launcher),*args],capture_output=True,text=True)
             self.assertEqual(result.returncode,1)
             self.assertTrue(result.stderr.startswith('chat: '))
+
+    def test_prepare_retries_directory_replacement_race(self):
+        original=Path.mkdir
+        raced=[]
+        def mkdir(path,*args,**kwargs):
+            if path==store.CHAT_DIR and not raced:
+                raced.append(True)
+                raise FileExistsError('simulated mkdir/is_dir replacement race')
+            return original(path,*args,**kwargs)
+        with mock.patch.object(Path,'mkdir',new=mkdir):store._prepare()
+        self.assertTrue(store.CHAT_DIR.is_dir())
+        self.assertTrue(raced)
+
+    def test_prepare_refuses_real_file_collision(self):
+        store.CHAT_DIR.write_text('not a directory')
+        with self.assertRaises(FileExistsError):store._prepare()
+        self.assertEqual(store.CHAT_DIR.read_text(),'not a directory')
 
 
 if __name__ == '__main__':unittest.main()

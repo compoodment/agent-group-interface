@@ -61,7 +61,15 @@ def _prepare():
         if not mounted:
             raise OSError("Data drive is unavailable; refusing to use the system partition")
     for path in (DATA_DIR, CHAT_DIR, CURSOR_DIR):
-        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+
+        for attempt in range(3):
+            try:
+                path.mkdir(parents=True, exist_ok=True, mode=0o700)
+                break
+            except FileExistsError:
+                if attempt == 2:
+                    raise
 
 
 @contextmanager
