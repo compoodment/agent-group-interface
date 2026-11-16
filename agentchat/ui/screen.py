@@ -111,7 +111,7 @@ class Screen(Renderer, Composer):
         if new:
             self.last_id = new[-1]["id"]
         if not initial:
-            self.refresh_status(force=True)
+            self.request_status()
         if ring:
             curses.beep()
         if notify:
@@ -226,7 +226,7 @@ class Screen(Renderer, Composer):
         if self.drafts:
             self.drafts.close()
 
-    def refresh_status(self, force=False):
+    def request_status(self):
         ""
         self.status_wanted.set()
 

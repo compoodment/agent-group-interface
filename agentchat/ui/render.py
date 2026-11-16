@@ -159,9 +159,13 @@ class Renderer:
             label = datetime.fromisoformat(message["ts"]).strftime("%a %d %b %Y")
         except ValueError:
             label = message["ts"][:10]
+        return self._rule(label, self.attr["rule"], width)
+
+    def _rule(self, label, attr, width):
+        ""
         label = f" {label} "
         side = max(2, (width - text_width(label)) // 2)
-        return ([("─" * side + label + "─" * (width - side - text_width(label)), self.attr["rule"])], None, False)
+        return ([("─" * side + label + "─" * (width - side - text_width(label)), attr)], None, False)
 
     def blocks_backward(self, width):
         ""
@@ -181,7 +185,7 @@ class Renderer:
                     break
             if (self.view is None and previous is not None and self.new_after is not None
                     and previous["id"] <= self.new_after < message["id"]):
-                separator = [([], None, False), self._new_rule(width), ([], None, False)]
+                separator = [([], None, False), self._rule("new", self.attr["user"], width), ([], None, False)]
             elif previous is None or self._day(previous) != self._day(message):
                 separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
             elif not (self._is_proto(previous) and self._is_proto(message)):
@@ -189,11 +193,6 @@ class Renderer:
             else:
                 separator = []
             yield message, separator + block
-
-    def _new_rule(self, width):
-        label = " new "
-        side = max(2, (width - len(label)) // 2)
-        return ([("─" * side + label + "─" * (width - side - len(label)), self.attr["user"])], None, False)
 
     def body_rows(self, width, height):
         ""

@@ -99,9 +99,7 @@ class Composer:
                     index += 2
                     continue
                 if rest[:2] in (["[", "I"], ["[", "O"]):
-                    self.focused = rest[1] == "I"
-                    self.interacted |= self.focused
-                    self.away = 0 if self.focused else self.away
+                    self.focus(rest[1] == "I")
                     index += 3
                     continue
                 if rest and rest[0] == "[":
@@ -132,6 +130,12 @@ class Composer:
             except curses.error:
                 break
         return bool(self.pending_tail)
+
+    def focus(self, gained):
+        ""
+        self.focused = gained
+        if gained:
+            self.interacted, self.away = True, 0
 
     def paste(self, text):
         ""
@@ -284,9 +288,7 @@ class Composer:
             except curses.error:
                 name = b""
             if name in (b"kxIN", b"kxOUT"):
-                self.focused = name == b"kxIN"
-                self.interacted |= self.focused
-                self.away = 0 if self.focused else self.away
+                self.focus(name == b"kxIN")
                 return True
         self.interacted = True
         if key not in ("\x03",) and self.notes and self.notes[0][2] is not None:
