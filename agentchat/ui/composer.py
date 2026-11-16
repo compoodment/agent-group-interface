@@ -263,8 +263,14 @@ class Composer:
         self.draft, self.cursor, self.menu_index = name + " ", len(name) + 1, 0
         return True
 
+    def set_highlight(self, words):
+        if words != self.highlight:
+            self.highlight = words
+            self.cache.clear()
+
     def escape(self):
         now = time.time()
+        self.set_highlight(None)
         if self.help:
             self.help = False
         elif self.menu():
@@ -511,6 +517,7 @@ class Composer:
                 continue
             if message["kind"] == "msg" and needle in message["text"].casefold():
                 self.found = (query, message["id"])
+                self.set_highlight(query)
                 self.jump_to(message["id"])
                 self.note(f"Found #{message['id']} · /find for older · Esc to return")
                 return
@@ -520,6 +527,7 @@ class Composer:
         older = hits[-1] if hits else None
         if older:
             self.found = (query, older["id"])
+            self.set_highlight(query)
             self.view = store.read_messages(max(0, older["id"] - 15), limit=40)
             self.jump_to(older["id"])
             self.note(f"Found #{older['id']} in history · /find for older · Esc returns to latest")
@@ -549,6 +557,7 @@ class Composer:
                 else:
                     store.append_message(store.USER, final)
                 self.scroll, self.unseen, self.view = 0, {}, None
+                self.set_highlight(None)
                 changed = True
             elif command == "/quit":
                 self.running = False

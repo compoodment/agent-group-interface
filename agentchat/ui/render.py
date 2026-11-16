@@ -45,6 +45,11 @@ class Renderer:
                         continue
                     if MENTION.fullmatch(piece):
                         out.append((piece, self.attr["me"] if piece.lower() in ME else attr | curses.A_BOLD))
+                    elif self.highlight:
+                        for bit in re.split(f"({re.escape(self.highlight)})", piece, flags=re.IGNORECASE):
+                            if bit:
+                                out.append((bit, self.attr["found"] if bit.casefold() == self.highlight.casefold()
+                                            else attr))
                     else:
                         out.append((piece, attr))
 

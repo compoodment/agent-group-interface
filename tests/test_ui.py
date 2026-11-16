@@ -281,6 +281,7 @@ class SubmitTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT))
         from agentchat import store, ui
         screen = ui.Screen.__new__(ui.Screen)
+        screen.highlight, screen.cache = None, {}
         screen.draft, screen.cursor, screen.history, screen.notes = "hello", 5, [], []
         screen.history_pos, screen.stash, screen.scroll, screen.unseen = None, "", 0, {}
         screen.chips, screen.chip_count = {}, 0
@@ -302,6 +303,7 @@ class ChipTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT))
         from agentchat import ui
         screen = ui.Screen.__new__(ui.Screen)
+        screen.highlight, screen.cache = None, {}
         screen.draft, screen.cursor, screen.history_pos = "", 0, None
         screen.chips, screen.chip_count = {}, 0
         screen.notes, screen.help, screen.ctrl_c_at, screen.running = [], False, 0, True
@@ -346,6 +348,7 @@ class GroupingTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT))
         from agentchat import ui
         screen = ui.Screen.__new__(ui.Screen)
+        screen.highlight, screen.cache = None, {}
         aware = {"kind": "msg", "sender": "codex", "text": "a", "ts": "2026-11-16T10:00:00+01:00"}
         naive = dict(aware, ts="2026-11-16T10:00:30")
         self.assertFalse(screen._continues(aware, naive))
@@ -359,6 +362,7 @@ class ReplyCommandTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT))
         from agentchat import store, ui
         screen = ui.Screen.__new__(ui.Screen)
+        screen.highlight, screen.cache = None, {}
         screen.draft, screen.cursor, screen.history, screen.notes = "", 0, [], []
         screen.history_pos, screen.stash, screen.scroll, screen.unseen = None, "", 0, {}
         screen.chips, screen.chip_count, screen.drafts, screen.view = {}, 0, None, None
@@ -382,6 +386,7 @@ class ModeTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT))
         from agentchat import ui
         screen = ui.Screen.__new__(ui.Screen)
+        screen.highlight, screen.cache = None, {}
         screen.notes, screen.refused = [], False
         screen.attr = {"dim": 1, "error": 2}
         return screen
@@ -756,6 +761,18 @@ class ChatScreenTests(ScreenCase):
                                      and "let agents post again" not in screen.term.text()))
         screen.type("\x15/wh\r")
         self.assertTrue(screen.until(lambda: "unread" in screen.term.text()))
+
+    def test_find_highlights_the_words_until_esc(self):
+        screen = self.open()
+        screen.chat("say", "--from", "codex", "the needle is here")
+        screen.until(lambda: "the needle is here" in screen.term.text())
+        screen.type("/find needle\r")
+        self.assertTrue(screen.until(lambda: b"48;5;220" in screen.raw and "Found #1" in screen.term.text()))
+        mark = len(screen.raw)
+        screen.type("\x1b")
+        self.assertTrue(screen.until(lambda: b"needle" in screen.raw[mark:]))
+        screen.pump(0.3)
+        self.assertNotIn(b"48;5;220", screen.raw[mark:])
 
     def test_quit_restores_the_terminal(self):
         screen = self.open()

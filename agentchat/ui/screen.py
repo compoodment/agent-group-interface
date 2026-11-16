@@ -28,6 +28,7 @@ class Screen(Renderer, Composer):
         self.expanded = set()
         self.body_height = 20
         self.found = None
+        self.highlight = None
         self.view = None
         self.new_after = None
         self.marked = 0
@@ -71,7 +72,8 @@ class Screen(Renderer, Composer):
         A = curses
         self.attr = {"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
                      "error": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
-                     "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE}
+                     "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
+                     "found": A.A_REVERSE}
         if os.environ.get("NO_COLOR") or not curses.has_colors():
             return
         curses.use_default_colors()
@@ -85,6 +87,9 @@ class Screen(Renderer, Composer):
             curses.init_pair(number, color, -1)
             self.attr[name] |= curses.color_pair(number)
         curses.init_pair(10, (25 if light else 110) if rich else curses.COLOR_CYAN, -1)
+        if rich:
+            curses.init_pair(11, 16, 220)
+            self.attr["found"] = curses.color_pair(11)
         self.attr["code"] = curses.color_pair(10)
         if rich:
             band = 254 if light else 236
