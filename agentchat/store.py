@@ -374,7 +374,12 @@ def _write_record(sender, text, kind, messages):
     finally:
         os.close(fd)
     _sync_directory(CHAT_DIR)
-    _atomic_write(seq_path, f"{message['id']}\n".encode())
+
+
+    try:
+        _atomic_write(seq_path, f"{message['id']}\n".encode())
+    except OSError:
+        pass
     return message
 
 

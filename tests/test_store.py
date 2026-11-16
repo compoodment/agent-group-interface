@@ -292,9 +292,20 @@ class StoreTests(unittest.TestCase):
             if path.name=='seq':raise OSError('simulated interruption after log commit')
             original(path,data)
         with mock.patch.object(store,'_atomic_write',side_effect=fail_sequence):
-            with self.assertRaises(OSError):self.user('committed despite metadata failure')
+            committed=self.user('committed despite metadata failure')
+        self.assertEqual(committed['id'],1)
+        self.assertEqual(store.read_messages(),[committed])
         self.assertEqual(store.last_id(),1)
         self.assertEqual(self.user('next')['id'],2)
+
+    def test_log_durability_failure_still_propagates(self):
+        original=store._sync_directory
+        def fail_log_directory(path):
+            if path==store.CHAT_DIR:raise OSError('simulated log-directory sync failure')
+            original(path)
+        with mock.patch.object(store,'_sync_directory',side_effect=fail_log_directory):
+            with self.assertRaisesRegex(OSError,'log-directory sync failure'):
+                self.user('durability not confirmed')
 
     def test_failed_recovery_save_never_truncates_original_tail(self):
         self.user()
