@@ -386,6 +386,13 @@ class ScreenCase(unittest.TestCase):
         self.screen = None
 
     def tearDown(self):
+        outcome = getattr(self, "_outcome", None)
+        result = getattr(outcome, "result", None)
+        failed = result and any(test is self for test, _ in result.failures + result.errors)
+        if failed and self.screen:
+            import sys
+            print(f"\n--- screen at failure of {self.id()} ---\n{self.screen.term.text()}\n--- end ---",
+                  file=sys.stderr)
         if self.screen:
             try:
                 os.kill(self.screen.pid, signal.SIGKILL)
@@ -449,8 +456,7 @@ class ChatScreenTests(ScreenCase):
     def test_mentions_of_the_user_are_marked(self):
         screen = self.open()
         screen.chat("say", "--from", "codex", "@user please look at this")
-        self.assertTrue(screen.pump_until("→ you"))
-        self.assertIn("▌", screen.term.text())
+        self.assertTrue(screen.until(lambda: "→ you" in screen.term.text() and "▌" in screen.term.text()))
 
     def test_resizing_down_and_up_redraws(self):
         screen = self.open(50)
@@ -504,8 +510,8 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "filler message 29" in screen.term.text()))
         self.assertNotIn("the needle is here", screen.term.text())
         screen.type("/find NEEDLE\r")
-        self.assertTrue(screen.until(lambda: "the needle is here" in screen.term.text()))
-        self.assertIn("Found #1", screen.term.text())
+        self.assertTrue(screen.until(lambda: "the needle is here" in screen.term.text()
+                                     and "Found #1" in screen.term.text()))
 
     def test_unsent_draft_survives_a_crash(self):
         screen = self.open()
@@ -516,8 +522,8 @@ class ChatScreenTests(ScreenCase):
         os.kill(screen.pid, signal.SIGKILL)
         os.waitpid(screen.pid, 0)
         self.screen = again = ChatScreen(self.data)
-        self.assertTrue(again.until(lambda: "Restored your unsent draft" in again.term.text()))
-        self.assertIn("half-written thought", again.term.text())
+        self.assertTrue(again.until(lambda: "Restored your unsent draft" in again.term.text()
+                                    and "half-written thought" in again.term.text()))
 
     def test_new_rule_marks_where_the_user_stopped_reading(self):
         screen = self.open()
@@ -565,8 +571,9 @@ class ChatScreenTests(ScreenCase):
         log.write_text("\n".join(lines) + "\n")
         screen = self.open()
         screen.type("/find ancient needle\r")
-        self.assertTrue(screen.until(lambda: "ancient needle here" in screen.term.text()))
-        self.assertIn("History view", screen.term.text())
+
+        self.assertTrue(screen.until(lambda: "ancient needle here" in screen.term.text()
+                                     and "History view" in screen.term.text()))
         screen.type("\x1b")
         self.assertTrue(screen.until(lambda: "History view" not in screen.term.text()))
 
