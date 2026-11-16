@@ -8,6 +8,7 @@ import math
 import os
 import re
 import select
+import struct
 import tempfile
 import threading
 import time
@@ -194,6 +195,7 @@ def _repair_tails():
             suffix = stream.read()
             recovery = DATA_DIR / "recovery"
             recovery.mkdir(exist_ok=True, mode=0o700)
+            _sync_directory(DATA_DIR)
             name = recovery / f"{path.name}.{time.time_ns()}.partial"
             _atomic_write(name, suffix)
             stream.truncate(boundary)
@@ -564,6 +566,16 @@ def _signature():
         return None
 
 
+def _watch_lost(events):
+    position = 0
+    while position + 16 <= len(events):
+        _, mask, _, length = struct.unpack_from("iIII", events, position)
+        if mask & (0x400 | 0x800 | 0x8000):
+            return True
+        position += 16 + length
+    return False
+
+
 def wait_for_change(after_id, timeout=25):
     _integer(after_id, "after_id")
     if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout < 0:
@@ -594,11 +606,20 @@ def wait_for_change(after_id, timeout=25):
                     continue
                 if not ready:
                     return bool(read_messages(after_id, limit=1))
+                lost = False
                 try:
-                    while os.read(fd, 65536):
-                        pass
+                    while True:
+                        events = os.read(fd, 65536)
+                        if not events:
+                            lost = True
+                            break
+                        lost = _watch_lost(events) or lost
                 except BlockingIOError:
                     pass
+                if lost:
+                    os.close(fd)
+                    fd = _inotify()
+                    signature = _signature() if fd is None else None
             if read_messages(after_id, limit=1):
                 return True
     finally:

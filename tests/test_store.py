@@ -228,5 +228,27 @@ class StoreTests(unittest.TestCase):
         for value in [-1,86401,True,float('inf'),float('nan')]:
             with self.assertRaises(ValueError):store.set_autonomy(value)
 
+    def test_watch_rearms_after_chat_directory_replacement(self):
+        installed=threading.Event()
+        original=store._inotify
+        def watch():
+            fd=original()
+            installed.set()
+            return fd
+        def producer():
+            installed.wait(2)
+            store.CHAT_DIR.rename(store.DATA_DIR/'old-chat')
+            store.CHAT_DIR.mkdir()
+            time.sleep(.15)
+            self.user('new directory')
+        thread=threading.Thread(target=producer)
+        thread.start()
+        started=time.monotonic()
+        try:
+            with mock.patch.object(store,'_inotify',side_effect=watch):
+                self.assertTrue(store.wait_for_change(0,3))
+        finally:thread.join()
+        self.assertLess(time.monotonic()-started,2,'watch stayed on the renamed directory')
+
 
 if __name__ == '__main__':unittest.main()
