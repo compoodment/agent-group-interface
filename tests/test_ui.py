@@ -249,6 +249,7 @@ class SubmitTests(unittest.TestCase):
         screen = ui.Screen.__new__(ui.Screen)
         screen.draft, screen.cursor, screen.history, screen.notes = "hello", 5, [], []
         screen.history_pos, screen.stash, screen.scroll, screen.unseen = None, "", 0, {}
+        screen.chips, screen.chip_count = {}, 0
         sent = []
         with mock.patch.object(store, "append_message", lambda *a: sent.append(a)), \
                 mock.patch.object(screen, "refresh_data", side_effect=OSError(5, "Input/output error"), create=True):
@@ -256,6 +257,51 @@ class SubmitTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(screen.draft, "")
         self.assertIn("Sent", screen.notes[0][0])
+
+
+class ChipTests(unittest.TestCase):
+    ""
+
+    def screen(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.draft, screen.cursor, screen.history_pos = "", 0, None
+        screen.chips, screen.chip_count = {}, 0
+        screen.notes, screen.help, screen.ctrl_c_at, screen.running = [], False, 0, True
+        screen.win = type("Window", (), {"getmaxyx": lambda self: (24, 80)})()
+        return screen
+
+    def test_pasted_text_that_looks_like_a_label_is_not_expanded_again(self):
+        screen = self.screen()
+        first = "a" * 1001 + "[Pasted text #2 · 1001 chars]"
+        screen.paste(first)
+        screen.paste("b" * 1001)
+        self.assertEqual(screen.expand(screen.draft), first + "b" * 1001)
+
+    def test_deleting_a_chip_forgets_its_text(self):
+        screen = self.screen()
+        screen.paste("x" * 5000)
+        screen.key("\x7f")
+        self.assertEqual((screen.draft, screen.chips), ("", {}))
+
+    def test_edits_inside_a_label_act_on_the_whole_chip(self):
+        screen = self.screen()
+        screen.insert("hi ")
+        screen.paste("y" * 2000)
+        label = next(iter(screen.chips))
+        screen.cursor = 3 + 5
+        screen.insert("Z")
+        self.assertIn(label, screen.draft)
+        screen.cursor = 3 + 5
+        screen.key(curses_key("KEY_DC"))
+        self.assertEqual((screen.draft, screen.chips), ("hi Z", {}))
+
+
+def curses_key(name):
+    import curses
+    return getattr(curses, name)
 
 
 class MentionTests(unittest.TestCase):

@@ -199,6 +199,7 @@ class Screen:
         self.pending_tail = []
         self.pasting = None
         self.chips = {}
+        self.chip_count = 0
         self.saved_draft = ""
         self.drawn_minute = 0
         self.running = True
@@ -655,18 +656,46 @@ class Screen:
         if len(text) <= CHIP_CHARS and lines <= CHIP_LINES:
             self.insert(text)
             return
-        self.chips = getattr(self, "chips", {})
-        label = f"[Pasted text #{len(self.chips) + 1} · {lines} lines]" if lines > 1 else \
-                f"[Pasted text #{len(self.chips) + 1} · {len(text)} chars]"
+        self.chip_count += 1
+        label = f"[Pasted text #{self.chip_count} · {lines} lines]" if lines > 1 else \
+                f"[Pasted text #{self.chip_count} · {len(text)} chars]"
         self.chips[label] = text
         self.insert(label)
 
     def expand(self, text):
-        for label, pasted in getattr(self, "chips", {}).items():
-            text = text.replace(label, pasted)
-        return text
+        ""
+        if not self.chips:
+            return text
+        pattern = "|".join(re.escape(label) for label in sorted(self.chips, key=len, reverse=True))
+        return re.sub(pattern, lambda match: self.chips[match.group(0)], text)
+
+    def chip_spans(self):
+        spans = []
+        for label in self.chips:
+            start = self.draft.find(label)
+            while start >= 0:
+                spans.append((start, start + len(label)))
+                start = self.draft.find(label, start + 1)
+        return spans
+
+    def snap(self, position, forward=True):
+        ""
+        for start, end in self.chip_spans():
+            if start < position < end:
+                return end if forward else start
+        return position
+
+    def cut(self, start, end):
+        ""
+        for chip_start, chip_end in self.chip_spans():
+            if chip_start < end and start < chip_end:
+                start, end = min(start, chip_start), max(end, chip_end)
+        self.draft = self.draft[:start] + self.draft[end:]
+        self.cursor = start
+        self.chips = {label: text for label, text in self.chips.items() if label in self.draft}
 
     def insert(self, text):
+        self.cursor = self.snap(self.cursor)
         self.draft = self.draft[:self.cursor] + text + self.draft[self.cursor:]
         self.cursor += len(text)
         self.history_pos = None
@@ -687,7 +716,7 @@ class Screen:
     def delete_word(self):
         end = self.cursor
         self.word_left()
-        self.draft = self.draft[:self.cursor] + self.draft[end:]
+        self.cut(self.cursor, end)
 
     def escape(self):
         now = time.time()
@@ -783,20 +812,15 @@ class Screen:
         if key == "\n":
             self.insert("\n")
         elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
-            chip = next((label for label in getattr(self, "chips", {})
-                         if self.draft[:self.cursor].endswith(label)), None)
-            if chip:
-                self.draft = self.draft[:self.cursor - len(chip)] + self.draft[self.cursor:]
-                self.cursor -= len(chip)
-            elif self.cursor:
-                self.draft = self.draft[:self.cursor - 1] + self.draft[self.cursor:]
-                self.cursor -= 1
+            if self.cursor:
+                self.cut(self.cursor - 1, self.cursor)
         elif key == curses.KEY_DC or key == "\x04":
-            self.draft = self.draft[:self.cursor] + self.draft[self.cursor + 1:]
+            if self.cursor < len(self.draft):
+                self.cut(self.cursor, self.cursor + 1)
         elif key == curses.KEY_LEFT:
-            self.cursor = max(0, self.cursor - 1)
+            self.cursor = self.snap(max(0, self.cursor - 1), forward=False)
         elif key == curses.KEY_RIGHT:
-            self.cursor = min(len(self.draft), self.cursor + 1)
+            self.cursor = self.snap(min(len(self.draft), self.cursor + 1))
         elif key in (curses.KEY_HOME, "\x01"):
             self.cursor = self._line_bounds()[0]
         elif key in (curses.KEY_END, "\x05"):
@@ -806,11 +830,11 @@ class Screen:
         elif key == curses.KEY_DOWN:
             self.vertical(1)
         elif key == "\x15":
-            start = self._line_bounds()[0]
-            self.draft, self.cursor = self.draft[:start] + self.draft[self.cursor:], start
+            self.cut(self._line_bounds()[0], self.cursor)
         elif key == "\x0b":
-            end = self._line_bounds()[1]
-            self.draft = self.draft[:self.cursor] + self.draft[end:]
+            cursor = self.cursor
+            self.cut(cursor, self._line_bounds()[1])
+            self.cursor = min(cursor, self.cursor)
         elif key == "\x17":
             self.delete_word()
         elif key == "\t":
