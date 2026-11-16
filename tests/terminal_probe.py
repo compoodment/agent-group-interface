@@ -16,9 +16,10 @@ import time
 
 
 class Probe:
-    def __init__(self, launcher):
-        self.directory=tempfile.TemporaryDirectory(prefix='agentchat-pty-',dir='/var/tmp')
-        self.root=Path(self.directory.name)
+    def __init__(self, launcher, data_directory=None):
+        self.directory=(tempfile.TemporaryDirectory(prefix='agentchat-pty-',dir='/var/tmp')
+                        if data_directory is None else None)
+        self.root=Path(self.directory.name if self.directory else data_directory)
         self.master,slave=pty.openpty()
         self.original_lflag=termios.tcgetattr(slave)[3]
         fcntl.ioctl(slave,0x5414,struct.pack('HHHH',24,80,0,0))
@@ -74,7 +75,7 @@ class Probe:
     def close(self):
         self.stop()
         if self.master is not None:os.close(self.master)
-        self.directory.cleanup()
+        if self.directory:self.directory.cleanup()
 
 
 def main():
