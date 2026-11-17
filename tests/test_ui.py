@@ -688,6 +688,30 @@ class ChatScreenTests(ScreenCase):
         self.assertNotIn("second ping", Path(record).read_text())
         self.assertNotIn("[O", screen.term.text())
 
+    def test_two_screens_of_one_chat_pop_up_once_and_not_while_either_is_focused(self):
+        record = os.path.join(self.folder.name, "notified.txt")
+        fake = os.path.join(self.folder.name, "fake-notify")
+        Path(fake).write_text(f"#!/bin/sh\nprintf '%s|' \"$@\" >> {record}\necho >> {record}\n")
+        os.chmod(fake, 0o755)
+        first = self.open(AGENTCHAT_NOTIFY_CMD=fake)
+        second = ChatScreen(self.data, AGENTCHAT_NOTIFY_CMD=fake)
+        self.addCleanup(lambda: (os.kill(second.pid, signal.SIGKILL), os.waitpid(second.pid, 0), os.close(second.fd)))
+        for screen in (first, second):
+            self.assertTrue(screen.until(lambda: screen.term.text().strip()))
+            screen.type("\x1b[O")
+        first.chat("say", "--from", "codex", "@user one ping")
+        self.assertTrue(first.until(lambda: "one ping" in first.term.text()) and
+                        second.until(lambda: "one ping" in second.term.text()))
+        first.pump(0.5)
+        second.pump(0.5)
+        self.assertEqual(Path(record).read_text().count("one ping"), 1)
+        second.type("\x1b[I")
+        second.pump(0.3)
+        first.chat("say", "--from", "claude", "@user while you look")
+        self.assertTrue(first.until(lambda: "while you look" in first.term.text()))
+        first.pump(0.5)
+        self.assertNotIn("while you look", Path(record).read_text())
+
     def test_window_title_counts_messages_while_away(self):
         screen = self.open()
         screen.type("\x1b[O")

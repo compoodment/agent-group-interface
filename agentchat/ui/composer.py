@@ -174,13 +174,14 @@ class Composer:
     def focus(self, gained):
         ""
         self.focused = gained
+        self.desktop.focused(gained)
         if gained:
             self.interacted, self.away = True, 0
 
     def paste(self, text):
+        ""
         if self.busy():
             return
-        ""
         lines = text.count("\n") + 1
         if len(text) <= CHIP_CHARS and lines <= CHIP_LINES:
             self.insert(text)

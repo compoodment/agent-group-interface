@@ -3,14 +3,13 @@
 import curses
 import os
 import queue
-import shutil
-import subprocess
 import threading
 import time
 from collections import deque
 
 from agentchat import store, ui_state
 from agentchat.ui.composer import QUIT_WINDOW, Composer
+from agentchat.ui.desktop import Desktop
 from agentchat.ui.render import Renderer
 from agentchat.ui.text import ME, TASK, clean, fit
 
@@ -71,6 +70,7 @@ class Screen(Renderer, Composer):
         self.drafts = None
         self.focused = True
         self.away = 0
+        self.desktop = Desktop()
         self.title = "AgentChat"
         self.saved_state, self.edited_at = None, None
         self.writer = None
@@ -189,15 +189,9 @@ class Screen(Renderer, Composer):
 
     def desktop_notify(self, messages):
         ""
-        command = os.environ.get("AGENTCHAT_NOTIFY_CMD", "notify-send")
-        if os.environ.get("AGENTCHAT_NOTIFY") == "0" or not shutil.which(command):
-            return
         latest = messages[-1]
         title = f"{latest['sender']} mentioned you" + (f" (+{len(messages) - 1} more)" if len(messages) > 1 else "")
-        body = fit(" ".join(clean(latest["text"]).split()), 200)
-        argv = [command, "-a", "AgentChat", title, body]
-        threading.Thread(target=subprocess.run, args=(argv,), daemon=True,
-                         kwargs={"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}).start()
+        self.desktop.notify(title, fit(" ".join(clean(latest["text"]).split()), 200))
 
 
 
