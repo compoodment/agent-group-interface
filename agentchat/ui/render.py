@@ -183,12 +183,6 @@ class Renderer:
             return f"{names} is on it" if len(order) == 1 else f"{names} (on it)"
         return f"{names} took this · done ✓"
 
-    def _is_proto(self, message):
-        return message["kind"] != "msg"
-
-    def _day(self, message):
-        return message["ts"][:10]
-
     def _date_rule(self, message, width):
         try:
             label = datetime.fromisoformat(message["ts"]).strftime("%a %d %b %Y")
@@ -221,11 +215,11 @@ class Renderer:
             if (self.view is None and previous is not None and self.new_after is not None
                     and previous["id"] <= self.new_after < message["id"]):
                 separator = [([], None, False), self._rule("new", self.attr["user"], width), ([], None, False)]
-            elif previous is None or self._day(previous) != self._day(message):
+            elif previous is None or previous["ts"][:10] != message["ts"][:10]:
                 separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
             elif self._continues(previous, message):
                 separator, block = [], self._without_header(block, width)
-            elif not (self._is_proto(previous) and self._is_proto(message)):
+            elif previous["kind"] == "msg" or message["kind"] == "msg":
                 separator = [([], None, False)]
             else:
                 separator = []
@@ -331,6 +325,22 @@ class Renderer:
             parts.append((text, attr))
         return parts
 
+    @staticmethod
+    def _hint(width, *options):
+        ""
+        return next((text for text in options if text_width(text) <= width), None) or fit(options[-1], width)
+
+    @staticmethod
+    def _share(parts, width, gap=3):
+        ""
+        room = width - gap * (len(parts) - 1)
+        left, out = len(parts), {}
+        for number in sorted(range(len(parts)), key=lambda n: text_width(parts[n][0])):
+            cap = min(text_width(parts[number][0]), max(1, room // left))
+            out[number] = (fit(parts[number][0], cap), parts[number][1])
+            room, left = room - cap, left - 1
+        return [out[number] for number in range(len(parts))]
+
     def footer(self):
         guard = self.guard
         mode = guard.get("mode")
@@ -371,19 +381,27 @@ class Renderer:
         now = time.monotonic()
         self.notes = [n for n in self.notes if n[2] is None or n[2] > now]
         lines, (cursor_row, cursor_col) = self.composer_lines(width)
-        shown = min(len(lines), COMPOSER_ROWS)
-        top = max(0, min(cursor_row - shown + 1, len(lines) - shown))
         options = self.menu()
         if options:
+            want = min(len(options), MENU_ROWS)
+        else:
+            want = len(HELP) if self.help else len(self.notes)
+
+
+        room = height - 5
+        shown = max(1, min(len(lines), COMPOSER_ROWS, room - want))
+        want = min(want, room - shown)
+        top = max(0, min(cursor_row - shown + 1, len(lines) - shown))
+        if options:
             selected = min(self.menu_index, len(options) - 1)
-            first = max(0, min(selected - MENU_ROWS + 1, len(options) - MENU_ROWS))
+            first = max(0, min(selected - want + 1, len(options) - want))
             note_rows = [(fit(f"{name} {COMMAND_HELP[name][0]}".ljust(22) + COMMAND_HELP[name][1], width - 2),
                           "menu_on" if number == selected else "dim")
-                         for number, name in enumerate(options) if first <= number < first + MENU_ROWS]
+                         for number, name in enumerate(options) if first <= number < first + want]
         elif self.help:
-            note_rows = [(fit(line, width - 2), "dim") for line in HELP]
+            note_rows = [(fit(line, width - 2), "dim") for line in HELP[:want]]
         else:
-            note_rows = [(fit(text, width - 2), kind) for text, kind, _ in self.notes]
+            note_rows = [(fit(text, width - 2), kind) for text, kind, _ in self.notes[len(self.notes) - want:]]
         bottom = 1 + 1 + shown + 1 + 1 + len(note_rows)
         body = height - bottom
         self.body_height = body
@@ -393,12 +411,15 @@ class Renderer:
             self._put_row(y, row, width)
             y += 1
         if self.view is not None:
-            waiting = sum(self.unseen.values())
-            hint = f" History view{f' · {waiting} new' if waiting else ''} · Esc returns to latest "
+            count = sum(self.unseen.values())
+            waiting = f" · {count} new" if count else ""
+            hint = self._hint(width, f" History view{waiting} · Esc returns to latest ", f" History{waiting} · Esc ")
         elif self.scroll and self.unseen:
-            hint = f" ▼ {sum(self.unseen.values())} new · {', '.join(self.unseen)} · Esc to jump "
+            count = sum(self.unseen.values())
+            hint = self._hint(width, f" ▼ {count} new · {', '.join(self.unseen)} · Esc to jump ",
+                              f" ▼ {count} new · Esc to jump ", f" ▼ {count} new · Esc ")
         elif self.scroll:
-            hint = " ▼ Esc to jump to latest "
+            hint = self._hint(width, " ▼ Esc to jump to latest ", " ▼ Esc ")
         else:
             hint = ""
         if hint:
@@ -408,11 +429,9 @@ class Renderer:
             self._put(y, 2, text, self.attr[kind])
             y += 1
         x = 0
-        for text, attr in self.activity(width):
-            if x:
-                x += 3
+        for text, attr in self._share(self.activity(width), width):
             self._put(y, x, text, attr)
-            x += text_width(text)
+            x += text_width(text) + 3
         y += 1
         self._put(y, 0, "─" * width, self.attr["rule"])
         y += 1

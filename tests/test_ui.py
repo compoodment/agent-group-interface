@@ -390,6 +390,50 @@ class GroupingTests(unittest.TestCase):
         self.assertTrue(screen._continues(aware, dict(aware, ts="2026-11-16T10:01:00+01:00")))
 
 
+class DraftEditingTests(unittest.TestCase):
+    ""
+
+    def screen(self, width=20):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat import ui
+        screen = ChipTests.screen(self)
+        screen.history, screen.stash, screen.saved_draft = ["old message"], "", ""
+        screen.win = type("Window", (), {"getmaxyx": lambda self: (24, width)})()
+        return screen
+
+    def test_up_and_down_move_through_a_wrapped_line_before_the_history(self):
+        screen = self.screen()
+        screen.draft, screen.cursor = "a" * 40, 40
+        screen.vertical(-1)
+        self.assertEqual((screen.draft, screen.cursor), ("a" * 40, 22))
+        screen.vertical(-1)
+        self.assertEqual(screen.cursor, 4)
+        screen.vertical(1)
+        self.assertEqual(screen.cursor, 22)
+        screen.vertical(-1)
+        screen.vertical(-1)
+        self.assertEqual(screen.draft, "old message")
+        screen.vertical(1)
+        self.assertEqual(screen.draft, "a" * 40)
+
+    def test_an_edited_recalled_entry_is_not_discarded_by_up(self):
+        screen = self.screen(width=80)
+        screen.history.append("newer")
+        screen.vertical(-1)
+        self.assertEqual(screen.draft, "newer")
+        screen.cut(len(screen.draft) - 1, len(screen.draft))
+        screen.cursor = len(screen.draft)
+        screen.vertical(-1)
+        screen.vertical(1)
+        self.assertEqual(screen.draft, "newe")
+
+    def test_pasted_tabs_become_spaces_and_control_codes_go(self):
+        screen = self.screen(width=80)
+        screen.paste("a\tb\x07c\x1bd\ne")
+        self.assertEqual(screen.draft, "a    bcd\ne")
+
+
 class ReplyCommandTests(unittest.TestCase):
     def test_only_the_exact_reply_command_is_rewritten(self):
         import sys
@@ -408,9 +452,10 @@ class ReplyCommandTests(unittest.TestCase):
                 mock.patch.object(screen, "refresh_data", create=True):
             screen.submit("/reply 7 sure")
             screen.submit("  /reply 8   with spaces")
+            screen.submit("/reply 9\nfrom a new line")
             screen.submit("/reply7 nope")
             screen.submit("/replying")
-        self.assertEqual(sent, ["↪ #7 sure", "↪ #8 with spaces"])
+        self.assertEqual(sent, ["↪ #7 sure", "↪ #8 with spaces", "↪ #9 from a new line"])
         self.assertIn("Unknown command", screen.notes[0][0])
 
 

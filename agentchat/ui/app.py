@@ -145,8 +145,11 @@ def _loop(win, screen):
         dirty = False
         if resize_read in ready:
             _drain(resize_read)
-            size = os.get_terminal_size(sys.stdout.fileno())
-            curses.resizeterm(size.lines, size.columns)
+            try:
+                size = os.get_terminal_size(sys.stdout.fileno())
+                curses.resizeterm(size.lines, size.columns)
+            except (OSError, curses.error):
+                pass
             win.clear()
             dirty = True
         if wake_read in ready:

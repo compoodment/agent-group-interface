@@ -7,6 +7,7 @@ import re
 import select
 import sys
 import time
+import unicodedata
 from datetime import datetime
 
 from agentchat import store
@@ -41,11 +42,17 @@ class Composer:
 
     def composer_lines(self, width):
         ""
+        rows, _starts, cursor = self._composer_layout(width)
+        return rows, cursor
+
+    def _composer_layout(self, width):
+        ""
         room = width - 2
-        rows, cursor = [], None
+        rows, starts, cursor = [], [], None
         position = 0
         for line in self.draft.split("\n"):
             chunk, used, start = "", 0, position
+            row_start = position
             for offset, ch in enumerate(line + "\0"):
                 if offset == len(line):
                     if position + offset == self.cursor and cursor is None:
@@ -54,14 +61,16 @@ class Composer:
                 size = cell_width(ch)
                 if used + size > room:
                     rows.append(chunk)
-                    chunk, used = "", 0
+                    starts.append(row_start)
+                    chunk, used, row_start = "", 0, position + offset
                 if position + offset == self.cursor and cursor is None:
                     cursor = (len(rows), used)
                 chunk += ch
                 used += size
             rows.append(chunk)
+            starts.append(row_start)
             position = start + len(line) + 1
-        return rows, cursor or (len(rows) - 1, 0)
+        return rows, starts, cursor or (len(rows) - 1, 0)
 
 
 
@@ -206,7 +215,8 @@ class Composer:
             return
         lines = text.count("\n") + 1
         if len(text) <= CHIP_CHARS and lines <= CHIP_LINES:
-            self.insert(text)
+            self.insert("".join(ch for ch in text.replace("\t", "    ")
+                                if ch == "\n" or unicodedata.category(ch) != "Cc"))
             return
         self.chip_count += 1
         label = f"[Pasted text #{self.chip_count} · {lines} lines]" if lines > 1 else \
@@ -239,6 +249,7 @@ class Composer:
 
     def cut(self, start, end):
         ""
+        self.history_pos = None
         if self.busy():
             return
         for chip_start, chip_end in self.chip_spans():
@@ -349,18 +360,23 @@ class Composer:
         return start, len(self.draft) if end < 0 else end
 
     def vertical(self, step):
-        start, end = self._line_bounds()
-        column = self.cursor - start
-        if step < 0 and start > 0:
-            above = self.draft.rfind("\n", 0, start - 1) + 1
-            self.cursor = min(above + column, start - 1)
+        ""
+        rows, starts, (row, column) = self._composer_layout(self.win.getmaxyx()[1])
+        target = row + step
+        if not 0 <= target < len(rows):
+            self.recall(step)
             return
-        if step > 0 and end < len(self.draft):
-            below_end = self.draft.find("\n", end + 1)
-            below_end = len(self.draft) if below_end < 0 else below_end
-            self.cursor = min(end + 1 + column, below_end)
-            return
-        self.recall(step)
+        offset, used = starts[target], 0
+        for ch in rows[target]:
+            size = cell_width(ch)
+            if used + size > column:
+                break
+            used += size
+            offset += 1
+        wrapped = target + 1 < len(starts) and starts[target + 1] == starts[target] + len(rows[target])
+        if wrapped and offset == starts[target + 1]:
+            offset -= 1
+        self.cursor = self.snap(offset, forward=step > 0)
 
     def recall(self, step):
         if self.busy():
@@ -402,10 +418,12 @@ class Composer:
         if len(matches) == 1:
             self.draft = self.draft[:start] + matches[0] + " " + self.draft[self.cursor:]
             self.cursor = start + len(matches[0]) + 1
+            self.history_pos = None
         elif matches:
             common = os.path.commonprefix(matches)
             self.draft = self.draft[:start] + common + self.draft[self.cursor:]
             self.cursor = start + len(common)
+            self.history_pos = None
             self.note("  ".join(matches))
 
     def key(self, key):
@@ -425,7 +443,8 @@ class Composer:
                 self.interacted = True
                 word()
                 return True
-        self.interacted = True
+        if key != curses.KEY_RESIZE:
+            self.interacted = True
         if key == curses.KEY_MOUSE:
             self.wheel()
             return True
@@ -554,7 +573,7 @@ class Composer:
             else:
                 lines += [f"*#{message['id']} {name} {message['kind']}: {message['text']}* · {when}", ""]
         os.makedirs(self.EXPORTS, exist_ok=True)
-        path = os.path.join(self.EXPORTS, f"{datetime.now():%Y-%m-%d-%H%M}-chat-{messages[0]['id']}-{messages[-1]['id']}.md")
+        path = os.path.join(self.EXPORTS, f"{datetime.now():%Y-%m-%d-%H%M%S}-chat-{messages[0]['id']}-{messages[-1]['id']}.md")
         with open(path, "w", encoding="utf-8") as out:
             out.write("\n".join(lines))
         return path
@@ -589,19 +608,26 @@ class Composer:
             self.note("Usage: /find some words · /find again for older matches", "error")
             return
         needle = query.casefold()
-        for message in reversed(self.view if self.view is not None else self.messages):
+        shown = self.messages if before is None else (self.view if self.view is not None else self.messages)
+        for message in reversed(shown):
             if before is not None and message["id"] >= before:
                 continue
             if message["kind"] == "msg" and needle in message["text"].casefold():
                 self.found = (query, message["id"])
                 self.set_highlight(query)
+                if shown is self.messages:
+                    self.view = None
                 self.jump_to(message["id"])
                 self.note(f"Found #{message['id']} · /find for older · Esc to return")
                 return
-        shown = self.view if self.view is not None else self.messages
         oldest = shown[0]["id"] if shown else None
-        hits = store.search_messages(query, limit=1, before_id=min(filter(None, (before, oldest)), default=None))
-        older = hits[-1] if hits else None
+        older, cursor = None, min(filter(None, (before, oldest)), default=None)
+        for _ in range(20):
+            hits = store.search_messages(query, limit=50, before_id=cursor)
+            older = next((hit for hit in reversed(hits) if hit["kind"] == "msg"), None)
+            if older or len(hits) < 50:
+                break
+            cursor = hits[0]["id"]
         if older:
             self.found = (query, older["id"])
             self.set_highlight(query)
@@ -617,7 +643,7 @@ class Composer:
         self.running = True
         command, _, argument = text.strip().partition(" ")
         if command == "/reply":
-            target, _, rest = argument.strip().partition(" ")
+            target, rest = (argument.split(None, 1) + [""])[:2]
             if not target.lstrip("#").isdigit() or not rest.strip():
                 self.note("Usage: /reply 42 your answer", "error")
                 return

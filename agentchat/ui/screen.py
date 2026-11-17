@@ -349,7 +349,10 @@ class Screen(Renderer, Composer):
         self.claims, self.presence = claims, presence
         changed = (guard, claims, presence) != before
         if latest > self.last_id:
-            self.refresh_data()
+            try:
+                self.refresh_data()
+            except (ValueError, OSError) as error:
+                self.note(f"Store error: {error}", "error")
             changed = True
         return changed
 
