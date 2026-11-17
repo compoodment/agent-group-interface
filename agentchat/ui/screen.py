@@ -3,6 +3,7 @@
 import curses
 import os
 import queue
+import re
 import threading
 import time
 from collections import deque
@@ -230,23 +231,28 @@ class Screen(Renderer, Composer):
         if restored:
             self.draft, self.cursor = restored["draft"], restored["cursor"]
             self.chips, self.chip_count = dict(restored["chips"]), restored["chip_count"]
-            self._adopt_label_chips()
+            if self._adopt_label_chips():
+                self.drafts.adopt_restored_representation(self.draft, self.cursor, self.chips, self.chip_count)
             self.note("Restored your unsent draft")
         self.saved_state = self._draft_state()
 
     def _adopt_label_chips(self):
         ""
-        for label in [key for key in self.chips if not composer.is_chip(key)]:
+        legacy = [key for key in self.chips if not composer.is_chip(key)]
+        for label in legacy:
             text = self.chips.pop(label)
             at = self.draft.find(label)
             if at < 0:
                 continue
-            self.chip_count += 1
+            number = re.search(r"#(\d+)", label)
             chip = self._fresh_chip()
-            self.chips[chip], self.chip_numbers[chip] = text, self.chip_count
+            self.chips[chip] = text
+            self.chip_numbers[chip] = int(number.group(1)) if number else self.chip_count + 1
+            self.chip_count = max(self.chip_count, self.chip_numbers[chip])
             self.draft = self.draft[:at] + chip + self.draft[at + len(label):]
             if self.cursor > at:
                 self.cursor = max(at + 1, self.cursor - len(label) + 1)
+        return bool(legacy)
 
     def _draft_state(self):
         return (self.draft, self.cursor, dict(self.chips), self.chip_count)

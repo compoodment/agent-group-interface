@@ -829,6 +829,27 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "the needle is here" in screen.term.text()
                                      and "Found #1" in screen.term.text()))
 
+    def test_a_draft_saved_with_label_chips_reopens_and_sends_once(self):
+
+        label, paste = "[Pasted text #1 · 3 lines]", "one\ntwo 🟣\nthree"
+        os.environ["AGENTCHAT_DATA"] = self.data
+        try:
+            from agentchat import store, ui_state
+            import importlib
+            importlib.reload(store)
+            with ui_state.DraftSession() as drafts:
+                drafts.save(f"see {label} done", 0, {label: paste}, 1)
+        finally:
+            os.environ.pop("AGENTCHAT_DATA", None)
+            importlib.reload(store)
+        screen = self.open()
+        self.assertTrue(screen.until(lambda: f"see {label} done" in screen.term.text()))
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: any(m["sender"] == "user" for m in screen.messages())))
+        screen.pump(1)
+        sent = [m["text"] for m in screen.messages() if m["sender"] == "user"]
+        self.assertEqual(sent, [f"see {paste} done"])
+
     def test_unsent_draft_survives_a_crash(self):
         screen = self.open()
         screen.type("half-written thought")
