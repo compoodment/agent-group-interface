@@ -358,17 +358,34 @@ class ChipTests(unittest.TestCase):
         screen.key("\x7f")
         self.assertEqual((screen.draft, screen.chips), ("", {}))
 
-    def test_edits_inside_a_label_act_on_the_whole_chip(self):
+    def test_a_chip_edits_as_one_unit(self):
         screen = self.screen()
         screen.insert("hi ")
         screen.paste("y" * 2000)
-        label = next(iter(screen.chips))
-        screen.cursor = 3 + 5
         screen.insert("Z")
-        self.assertIn(label, screen.draft)
-        screen.cursor = 3 + 5
+        self.assertEqual(len(screen.draft), len("hi Z") + 1)
+        screen.cursor = 3
         screen.key(curses_key("KEY_DC"))
         self.assertEqual((screen.draft, screen.chips), ("hi Z", {}))
+
+    def test_a_draft_saved_with_label_keyed_chips_still_sends_its_paste(self):
+        screen = self.screen()
+        label = "[Pasted text #3 · 2 lines]"
+        screen.draft, screen.cursor, screen.chip_count = f"see {label} ok", 4 + len(label) + 3, 3
+        screen.chips = {label: "a\nb"}
+        screen._adopt_label_chips()
+        self.assertEqual(screen.expand(screen.draft), "see a\nb ok")
+        self.assertEqual(screen.cursor, len(screen.draft))
+
+    def test_typed_text_that_looks_like_a_label_stays_text(self):
+
+        screen = self.screen()
+        typed = "[Pasted text #1 · 1001 chars] "
+        screen.insert(typed)
+        screen.paste("p" * 1001)
+        self.assertEqual(screen.expand(screen.draft), typed + "p" * 1001)
+        self.assertEqual(screen.chip_spans(), [(len(typed), len(typed) + 1)])
+        self.assertIn("[Pasted text #1 · 1001 chars]", screen.composer_lines(80)[0][0])
 
 
 def curses_key(name):

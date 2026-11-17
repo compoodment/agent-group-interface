@@ -13,7 +13,7 @@ from datetime import datetime
 from agentchat import store
 from agentchat.ui import keys as modified
 from agentchat.ui.shiftkey import shift_held
-from agentchat.ui.text import REPLY, cell_width, clean, duration, fit, parse_duration
+from agentchat.ui.text import REPLY, cell_width, clean, duration, fit, parse_duration, text_width
 
 
 QUIT_WINDOW = 2
@@ -35,6 +35,12 @@ COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mo
 PASTE_START, PASTE_END = "[200~", "[201~"
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")
 CHIP_CHARS, CHIP_LINES = 1000, 12
+CHIP_FIRST = 0xF0000
+
+
+
+def is_chip(ch):
+    return len(ch) == 1 and CHIP_FIRST <= ord(ch) <= 0xFFFFD
 LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])(?:[ \t]+|(?=\n|\Z))|([-*\u2022])[ \t]+)")
 HISTORY_KEYS = {curses.KEY_SR: -1, curses.KEY_SF: 1,
                 b"kUP": -1, b"kDN": 1, b"kUP3": -1, b"kDN3": 1, b"kUP5": -1, b"kDN5": 1}
@@ -46,7 +52,14 @@ class Composer:
     def composer_lines(self, width):
         ""
         rows, _starts, cursor = self._composer_layout(width)
+        if self.chips:
+            rows = ["".join(fit(self.chip_label(ch), width - 2) if ch in self.chips else ch for ch in row)
+                    for row in rows]
         return rows, cursor
+
+    def _cells(self, ch, width):
+        ""
+        return min(text_width(self.chip_label(ch)), width - 2) if ch in self.chips else cell_width(ch)
 
     def _composer_layout(self, width):
         ""
@@ -61,7 +74,7 @@ class Composer:
                     if position + offset == self.cursor and cursor is None:
                         cursor = (len(rows), used)
                     break
-                size = cell_width(ch)
+                size = self._cells(ch, width)
                 if used + size > room:
                     rows.append(chunk)
                     starts.append(row_start)
@@ -222,29 +235,25 @@ class Composer:
         lines = text.count("\n") + 1
         if len(text) <= CHIP_CHARS and lines <= CHIP_LINES:
             self.insert("".join(ch for ch in text.replace("\t", "    ")
-                                if ch == "\n" or unicodedata.category(ch) != "Cc"))
+                                if ch == "\n" or unicodedata.category(ch) not in ("Cc", "Co")))
             return
         self.chip_count += 1
-        label = f"[Pasted text #{self.chip_count} · {lines} lines]" if lines > 1 else \
-                f"[Pasted text #{self.chip_count} · {len(text)} chars]"
-        self.chips[label] = text
-        self.insert(label)
+        chip = chr(CHIP_FIRST + self.chip_count)
+        self.chips[chip] = text
+        self.insert(chip)
+
+    def chip_label(self, chip):
+        text = self.chips[chip]
+        lines = text.count("\n") + 1
+        number = ord(chip) - CHIP_FIRST
+        return f"[Pasted text #{number} · {lines} lines]" if lines > 1 else f"[Pasted text #{number} · {len(text)} chars]"
 
     def expand(self, text):
         ""
-        if not self.chips:
-            return text
-        pattern = "|".join(re.escape(label) for label in sorted(self.chips, key=len, reverse=True))
-        return re.sub(pattern, lambda match: self.chips[match.group(0)], text)
+        return "".join(self.chips.get(ch, ch) for ch in text) if self.chips else text
 
     def chip_spans(self):
-        spans = []
-        for label in self.chips:
-            start = self.draft.find(label)
-            while start >= 0:
-                spans.append((start, start + len(label)))
-                start = self.draft.find(label, start + 1)
-        return spans
+        return [(index, index + 1) for index, ch in enumerate(self.draft) if ch in self.chips]
 
     def snap(self, position, forward=True):
         ""
@@ -263,7 +272,7 @@ class Composer:
                 start, end = min(start, chip_start), max(end, chip_end)
         self.draft = self.draft[:start] + self.draft[end:]
         self.cursor = start
-        self.chips = {label: text for label, text in self.chips.items() if label in self.draft}
+        self.chips = {chip: text for chip, text in self.chips.items() if chip in self.draft}
 
     def busy(self):
         ""
@@ -395,7 +404,8 @@ class Composer:
 
     def vertical(self, step):
         ""
-        rows, starts, (row, column) = self._composer_layout(self.win.getmaxyx()[1])
+        width = self.win.getmaxyx()[1]
+        rows, starts, (row, column) = self._composer_layout(width)
         target = row + step
         if not 0 <= target < len(rows):
             if not self.draft or (self.history_pos is not None and not self.saved_draft):
@@ -405,7 +415,7 @@ class Composer:
             return
         offset, used = starts[target], 0
         for ch in rows[target]:
-            size = cell_width(ch)
+            size = self._cells(ch, width)
             if used + size > column:
                 break
             used += size

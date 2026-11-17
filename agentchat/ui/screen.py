@@ -8,6 +8,7 @@ import time
 from collections import deque
 
 from agentchat import store, ui_state
+from agentchat.ui import composer
 from agentchat.ui.composer import QUIT_WINDOW, Composer
 from agentchat.ui.desktop import Desktop
 from agentchat.ui.render import Renderer
@@ -227,8 +228,23 @@ class Screen(Renderer, Composer):
         if restored:
             self.draft, self.cursor = restored["draft"], restored["cursor"]
             self.chips, self.chip_count = dict(restored["chips"]), restored["chip_count"]
+            self._adopt_label_chips()
             self.note("Restored your unsent draft")
         self.saved_state = self._draft_state()
+
+    def _adopt_label_chips(self):
+        ""
+        for label in [key for key in self.chips if not composer.is_chip(key)]:
+            text = self.chips.pop(label)
+            at = self.draft.find(label)
+            if at < 0:
+                continue
+            self.chip_count += 1
+            chip = chr(composer.CHIP_FIRST + self.chip_count)
+            self.chips[chip] = text
+            self.draft = self.draft[:at] + chip + self.draft[at + len(label):]
+            if self.cursor > at:
+                self.cursor = max(at + 1, self.cursor - len(label) + 1)
 
     def _draft_state(self):
         return (self.draft, self.cursor, dict(self.chips), self.chip_count)
