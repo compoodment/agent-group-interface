@@ -43,7 +43,7 @@ class Server:
         self.agent, self.output, self.initialized = agent, output or sys.stdout, False
 
     def send(self, value):
-        self.output.write(json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False) + '\n')
+        self.output.write(json.dumps(value, separators=(',', ':'), allow_nan=False) + '\n')
         self.output.flush()
 
     def error(self, ident, code, message):
@@ -95,6 +95,11 @@ class Server:
             return
         if type(ident) not in (str, int):
             return self.error(None, -32600, 'Invalid request id')
+        if isinstance(ident, str):
+            try:
+                ident.encode('utf-8')
+            except UnicodeEncodeError:
+                return self.error(None, -32600, 'Invalid request id')
         params = message.get('params', {})
         if not isinstance(params, dict):
             return self.error(ident, -32602, 'Params must be an object')
@@ -124,7 +129,8 @@ class Server:
                 result = self.call(name, {} if arguments is None else arguments)
                 text, failed = json.dumps(result, ensure_ascii=False, separators=(',', ':')), False
             except Exception as error:
-                detail = dict(error=str(error))
+
+                detail = dict(error=str(error).encode('utf-8', 'backslashreplace').decode('utf-8'))
                 if isinstance(error, store.GuardBlocked):
                     try:
                         detail['policy'] = store.guard_status()
@@ -145,8 +151,8 @@ class Server:
             if not raw.strip():
                 continue
             try:
-                message = json.loads(raw)
-            except (ValueError, UnicodeError):
+                message = json.loads(raw.decode('utf-8'))
+            except (ValueError, RecursionError):
                 self.error(None, -32700, 'Parse error')
                 continue
             self.handle(message)

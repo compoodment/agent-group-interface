@@ -92,6 +92,31 @@ class MCPTests(unittest.TestCase):
         self.assertIn('drive vanished', replies[0]['result']['content'][0]['text'])
         self.assertFalse(replies[1]['result']['isError'])
 
+    def test_decoder_failure_rejects_one_frame_and_keeps_connection(self):
+        ping = b'{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
+        valid = json.loads(ping)
+        with patch.object(codex_mcp.json, 'loads', side_effect=[RecursionError('decoder depth'), valid]):
+            self.server.serve(io.BytesIO(b'first frame\n' + ping))
+        bad, good = map(json.loads, self.server.output.getvalue().splitlines())
+        self.assertEqual(bad['error']['code'], -32700)
+        self.assertEqual(good['result'], {})
+
+    def test_tool_error_with_filesystem_bytes_stays_on_utf8_wire(self):
+        output = io.BytesIO()
+        with io.TextIOWrapper(output, encoding='utf-8') as stream:
+            server = codex_mcp.Server('codex', stream)
+            server.initialized = True
+            filename = os.fsdecode(b'file-\xff')
+            with patch.object(store, 'get_presence', side_effect=OSError(filename)):
+                server.handle(dict(jsonrpc='2.0', id=1, method='tools/call',
+                                   params=dict(name='chat_status')))
+            server.handle(dict(jsonrpc='2.0', id=2, method='ping'))
+            error, ping = map(json.loads, output.getvalue().splitlines())
+        self.assertTrue(error['result']['isError'])
+        detail = json.loads(error['result']['content'][0]['text'])
+        self.assertIn(b'file-', detail['error'].encode('utf-8'))
+        self.assertEqual(ping['result'], {})
+
     def test_real_stdio_process_only_emits_protocol_and_exits_on_eof(self):
         env=dict(os.environ,PYTHONPATH=str(ROOT),PYTHONDONTWRITEBYTECODE='1')
         proc=subprocess.Popen([sys.executable,'-P','-m','agentchat.codex_mcp','--as','codex'],cwd=self.temp.name,env=env,
