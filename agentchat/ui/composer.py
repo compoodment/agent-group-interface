@@ -35,6 +35,9 @@ COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mo
 PASTE_START, PASTE_END = "[200~", "[201~"
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")
 CHIP_CHARS, CHIP_LINES = 1000, 12
+LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])|([-*\u2022]))[ \t]+")
+HISTORY_KEYS = {curses.KEY_SR: -1, curses.KEY_SF: 1,
+                b"kUP": -1, b"kDN": 1, b"kUP3": -1, b"kDN3": 1, b"kUP5": -1, b"kDN5": 1}
 
 
 class Composer:
@@ -146,7 +149,7 @@ class Composer:
                         continue
                     self.interacted = True
                     if decoded[0] == "newline":
-                        self.insert("\n")
+                        self.newline()
                     elif decoded[0] == "escape":
                         self.escape()
                     elif decoded[0] == "alt":
@@ -169,7 +172,7 @@ class Composer:
         return True
 
     def alt_keys(self):
-        newline = lambda: self.insert("\n")
+        newline = self.newline
         return {"\r": newline, "\n": newline, curses.KEY_ENTER: newline, "b": self.word_left,
                 "f": self.word_right, "\x7f": self.delete_word, curses.KEY_BACKSPACE: self.delete_word}
 
@@ -276,6 +279,21 @@ class Composer:
         self.cursor += len(text)
         self.history_pos = None
 
+    def newline(self):
+        ""
+        if self.busy():
+            return
+        found = LIST_ITEM.match(self.draft, self._line_bounds()[0])
+        if not found or self.cursor < found.end():
+            self.insert("\n")
+            return
+        end = self._line_bounds()[1]
+        if self.cursor == end and not self.draft[found.end():end].strip():
+            self.cut(found.start(), end)
+            return
+        indent, number, style, bullet = found.groups()
+        self.insert("\n" + indent + (f"{int(number) + 1}{style}" if number else bullet) + " ")
+
     def word_left(self):
         while self.cursor and self.draft[self.cursor - 1].isspace():
             self.cursor -= 1
@@ -364,7 +382,10 @@ class Composer:
         rows, starts, (row, column) = self._composer_layout(self.win.getmaxyx()[1])
         target = row + step
         if not 0 <= target < len(rows):
-            self.recall(step)
+            if not self.draft or (self.history_pos is not None and not self.saved_draft):
+                self.recall(step)
+            else:
+                self.cursor = 0 if step < 0 else len(self.draft)
             return
         offset, used = starts[target], 0
         for ch in rows[target]:
@@ -437,6 +458,10 @@ class Composer:
             if name in (b"kxIN", b"kxOUT"):
                 self.focus(name == b"kxIN")
                 return True
+            if name in HISTORY_KEYS:
+                self.interacted = True
+                self.recall(HISTORY_KEYS[name])
+                return True
             word = {b"kLFT3": self.word_left, b"kLFT5": self.word_left, b"kRIT3": self.word_right,
                     b"kRIT5": self.word_right}.get(name)
             if word:
@@ -474,14 +499,14 @@ class Composer:
             if self.busy():
                 return True
             if shift_held():
-                self.insert("\n")
+                self.newline()
                 return True
             text = self.draft.strip("\n").rstrip()
             if text.strip():
                 self.submit(text)
             return self.running
         if key == "\n":
-            self.insert("\n")
+            self.newline()
         elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
             if self.cursor:
                 self.cut(self.cursor - 1, self.cursor)
@@ -500,6 +525,8 @@ class Composer:
             self.vertical(-1)
         elif key == curses.KEY_DOWN:
             self.vertical(1)
+        elif key in HISTORY_KEYS:
+            self.recall(HISTORY_KEYS[key])
         elif key == "\x15":
             self.cut(self._line_bounds()[0], self.cursor)
         elif key == "\x0b":

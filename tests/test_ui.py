@@ -402,7 +402,7 @@ class DraftEditingTests(unittest.TestCase):
         screen.win = type("Window", (), {"getmaxyx": lambda self: (24, width)})()
         return screen
 
-    def test_up_and_down_move_through_a_wrapped_line_before_the_history(self):
+    def test_up_and_down_move_through_a_wrapped_line_then_to_its_ends(self):
         screen = self.screen()
         screen.draft, screen.cursor = "a" * 40, 40
         screen.vertical(-1)
@@ -413,9 +413,30 @@ class DraftEditingTests(unittest.TestCase):
         self.assertEqual(screen.cursor, 22)
         screen.vertical(-1)
         screen.vertical(-1)
+        self.assertEqual((screen.draft, screen.cursor), ("a" * 40, 0))
+        screen.vertical(-1)
+        self.assertEqual((screen.draft, screen.cursor), ("a" * 40, 0))
+        screen.cursor = 30
+        screen.vertical(1)
+        self.assertEqual((screen.draft, screen.cursor), ("a" * 40, 40))
+
+    def test_up_on_an_empty_draft_recalls_and_down_walks_back(self):
+        screen = self.screen()
+        screen.vertical(-1)
+        self.assertEqual(screen.draft, "old message")
+        screen.vertical(-1)
         self.assertEqual(screen.draft, "old message")
         screen.vertical(1)
-        self.assertEqual(screen.draft, "a" * 40)
+        self.assertEqual(screen.draft, "")
+
+    def test_shift_up_and_down_walk_the_history_with_text_in_the_box(self):
+        import curses
+        screen = self.screen(width=80)
+        screen.draft, screen.cursor = "half typed", 4
+        screen.key(curses.KEY_SR)
+        self.assertEqual((screen.draft, screen.cursor), ("old message", 11))
+        screen.key(curses.KEY_SF)
+        self.assertEqual((screen.draft, screen.cursor), ("half typed", 10))
 
     def test_an_edited_recalled_entry_is_not_discarded_by_up(self):
         screen = self.screen(width=80)
@@ -424,9 +445,57 @@ class DraftEditingTests(unittest.TestCase):
         self.assertEqual(screen.draft, "newer")
         screen.cut(len(screen.draft) - 1, len(screen.draft))
         screen.cursor = len(screen.draft)
-        screen.vertical(-1)
-        screen.vertical(1)
+        screen.recall(-1)
+        screen.recall(1)
         self.assertEqual(screen.draft, "newe")
+
+    def typed(self, draft, cursor=None):
+        screen = self.screen(width=80)
+        screen.draft, screen.cursor = draft, len(draft) if cursor is None else cursor
+        return screen
+
+    def test_a_new_line_continues_a_numbered_list(self):
+        for text, expected in (("4. four", "4. four\n5. "), ("9) nine", "9) nine\n10) "), ("  2. x", "  2. x\n  3. "),
+                               ("hi\n7. x", "hi\n7. x\n8. ")):
+            for press in (lambda s: s.key("\n"), lambda s: s.alt_keys()["\r"]()):
+                screen = self.typed(text)
+                press(screen)
+                self.assertEqual((screen.draft, screen.cursor), (expected, len(expected)), text)
+
+    def test_a_new_line_continues_a_bullet_list_and_keeps_the_bullet(self):
+        for bullet in ("-", "*", "\u2022"):
+            screen = self.typed(f"  {bullet} item")
+            screen.newline()
+            self.assertEqual(screen.draft, f"  {bullet} item\n  {bullet} ")
+
+    def test_a_new_line_on_an_empty_item_ends_the_list(self):
+        for text, expected in (("4. a\n5. ", "4. a\n"), ("- a\n  - ", "- a\n")):
+            screen = self.typed(text)
+            screen.newline()
+            self.assertEqual((screen.draft, screen.cursor), (expected, len(expected)))
+
+    def test_a_new_line_elsewhere_is_plain(self):
+        for text, cursor in (("4.5 apples", None), ("-5 degrees", None), ("*bold*", None), ("4. four", 1)):
+            screen = self.typed(text, cursor)
+            at = screen.cursor
+            screen.newline()
+            self.assertEqual(screen.draft, text[:at] + "\n" + text[at:], text)
+
+    def test_pasted_lists_are_not_renumbered_and_enter_is_unchanged(self):
+        screen = self.typed("4. four")
+        screen.paste("\n5. five\n")
+        self.assertEqual(screen.draft, "4. four\n5. five\n")
+        screen = self.typed("4. four")
+        screen.insert("\n")
+        self.assertEqual(screen.draft, "4. four\n")
+
+    def test_the_shift_enter_report_continues_the_list(self):
+        screen = self.typed("4. four")
+        screen.pasting = None
+        screen.pending = ["\x1b", "[", "1", "3", ";", "2", "u"]
+        screen.interacted = False
+        screen.handle_pending()
+        self.assertEqual(screen.draft, "4. four\n5. ")
 
     def test_find_asks_the_store_for_older_messages_only(self):
         from unittest import mock
@@ -533,7 +602,10 @@ class ModifiedKeyTests(unittest.TestCase):
             "[D": ("key", curses.KEY_LEFT), "[H": ("key", curses.KEY_HOME), "OF": ("key", curses.KEY_END),
             "[1~": ("key", curses.KEY_HOME), "[4~": ("key", curses.KEY_END), "[3~": ("key", curses.KEY_DC),
             "[3;5~": ("key", curses.KEY_DC), "[5~": ("key", curses.KEY_PPAGE), "[6~": ("key", curses.KEY_NPAGE),
-            "[1;2A": ("key", curses.KEY_UP), "[1;5D": ("alt", "b"), "[1;3C": ("alt", "f"),
+            "[1;5D": ("alt", "b"), "[1;3C": ("alt", "f"),
+            "[1;2A": ("key", curses.KEY_SR), "[1;2B": ("key", curses.KEY_SF),
+            "[1;3A": ("key", curses.KEY_SR), "[1;3B": ("key", curses.KEY_SF),
+            "[1;5A": ("key", curses.KEY_SR), "[1;5B": ("key", curses.KEY_SF), "[1;2:1A": ("key", curses.KEY_SR),
         })
         for sequence, expected in cases.items():
             self.assertEqual(decode(sequence), expected, sequence)
