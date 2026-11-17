@@ -32,17 +32,14 @@ def block(message):
     return f"#{message['id']} {message['sender']}{tag}:\n{message['text']}"
 
 
-def content(batch):
+def split(batch):
     ""
-    parts, used = [], 0
+    used = 0
     for number, message in enumerate(batch):
-        text = block(message)
-        if parts and used + len(text) > EVENT_CHARS:
-            parts.append(f"[{len(batch) - number} more from #{message['id']}: chat_read after={message['id'] - 1}]")
-            break
-        parts.append(text)
-        used += len(text)
-    return "\n\n".join(parts)
+        used += len(block(message))
+        if number and used > EVENT_CHARS:
+            return batch[:number], batch[number:]
+    return batch, []
 
 
 def urgent(message):
@@ -79,7 +76,7 @@ class Channel:
                 "count": str(len(batch)),
                 "senders": ",".join(dict.fromkeys(m["sender"] for m in batch))}
         self.send({"jsonrpc": "2.0", "method": "notifications/claude/channel",
-                   "params": {"content": content(batch), "meta": meta}})
+                   "params": {"content": "\n\n".join(block(m) for m in batch), "meta": meta}})
 
 
     def watch(self):
@@ -119,7 +116,9 @@ class Channel:
                 if called is None and any(urgent(m) for m in fresh):
                     called = now
             if held and now >= due():
-                batch, held, called = held, [], None
+                batch, held = split(held)
+                if not held:
+                    called = None
                 try:
                     self.notify(batch)
                     store.set_presence(AGENT, "working")
@@ -142,7 +141,7 @@ class Channel:
                 return f"claimed task {args.get('id')} (#{store.take_task(AGENT, args.get('id'))['id']})", False
             if name == "chat_read":
                 after = args.get("after")
-                rows = store.read_messages(after, limit=50) if after else store.read_tail(20)
+                rows = store.read_messages(after, limit=50) if after is not None else store.read_tail(20)
                 return "\n\n".join(block(m) for m in rows) or "no messages", False
         except (store.GuardBlocked, store.ClaimConflict, ValueError, TypeError) as error:
             return f"refused: {error}", True

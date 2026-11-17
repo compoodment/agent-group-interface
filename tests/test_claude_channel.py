@@ -140,6 +140,35 @@ class ChannelTest(unittest.TestCase):
         read = self.request("tools/call", {"name": "chat_read", "arguments": {"after": 0}})["result"]
         self.assertIn(text, read["content"][0]["text"])
 
+    def test_no_message_is_cut_or_skipped_at_the_event_size_limit(self):
+
+
+        self.start()
+        big = "x" * 16050
+        sent = [self.store.append_message("user", big)["id"], self.store.append_message("user", "small")["id"],
+                self.store.append_message("user", "y" * 16050)["id"]]
+        seen = []
+        for _ in range(3):
+            note = self.notification(4)
+            self.assertIsNotNone(note, f"after {seen}")
+            ids = [int(n) for n in __import__("re").findall(r"^#(\d+) user:$", note["params"]["content"], 8)]
+            self.assertEqual(int(note["params"]["meta"]["last_id"]), ids[-1])
+            seen += ids
+            if seen == sent:
+                break
+        self.assertEqual(seen, sent)
+        self.assertIn(big, "".join(self.raw_contents()))
+
+    def raw_contents(self):
+        return [json.loads(line)["params"]["content"] for line in self.raw if '"notifications/claude/channel"' in line]
+
+    def test_read_after_zero_starts_at_the_beginning(self):
+        for n in range(21):
+            self.store.append_message("user", f"record {n}")
+        self.start()
+        text = self.request("tools/call", {"name": "chat_read", "arguments": {"after": 0}})["result"]["content"][0]["text"]
+        self.assertTrue(text.startswith("#1 user:"), text[:30])
+
     def test_code_and_quoted_mentions_do_not_wake(self):
         self.start()
         self.store.append_message("codex", "a code example: `@all` and `@claude`")
