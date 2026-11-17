@@ -144,7 +144,7 @@ class Screen(Renderer, Composer):
         for number, (name, color) in enumerate(soft.items(), 12):
             curses.init_pair(number, color, -1)
             self.attr[f"{name}_mention"] = curses.color_pair(number)
-        if rich:
+        if rich and curses.COLOR_PAIRS > 33:
             for pair in (1, 2, 3, 4, 10, 12, 13):
                 curses.init_pair(20 + pair, curses.pair_content(pair)[0], band)
                 self.on_band[pair] = 20 + pair
