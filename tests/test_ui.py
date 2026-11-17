@@ -428,6 +428,18 @@ class DraftEditingTests(unittest.TestCase):
         screen.vertical(1)
         self.assertEqual(screen.draft, "newe")
 
+    def test_find_asks_the_store_for_older_messages_only(self):
+        from unittest import mock
+        from agentchat import store
+        screen = self.screen(width=80)
+        screen.messages, screen.view, screen.found = [{"id": 900, "kind": "msg", "text": "recent"}], None, None
+        asked = []
+        with mock.patch.object(store, "search_messages", lambda *a, **k: asked.append((a, k)) or []), \
+                mock.patch.object(screen, "set_highlight", create=True):
+            screen.find("needle")
+        self.assertEqual(asked, [(("needle",), {"limit": 1, "before_id": 900, "kind": "msg"})])
+        self.assertIn("No older message", screen.notes[-1][0])
+
     def test_pasted_tabs_become_spaces_and_control_codes_go(self):
         screen = self.screen(width=80)
         screen.paste("a\tb\x07c\x1bd\ne")

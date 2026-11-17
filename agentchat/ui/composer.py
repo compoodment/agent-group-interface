@@ -621,13 +621,9 @@ class Composer:
                 self.note(f"Found #{message['id']} · /find for older · Esc to return")
                 return
         oldest = shown[0]["id"] if shown else None
-        older, cursor = None, min(filter(None, (before, oldest)), default=None)
-        for _ in range(20):
-            hits = store.search_messages(query, limit=50, before_id=cursor)
-            older = next((hit for hit in reversed(hits) if hit["kind"] == "msg"), None)
-            if older or len(hits) < 50:
-                break
-            cursor = hits[0]["id"]
+        hits = store.search_messages(query, limit=1, before_id=min(filter(None, (before, oldest)), default=None),
+                                     kind="msg")
+        older = hits[-1] if hits else None
         if older:
             self.found = (query, older["id"])
             self.set_highlight(query)
