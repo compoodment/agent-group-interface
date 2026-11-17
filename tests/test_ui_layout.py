@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agentchat.ui import composer, desktop, render, text
-from tests.test_ui import ScreenCase, seed
+from tests.test_ui import ScreenCase, Terminal, seed
 
 
 def flat(rows):
@@ -86,6 +86,24 @@ class NotifyTests(ScreenCase):
 
 
 class NarrowScreenTests(ScreenCase):
+    def test_scroll_hint_has_its_own_row_and_stays_still_while_scrolling(self):
+        screen = self.open(200)
+        wheel_up = "\x1b[<64;10;5M"
+        screen.type(wheel_up)
+        self.assertTrue(screen.until(lambda: "Esc" in screen.term.text()))
+        lines = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(lines) if "Esc" in line)
+        self.assertEqual(lines[row].split("▼")[0].strip(), "")
+        start = len(screen.raw)
+        screen.type(wheel_up)
+        screen.pump(0.4)
+        replay = Terminal(len(screen.term.grid), len(screen.term.grid[0]))
+        replay.feed(screen.raw[:start].decode(errors="replace"))
+        hint = replay.text().splitlines()[row]
+        for ch in screen.raw[start:].decode(errors="replace"):
+            replay.feed(ch)
+            self.assertEqual(replay.text().splitlines()[row], hint, "the hint row changed mid-scroll (flicker)")
+
     def test_scrolled_hint_with_new_arrivals_is_cut_not_dropped(self):
         screen = self.open(60, cols=30)
         screen.type("\x1b[5~")
@@ -143,6 +161,43 @@ class ShortScreenTests(ScreenCase):
         self.assertEqual(len(lines), 8)
         top = lines[0].strip()
         self.assertTrue(top and top not in "abcde" and set(top) != {"─"}, f"a transcript row remains: {top!r}")
+
+
+class FormattingTests(unittest.TestCase):
+    ""
+
+    def spans(self, text):
+        import curses
+        from agentchat import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.highlight = None
+        screen.attr = {"code": 1 << 20, "dim": 1 << 21, "me": 1 << 22, "claude_mention": 1 << 23, "codex_mention": 1 << 24}
+        self.curses = curses
+        return [(t, a) for t, a in screen._spans(text) if t != "\n"]
+
+    def test_inline_styles(self):
+        c = self.spans("a *it* _also_ ~~gone~~ snake_case_name 2*3*4 [docs](https://x.org/a) https://y.org")
+        styled = {t: a for t, a in c}
+        self.assertTrue(styled["it"] & render.ITALIC and styled["also"] & render.ITALIC)
+        self.assertTrue(styled["gone"] & self.curses.A_DIM)
+        self.assertTrue(styled["docs"] & self.curses.A_UNDERLINE)
+        self.assertIn(" (https://x.org/a)", styled)
+        self.assertTrue(styled["https://y.org"] & self.curses.A_UNDERLINE)
+        plain = "".join(t for t, _ in c)
+        self.assertIn("snake_case_name 2*3*4", plain)
+
+    def test_line_styles(self):
+        c = self.spans("> quoted words\n3. third\n- [ ] todo\n- [x] done\n---\n# Title")
+        texts = [t for t, _ in c]
+        self.assertEqual(texts[:2], ["▎ ", "quoted words"])
+        self.assertTrue(c[1][1] & render.ITALIC)
+        for marker in ("3. ", "☐ ", "☑ ", "─" * 12):
+            self.assertIn(marker, texts)
+        self.assertTrue(dict(c)["Title"] & self.curses.A_UNDERLINE)
+
+    def test_agent_mentions_have_their_own_colours(self):
+        c = dict(self.spans("ping @claude and @codex, cc @user"))
+        self.assertEqual((c["@claude"], c["@codex"], c["@user"]), (1 << 23, 1 << 24, 1 << 22))
 
 
 if __name__ == "__main__":

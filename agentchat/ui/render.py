@@ -7,17 +7,20 @@ import sys
 import time
 from datetime import datetime
 
-from agentchat import store
+from agentchat import __version__, store
 from agentchat.ui.composer import COMMAND_HELP, MENU_ROWS, QUIT_WINDOW
 from agentchat.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, text_width, wrap
 
 
 FOLD_ROWS, FOLD_SHOW = 16, 12
-INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*)")
+INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|(?<![\w*])\*[^*\s][^*\n]*?\*(?![\w*])"
+                    r"|(?<!\w)_[^_\s][^_\n]*?_(?!\w)|\[[^\]\n]+\]\(https?://[^)\s]+\)|https?://[^\s)>]+)")
+ITALIC = getattr(curses, "A_ITALIC", curses.A_DIM)
 COMPOSER_ROWS = 5
 FRAME_START = b"\x1b[?2026h\x1b[?25l"
 FRAME_END = b"\x1b[?25h\x1b[?2026l"
-HELP = ["Enter send · Ctrl+J or Alt+Enter new line · ↑↓ history · Tab completes names",
+HELP = ["Enter send · Ctrl+J or Alt+Enter new line (continues 1. and - lists) · Tab completes names",
+        "↑↓ move a row, at the top or bottom jump to the start or end · Shift+↑↓ sent messages",
         "Scroll/PgUp/PgDn · Shift+drag selects · Esc to latest · Ctrl+W word · Ctrl+C ×2",
         "/reply N · /find · /custom 10 1 60 · /mode normal|wait · /pause · /export"]
 PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
@@ -38,16 +41,27 @@ class Renderer:
         for part in INLINE.split(text):
             if not part:
                 continue
+            link = re.fullmatch(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)", part)
             if part.startswith("`") and part.endswith("`") and len(part) > 2:
                 out.append((part[1:-1], self.attr["code"]))
             elif part.startswith("**") and part.endswith("**") and len(part) > 4:
                 self._inline(part[2:-2], attr | curses.A_BOLD, out)
+            elif part.startswith("~~") and part.endswith("~~") and len(part) > 4:
+                self._inline(part[2:-2], attr | curses.A_DIM, out)
+            elif len(part) > 2 and part[0] == part[-1] and part[0] in "*_":
+                self._inline(part[1:-1], attr | ITALIC, out)
+            elif link:
+                out += [(link.group(1), attr | curses.A_UNDERLINE), (f" ({link.group(2)})", self.attr["dim"])]
+            elif part.startswith(("http://", "https://")):
+                out.append((part, attr | curses.A_UNDERLINE))
             else:
                 for piece in MENTION.split(part):
                     if not piece:
                         continue
                     if MENTION.fullmatch(piece):
-                        out.append((piece, self.attr["me"] if piece.lower() in ME else attr | curses.A_BOLD))
+                        name = piece.lower()[1:]
+                        out.append((piece, self.attr["me"] if piece.lower() in ME else
+                                    self.attr.get(f"{name}_mention", attr | curses.A_BOLD)))
                     elif self.highlight:
                         for bit in re.split(f"({re.escape(self.highlight)})", piece, flags=re.IGNORECASE):
                             if bit:
@@ -71,12 +85,26 @@ class Renderer:
                 out += [("│ ", self.attr["dim"]), (line, self.attr["code"])]
                 continue
             heading = re.match(r"#{1,4} (.*)", line)
+            task = re.match(r"(\s*)[-*] \[([ xX])\] (.*)", line)
             bullet = re.match(r"(\s*)[-*] (.*)", line)
+            numbered = re.match(r"(\s*)(\d{1,4}[.)]) (.*)", line)
+            quote = re.match(r"\s*> ?(.*)", line)
             if heading:
-                self._inline(heading.group(1), attr | curses.A_BOLD, out)
+                self._inline(heading.group(1), attr | curses.A_BOLD | curses.A_UNDERLINE, out)
+            elif re.fullmatch(r"\s*(-{3,}|\*{3,}|_{3,})\s*", line):
+                out.append(("─" * 12, self.attr["dim"]))
+            elif task:
+                out.append((task.group(1) + ("☑ " if task.group(2) != " " else "☐ "), self.attr["dim"]))
+                self._inline(task.group(3), attr | curses.A_DIM if task.group(2) != " " else attr, out)
             elif bullet:
                 out.append((bullet.group(1) + "• ", self.attr["dim"]))
                 self._inline(bullet.group(2), attr, out)
+            elif numbered:
+                out.append((f"{numbered.group(1)}{numbered.group(2)} ", self.attr["dim"]))
+                self._inline(numbered.group(3), attr, out)
+            elif quote:
+                out.append(("▎ ", self.attr["dim"]))
+                self._inline(quote.group(1), attr | ITALIC, out)
             else:
                 self._inline(line, attr, out)
         return out
@@ -274,7 +302,8 @@ class Renderer:
             below += len(block)
             if message["id"] == message_id:
                 separator = next((n for n, row in enumerate(block) if row[0]), 0)
-                self.scroll = max(0, below - separator - self.body_height)
+                rows = self.body_height - (0 if self.hint_shown else 1)
+                self.scroll = max(0, below - separator - rows)
                 return True
         return False
 
@@ -388,31 +417,9 @@ class Renderer:
         if options:
             want = min(len(options), MENU_ROWS)
         else:
-            want = len(HELP) if self.help else len(self.notes)
+            want = len(HELP) + 1 if self.help else len(self.notes)
 
 
-        room = height - 5
-        shown = max(1, min(len(lines), COMPOSER_ROWS, room - want))
-        want = min(want, room - shown)
-        top = max(0, min(cursor_row - shown + 1, len(lines) - shown))
-        if options:
-            selected = min(self.menu_index, len(options) - 1)
-            first = max(0, min(selected - want + 1, len(options) - want))
-            note_rows = [(fit(f"{name} {COMMAND_HELP[name][0]}".ljust(22) + COMMAND_HELP[name][1], width - 2),
-                          "menu_on" if number == selected else "dim")
-                         for number, name in enumerate(options) if first <= number < first + want]
-        elif self.help:
-            note_rows = [(fit(line, width - 2), "dim") for line in HELP[:want]]
-        else:
-            note_rows = [(fit(text, width - 2), kind) for text, kind, _ in self.notes[len(self.notes) - want:]]
-        bottom = 1 + 1 + shown + 1 + 1 + len(note_rows)
-        body = height - bottom
-        self.body_height = body
-        rows = self.body_rows(width, body)
-        y = body - len(rows)
-        for row in rows:
-            self._put_row(y, row, width)
-            y += 1
         if self.view is not None:
             count = sum(self.unseen.values())
             waiting = f" · {count} new" if count else ""
@@ -425,9 +432,33 @@ class Renderer:
             hint = self._hint(width, " ▼ Esc to jump to latest ", " ▼ Esc ")
         else:
             hint = ""
+        room = height - 5 - bool(hint)
+        shown = max(1, min(len(lines), COMPOSER_ROWS, room - want))
+        want = min(want, room - shown)
+        top = max(0, min(cursor_row - shown + 1, len(lines) - shown))
+        if options:
+            selected = min(self.menu_index, len(options) - 1)
+            first = max(0, min(selected - want + 1, len(options) - want))
+            note_rows = [(fit(f"{name} {COMMAND_HELP[name][0]}".ljust(22) + COMMAND_HELP[name][1], width - 2),
+                          "menu_on" if number == selected else "dim")
+                         for number, name in enumerate(options) if first <= number < first + want]
+        elif self.help:
+            note_rows = [(fit(line, width - 2), "dim") for line in (HELP + [f"AgentChat {__version__}"])[:want]]
+        else:
+            note_rows = [(fit(text, width - 2), kind) for text, kind, _ in self.notes[len(self.notes) - want:]]
+
+
+        bottom = 1 + 1 + shown + 1 + 1 + len(note_rows) + bool(hint)
+        body = max(1, height - bottom)
+        self.body_height, self.hint_shown = body, bool(hint)
+        rows = self.body_rows(width, body)
+        y = body - len(rows)
+        for row in rows:
+            self._put_row(y, row, width)
+            y += 1
         if hint:
-            self._put(body - 1, width - text_width(hint), hint, curses.A_REVERSE)
-        y = body
+            self._put(body, width - text_width(hint), hint, curses.A_REVERSE)
+        y = body + bool(hint)
         for text, kind in note_rows:
             self._put(y, 2, text, self.attr[kind])
             y += 1

@@ -58,6 +58,7 @@ class Screen(Renderer, Composer):
         self.tasks = {}
         self.expanded = set()
         self.body_height = 20
+        self.hint_shown = False
         self.found = None
         self.highlight = None
         self.view = None
@@ -135,6 +136,12 @@ class Screen(Renderer, Composer):
             self.attr["band"] = curses.color_pair(8)
             curses.init_pair(9, palette["user"], band)
             self.attr["user_band"] = curses.color_pair(9) | curses.A_BOLD
+
+        soft = {"claude": (137 if light else 180) if rich else curses.COLOR_YELLOW,
+                "codex": (97 if light else 146) if rich else curses.COLOR_MAGENTA}
+        for number, (name, color) in enumerate(soft.items(), 12):
+            curses.init_pair(number, color, -1)
+            self.attr[f"{name}_mention"] = curses.color_pair(number)
 
 
 
