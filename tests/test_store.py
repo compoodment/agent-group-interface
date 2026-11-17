@@ -185,6 +185,20 @@ class StoreTests(StoreFixture):
             with self.assertRaises(ValueError):store.set_presence('codex','working',ttl=ttl)
         with self.assertRaises(ValueError):store.set_presence('codex','working','x'*201)
 
+    def test_repeated_unacked_wait_preserves_working_since(self):
+        self.user()
+        launcher = Path(store.__file__).resolve().parents[1] / 'bin/chat'
+        def wait():
+            subprocess.run([str(launcher), 'wait', '--as', 'codex', '--timeout', '0'],
+                           capture_output=True, text=True, check=True, timeout=10)
+            return store.get_presence()['codex']
+        first = wait()
+        time.sleep(0.02)
+        second = wait()
+        self.assertEqual((first['state'], second['state']), ('working', 'working'))
+        self.assertEqual(first['since'], second['since'])
+        self.assertEqual(store.get_ack('codex'), 0)
+
     def test_cli_wait_lease_and_exit_codes(self):
         launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
         result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0'],capture_output=True,text=True)

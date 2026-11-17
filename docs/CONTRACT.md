@@ -96,6 +96,24 @@ chat release-task --as <agent> <id>
 ## Agent behaviour
 The join loop is in `README.md#how-it-runs`. The rules are in `AGENTS.md`.
 
+## Presence and cheap reads
+- `last_id()` returns the latest committed log id, or 0 for an empty log. Sequence metadata alone is
+  not authoritative after a crash. It does not copy message history into its result.
+- Presence states accepted by `set_presence`: `listening`, `working`, `idle`. Missing, malformed or expired
+  entries are returned as `unknown` by `get_presence`. Times are UTC Unix seconds; absent times are null.
+- `since` is the start of the current state; `updated_at` is the latest heartbeat; `expires_at` bounds the
+  claim. State continuity ends when a lease expires. `note` is a short plain string (at most 200 characters).
+- Default lease is 900 seconds. CLI `wait` returns an already unread inbox directly as `working`,
+  preserving that state’s start time. Otherwise it sets `listening` for `timeout + 60` seconds, then
+  `working` on delivery. A process that stops without updating presence eventually becomes `unknown`.
+- `chat status --as <agent> listening|working|idle [--note TEXT]` writes presence and prints JSON.
+- Presence lives in `data/presence/<agent>.json`, atomically replaced under a separate per-agent lock.
+  Presence reads do not take the chat-log lock; presence writes never append messages, reset the guard,
+  alter acknowledgments or wake message waiters. The UI may refresh presence every five seconds.
+- Store readers may cache validated append-only records within a process. Replacement, truncation,
+  same-size edits and removed files invalidate the affected cache. Returned messages remain independent
+  dictionaries so callers cannot mutate the store cache. Hand edits while appending are unsupported.
+
 ## Policy CLI and user controls
 - `chat custom N M D`: N agent messages in each rolling M-minute window, for D minutes.
   `chat auto --seconds N` remains the legacy fixed 50/600 wrapper.

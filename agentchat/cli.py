@@ -116,10 +116,12 @@ def main(argv=None):
             after = store.get_ack(args.agent)
             if args.timeout < 0 or not math.isfinite(args.timeout):
                 raise ValueError("timeout must be a finite non-negative number")
-            store.set_presence(args.agent, "listening", ttl=args.timeout + 60)
-            if not store.wait_for_change(after, args.timeout):
-                return 2
             messages = store.read_messages(after)
+            if not messages:
+                store.set_presence(args.agent, "listening", ttl=args.timeout + 60)
+                if not store.wait_for_change(after, args.timeout):
+                    return 2
+                messages = store.read_messages(after)
             if not messages:
                 return 2
             store.set_presence(args.agent, "working")
