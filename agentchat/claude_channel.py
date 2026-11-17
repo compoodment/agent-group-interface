@@ -67,6 +67,7 @@ class Channel:
         self.started = False
         self.notified = 0
         self.presence = threading.Lock()
+        self.stopping = threading.Event()
 
     def send(self, obj):
         data = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
@@ -94,13 +95,16 @@ class Channel:
             soon = min(first + HOLD, last + QUIET)
             return soon if called is None else min(soon, last + SETTLE, called + SETTLE_MAX)
 
-        while True:
+        while not self.stopping.is_set():
             now = time.monotonic()
             wait = 25.0 if not held else max(0.05, due() - now)
             try:
                 with self.presence:
                     if not held and store.get_ack(AGENT) >= self.notified:
                         store.set_presence(AGENT, "listening", ttl=90)
+            except Exception as error:
+                log(f"presence not updated: {error}")
+            try:
                 store.wait_for_change(delivered, timeout=min(wait, 25.0))
                 rows = store.read_messages(delivered)
             except Exception as error:
@@ -123,14 +127,17 @@ class Channel:
                 batch, held = split(held)
                 if not held:
                     called = None
-                try:
-                    with self.presence:
-                        self.notified = batch[-1]["id"]
+                with self.presence:
+                    self.notified = batch[-1]["id"]
+                    try:
                         store.set_presence(AGENT, "working")
+                    except Exception as error:
+                        log(f"presence not updated: {error}")
+                    try:
                         self.notify(batch)
-                except Exception as error:
-                    log(f"notify failed: {error}")
-                    return
+                    except Exception as error:
+                        log(f"notify failed: {error}")
+                        return
 
 
     def call_tool(self, name, args):
@@ -207,6 +214,7 @@ class Channel:
                 self.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
                 continue
             self.handle(message)
+        self.stopping.set()
 
 
 def main():

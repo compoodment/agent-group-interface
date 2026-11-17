@@ -217,6 +217,31 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(writes, ["listening", "working"])
         self.assertEqual(self.store.get_presence()["claude"]["state"], "working")
 
+    def test_a_failing_status_write_does_not_stop_delivery(self):
+
+        import io
+        from unittest import mock
+        from agentchat import claude_channel
+        out = io.StringIO()
+        channel = claude_channel.Channel(out=out)
+        wait = claude_channel.store.wait_for_change
+        with mock.patch.object(claude_channel.store, "set_presence", side_effect=OSError("drive busy")), \
+                mock.patch.object(claude_channel.store, "wait_for_change",
+                                  lambda after, timeout: wait(after, timeout=min(timeout, 0.2))):
+            watcher = threading.Thread(target=channel.watch, daemon=True)
+            watcher.start()
+            try:
+                for text in ("first", "second"):
+                    self.store.append_message("user", text)
+                    deadline = time.monotonic() + 10
+                    while text not in out.getvalue() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertIn(text, out.getvalue())
+            finally:
+                channel.stopping.set()
+                watcher.join(5)
+        self.assertFalse(watcher.is_alive())
+
     def test_code_and_quoted_mentions_do_not_wake(self):
         self.start()
         self.store.append_message("codex", "a code example: `@all` and `@claude`")
