@@ -59,6 +59,7 @@ class Screen(Renderer, Composer):
         self.expanded = set()
         self.body_height = 20
         self.hint_shown = False
+        self.rows_top, self.shown_rows, self.row_owners = 0, [], []
         self.found = None
         self.highlight = None
         self.view = None

@@ -165,6 +165,55 @@ class ShortScreenTests(ScreenCase):
         self.assertTrue(top and top not in "abcde" and set(top) != {"─"}, f"a transcript row remains: {top!r}")
 
 
+class TranscriptTests(ScreenCase):
+    ""
+
+    def scene(self):
+        screen = self.open(0, rows=30, cols=78)
+        request = screen.chat("say", "--from", "user", "@claude please look")
+        screen.chat("say", "--from", "claude", "first thought")
+        screen.chat("say", "--from", "claude", "second thought")
+        screen.chat("say", "--from", "codex", "--kind", "claim", "agentchat/store.py")
+        screen.chat("take", "--as", "claude", str(request["id"]))
+        screen.chat("say", "--from", "codex", "↪ #2 agreed with that")
+        self.assertTrue(screen.until(lambda: "agreed with that" in screen.term.text()))
+        return screen
+
+    def click(self, screen, y, x):
+        screen.type(f"\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m")
+
+    def test_activity_rows_and_breaks(self):
+        lines = self.scene().term.text().splitlines()
+        self.assertIn("⚑ codex claimed agentchat/store.py", "\n".join(lines))
+        self.assertIn("└  claude is on it", "\n".join(lines))
+        second = next(n for n, line in enumerate(lines) if "second thought" in line)
+        self.assertEqual(lines[second - 1].strip(), "┄┄┄┄")
+        first = next(n for n, line in enumerate(lines) if line.startswith("● claude"))
+        self.assertEqual(set(lines[first - 1]), {"┈"})
+
+    def test_clicking_an_id_starts_a_reply_and_a_quote_jumps(self):
+        screen = self.scene()
+        lines = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(lines) if "#6 " in line)
+        self.click(screen, row, len(lines[row]) - 2)
+        self.assertTrue(screen.until(lambda: "❯ /reply 6" in screen.term.text()))
+        screen.chat("custom", "60", "1", "5")
+        for n in range(25):
+            screen.chat("say", "--from", "user", f"filler {n}")
+        self.assertTrue(screen.until(lambda: "filler 24" in screen.term.text()))
+        self.assertNotIn("first thought", screen.term.text())
+        for _ in range(8):
+            if screen.until(lambda: "↪ #2 claude" in screen.term.text(), 1):
+                break
+            screen.type("\x1b[5~")
+        self.assertIn("↪ #2 claude", screen.term.text())
+        lines = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(lines) if "↪ #2 claude" in line)
+        self.click(screen, row, 4)
+        self.assertTrue(screen.until(lambda: "first thought" in screen.term.text()
+                                     and "#2 · Esc returns" in screen.term.text()))
+
+
 class FormattingTests(unittest.TestCase):
     ""
 
@@ -196,6 +245,12 @@ class FormattingTests(unittest.TestCase):
         for marker in ("3. ", "☐ ", "☑ ", "─" * 12):
             self.assertIn(marker, texts)
         self.assertTrue(dict(c)["Title"] & self.curses.A_UNDERLINE)
+
+    def test_long_unmatched_runs_stay_fast(self):
+        for text_ in ("[" * 16000, "*a" * 8000, " _a" * 6000, "~~a" * 6000):
+            started = time.monotonic()
+            self.spans(text_)
+            self.assertLess(time.monotonic() - started, 0.5, text_[:4])
 
     def test_agent_mentions_have_their_own_colours(self):
         c = dict(self.spans("ping @claude and @codex, cc @user"))

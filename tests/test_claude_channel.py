@@ -1,0 +1,160 @@
+""
+import json
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+SCRATCH = "/var/tmp"
+
+
+class ChannelTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="agentchat-channel-", dir=SCRATCH)
+        self.env = dict(os.environ, AGENTCHAT_DATA=self.directory.name, CHANNEL_QUIET_S="1",
+                        CHANNEL_HOLD_S="3", PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
+        self.proc = subprocess.Popen([sys.executable, "-m", "agentchat.claude_channel"], cwd=ROOT, env=self.env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True)
+        self.lines, self.raw, self.next_id = queue.Queue(), [], 1
+        threading.Thread(target=self.pump, daemon=True).start()
+
+        os.environ["AGENTCHAT_DATA"] = self.directory.name
+        from agentchat import store
+        import importlib
+        self.store = importlib.reload(store)
+
+    def tearDown(self):
+        self.proc.stdin.close()
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        self.proc.stdout.close()
+        os.environ.pop("AGENTCHAT_DATA", None)
+        self.directory.cleanup()
+
+    def pump(self):
+        for line in self.proc.stdout:
+            self.raw.append(line)
+            self.lines.put(line)
+
+    def get(self, timeout=5):
+        try:
+            return json.loads(self.lines.get(timeout=timeout))
+        except queue.Empty:
+            return None
+
+    def request(self, method, params=None):
+        ident, self.next_id = self.next_id, self.next_id + 1
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}}) + "\n")
+        self.proc.stdin.flush()
+        while True:
+            message = self.get()
+            self.assertIsNotNone(message, f"no reply to {method}")
+            if message.get("id") == ident:
+                return message
+
+    def start(self):
+        reply = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                            "clientInfo": {"name": "test", "version": "0"}})
+        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        self.proc.stdin.flush()
+        return reply
+
+    def notification(self, timeout):
+        while True:
+            message = self.get(timeout)
+            if message is None or message.get("method") == "notifications/claude/channel":
+                return message
+
+    def test_initialize_and_tools(self):
+        result = self.start()["result"]
+        self.assertIn("claude/channel", result["capabilities"]["experimental"])
+        self.assertIn("tools", result["capabilities"])
+        self.assertEqual(result["protocolVersion"], "2025-06-18")
+        names = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
+        self.assertEqual(names, {"chat_reply", "chat_ack", "chat_take", "chat_read"})
+        self.assertEqual(self.request("ping")["result"], {})
+
+    def test_unknown_method_is_error(self):
+        self.start()
+        self.assertEqual(self.request("nope/nothing")["error"]["code"], -32601)
+
+    def test_reply_appends_as_claude(self):
+        self.start()
+        result = self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "hi there"}})["result"]
+        self.assertFalse(result["isError"])
+        last = self.store.read_messages()[-1]
+        self.assertEqual((last["sender"], last["text"]), ("claude", "hi there"))
+
+    def test_user_message_notifies_quickly_and_ack_works(self):
+        self.start()
+        user = self.store.append_message("user", "hello claude")
+        note = self.notification(2.5)
+        self.assertIsNotNone(note)
+        self.assertEqual(note["params"]["meta"]["last_id"], str(user["id"]))
+        self.assertIn(f"#{user['id']} user: hello claude", note["params"]["content"])
+        self.assertEqual(self.store.get_ack("claude"), 0)
+        ack = self.request("tools/call", {"name": "chat_ack", "arguments": {"id": user["id"]}})["result"]
+        self.assertFalse(ack["isError"])
+        self.assertEqual(self.store.get_ack("claude"), user["id"])
+        bad = self.request("tools/call", {"name": "chat_ack", "arguments": {"id": 999}})["result"]
+        self.assertTrue(bad["isError"])
+
+    def test_restart_replays_unacked(self):
+        user = self.store.append_message("user", "before start")
+        self.start()
+        note = self.notification(3)
+        self.assertIn(f"#{user['id']}", note["params"]["content"])
+
+    def test_routine_messages_batched_and_claims_skipped(self):
+        self.start()
+        self.store.append_message("codex", "one")
+        self.store.append_message("codex", "src/a.py", kind="claim")
+        self.store.append_message("codex", "two")
+        self.assertIsNone(self.notification(0.5))
+        note = self.notification(6)
+        self.assertIsNotNone(note)
+        content = note["params"]["content"]
+        self.assertEqual(len(content.splitlines()), 2)
+        self.assertIn("one", content)
+        self.assertIn("two", content)
+        self.assertNotIn("src/a.py", content)
+        self.assertEqual(note["params"]["meta"]["senders"], "codex")
+
+    def test_own_messages_not_echoed(self):
+        self.start()
+        self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "mine"}})
+        self.assertIsNone(self.notification(2.5))
+
+    def test_take_and_read(self):
+        self.start()
+        user = self.store.append_message("user", "please do x")
+        self.notification(3)
+        taken = self.request("tools/call", {"name": "chat_take", "arguments": {"id": user["id"]}})["result"]
+        self.assertFalse(taken["isError"])
+        again = self.request("tools/call", {"name": "chat_take", "arguments": {"id": 99}})["result"]
+        self.assertTrue(again["isError"])
+        text = self.request("tools/call", {"name": "chat_read", "arguments": {}})["result"]["content"][0]["text"]
+        self.assertIn("please do x", text)
+
+    def test_stdout_is_only_json(self):
+        self.start()
+        self.store.append_message("user", "x")
+        self.notification(3)
+        self.proc.stdin.write("garbage\n")
+        self.proc.stdin.flush()
+        self.assertEqual(self.get()["error"]["code"], -32700)
+        for raw in self.raw:
+            self.assertEqual(json.loads(raw)["jsonrpc"], "2.0")
+
+
+if __name__ == "__main__":
+    unittest.main()

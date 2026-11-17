@@ -190,10 +190,12 @@ class Composer:
 
     def wheel(self):
         try:
-            _, _, _, _, buttons = curses.getmouse()
+            _, x, y, _, buttons = curses.getmouse()
         except curses.error:
             return
-        if buttons & curses.BUTTON4_PRESSED:
+        if buttons & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED):
+            self.clicked(y, x)
+        elif buttons & curses.BUTTON4_PRESSED:
             self.scroll += WHEEL_ROWS
         elif buttons & curses.BUTTON5_PRESSED:
             self.scroll = max(0, self.scroll - WHEEL_ROWS)
@@ -203,7 +205,8 @@ class Composer:
     def set_mouse(self, on):
         ""
         self.mouse = on
-        curses.mousemask(curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED if on else 0)
+        clicks = curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED
+        curses.mousemask(curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED | clicks if on else 0)
 
     def focus(self, gained):
         ""
@@ -347,6 +350,17 @@ class Composer:
         self.draft = f"/reply {target['id']} "
         self.cursor = len(self.draft)
         self.note(f"#{target['id']} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}")
+
+    def start_reply(self, message_id):
+        ""
+        if self.busy():
+            return
+        typed = REPLY_DRAFT.sub("", self.draft, count=1) if self.draft.startswith("/reply") else self.draft
+        self.draft = f"/reply {message_id} " + typed
+        self.cursor, self.history_pos = len(self.draft), None
+        target = self.by_id.get(message_id)
+        if target:
+            self.note(f"#{message_id} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}")
 
     def set_highlight(self, words):
         if words != self.highlight:

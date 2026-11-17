@@ -710,7 +710,8 @@ class ChatScreenTests(ScreenCase):
     def test_mentions_of_the_user_are_marked(self):
         screen = self.open()
         screen.chat("say", "--from", "codex", "@user please look at this")
-        self.assertTrue(screen.until(lambda: "→ you" in screen.term.text() and "▌" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "▌ @user please look" in screen.term.text()))
+        self.assertNotIn("→ you", screen.term.text())
 
     def test_resizing_down_and_up_redraws(self):
         screen = self.open(50)
@@ -987,7 +988,7 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: f"↪ #{original['id']} codex: @user should we ship" in screen.term.text()))
         screen.chat("say", "--from", "claude", f"↪ #{original['id']} agreed")
         self.assertTrue(screen.until(lambda: "agreed" in screen.term.text()))
-        self.assertEqual(screen.term.text().count("→ you"), 1)
+        self.assertEqual(screen.term.text().count("▌"), 1)
 
     def test_oversized_reply_reference_is_plain_text(self):
         screen = self.open()
@@ -1084,7 +1085,7 @@ class ChatScreenTests(ScreenCase):
         screen.chat("say", "--from", "codex", f"↪ #{mine['id']} the dark one")
         self.assertTrue(screen.until(lambda: "the dark one" in screen.term.text()
                                      and f"↪ #{mine['id']} you: which theme" in screen.term.text()
-                                     and "→ you" in screen.term.text()))
+                                     and "▌ the dark one" in screen.term.text()))
 
     def journal_shim(self):
         ""

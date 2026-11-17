@@ -14,7 +14,8 @@ from agentchat.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fi
 
 FOLD_ROWS, FOLD_SHOW = 16, 12
 INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|(?<![\w*])\*[^*\s][^*\n]*?\*(?![\w*])"
-                    r"|(?<!\w)_[^_\s][^_\n]*?_(?!\w)|\[[^\]\n]+\]\(https?://[^)\s]+\)|https?://[^\s)>]+)")
+                    r"|(?<!\w)_[^_\s][^_\n]*?_(?!\w)|\[[^\[\]\n]+\]\(https?://[^)\s]+\)|https?://[^\s)>]+)")
+
 ITALIC = getattr(curses, "A_ITALIC", curses.A_DIM)
 COMPOSER_ROWS = 5
 FRAME_START = b"\x1b[?2026h\x1b[?25l"
@@ -41,7 +42,7 @@ class Renderer:
         for part in INLINE.split(text):
             if not part:
                 continue
-            link = re.fullmatch(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)", part)
+            link = re.fullmatch(r"\[([^\[\]\n]+)\]\((https?://[^)\s]+)\)", part)
             if part.startswith("`") and part.endswith("`") and len(part) > 2:
                 out.append((part[1:-1], self.attr["code"]))
             elif part.startswith("**") and part.endswith("**") and len(part) > 4:
@@ -152,8 +153,6 @@ class Renderer:
         elif kind == "msg" and sender in store.AGENTS:
             header = [("● " + sender, self.attr[sender])]
             mine = self.addressed_to_me(message)
-            if mine:
-                header += [("  ", 0), (" → you ", self.attr["me"])]
             rows = [(header, meta, False)] + quote
 
             body = wrap([("  ", 0)], "  ", self._spans(text), width, first_width=room)
@@ -168,7 +167,8 @@ class Renderer:
             rows = []
         else:
             text, kind_name = self._proto_text(message)
-            body = wrap([("  └  ", self.attr["dim"])], "     ", [(text, self.attr[kind_name])], room)
+            symbol = "⚑ " if kind in ("claim", "release") else "· "
+            body = wrap([(symbol, self.attr["dim"])], "  ", [(text, self.attr[kind_name])], room)
             rows = _rows(body, meta)
         self.cache[message["id"]] = rows
         return rows
@@ -250,7 +250,9 @@ class Renderer:
             elif previous is None or previous["ts"][:10] != message["ts"][:10]:
                 separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
             elif self._continues(previous, message):
-                separator, block = [], self._without_header(block, width)
+                separator, block = [([("  ┄┄┄┄", self.attr["rule"])], None, False)], self._without_header(block, width)
+            elif previous["kind"] == message["kind"] == "msg" and previous["sender"] != message["sender"]:
+                separator = [([("┈" * width, self.attr["rule"])], None, False)]
             elif previous["kind"] == "msg" or message["kind"] == "msg":
                 separator = [([], None, False)]
             else:
@@ -284,16 +286,44 @@ class Renderer:
     def body_rows(self, width, height):
         ""
         need = height + self.scroll
-        rows, exhausted = [], True
-        for _, block in self.blocks_backward(width):
+        rows, owners, exhausted = [], [], True
+        for message, block in self.blocks_backward(width):
             rows[:0] = block
+            owners[:0] = [message["id"]] * len(block)
             if len(rows) >= need:
                 exhausted = False
                 break
         if exhausted:
             self.scroll = max(0, min(self.scroll, len(rows) - height))
         end = len(rows) - self.scroll
+        self.row_owners = owners[max(0, end - height):end]
         return rows[max(0, end - height):end]
+
+    def clicked(self, y, x):
+        ""
+        index = y - self.rows_top
+        if not 0 <= index < len(self.shown_rows):
+            return False
+        segments, right, _ = self.shown_rows[index]
+        width = self.win.getmaxyx()[1]
+        if right and x >= width - text_width(right) - 1:
+            self.start_reply(self.row_owners[index])
+            return True
+        quoted = next((REPLY.match(text + " ") for text, _ in segments if text.startswith("↪ #")), None)
+        if quoted:
+            self.go_to(int(quoted.group(1)))
+            return True
+        return False
+
+    def go_to(self, message_id):
+        ""
+        if not self.jump_to(message_id):
+            self.view = store.read_messages(max(0, message_id - 15), limit=40)
+            if not self.jump_to(message_id):
+                self.view = None
+                self.note(f"#{message_id} isn't in the chat log")
+                return
+        self.note(f"#{message_id} · Esc returns to latest")
 
     def jump_to(self, message_id):
         ""
@@ -453,6 +483,7 @@ class Renderer:
         self.body_height, self.hint_shown = body, bool(hint)
         rows = self.body_rows(width, body)
         y = body - len(rows)
+        self.rows_top, self.shown_rows = y, rows
         for row in rows:
             self._put_row(y, row, width)
             y += 1

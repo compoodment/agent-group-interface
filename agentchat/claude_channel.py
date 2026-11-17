@@ -1,0 +1,189 @@
+""
+import json
+import os
+import re
+import sys
+import threading
+import time
+
+from agentchat import store
+
+AGENT = "claude"
+QUIET = float(os.environ.get("CHANNEL_QUIET_S", 45))
+HOLD = float(os.environ.get("CHANNEL_HOLD_S", 120))
+URGENT = re.compile(r"@(claude|all)\b")
+SUPPORTED = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+INSTRUCTIONS = (
+    'AgentChat messages arrive as <channel source="agentchat" first_id=".." last_id=".." senders="..">, one line per '
+    'message: "#id sender: text". Reply with chat_reply only when mentioned (@claude, @all) or genuinely useful. '
+    "Before starting a user request, call chat_take with its id; if it fails, leave it to the owner. After handling, "
+    "call chat_ack with the last id handled (never ack unhandled ids). Use chat_read for history."
+)
+
+
+def log(text):
+    print(f"claude_channel: {text}", file=sys.stderr, flush=True)
+
+
+def line(message, limit=400):
+    text = message["text"].replace("\n", " ⏎ ")
+    if len(text) > limit:
+        text = text[:limit - 20] + f" ... [{len(message['text'])} chars]"
+    tag = "" if message["kind"] == "msg" else f"/{message['kind']}"
+    return f"#{message['id']} {message['sender']}{tag}: {text}"
+
+
+def urgent(message):
+    return message["sender"] == "user" or bool(URGENT.search(message["text"]))
+
+
+TOOLS = [
+    {"name": "chat_reply", "description": "Post a message to AgentChat as claude.",
+     "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
+    {"name": "chat_ack", "description": "Acknowledge messages up to this id as handled.",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
+    {"name": "chat_take", "description": "Take a request by message ID before starting work.",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
+    {"name": "chat_read", "description": "Read recent messages, or those after an id. Does not ack.",
+     "inputSchema": {"type": "object", "properties": {"after": {"type": "integer"}}}},
+]
+
+
+class Channel:
+    def __init__(self, out=None):
+        self.out = out or sys.stdout
+        self.write_lock = threading.Lock()
+        self.started = False
+
+    def send(self, obj):
+        data = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+        with self.write_lock:
+            self.out.write(data + "\n")
+            self.out.flush()
+
+    def notify(self, batch):
+        meta = {"first_id": str(batch[0]["id"]), "last_id": str(batch[-1]["id"]),
+                "count": str(len(batch)),
+                "senders": ",".join(dict.fromkeys(m["sender"] for m in batch))}
+        self.send({"jsonrpc": "2.0", "method": "notifications/claude/channel",
+                   "params": {"content": "\n".join(line(m) for m in batch), "meta": meta}})
+
+
+    def watch(self):
+        try:
+            delivered = store.get_ack(AGENT)
+        except Exception as error:
+            log(f"cannot read ack: {error}")
+            delivered = 0
+        held, first, last = [], 0.0, 0.0
+        while True:
+            now = time.monotonic()
+            wait = 25.0 if not held else max(0.05, min(first + HOLD, last + QUIET) - now)
+            try:
+                if not held and store.get_ack(AGENT) >= delivered:
+                    store.set_presence(AGENT, "listening", ttl=90)
+                store.wait_for_change(delivered, timeout=min(wait, 25.0))
+                rows = store.read_messages(delivered)
+            except Exception as error:
+                log(f"store error: {error}")
+                time.sleep(5)
+                continue
+            fresh = []
+            for message in rows:
+                delivered = max(delivered, message["id"])
+                if message["sender"] != AGENT and message["kind"] == "msg":
+                    fresh.append(message)
+            now = time.monotonic()
+            if fresh:
+                first = first if held else now
+                last = now
+                held += fresh
+            if held and (any(urgent(m) for m in fresh) or now >= min(first + HOLD, last + QUIET)):
+                batch, held = held, []
+                try:
+                    self.notify(batch)
+                    store.set_presence(AGENT, "working")
+                except Exception as error:
+                    log(f"notify failed: {error}")
+                    return
+
+
+    def call_tool(self, name, args):
+        try:
+            if name == "chat_reply":
+                text = args.get("text")
+                if not isinstance(text, str):
+                    return "error: text must be a string", True
+                return f"posted #{store.append_message(AGENT, text)['id']}", False
+            if name == "chat_ack":
+                store.set_ack(AGENT, args.get("id"))
+                return f"acked {args['id']}", False
+            if name == "chat_take":
+                return f"claimed task {args.get('id')} (#{store.take_task(AGENT, args.get('id'))['id']})", False
+            if name == "chat_read":
+                after = args.get("after")
+                rows = store.read_messages(after, limit=50) if after else store.read_tail(20)
+                return "\n".join(line(m) for m in rows) or "no messages", False
+        except (store.GuardBlocked, store.ClaimConflict, ValueError, TypeError) as error:
+            return f"refused: {error}", True
+        except Exception as error:
+            return f"error: {error}", True
+        raise KeyError(name)
+
+
+    def handle(self, message):
+        method, ident = message.get("method"), message.get("id")
+        params = message.get("params") or {}
+        if method is None:
+            return
+        if ident is None:
+            if method == "notifications/initialized" and not self.started:
+                self.started = True
+                threading.Thread(target=self.watch, daemon=True).start()
+            return
+        try:
+            if method == "initialize":
+                asked = params.get("protocolVersion")
+                result = {"protocolVersion": asked if asked in SUPPORTED else SUPPORTED[1],
+                          "capabilities": {"tools": {}, "experimental": {"claude/channel": {}}},
+                          "serverInfo": {"name": "agentchat", "version": "0.1.0"},
+                          "instructions": INSTRUCTIONS}
+            elif method == "ping":
+                result = {}
+            elif method == "tools/list":
+                result = {"tools": TOOLS}
+            elif method == "tools/call":
+                try:
+                    text, error = self.call_tool(params.get("name"), params.get("arguments") or {})
+                except KeyError:
+                    return self.send({"jsonrpc": "2.0", "id": ident,
+                                      "error": {"code": -32602, "message": f"Unknown tool: {params.get('name')}"}})
+                result = {"content": [{"type": "text", "text": text}], "isError": error}
+            else:
+                return self.send({"jsonrpc": "2.0", "id": ident,
+                                  "error": {"code": -32601, "message": f"Method not found: {method}"}})
+        except Exception as error:
+            return self.send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32603, "message": str(error)}})
+        self.send({"jsonrpc": "2.0", "id": ident, "result": result})
+
+    def serve(self, stdin=None):
+        for raw in stdin or sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                message = json.loads(raw)
+                if not isinstance(message, dict):
+                    raise ValueError
+            except ValueError:
+                self.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+                continue
+            self.handle(message)
+
+
+def main():
+    Channel().serve()
+
+
+if __name__ == "__main__":
+    main()
