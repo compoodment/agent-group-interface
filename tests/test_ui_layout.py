@@ -193,11 +193,11 @@ class TranscriptTests(ScreenCase):
 
     def test_coloured_words_in_your_messages_keep_the_band_behind_them(self):
         screen = self.open(0, rows=20, cols=78)
-        screen.chat("say", "--from", "user", "ping @claude and `code` here")
+        screen.chat("say", "--from", "user", "ping @claude and `zxqcode` here")
         self.assertTrue(screen.until(lambda: "ping @claude" in screen.term.text()))
         screen.pump(0.5)
         import re
-        for word in (b"@claude", b"code"):
+        for word in (b"@claude", b"zxqcode"):
             before = screen.raw[:screen.raw.rindex(word)]
             sgr = re.findall(rb"\x1b\[([0-9;]*)m", before)[-1]
             self.assertIn(b"48;5;236", sgr, word)
