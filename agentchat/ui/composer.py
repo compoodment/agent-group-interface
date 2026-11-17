@@ -517,7 +517,7 @@ class Composer:
             if not self.scroll:
                 self.unseen = {}
         elif key == "\x0c":
-            self.win.clear()
+            self.win.clearok(True)
         elif key == curses.KEY_RESIZE:
             curses.update_lines_cols()
         elif isinstance(key, str) and (key.isprintable() or key == " "):

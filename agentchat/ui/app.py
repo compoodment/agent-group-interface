@@ -150,8 +150,8 @@ def _loop(win, screen):
                 curses.resizeterm(size.lines, size.columns)
             except (OSError, curses.error):
                 pass
-            win.clear()
-            dirty = True
+            win.clearok(True)
+            screen.draw()
         if wake_read in ready:
             _drain(wake_read)
             if watcher.error:
