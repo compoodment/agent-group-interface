@@ -68,6 +68,18 @@ class MCPTests(unittest.TestCase):
             with self.subTest(name=name,args=args),self.assertRaises(ValueError):self.server.call(name,args)
         self.assertEqual(store.get_ack('codex'),0)
 
+    def test_cli_retry_after_mcp_post_returns_the_original_receipt(self):
+        text = 'same message after losing the MCP receipt 🟣\nsecond line'
+        request_id = '13' * 16
+        original = self.server.call('chat_post', dict(text=text, request_id=request_id))
+        retry = subprocess.run([str(ROOT / 'bin/chat'), 'say', '--from', 'codex',
+                                '--request-id', request_id, text], capture_output=True,
+                               text=True, check=True, timeout=10)
+        receipt = json.loads(retry.stdout)
+        self.assertEqual(receipt['id'], original['id'])
+        self.assertEqual(receipt['text'], text)
+        self.assertEqual(store.read_messages(), [receipt])
+
     def test_protocol_recovers_after_invalid_json_and_unknown_requests(self):
         request=lambda i,m,p={}:json.dumps(dict(jsonrpc='2.0',id=i,method=m,params=p)).encode()+b'\n'
         data=(b'not-json\n'+request(1,'tools/list')+

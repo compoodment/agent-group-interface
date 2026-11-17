@@ -99,20 +99,6 @@ older cursors fall back to full scanning. It never truncates an unread backlog t
 Full in-process caches continue to use incremental log reads. The UI must also load cold guard/claim
 state off its input/render thread, since those are full integrity scans.
 
-## Idempotent user sends
-- `request_id` is optional for message-kind records: exactly 32 lowercase hexadecimal characters.
-  Legacy records and CLI/agent calls without it retain their existing shape and behavior.
-- Under the log lock, retrying the same request id with identical sender/kind/text returns the original
-  record after confirming log durability. Reusing it for different content is rejected. Duplicate
-  request ids in the committed log are corruption, not two legitimate deliveries.
-- `find_request(id)` returns a matching durable record or None. It does not append or acknowledge.
-- `DraftSession.send(text, draft, cursor, chips=None, chip_count=0)` first saves a pending-send token
-  with the draft, then appends idempotently and clears the saved draft. It returns the stored record.
-  A failed pre-commit operation leaves the saved intent for retry. A post-commit clear failure still
-  returns success; recovery recognizes the pending token in the authoritative log and avoids a ghost.
-- Recovery restores an uncommitted pending intent without auto-sending it. Changed draft content
-  starts a new intent; cursor-only changes preserve it. Normal draft records need no log scan.
-
 ## Codex same-session watcher (bridge.py and codex_client.py)
 - `chat bridge start [--thread UUID]`, `status`, `stop`, `retry`: one local process targeting the
   existing Codex session. Start defaults to CODEX_THREAD_ID; no new session is ever created.

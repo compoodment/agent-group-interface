@@ -16,6 +16,7 @@ def _parser():
     say = commands.add_parser("say", help="Append a message")
     say.add_argument("--from", dest="sender", choices=(store.USER,) + store.AGENTS, required=True)
     say.add_argument("--kind", choices=("msg", "claim", "release"), default="msg")
+    say.add_argument("--request-id", help="Retry the same message with the same 32-character lowercase hex ID")
     say.add_argument("text", nargs="+", metavar="TEXT")
     wait = commands.add_parser("wait", help="Wait for messages after an agent's last ack")
     wait.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
@@ -66,7 +67,8 @@ def main(argv=None):
             from agentchat import ui
             return ui.main()
         if args.command == "say":
-            message = store.append_message(args.sender, " ".join(args.text), args.kind)
+            message = store.append_message(args.sender, " ".join(args.text), args.kind,
+                                           request_id=args.request_id)
             print(json.dumps(message, ensure_ascii=False))
         elif args.command == "bridge":
             from agentchat import bridge
