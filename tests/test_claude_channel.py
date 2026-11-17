@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -100,7 +101,7 @@ class ChannelTest(unittest.TestCase):
         note = self.notification(2.5)
         self.assertIsNotNone(note)
         self.assertEqual(note["params"]["meta"]["last_id"], str(user["id"]))
-        self.assertIn(f"#{user['id']} user: hello claude", note["params"]["content"])
+        self.assertIn(f"#{user['id']} user:\nhello claude", note["params"]["content"])
         self.assertEqual(self.store.get_ack("claude"), 0)
         ack = self.request("tools/call", {"name": "chat_ack", "arguments": {"id": user["id"]}})["result"]
         self.assertFalse(ack["isError"])
@@ -123,11 +124,37 @@ class ChannelTest(unittest.TestCase):
         note = self.notification(6)
         self.assertIsNotNone(note)
         content = note["params"]["content"]
-        self.assertEqual(len(content.splitlines()), 2)
+        self.assertEqual(len(content.split("\n\n")), 2)
         self.assertIn("one", content)
         self.assertIn("two", content)
         self.assertNotIn("src/a.py", content)
         self.assertEqual(note["params"]["meta"]["senders"], "codex")
+
+    def test_events_carry_exact_text(self):
+
+        self.start()
+        text = "burst A: " + "0123456789" * 55 + " — exact tail 🟣\nreal newline, literal ⏎ kept"
+        self.store.append_message("user", text)
+        note = self.notification(3)
+        self.assertIn(text, note["params"]["content"])
+        read = self.request("tools/call", {"name": "chat_read", "arguments": {"after": 0}})["result"]
+        self.assertIn(text, read["content"][0]["text"])
+
+    def test_code_and_quoted_mentions_do_not_wake(self):
+        self.start()
+        self.store.append_message("codex", "a code example: `@all` and `@claude`")
+        self.assertIsNone(self.notification(0.8))
+        self.store.append_message("codex", "@claude this one is real")
+        self.assertIsNotNone(self.notification(2.5))
+
+    def test_a_burst_of_urgent_messages_wakes_once(self):
+        self.start()
+        for n in range(3):
+            self.store.append_message("user", f"burst {n}")
+            time.sleep(0.04)
+        note = self.notification(3)
+        self.assertEqual(note["params"]["meta"]["count"], "3")
+        self.assertIsNone(self.notification(1))
 
     def test_own_messages_not_echoed(self):
         self.start()

@@ -1,7 +1,6 @@
 ""
 import json
 import os
-import re
 import sys
 import threading
 import time
@@ -11,7 +10,9 @@ from agentchat import store
 AGENT = "claude"
 QUIET = float(os.environ.get("CHANNEL_QUIET_S", 45))
 HOLD = float(os.environ.get("CHANNEL_HOLD_S", 120))
-URGENT = re.compile(r"@(claude|all)\b")
+SETTLE = float(os.environ.get("CHANNEL_SETTLE_S", 0.5))
+SETTLE_MAX = 2.0
+EVENT_CHARS = 16000
 SUPPORTED = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 INSTRUCTIONS = (
     'AgentChat messages arrive as <channel source="agentchat" first_id=".." last_id=".." senders="..">, one line per '
@@ -25,16 +26,28 @@ def log(text):
     print(f"claude_channel: {text}", file=sys.stderr, flush=True)
 
 
-def line(message, limit=400):
-    text = message["text"].replace("\n", " ⏎ ")
-    if len(text) > limit:
-        text = text[:limit - 20] + f" ... [{len(message['text'])} chars]"
+def block(message):
+    ""
     tag = "" if message["kind"] == "msg" else f"/{message['kind']}"
-    return f"#{message['id']} {message['sender']}{tag}: {text}"
+    return f"#{message['id']} {message['sender']}{tag}:\n{message['text']}"
+
+
+def content(batch):
+    ""
+    parts, used = [], 0
+    for number, message in enumerate(batch):
+        text = block(message)
+        if parts and used + len(text) > EVENT_CHARS:
+            parts.append(f"[{len(batch) - number} more from #{message['id']}: chat_read after={message['id'] - 1}]")
+            break
+        parts.append(text)
+        used += len(text)
+    return "\n\n".join(parts)
 
 
 def urgent(message):
-    return message["sender"] == "user" or bool(URGENT.search(message["text"]))
+    ""
+    return message["sender"] == "user" or AGENT in store.mentioned_agents(message["text"])
 
 
 TOOLS = [
@@ -44,7 +57,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
     {"name": "chat_take", "description": "Take a request by message ID before starting work.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
-    {"name": "chat_read", "description": "Read recent messages, or those after an id. Does not ack.",
+    {"name": "chat_read", "description": "Read recent messages (exact text), or those after an id. Does not ack.",
      "inputSchema": {"type": "object", "properties": {"after": {"type": "integer"}}}},
 ]
 
@@ -66,7 +79,7 @@ class Channel:
                 "count": str(len(batch)),
                 "senders": ",".join(dict.fromkeys(m["sender"] for m in batch))}
         self.send({"jsonrpc": "2.0", "method": "notifications/claude/channel",
-                   "params": {"content": "\n".join(line(m) for m in batch), "meta": meta}})
+                   "params": {"content": content(batch), "meta": meta}})
 
 
     def watch(self):
@@ -75,10 +88,15 @@ class Channel:
         except Exception as error:
             log(f"cannot read ack: {error}")
             delivered = 0
-        held, first, last = [], 0.0, 0.0
+        held, first, last, called = [], 0.0, 0.0, None
+
+        def due():
+            soon = min(first + HOLD, last + QUIET)
+            return soon if called is None else min(soon, last + SETTLE, called + SETTLE_MAX)
+
         while True:
             now = time.monotonic()
-            wait = 25.0 if not held else max(0.05, min(first + HOLD, last + QUIET) - now)
+            wait = 25.0 if not held else max(0.05, due() - now)
             try:
                 if not held and store.get_ack(AGENT) >= delivered:
                     store.set_presence(AGENT, "listening", ttl=90)
@@ -98,8 +116,10 @@ class Channel:
                 first = first if held else now
                 last = now
                 held += fresh
-            if held and (any(urgent(m) for m in fresh) or now >= min(first + HOLD, last + QUIET)):
-                batch, held = held, []
+                if called is None and any(urgent(m) for m in fresh):
+                    called = now
+            if held and now >= due():
+                batch, held, called = held, [], None
                 try:
                     self.notify(batch)
                     store.set_presence(AGENT, "working")
@@ -123,7 +143,7 @@ class Channel:
             if name == "chat_read":
                 after = args.get("after")
                 rows = store.read_messages(after, limit=50) if after else store.read_tail(20)
-                return "\n".join(line(m) for m in rows) or "no messages", False
+                return "\n\n".join(block(m) for m in rows) or "no messages", False
         except (store.GuardBlocked, store.ClaimConflict, ValueError, TypeError) as error:
             return f"refused: {error}", True
         except Exception as error:
