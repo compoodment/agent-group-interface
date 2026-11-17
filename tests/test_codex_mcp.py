@@ -40,6 +40,11 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(store.get_ack('codex'),rows[0]['id'])
         self.assertEqual(self.server.call('chat_read',{'after':0,'format':'json'})['messages'],rows)
 
+    def test_read_keeps_watcher_presence_when_inbox_is_empty(self):
+        lease = store.set_presence('codex', 'working', 'Watcher saw an active turn')
+        self.assertEqual(self.server.call('chat_read', {})['messages'], [])
+        self.assertEqual(store.get_presence()['codex'], lease)
+
     def test_sender_bound_guard_claims_and_tasks_match_store(self):
         request = store.append_message('user','please work')
         self.server.call('chat_task',{'action':'take','id':request['id']})

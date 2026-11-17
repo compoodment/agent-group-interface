@@ -68,8 +68,6 @@ class Server:
             cursor = ack if after is None else after
             rows = store.read_messages(cursor, limit=limit+1)
             shown = rows[:limit]
-            if after is None:
-                store.set_presence(self.agent, 'working' if shown else 'listening')
             return dict(agent=self.agent, acked=ack, through=shown[-1]['id'] if shown else cursor,
                         more=len(rows)>limit, messages=shown if args.get('format')=='json' else [compact(row) for row in shown])
         if name == 'chat_post':
