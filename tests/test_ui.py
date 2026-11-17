@@ -453,6 +453,8 @@ class ReplyCommandTests(unittest.TestCase):
             screen.submit("/reply 7 sure")
             screen.submit("  /reply 8   with spaces")
             screen.submit("/reply 9\nfrom a new line")
+            screen.submit("/reply")
+            screen.submit("/reply 42")
             screen.submit("/reply7 nope")
             screen.submit("/replying")
         self.assertEqual(sent, ["↪ #7 sure", "↪ #8 with spaces", "↪ #9 from a new line"])

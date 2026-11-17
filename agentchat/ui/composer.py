@@ -643,7 +643,7 @@ class Composer:
         self.running = True
         command, _, argument = text.strip().partition(" ")
         if command == "/reply":
-            target, rest = (argument.split(None, 1) + [""])[:2]
+            target, rest = (argument.split(None, 1) + ["", ""])[:2]
             if not target.lstrip("#").isdigit() or not rest.strip():
                 self.note("Usage: /reply 42 your answer", "error")
                 return
