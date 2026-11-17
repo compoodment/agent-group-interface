@@ -7,10 +7,9 @@ from datetime import datetime
 
 from agentchat import store
 from agentchat.ui.composer import COMMAND_HELP, MENU_ROWS, QUIT_WINDOW
-from agentchat.ui.text import ISO, ME, MENTION, TASK, clean, duration, fit, text_width, wrap
+from agentchat.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, text_width, wrap
 
 
-REPLY = re.compile(r"^↪ #(\d{1,12})(?!\d)\s*")
 FOLD_ROWS, FOLD_SHOW = 16, 12
 INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*)")
 COMPOSER_ROWS = 5

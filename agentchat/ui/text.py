@@ -7,6 +7,7 @@ import unicodedata
 MENTION = re.compile(r"(?<![\w.])(@[\w-]+)")
 ME = ("@user", "@you", "@all", "@exampleuser")
 TASK = re.compile(r"^task:(\d+)$")
+REPLY = re.compile(r"^↪ #(\d{1,12})(?!\d)\s*")
 ISO = re.compile(r"\d{4}-\d\d-\d\dT(\d\d:\d\d)[\d:.]*(?:[+-]\d\d:\d\d|Z)?")
 
 

@@ -12,13 +12,13 @@ from datetime import datetime
 from agentchat import store
 from agentchat.ui import keys as modified
 from agentchat.ui.shiftkey import shift_held
-from agentchat.ui.text import cell_width, clean, duration, fit, parse_duration
+from agentchat.ui.text import REPLY, cell_width, clean, duration, fit, parse_duration
 
 
 QUIT_WINDOW = 2
 MENU_ROWS = 6
 COMMAND_HELP = {
-    "/reply": ("N text", "answer message N with a quote"), "/find": ("words", "jump to older messages"),
+    "/reply": ("N text", "answer message N; Tab: the newest to you"), "/find": ("words", "jump to older messages"),
     "/open": ("N", "unfold long message N"), "/export": ("[A-B]", "save the chat as Markdown"),
     "/custom": ("N M D | off", "N agent messages per M min, for D min"),
     "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
@@ -32,6 +32,7 @@ NAMES = ("@claude", "@codex", "@all")
 COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
             "/resume", "/who", "/help", "/quit")
 PASTE_START, PASTE_END = "[200~", "[201~"
+REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")
 CHIP_CHARS, CHIP_LINES = 1000, 12
 
 
@@ -299,7 +300,24 @@ class Composer:
             self.draft, self.cursor = name, len(name)
             return self.submit(name)
         self.draft, self.cursor, self.menu_index = name + " ", len(name) + 1, 0
+        if name == "/reply" and not run:
+            self.pick_reply()
         return True
+
+    def pick_reply(self):
+        ""
+        targets = [message for message in reversed(self.messages)
+                   if message["kind"] == "msg" and message["sender"] != store.USER and self.addressed_to_me(message)]
+        if not targets:
+            self.note("Nothing mentions or answers you yet")
+            return
+        shown = REPLY_DRAFT.fullmatch(self.draft)
+        current = int(shown.group(1)) if shown and shown.group(1) else None
+        numbers = [message["id"] for message in targets]
+        target = targets[(numbers.index(current) + 1) % len(targets)] if current in numbers else targets[0]
+        self.draft = f"/reply {target['id']} "
+        self.cursor = len(self.draft)
+        self.note(f"#{target['id']} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}")
 
     def set_highlight(self, words):
         if words != self.highlight:
@@ -366,6 +384,9 @@ class Composer:
 
     def complete(self):
         if self.busy():
+            return
+        if self.cursor == len(self.draft) and REPLY_DRAFT.fullmatch(self.draft):
+            self.pick_reply()
             return
         start = self.cursor
         while start and not self.draft[start - 1].isspace():

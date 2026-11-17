@@ -752,6 +752,27 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: screen.messages()))
         self.assertEqual([m["text"] for m in screen.messages()], ["> one big two\nthre!"])
 
+    def test_tab_after_reply_fills_in_messages_to_the_user_newest_first(self):
+        screen = self.open()
+        mine = screen.chat("say", "--from", "user", "a question")["id"]
+        mention = screen.chat("say", "--from", "codex", "@user have a look")["id"]
+        screen.chat("say", "--from", "codex", "a note for claude")
+        answer = screen.chat("say", "--from", "claude", f"↪ #{mine} the answer")["id"]
+        self.assertTrue(screen.until(lambda: "the answer" in screen.term.text()))
+        def drafted(number):
+            return re.search(rf"/reply {number}(?!\d)", screen.term.text()) is not None
+
+        screen.type("/rep")
+        screen.type("\t")
+        self.assertTrue(screen.until(lambda: drafted(answer)))
+        screen.type("\t")
+        self.assertTrue(screen.until(lambda: drafted(mention)))
+        screen.type("\t")
+        self.assertTrue(screen.until(lambda: drafted(answer)))
+        screen.type("\x7f" * (len(str(answer)) + 1) + f"{mention} thanks\r")
+        self.assertTrue(screen.until(lambda: len([m for m in screen.messages() if m["sender"] == "user"]) == 2))
+        self.assertEqual([m["text"] for m in screen.messages() if m["sender"] == "user"][-1], f"↪ #{mention} thanks")
+
     def test_shift_enter_starts_a_new_line_and_enter_alone_sends(self):
         shift = os.path.join(self.folder.name, "shift-held")
         screen = self.open(AGENTCHAT_SHIFT_FILE=shift)
