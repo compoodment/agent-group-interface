@@ -250,9 +250,7 @@ class Renderer:
             elif previous is None or previous["ts"][:10] != message["ts"][:10]:
                 separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
             elif self._continues(previous, message):
-                separator, block = [([("  ┄┄┄┄", self.attr["rule"])], None, False)], self._without_header(block, width)
-            elif previous["kind"] == message["kind"] == "msg" and previous["sender"] != message["sender"]:
-                separator = [([("┈" * width, self.attr["rule"])], None, False)]
+                separator, block = [([], None, False)], self._without_header(block, width)
             elif previous["kind"] == "msg" or message["kind"] == "msg":
                 separator = [([], None, False)]
             else:

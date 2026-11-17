@@ -187,9 +187,9 @@ class TranscriptTests(ScreenCase):
         self.assertIn("⚑ codex claimed agentchat/store.py", "\n".join(lines))
         self.assertIn("└  claude is on it", "\n".join(lines))
         second = next(n for n, line in enumerate(lines) if "second thought" in line)
-        self.assertEqual(lines[second - 1].strip(), "┄┄┄┄")
+        self.assertEqual(lines[second - 1].strip(), "")
         first = next(n for n, line in enumerate(lines) if line.startswith("● claude"))
-        self.assertEqual(set(lines[first - 1]), {"┈"})
+        self.assertEqual(lines[first - 1].strip(), "")
 
     def test_coloured_words_in_your_messages_keep_the_band_behind_them(self):
         screen = self.open(0, rows=20, cols=78)
