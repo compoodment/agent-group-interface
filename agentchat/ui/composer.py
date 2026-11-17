@@ -35,7 +35,7 @@ COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mo
 PASTE_START, PASTE_END = "[200~", "[201~"
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")
 CHIP_CHARS, CHIP_LINES = 1000, 12
-LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])|([-*\u2022]))[ \t]+")
+LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])(?:[ \t]+|(?=\n|\Z))|([-*\u2022])[ \t]+)")
 HISTORY_KEYS = {curses.KEY_SR: -1, curses.KEY_SF: 1,
                 b"kUP": -1, b"kDN": 1, b"kUP3": -1, b"kDN3": 1, b"kUP5": -1, b"kDN5": 1}
 
@@ -290,8 +290,10 @@ class Composer:
         if not found or self.cursor < found.end():
             self.insert("\n")
             return
-        end = self._line_bounds()[1]
-        if self.cursor == end and not self.draft[found.end():end].strip():
+        start, end = self._line_bounds()
+        above = self.draft.rfind("\n", 0, start - 1) + 1 if start else None
+        listed = above is not None and LIST_ITEM.match(self.draft[above:start - 1])
+        if self.cursor == end and not self.draft[found.end():end].strip() and listed:
             self.cut(found.start(), end)
             return
         indent, number, style, bullet = found.groups()

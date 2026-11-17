@@ -468,6 +468,12 @@ class DraftEditingTests(unittest.TestCase):
             screen.newline()
             self.assertEqual(screen.draft, f"  {bullet} item\n  {bullet} ")
 
+    def test_a_lone_first_number_starts_a_list(self):
+        for text, expected in (("1.", "1.\n2. "), ("1. ", "1. \n2. "), ("notes\n1)", "notes\n1)\n2) ")):
+            screen = self.typed(text)
+            screen.newline()
+            self.assertEqual((screen.draft, screen.cursor), (expected, len(expected)), text)
+
     def test_a_new_line_on_an_empty_item_ends_the_list(self):
         for text, expected in (("4. a\n5. ", "4. a\n"), ("- a\n  - ", "- a\n")):
             screen = self.typed(text)
