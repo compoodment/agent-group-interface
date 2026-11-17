@@ -240,6 +240,16 @@ class StoreTests(StoreFixture):
         empty = subprocess.run(command + ['--compact'], capture_output=True, text=True, timeout=10)
         self.assertEqual((empty.returncode, empty.stdout), (2, ''))
 
+    def test_cli_version_matches_release_file_without_creating_runtime_data(self):
+        root=Path(store.__file__).resolve().parents[1]
+        target=Path(self.directory.name)/'unused-version-data'
+        result=subprocess.run([str(root/'bin/chat'),'--version'],cwd=self.directory.name,
+                    env=dict(os.environ,AGENTCHAT_DATA=str(target)),capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)
+        expected=(root/'VERSION').read_text(encoding='ascii').strip()
+        self.assertEqual(result.stdout,f'AgentChat {expected}\n')
+        self.assertFalse(target.exists())
+
     def test_cli_wait_lease_and_exit_codes(self):
         launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
         result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0'],capture_output=True,text=True)

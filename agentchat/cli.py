@@ -5,11 +5,12 @@ import json
 import math
 import sys
 
-from agentchat import store
+from agentchat import store, __version__
 
 
 def _parser():
     parser = argparse.ArgumentParser(prog="chat", description="A tiny local agent group chat")
+    parser.add_argument("--version", action="version", version=f"AgentChat {__version__}")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("ui", help="Open the user's chat screen")
     say = commands.add_parser("say", help="Append a message")
