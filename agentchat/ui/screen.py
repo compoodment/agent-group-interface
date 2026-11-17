@@ -238,21 +238,32 @@ class Screen(Renderer, Composer):
 
     def _adopt_label_chips(self):
         ""
-        legacy = [key for key in self.chips if not composer.is_chip(key)]
+        legacy = sorted((key for key in self.chips if not composer.is_chip(key)), key=len, reverse=True)
+        if not legacy:
+            return False
+        before = re.sub("|".join(map(re.escape, legacy)), lambda match: self.chips[match.group(0)], self.draft)
+        keys = {}
         for label in legacy:
-            text = self.chips.pop(label)
-            at = self.draft.find(label)
-            if at < 0:
-                continue
             number = re.search(r"#(\d+)", label)
-            chip = self._fresh_chip()
-            self.chips[chip] = text
+            chip = self._fresh_chip(avoid="".join(keys.values()))
+            keys[label] = chip
             self.chip_numbers[chip] = int(number.group(1)) if number else self.chip_count + 1
             self.chip_count = max(self.chip_count, self.chip_numbers[chip])
-            self.draft = self.draft[:at] + chip + self.draft[at + len(label):]
-            if self.cursor > at:
-                self.cursor = max(at + 1, self.cursor - len(label) + 1)
-        return bool(legacy)
+        built, cursor, at = "", None, 0
+        for match in re.finditer("|".join(map(re.escape, legacy)), self.draft):
+            if cursor is None and self.cursor <= match.start():
+                cursor = len(built) + self.cursor - at
+            built += self.draft[at:match.start()] + keys[match.group(0)]
+            if cursor is None and self.cursor < match.end():
+                cursor = len(built)
+            at = match.end()
+        if cursor is None:
+            cursor = len(built) + self.cursor - at
+        built += self.draft[at:]
+        texts = {keys[label]: self.chips.pop(label) for label in legacy}
+        self.draft, self.cursor = built, min(cursor, len(built))
+        self.chips = {chip: text for chip, text in {**self.chips, **texts}.items() if chip in self.draft}
+        return self.expand(self.draft) == before
 
     def _draft_state(self):
         return (self.draft, self.cursor, dict(self.chips), self.chip_count)

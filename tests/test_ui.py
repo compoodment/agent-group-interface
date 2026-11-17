@@ -407,6 +407,19 @@ class ChipTests(unittest.TestCase):
         screen.recall(-1)
         self.assertEqual(screen.expand(screen.draft), "q" * 1001)
 
+    def test_a_legacy_label_used_twice_converts_both_and_proves_it(self):
+
+
+        screen = self.screen()
+        short, long = "[Pasted text #1 · 2 lines]", "[Pasted text #12 · 3 lines]"
+        screen.chips, screen.chip_count = {short: "a\nb", long: "x\ny\nz"}, 12
+        screen.draft = f"{short} then {long} and {short} end"
+        screen.cursor = screen.draft.index(long) + 3
+        self.assertTrue(screen._adopt_label_chips())
+        self.assertEqual(screen.expand(screen.draft), "a\nb then x\ny\nz and a\nb end")
+        self.assertEqual(screen.draft[screen.cursor - 1], next(c for c, t in screen.chips.items() if t == "x\ny\nz"))
+        self.assertEqual(screen.composer_lines(200)[0][0].count(short), 2)
+
     def test_typed_text_that_looks_like_a_label_stays_text(self):
 
         screen = self.screen()
