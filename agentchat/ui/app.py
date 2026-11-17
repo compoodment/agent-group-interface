@@ -12,11 +12,13 @@ import time
 import tty
 
 from agentchat import store
+from agentchat.ui import keys as modified
 from agentchat.ui.screen import STATUS_EVERY, Screen, Writer
 from agentchat.ui.text import clean, fit
 
 
 WATCH_TIMEOUT = 300
+MODIFIED_KEYS = os.environ.get("AGENTCHAT_KEYS") != "legacy"
 
 
 
@@ -85,7 +87,8 @@ def _run(win, screen_box):
     win.nodelay(True)
     win.keypad(True)
     curses.mouseinterval(0)
-    sys.stdout.write("\x1b[?2004h\x1b[?1004h\x1b]0;AgentChat\x07")
+
+    sys.stdout.write("\x1b[?2004h\x1b[?1004h\x1b]0;AgentChat\x07" + (modified.ENABLE if MODIFIED_KEYS else ""))
     sys.stdout.flush()
     screen = Screen(win)
     screen_box.append(screen)
@@ -260,7 +263,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        sys.stdout.write("\x1b[?2004l\x1b[?1004l")
+        sys.stdout.write("\x1b[?2004l\x1b[?1004l" + (modified.DISABLE if MODIFIED_KEYS else ""))
         sys.stdout.flush()
         if screen_box:
             _goodbye(screen_box[0])

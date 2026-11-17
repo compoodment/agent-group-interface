@@ -454,6 +454,24 @@ class ModeTests(unittest.TestCase):
         self.assertEqual(screen.footer()[0], "paused · agents can't post · /resume")
 
 
+class ModifiedKeyTests(unittest.TestCase):
+    ""
+
+    def test_reports_decode_to_familiar_keys(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat.ui.keys import decode
+        cases = {
+            "[13;2u": ("newline",), "[27;2;13~": ("newline",), "[13;3u": ("newline",), "[13;5u": ("newline",),
+            "[13u": ("key", "\r"), "[57414;2u": ("newline",), "[27u": ("escape",), "[99;5u": ("key", "\x03"),
+            "[106;5u": ("key", "\n"), "[98;3u": ("alt", "b"), "[127;3u": ("alt", "\x7f"), "[127u": ("key", "\x7f"),
+            "[9u": ("key", "\t"), "[97u": ("key", "a"), "[27;5;99~": ("key", "\x03"),
+            "[A": None, "[200~": None, "[1;5D": None, "[>1u": None,
+        }
+        for sequence, expected in cases.items():
+            self.assertEqual(decode(sequence), expected, sequence)
+
+
 class MentionTests(unittest.TestCase):
     def test_only_exact_mentions_of_the_user_count(self):
         import sys
@@ -687,6 +705,27 @@ class ChatScreenTests(ScreenCase):
         screen.pump(0.3)
         self.assertNotIn("second ping", Path(record).read_text())
         self.assertNotIn("[O", screen.term.text())
+
+    def test_modified_key_reports_are_requested_decoded_and_restored(self):
+        screen = self.open()
+        self.assertTrue(screen.until(lambda: b"\x1b[>1u\x1b[>4;1m" in screen.raw))
+        screen.type("/")
+        self.assertTrue(screen.until(lambda: "/reply" in screen.term.text()))
+        screen.type("\x1b[27u")
+        self.assertTrue(screen.until(lambda: "/reply" not in screen.term.text()))
+        screen.type("\x7f")
+        screen.type("one")
+        screen.type("\x1b[27;2;13~")
+        screen.type("two")
+        screen.type("\x1b[106;5u")
+        screen.type("three\x1b[13;3u")
+        self.assertTrue(screen.until(lambda: "three" in screen.term.text()))
+        screen.type("\x1b[13u")
+        self.assertTrue(screen.until(lambda: screen.messages()))
+        self.assertEqual([m["text"] for m in screen.messages()], ["one\ntwo\nthree"])
+        screen.type("\x1b[99;5u")
+        screen.type("\x1b[99;5u")
+        self.assertTrue(screen.until(lambda: b"\x1b[<u\x1b[>4m" in screen.raw, 10))
 
     def test_shift_enter_starts_a_new_line_and_enter_alone_sends(self):
         shift = os.path.join(self.folder.name, "shift-held")
