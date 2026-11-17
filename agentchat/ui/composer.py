@@ -235,17 +235,26 @@ class Composer:
         lines = text.count("\n") + 1
         if len(text) <= CHIP_CHARS and lines <= CHIP_LINES:
             self.insert("".join(ch for ch in text.replace("\t", "    ")
-                                if ch == "\n" or unicodedata.category(ch) not in ("Cc", "Co")))
+                                if ch == "\n" or unicodedata.category(ch) != "Cc"))
             return
         self.chip_count += 1
-        chip = chr(CHIP_FIRST + self.chip_count)
-        self.chips[chip] = text
-        self.insert(chip)
+        chip = self._fresh_chip()
+        self.chips[chip], self.chip_numbers[chip] = text, self.chip_count
+        at = self.snap(self.cursor)
+        self.draft, self.cursor = self.draft[:at] + chip + self.draft[at:], at + 1
+        self.menu_index, self.menu_closed, self.history_pos = 0, False, None
+
+    def _fresh_chip(self, avoid=""):
+        ""
+        code = CHIP_FIRST + self.chip_count
+        while chr(code) in self.draft or chr(code) in avoid or chr(code) in self.chips:
+            code += 1
+        return chr(code)
 
     def chip_label(self, chip):
         text = self.chips[chip]
         lines = text.count("\n") + 1
-        number = ord(chip) - CHIP_FIRST
+        number = self.chip_numbers.get(chip, ord(chip) - CHIP_FIRST)
         return f"[Pasted text #{number} · {lines} lines]" if lines > 1 else f"[Pasted text #{number} · {len(text)} chars]"
 
     def expand(self, text):
@@ -287,6 +296,11 @@ class Composer:
             return
         self.menu_index, self.menu_closed = 0, False
         self.cursor = self.snap(self.cursor)
+        for chip in [chip for chip in self.chips if chip in text]:
+            fresh = self._fresh_chip(avoid=text)
+            self.draft = self.draft.replace(chip, fresh)
+            self.chips[fresh] = self.chips.pop(chip)
+            self.chip_numbers[fresh] = self.chip_numbers.pop(chip, ord(chip) - CHIP_FIRST)
         self.draft = self.draft[:self.cursor] + text + self.draft[self.cursor:]
         self.cursor += len(text)
         self.history_pos = None
@@ -390,7 +404,8 @@ class Composer:
         elif self.scroll:
             self.scroll, self.unseen = 0, {}
         elif self.draft and now - self.esc_at < QUIT_WINDOW and not self.busy():
-            self.stash, self.draft, self.cursor = self.draft, "", 0
+            self.stash, self.stash_chips = self.draft, dict(self.chips)
+            self.draft, self.cursor, self.chips = "", 0, {}
             self.note("Draft cleared · ↑ brings it back")
             self.esc_at = 0
             return
@@ -408,7 +423,7 @@ class Composer:
         rows, starts, (row, column) = self._composer_layout(width)
         target = row + step
         if not 0 <= target < len(rows):
-            if not self.draft or (self.history_pos is not None and not self.saved_draft):
+            if not self.draft or (self.history_pos is not None and not self.saved_draft[0]):
                 self.recall(step)
             else:
                 self.cursor = 0 if step < 0 else len(self.draft)
@@ -430,19 +445,23 @@ class Composer:
             return
         if not self.history and not self.stash:
             return
-        entries = self.history + ([self.stash] if self.stash and self.stash not in self.history[-1:] else [])
+
+        entries = [(text, {}) for text in self.history]
+        if self.stash and self.stash not in self.history[-1:]:
+            entries.append((self.stash, self.stash_chips))
         if self.history_pos is None:
             if step > 0:
                 return
-            self.saved_draft = self.draft
+            self.saved_draft = (self.draft, dict(self.chips))
             self.history_pos = len(entries)
         self.history_pos += step
         if self.history_pos >= len(entries):
             self.history_pos = None
-            self.draft = self.saved_draft
+            self.draft, chips = self.saved_draft
         else:
             self.history_pos = max(0, self.history_pos)
-            self.draft = entries[self.history_pos]
+            self.draft, chips = entries[self.history_pos]
+        self.chips = dict(chips)
         self.cursor = len(self.draft)
 
     def complete(self):
@@ -767,7 +786,7 @@ class Composer:
         if text not in self.history[-1:] and text.startswith("/"):
             self.history.append(text)
         self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
-        self.chips = {}
+        self.chips, self.stash_chips = {}, {}
         self.notes = [n for n in self.notes if n[1] != "error"]
         self.save_draft(now=True)
         if changed:

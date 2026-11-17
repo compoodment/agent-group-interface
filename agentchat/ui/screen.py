@@ -104,7 +104,9 @@ class Screen(Renderer, Composer):
         self.pasting = None
         self.chips = {}
         self.chip_count = 0
-        self.saved_draft = ""
+        self.saved_draft = ("", {})
+        self.stash_chips = {}
+        self.chip_numbers = {}
         self.drawn_minute = 0
         self.running = True
         self._colors()
@@ -240,8 +242,8 @@ class Screen(Renderer, Composer):
             if at < 0:
                 continue
             self.chip_count += 1
-            chip = chr(composer.CHIP_FIRST + self.chip_count)
-            self.chips[chip] = text
+            chip = self._fresh_chip()
+            self.chips[chip], self.chip_numbers[chip] = text, self.chip_count
             self.draft = self.draft[:at] + chip + self.draft[at + len(label):]
             if self.cursor > at:
                 self.cursor = max(at + 1, self.cursor - len(label) + 1)
@@ -298,6 +300,7 @@ class Screen(Renderer, Composer):
                 self.note(f"Not sent: {reason} · your text is still here, press Enter to retry", "error", sticky=True)
                 continue
             self.draft, self.cursor, self.history_pos, self.stash, self.chips = "", 0, None, "", {}
+            self.stash_chips = {}
             self.saved_state = self._draft_state()
             self.scroll, self.unseen, self.view = 0, {}, None
             self.notes = [n for n in self.notes if n[1] != "error"]

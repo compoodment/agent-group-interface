@@ -339,7 +339,8 @@ class ChipTests(unittest.TestCase):
         screen.highlight, screen.cache = None, {}
         screen.writer, screen.sending = None, None
         screen.draft, screen.cursor, screen.history_pos = "", 0, None
-        screen.chips, screen.chip_count = {}, 0
+        screen.chips, screen.chip_count, screen.chip_numbers = {}, 0, {}
+        screen.history, screen.stash, screen.stash_chips, screen.saved_draft = [], "", {}, ("", {})
         screen.notes, screen.help, screen.ctrl_c_at, screen.running = [], False, 0, True
         screen.menu_index, screen.menu_closed = 0, False
         screen.win = type("Window", (), {"getmaxyx": lambda self: (24, 80)})()
@@ -376,6 +377,35 @@ class ChipTests(unittest.TestCase):
         screen._adopt_label_chips()
         self.assertEqual(screen.expand(screen.draft), "see a\nb ok")
         self.assertEqual(screen.cursor, len(screen.draft))
+
+    def test_literal_unicode_survives_every_input_path(self):
+
+        glyph = "\ue0b0"
+        screen = self.screen()
+        screen.paste(f"prompt {glyph} here")
+        self.assertEqual(screen.draft, f"prompt {glyph} here")
+        screen = self.screen()
+        screen.paste("p" * 1001)
+        chip = next(iter(screen.chips))
+        screen.insert(f" and {chip} typed")
+        self.assertEqual(screen.expand(screen.draft), "p" * 1001 + f" and {chip} typed")
+
+    def test_recall_and_stash_move_text_and_chips_together(self):
+        screen = self.screen()
+        screen.paste("q" * 1001)
+        chip = next(iter(screen.chips))
+        screen.history = [f"sent earlier with {chip} in it"]
+        screen.recall(-1)
+        self.assertEqual(screen.expand(screen.draft), f"sent earlier with {chip} in it")
+        screen.recall(1)
+        self.assertEqual(screen.expand(screen.draft), "q" * 1001)
+        screen.stash, screen.stash_chips = screen.draft, dict(screen.chips)
+        screen.draft, screen.cursor, screen.chips = "", 0, {}
+        screen.insert("other draft")
+        screen.cut(0, 5)
+        screen.history = []
+        screen.recall(-1)
+        self.assertEqual(screen.expand(screen.draft), "q" * 1001)
 
     def test_typed_text_that_looks_like_a_label_stays_text(self):
 
@@ -415,7 +445,7 @@ class DraftEditingTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT))
         from agentchat import ui
         screen = ChipTests.screen(self)
-        screen.history, screen.stash, screen.saved_draft = ["old message"], "", ""
+        screen.history, screen.stash, screen.saved_draft = ["old message"], "", ("", {})
         screen.win = type("Window", (), {"getmaxyx": lambda self: (24, width)})()
         return screen
 
