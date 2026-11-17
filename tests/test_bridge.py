@@ -136,6 +136,16 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(store.get_ack('codex'),0)
         self.assertEqual([m['id'] for m in store.read_messages() if m['kind']=='msg'],[first['id'],newer['id']])
 
+    def test_code_and_quoted_mentions_do_not_wake_but_real_mentions_do(self):
+        store.set_policy("custom", limit=100, window_s=60, duration_s=3600)
+        for text in ('`@codex` is an example', '> @all quoted', '```\n@codex\n```'):
+            store.append_message('claude', text)
+            self.controller.tick()
+        self.assertEqual(self.calls, [])
+        store.append_message('claude', '@codex please review')
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+
     def test_peer_updates_only_wake_on_target_mentions_or_replies_to_codex(self):
         store.set_policy('custom',limit=100,window_s=60,duration_s=3600)
         own=store.append_message('codex','request to peer')

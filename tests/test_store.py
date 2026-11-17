@@ -121,6 +121,30 @@ class StoreTests(StoreFixture):
         ids=[m['id'] for m in store.read_messages()]
         self.assertEqual(ids,list(range(1,61)))
 
+    def test_quoted_and_partial_mentions_do_not_assign_a_task(self):
+        examples = ['what does `@claude` mean?', '``@claude`` is code',
+                    '```text\n@claude\n```', '~~~\n@claude\n~~~~',
+                    '> @claude old quotation', '    @claude code',
+                    'mail@claude.example', '@claude-old', r'\@claude literal']
+        for text in examples:
+            with self.subTest(text=text):
+                self.assertEqual(store.mentioned_agents(text), set())
+                request = store.append_message('user', text)
+                claim = store.take_task('codex', request['id'])
+                self.assertEqual(claim['sender'], 'codex')
+                store.release_task('codex', request['id'])
+        self.assertEqual(store.mentioned_agents('@ClAuDe please act'), {'claude'})
+        self.assertEqual(store.mentioned_agents('@all please act'), {'claude', 'codex'})
+        self.assertEqual(store.mentioned_agents('`@claude` example; @codex act'), {'codex'})
+        self.assertEqual(store.mentioned_agents('```\n@codex unclosed'), set())
+
+    def test_inline_code_uses_whole_backtick_runs(self):
+        self.assertEqual(store.mentioned_agents('prefix `` @codex ` text ``'), set())
+        self.assertEqual(store.mentioned_agents('@co`example`dex'), set())
+
+        self.assertEqual(store.mentioned_agents('prefix '+ '`'*16000 + ' @codex'), {'codex'})
+        self.assertEqual(store.mentioned_agents('prefix ` example @claude'), {'claude'})
+
     def test_task_race_and_assignment(self):
         task=self.user('shared request')['id']
         def take(agent):
@@ -198,6 +222,23 @@ class StoreTests(StoreFixture):
         self.assertEqual((first['state'], second['state']), ('working', 'working'))
         self.assertEqual(first['since'], second['since'])
         self.assertEqual(store.get_ack('codex'), 0)
+
+    def test_compact_wait_preserves_every_record_text_order_and_ack(self):
+        records = [store.append_message('user', 'hello\n"quotes" · violet', request_id='a'*32),
+                   store.append_message('codex', 'README.md', 'claim'),
+                   store.append_message('codex', 'README.md', 'release')]
+        launcher = Path(store.__file__).resolve().parents[1] / 'bin/chat'
+        command = [str(launcher), 'wait', '--as', 'codex', '--timeout', '0']
+        full = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
+        compact = subprocess.run(command + ['--compact'], capture_output=True, text=True, check=True, timeout=10)
+        self.assertEqual([json.loads(line) for line in full.stdout.splitlines()], records)
+        expected = [[row[key] for key in ('id', 'sender', 'kind', 'text')] for row in records]
+        self.assertEqual([json.loads(line) for line in compact.stdout.splitlines()], expected)
+        self.assertLess(len(compact.stdout.encode()), len(full.stdout.encode()))
+        self.assertEqual(store.get_ack('codex'), 0)
+        store.set_ack('codex', records[-1]['id'])
+        empty = subprocess.run(command + ['--compact'], capture_output=True, text=True, timeout=10)
+        self.assertEqual((empty.returncode, empty.stdout), (2, ''))
 
     def test_cli_wait_lease_and_exit_codes(self):
         launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'

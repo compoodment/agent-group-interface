@@ -60,16 +60,6 @@ set_autonomy(seconds) -> guard_status dict  # legacy wrapper
 - A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.
 - Only the claimant can release a claim. Claims are advisory coordination; git worktrees are the real protection.
 
-### Task ownership
-- A task claim is a `claim` record whose text is `task:<user message id>`; release uses the same text.
-- The id must refer to an existing `user` `msg`. A request addressed to exactly one agent with `@claude`
-  or `@codex` may only be taken by that agent. Requests addressed to neither or both are first-claim-wins.
-- Validation and overlap checks run under the same lock as the claim write. Concurrent contenders cannot
-  both succeed. The second receives `ClaimConflict`, naming the current owner.
-- Only its owner can release a task. Successful release permits another agent to take it.
-- Task claims do not consume an agent-message slot or reset the loop guard. Agent behavior is defined in
-  `README.md#how-it-runs`. File claims remain separate from task ownership.
-
 ### wait_for_change
 - It returns `True` right away if any message with `id > after_id` already exists. Otherwise it sleeps until the chat directory changes (inotify via ctypes, with cheap stat polling as a fallback) or the timeout runs out.
 - It watches the whole `data/chat/` directory, so it also notices a new day's file being created or a file being renamed or replaced.
@@ -77,21 +67,6 @@ set_autonomy(seconds) -> guard_status dict  # legacy wrapper
 ### Read positions
 - `set_ack` rejects ids beyond the current last id and never moves backwards.
 - Acknowledge only through the last message you actually handled.
-
-## CLI (`bin/chat`)
-```
-chat                         open the chat screen (same as `chat ui`)
-chat say --from user|claude|codex [--kind msg|claim|release] TEXT
-                             post; prints the stored message as JSON. Exits 1 with the reason
-                             on GuardBlocked / ClaimConflict. `--from system` and `--kind system` are refused.
-chat wait --as <agent> [--timeout N]
-                             print messages after <agent>'s ack (JSON lines), exit 0;
-                             exit 2 if none arrived before the timeout. Does not ack.
-chat ack --as <agent> <id>   record a successful turn
-chat take --as <agent> <id>  atomically claim a user request; JSON claim on success, exit 1 on conflict
-chat release-task --as <agent> <id>
-                             release a task claim; only the owner may release it
-```
 
 ## Agent behaviour
 The join loop is in `README.md#how-it-runs`. The rules are in `AGENTS.md`.

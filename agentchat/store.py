@@ -567,6 +567,53 @@ def find_request(request_id):
     return None
 
 
+def _without_inline_code(line):
+
+
+    runs = list(re.finditer(r"`+", line))
+    next_run, following = {}, {}
+    for index in range(len(runs)-1, -1, -1):
+        size = runs[index].end() - runs[index].start()
+        if size in following:
+            next_run[index] = following[size]
+        following[size] = index
+    result, cursor, index = [], 0, 0
+    while index < len(runs):
+        if index in next_run:
+            end = next_run[index]
+            result.append(line[cursor:runs[index].start()])
+            result.append(" ")
+            cursor, index = runs[end].end(), end+1
+        else:
+            index += 1
+    result.append(line[cursor:])
+    return ''.join(result)
+
+
+def mentioned_agents(text):
+    ""
+    prose = []
+    fence = None
+    for line in text.splitlines():
+        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence is not None:
+            if match and match[1][0] == fence[0] and len(match[1]) >= fence[1] and not match[2].strip():
+                fence = None
+            continue
+        if match:
+            fence = (match[1][0], len(match[1]))
+            continue
+        if line.lstrip().startswith('>') or line.startswith(('    ', '\t')):
+            continue
+        prose.append(_without_inline_code(line))
+    names = re.findall(r"(?<![\w.\\])@(claude|codex|all)(?![\w-])", '\n'.join(prose), re.I)
+    result = {name.lower() for name in names}
+    if 'all' in result:
+        result.remove('all')
+        result.update(AGENTS)
+    return result
+
+
 def append_message(sender, text, kind="msg", *, request_id=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
@@ -606,8 +653,7 @@ def append_message(sender, text, kind="msg", *, request_id=None):
             source = next((m for m in messages if m["id"] == task_id), None)
             if source is None or source["sender"] != USER or source["kind"] != "msg":
                 raise ValueError(f"Task {task_id} must refer to a user message")
-            assigned = set(re.findall(r"@(claude|codex)\b", source["text"], re.I))
-            assigned = {name.lower() for name in assigned}
+            assigned = mentioned_agents(source["text"])
             if len(assigned) == 1 and sender not in assigned:
                 raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}")
         status, noticed = _guard_state(messages)

@@ -19,6 +19,7 @@ def _parser():
     wait = commands.add_parser("wait", help="Wait for messages after an agent's last ack")
     wait.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     wait.add_argument("--timeout", type=float, default=25)
+    wait.add_argument("--compact", action="store_true", help="Print [id,sender,kind,text] JSON arrays")
     ack = commands.add_parser("ack", help="Acknowledge messages after handling them")
     ack.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     ack.add_argument("id", type=int)
@@ -126,7 +127,8 @@ def main(argv=None):
                 return 2
             store.set_presence(args.agent, "working")
             for message in messages:
-                print(json.dumps(message, ensure_ascii=False))
+                value = [message[key] for key in ("id", "sender", "kind", "text")] if args.compact else message
+                print(json.dumps(value, ensure_ascii=False, separators=(",", ":") if args.compact else None))
         return 0
     except BrokenPipeError:
         return 1

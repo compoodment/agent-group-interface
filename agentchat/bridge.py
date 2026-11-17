@@ -18,7 +18,6 @@ MAX_ATTEMPTS = 3
 
 
 WATCH_MASK = 0x00000FC6
-MENTION = re.compile(r'(?<![\w.])@(codex|all)(?![\w-])', re.I)
 REPLY = re.compile(r'^↪ #([0-9]{1,12})(?![0-9])\s+')
 
 
@@ -116,7 +115,7 @@ def queue_codex(thread, pending):
 def relevant(message):
     if message['kind'] != 'msg' or message['sender'] == 'codex':
         return False
-    if message['sender'] == store.USER or MENTION.search(message['text']):
+    if message['sender'] == store.USER or 'codex' in store.mentioned_agents(message['text']):
         return True
     reply = REPLY.match(message['text'])
     if reply and int(reply.group(1)) > 0:
