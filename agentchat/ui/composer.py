@@ -10,6 +10,7 @@ import time
 from datetime import datetime
 
 from agentchat import store
+from agentchat.ui.shiftkey import shift_held
 from agentchat.ui.text import cell_width, clean, duration, fit, parse_duration
 
 
@@ -26,6 +27,7 @@ COMMAND_HELP = {
     "/claims": ("", "list claimed files"), "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
 WHEEL_ROWS = 3
+SHIFT_ENTER = ("[13;2u", "[27;2;13~")
 NAMES = ("@claude", "@codex", "@all")
 COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
             "/resume", "/who", "/help", "/quit")
@@ -124,6 +126,9 @@ class Composer:
                     end = index + 2
                     while end < len(keys) and not (isinstance(keys[end], str) and "@" <= keys[end] <= "~"):
                         end += 1
+                    if "".join(str(k) for k in keys[index + 1:end + 1]) in SHIFT_ENTER:
+                        self.insert("\n")
+                        self.interacted = True
                     index = end + 1
                     continue
                 self.escape()
@@ -405,6 +410,9 @@ class Composer:
             return self.running
         if key in ("\r", curses.KEY_ENTER):
             if self.busy():
+                return True
+            if shift_held():
+                self.insert("\n")
                 return True
             text = self.draft.strip("\n").rstrip()
             if text.strip():

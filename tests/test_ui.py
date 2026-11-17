@@ -688,6 +688,22 @@ class ChatScreenTests(ScreenCase):
         self.assertNotIn("second ping", Path(record).read_text())
         self.assertNotIn("[O", screen.term.text())
 
+    def test_shift_enter_starts_a_new_line_and_enter_alone_sends(self):
+        shift = os.path.join(self.folder.name, "shift-held")
+        screen = self.open(AGENTCHAT_SHIFT_FILE=shift)
+        screen.type("first line")
+        Path(shift).touch()
+        screen.type("\r")
+        os.remove(shift)
+        screen.type("second line")
+        screen.type("\x1b[13;2u")
+        screen.type("third line")
+        self.assertTrue(screen.until(lambda: "third line" in screen.term.text()))
+        self.assertEqual(screen.messages(), [])
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: screen.messages()))
+        self.assertEqual([m["text"] for m in screen.messages()], ["first line\nsecond line\nthird line"])
+
     def test_two_screens_of_one_chat_pop_up_once_and_not_while_either_is_focused(self):
         record = os.path.join(self.folder.name, "notified.txt")
         fake = os.path.join(self.folder.name, "fake-notify")
