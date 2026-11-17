@@ -191,6 +191,17 @@ class TranscriptTests(ScreenCase):
         first = next(n for n, line in enumerate(lines) if line.startswith("● claude"))
         self.assertEqual(set(lines[first - 1]), {"┈"})
 
+    def test_coloured_words_in_your_messages_keep_the_band_behind_them(self):
+        screen = self.open(0, rows=20, cols=78)
+        screen.chat("say", "--from", "user", "ping @claude and `code` here")
+        self.assertTrue(screen.until(lambda: "ping @claude" in screen.term.text()))
+        screen.pump(0.5)
+        import re
+        for word in (b"@claude", b"code"):
+            before = screen.raw[:screen.raw.rindex(word)]
+            sgr = re.findall(rb"\x1b\[([0-9;]*)m", before)[-1]
+            self.assertIn(b"48;5;236", sgr, word)
+
     def test_clicking_an_id_starts_a_reply_and_a_quote_jumps(self):
         screen = self.scene()
         lines = screen.term.text().splitlines()

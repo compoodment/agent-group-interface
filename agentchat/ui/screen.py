@@ -114,6 +114,7 @@ class Screen(Renderer, Composer):
                      "error": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
                      "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
                      "found": A.A_REVERSE, "sending": A.A_DIM}
+        self.on_band = {}
         if os.environ.get("NO_COLOR") or not curses.has_colors():
             return
         curses.use_default_colors()
@@ -143,6 +144,10 @@ class Screen(Renderer, Composer):
         for number, (name, color) in enumerate(soft.items(), 12):
             curses.init_pair(number, color, -1)
             self.attr[f"{name}_mention"] = curses.color_pair(number)
+        if rich:
+            for pair in (1, 2, 3, 4, 10, 12, 13):
+                curses.init_pair(20 + pair, curses.pair_content(pair)[0], band)
+                self.on_band[pair] = 20 + pair
 
 
 

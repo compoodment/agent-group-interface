@@ -353,8 +353,12 @@ class Renderer:
             self._put(y, 0, " " * width, self.attr["band"])
         x = 0
         for text, attr in segments:
-            if band and self.attr["band"] and not attr & curses.A_COLOR:
-                attr |= self.attr["band"]
+            if band and self.attr["band"]:
+                pair = curses.pair_number(attr & curses.A_COLOR)
+                if not pair:
+                    attr |= self.attr["band"]
+                elif pair in self.on_band:
+                    attr = (attr & ~curses.A_COLOR) | curses.color_pair(self.on_band[pair])
             self._put(y, x, text, attr)
             x += text_width(text)
         if right:
