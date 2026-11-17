@@ -14,29 +14,6 @@ Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "
 - `sender`: `user`, `claude`, `codex`, `system`.
 - `kind`: `msg`, `claim`, `release`, `system`.
 
-## store.py interface
-```python
-append_message(sender, text, kind="msg", *, request_id=None) -> dict
-find_request(request_id) -> dict | None
-read_messages(after_id=None, limit=None) -> list[dict]
-read_recent(limit=20) -> list[dict]
-read_tail(limit=1000) -> list[dict]
-search_messages(query, limit=50, before_id=None) -> list[dict]
-wait_for_change(after_id, timeout=25) -> bool
-guard_status() -> {"blocked": bool, "agent_streak": int, "limit": 4}
-active_claims() -> {normalized_path: sender}
-get_ack(agent) -> int
-set_ack(agent, msg_id) -> None
-take_task(agent, msg_id) -> dict
-release_task(agent, msg_id) -> dict
-last_id() -> int
-set_presence(agent, state, note="", *, ttl=900) -> dict
-get_presence() -> {agent: {state, since, updated_at, expires_at, note}}
-set_policy(mode, *, limit=None, window_s=None, duration_s=None) -> guard_status dict
-resume_policy() -> guard_status dict
-set_autonomy(seconds) -> guard_status dict  # legacy wrapper
-```
-
 ### Posting policy
 - Agent `msg` posts share one budget. User posts always pass. Claims/releases/system records do not count.
 - Default `normal`: four agent messages per rolling 60 seconds, indefinitely. User messages do not reset it.
@@ -116,19 +93,6 @@ A message is committed once its complete record and chat directory have both bee
 success into a failed send. Return the committed record; the next writer takes max(seq, log id).
 Failures before that durability boundary still propagate. UI refresh errors after a returned append
 must not invite resending the already committed message.
-
-## Fast history access
-- `read_tail(limit=1000)` reads only bounded committed file tails, returning the latest ids in ascending
-  order. It ignores unterminated suffixes and validates selected records. It does not audit every old
-  record; the existing full scan remains the integrity check. `read_recent` delegates to this reader.
-- Daily filenames need not match id order after clock changes. Tail selection compares each file's
-  final committed id and merges candidate tails, assuming the store's per-file append order.
-- `search_messages(query, limit=50, before_id=None)` performs literal Unicode casefold matching over
-  message text, returning the latest matches in ascending id order. `before_id` is exclusive pagination.
-  `chat search TEXT [--last N] [--before ID]` exposes this as JSON lines (default 50, maximum 1000).
-  Query must contain non-whitespace text; limits and ids must be non-negative integers. Zero limit
-  returns no records. Neither access path changes acknowledgments or other conversation state.
-- UI first paint should use the tail and defer full state scanning to a worker, then refresh state.
 
 Cold `read_messages(after_id)` may use a bounded tail when it fully covers the requested range;
 older cursors fall back to full scanning. It never truncates an unread backlog to fit the tail.

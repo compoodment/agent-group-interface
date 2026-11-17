@@ -757,20 +757,27 @@ def read_tail(limit=1000):
         return candidates
 
 
-def search_messages(query, limit=50, before_id=None):
+def search_messages(query, limit=50, before_id=None, *, kind=None):
     if not isinstance(query, str) or not query.strip():
         raise ValueError("Search query must contain text")
     _integer(limit, "limit")
     if before_id is not None:
         _integer(before_id, "before_id")
+    if kind is not None and (not isinstance(kind, str) or kind not in KINDS):
+        raise ValueError("Invalid search kind")
     if limit == 0:
         return []
     needle = query.casefold()
     with _locked():
-        matches = [message for message in _records()
-                   if (before_id is None or message["id"] < before_id)
-                   and needle in message["text"].casefold()]
-        return [dict(message) for message in matches[-limit:]]
+        matches = []
+        for message in reversed(_records()):
+            if (before_id is not None and message["id"] >= before_id) or (kind is not None and message["kind"] != kind):
+                continue
+            if needle in message["text"].casefold():
+                matches.append(dict(message))
+                if len(matches) == limit:
+                    break
+        return matches[::-1]
 
 
 def set_presence(agent, state, note="", *, ttl=900):

@@ -464,6 +464,24 @@ class StoreTests(StoreFixture):
         self.fixture_log('2026-11-16.jsonl',[2,1])
         with self.assertRaisesRegex(ValueError,'must increase'):store.read_tail(2)
 
+    def test_search_kind_filters_before_limit_across_large_control_backlog(self):
+        store._prepare()
+        records = [dict(id=i, ts='2026-11-17T00:00:00+00:00', sender='user' if i<3 else 'system',
+                        kind='msg' if i<3 else 'system', text='Needle') for i in range(1,1005)]
+        (store.CHAT_DIR/'2026-11-17.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in records))
+        self.assertEqual(store.search_messages('needle',limit=1)[0]['id'],1004)
+        found = store.search_messages('needle',limit=1,kind='msg')
+        self.assertEqual(found[0]['id'],2)
+        self.assertEqual(store.search_messages('needle',limit=1,before_id=2,kind='msg')[0]['id'],1)
+        self.assertEqual([m['id'] for m in store.search_messages('needle',kind='msg')],[1,2])
+        self.assertEqual(store.search_messages('needle',kind='claim'),[])
+        found[0]['text']='changed by caller'
+        self.assertEqual(store.search_messages('needle',limit=1,kind='msg')[0]['text'],'Needle')
+        self.assertEqual(store.get_ack('codex'),0)
+        for kind in ('bogus',False,[],1):
+            with self.subTest(kind=kind),self.assertRaisesRegex(ValueError,'search kind'):
+                store.search_messages('needle',limit=0,kind=kind)
+
     def test_search_literal_casefold_pagination_without_ack(self):
         self.user('Straße [literal] one');self.user('other');self.user('STRASSE [literal] two')
         self.assertEqual([m['id'] for m in store.search_messages('strasse')],[1,3])
