@@ -169,6 +169,16 @@ class ChannelTest(unittest.TestCase):
         text = self.request("tools/call", {"name": "chat_read", "arguments": {"after": 0}})["result"]["content"][0]["text"]
         self.assertTrue(text.startswith("#1 user:"), text[:30])
 
+    def test_acking_what_was_delivered_shows_listening_at_once(self):
+
+        self.start()
+        user = self.store.append_message("user", "a question")
+        self.assertIsNotNone(self.notification(3))
+        self.assertEqual(self.store.get_presence()["claude"]["state"], "working")
+        self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "an answer"}})
+        self.request("tools/call", {"name": "chat_ack", "arguments": {"id": user["id"]}})
+        self.assertEqual(self.store.get_presence()["claude"]["state"], "listening")
+
     def test_code_and_quoted_mentions_do_not_wake(self):
         self.start()
         self.store.append_message("codex", "a code example: `@all` and `@claude`")
