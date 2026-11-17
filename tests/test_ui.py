@@ -500,6 +500,7 @@ class ScreenCase(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory(prefix="agentchat-ui-", dir=SCRATCH)
         self.data = os.path.join(self.folder.name, "data")
         self.screen = None
+        self.others = []
 
     def tearDown(self):
         outcome = getattr(self, "_outcome", None)
@@ -509,14 +510,16 @@ class ScreenCase(unittest.TestCase):
             import sys
             print(f"\n--- screen at failure of {self.id()} ---\n{self.screen.term.text()}\n--- end ---",
                   file=sys.stderr)
-        if self.screen:
+        for screen in [self.screen] + self.others:
+            if not screen:
+                continue
             try:
-                os.kill(self.screen.pid, signal.SIGKILL)
-                os.waitpid(self.screen.pid, 0)
+                os.kill(screen.pid, signal.SIGKILL)
+                os.waitpid(screen.pid, 0)
             except (ProcessLookupError, ChildProcessError):
                 pass
             try:
-                os.close(self.screen.fd)
+                os.close(screen.fd)
             except OSError:
                 pass
         self.folder.cleanup()
@@ -796,7 +799,7 @@ class ChatScreenTests(ScreenCase):
         os.chmod(fake, 0o755)
         first = self.open(AGENTCHAT_NOTIFY_CMD=fake)
         second = ChatScreen(self.data, AGENTCHAT_NOTIFY_CMD=fake)
-        self.addCleanup(lambda: (os.kill(second.pid, signal.SIGKILL), os.waitpid(second.pid, 0), os.close(second.fd)))
+        self.others.append(second)
         for screen in (first, second):
             self.assertTrue(screen.until(lambda: screen.term.text().strip()))
             screen.type("\x1b[O")
