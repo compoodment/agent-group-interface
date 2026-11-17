@@ -520,7 +520,6 @@ class Composer:
             self.win.clear()
         elif key == curses.KEY_RESIZE:
             curses.update_lines_cols()
-            self.win.clear()
         elif isinstance(key, str) and (key.isprintable() or key == " "):
             self.insert(key)
         return True

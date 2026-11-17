@@ -1,7 +1,9 @@
 ""
 
 import curses
+import os
 import re
+import sys
 import time
 from datetime import datetime
 
@@ -13,6 +15,8 @@ from agentchat.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fi
 FOLD_ROWS, FOLD_SHOW = 16, 12
 INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*)")
 COMPOSER_ROWS = 5
+FRAME_START = b"\x1b[?2026h\x1b[?25l"
+FRAME_END = b"\x1b[?25h\x1b[?2026l"
 HELP = ["Enter send · Ctrl+J or Alt+Enter new line · ↑↓ history · Tab completes names",
         "Scroll/PgUp/PgDn · Shift+drag selects · Esc to latest · Ctrl+W word · Ctrl+C ×2",
         "/reply N · /find · /custom 10 1 60 · /mode normal|wait · /pause · /export"]
@@ -375,8 +379,7 @@ class Renderer:
         height, width = self.win.getmaxyx()
         if height < 8 or width < 30:
             self._put(0, 0, "Please enlarge the terminal")
-            self.win.noutrefresh()
-            curses.doupdate()
+            self._show()
             return
         now = time.monotonic()
         self.notes = [n for n in self.notes if n[2] is None or n[2] > now]
@@ -456,5 +459,11 @@ class Renderer:
         if text_width(left) + text_width(hints) + 6 <= width:
             self._put(y, width - text_width(hints) - 1, hints, self.attr["dim"])
         self.win.move(composer_top + cursor_row - top, min(width - 1, 2 + cursor_col))
+        self._show()
+
+    def _show(self):
+        ""
+        os.write(sys.stdout.fileno(), FRAME_START)
         self.win.noutrefresh()
         curses.doupdate()
+        os.write(sys.stdout.fileno(), FRAME_END)

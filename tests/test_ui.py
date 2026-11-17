@@ -642,8 +642,13 @@ class ChatScreenTests(ScreenCase):
 
     def test_resizing_down_and_up_redraws(self):
         screen = self.open(50)
+        screen.pump(0.5)
+        start = len(screen.raw)
         screen.resize(12, 40)
         self.assertIn("❯", screen.term.text())
+        screen.pump(0.5)
+        clears = screen.raw[start:].count(b"\x1b[2J") + screen.raw[start:].count(b"\x1b[H\x1b[J")
+        self.assertEqual(clears, 1)
         screen.resize(24, 80)
         self.assertIn("❯", screen.term.text())
         self.assertGreater(sum(1 for line in screen.term.text().splitlines() if line.strip()), 12)
@@ -1172,7 +1177,10 @@ class ChatScreenTests(ScreenCase):
             found = re.search(pattern, screen.term.text())
             return int(found.group(1)) if found else None
         first_work, first_wait = seconds(r"working · (\d+)s"), seconds(r"agents wait (\d+)s")
+        start = len(screen.raw)
         screen.pump(3.2)
+        ticks = screen.raw[start:]
+        self.assertTrue(ticks.startswith(b"\x1b[?2026h\x1b[?25l") and ticks.endswith(b"\x1b[?25h\x1b[?2026l"))
         self.assertGreaterEqual(seconds(r"working · (\d+)s"), first_work + 2)
         self.assertLessEqual(seconds(r"agents wait (\d+)s"), first_wait - 2)
 
