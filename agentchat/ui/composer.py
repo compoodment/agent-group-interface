@@ -122,9 +122,10 @@ class Composer:
                     self.focus(rest[1] == "I")
                     index += 3
                     continue
-                if rest and rest[0] == "[":
+                ss3 = rest[:1] == ["O"] and len(rest) > 1 and rest[1] in ("A", "B", "C", "D", "H", "F")
+                if rest and (rest[0] == "[" or ss3):
                     end = index + 2
-                    while end < len(keys) and not (isinstance(keys[end], str) and "@" <= keys[end] <= "~"):
+                    while not ss3 and end < len(keys) and not (isinstance(keys[end], str) and "@" <= keys[end] <= "~"):
                         end += 1
                     if end >= len(keys) and self.more_input():
                         keys = self.pending = keys + self.pending_tail
@@ -396,6 +397,12 @@ class Composer:
                 name = b""
             if name in (b"kxIN", b"kxOUT"):
                 self.focus(name == b"kxIN")
+                return True
+            word = {b"kLFT3": self.word_left, b"kLFT5": self.word_left, b"kRIT3": self.word_right,
+                    b"kRIT5": self.word_right}.get(name)
+            if word:
+                self.interacted = True
+                word()
                 return True
         self.interacted = True
         if key == curses.KEY_MOUSE:

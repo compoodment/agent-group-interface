@@ -466,8 +466,16 @@ class ModifiedKeyTests(unittest.TestCase):
             "[13u": ("key", "\r"), "[57414;2u": ("newline",), "[27u": ("escape",), "[99;5u": ("key", "\x03"),
             "[106;5u": ("key", "\n"), "[98;3u": ("alt", "b"), "[127;3u": ("alt", "\x7f"), "[127u": ("key", "\x7f"),
             "[9u": ("key", "\t"), "[97u": ("key", "a"), "[27;5;99~": ("key", "\x03"),
-            "[A": None, "[200~": None, "[1;5D": None, "[>1u": None,
+            "[200~": None, "[>1u": None, "[2~": None, "[15~": None, "[57399;5u": None, "[P": None,
         }
+        import curses
+        cases.update({
+            "[A": ("key", curses.KEY_UP), "[B": ("key", curses.KEY_DOWN), "OC": ("key", curses.KEY_RIGHT),
+            "[D": ("key", curses.KEY_LEFT), "[H": ("key", curses.KEY_HOME), "OF": ("key", curses.KEY_END),
+            "[1~": ("key", curses.KEY_HOME), "[4~": ("key", curses.KEY_END), "[3~": ("key", curses.KEY_DC),
+            "[3;5~": ("key", curses.KEY_DC), "[5~": ("key", curses.KEY_PPAGE), "[6~": ("key", curses.KEY_NPAGE),
+            "[1;2A": ("key", curses.KEY_UP), "[1;5D": ("alt", "b"), "[1;3C": ("alt", "f"),
+        })
         for sequence, expected in cases.items():
             self.assertEqual(decode(sequence), expected, sequence)
 
@@ -726,6 +734,23 @@ class ChatScreenTests(ScreenCase):
         screen.type("\x1b[99;5u")
         screen.type("\x1b[99;5u")
         self.assertTrue(screen.until(lambda: b"\x1b[<u\x1b[>4m" in screen.raw, 10))
+
+    def test_arrow_keys_sent_as_csi_move_through_the_text(self):
+
+        screen = self.open()
+        self.assertTrue(screen.until(lambda: b"\x1b[>1u" in screen.raw))
+        screen.type("one two")
+        screen.type("\x1b[1;5D")
+        screen.type("big ")
+        screen.type("\x1b[F\nthree")
+        screen.type("\x1b[A\x1b[H")
+        screen.type("> ")
+        screen.type("\x1bOB\x1b[4~")
+        screen.type("!\x1b[D\x1b[D\x1b[3~")
+        self.assertTrue(screen.until(lambda: "three!" not in screen.term.text() and "thre!" in screen.term.text()))
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: screen.messages()))
+        self.assertEqual([m["text"] for m in screen.messages()], ["> one big two\nthre!"])
 
     def test_shift_enter_starts_a_new_line_and_enter_alone_sends(self):
         shift = os.path.join(self.folder.name, "shift-held")
