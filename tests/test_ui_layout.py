@@ -67,8 +67,10 @@ class NotifyTests(ScreenCase):
         old = {key: os.environ.get(key) for key in ("AGENTCHAT_NOTIFY_CMD", "AGENTCHAT_NOTIFY")}
         os.environ["AGENTCHAT_NOTIFY_CMD"] = tool
         os.environ.pop("AGENTCHAT_NOTIFY", None)
+        from unittest import mock
         try:
-            shown = desktop.Desktop()
+            with mock.patch.object(desktop.store, "DATA_DIR", Path(self.data)):
+                shown = desktop.Desktop()
             shown._someone_focused = lambda: False
             self.assertTrue(shown.notify("claude", "-rf looks like an option"))
             for _ in range(100):
