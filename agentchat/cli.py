@@ -120,15 +120,17 @@ def main(argv=None):
             after = store.get_ack(args.agent)
             if args.timeout < 0 or not math.isfinite(args.timeout):
                 raise ValueError("timeout must be a finite non-negative number")
+            blocking = args.timeout > 0
             messages = store.read_messages(after)
-            if not messages:
+            if not messages and blocking:
                 store.set_presence(args.agent, "listening", ttl=args.timeout + 60)
                 if not store.wait_for_change(after, args.timeout):
                     return 2
                 messages = store.read_messages(after)
             if not messages:
                 return 2
-            store.set_presence(args.agent, "working")
+            if blocking:
+                store.set_presence(args.agent, "working")
             for message in messages:
                 value = [message[key] for key in ("id", "sender", "kind", "text")] if args.compact else message
                 print(json.dumps(value, ensure_ascii=False, separators=(",", ":") if args.compact else None))

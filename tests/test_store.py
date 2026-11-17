@@ -213,7 +213,7 @@ class StoreTests(StoreFixture):
         self.user()
         launcher = Path(store.__file__).resolve().parents[1] / 'bin/chat'
         def wait():
-            subprocess.run([str(launcher), 'wait', '--as', 'codex', '--timeout', '0'],
+            subprocess.run([str(launcher), 'wait', '--as', 'codex', '--timeout', '0.05'],
                            capture_output=True, text=True, check=True, timeout=10)
             return store.get_presence()['codex']
         first = wait()
@@ -240,6 +240,19 @@ class StoreTests(StoreFixture):
         empty = subprocess.run(command + ['--compact'], capture_output=True, text=True, timeout=10)
         self.assertEqual((empty.returncode, empty.stdout), (2, ''))
 
+    def test_nonblocking_cli_wait_does_not_overwrite_watcher_presence(self):
+        launcher = Path(store.__file__).resolve().parents[1] / 'bin/chat'
+        lease = store.set_presence('codex', 'working', 'active turn')
+        command = [str(launcher), 'wait', '--as', 'codex', '--timeout', '0', '--compact']
+        empty = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        self.assertEqual((empty.returncode, empty.stdout), (2, ''))
+        self.assertEqual(store.get_presence()['codex'], lease)
+        self.user()
+        unread = subprocess.run(command, capture_output=True, text=True, timeout=10, check=True)
+        self.assertEqual(json.loads(unread.stdout)[:3], [1, 'user', 'msg'])
+        self.assertEqual(store.get_presence()['codex'], lease)
+        self.assertEqual(store.get_ack('codex'), 0)
+
     def test_cli_version_matches_release_file_without_creating_runtime_data(self):
         root=Path(store.__file__).resolve().parents[1]
         target=Path(self.directory.name)/'unused-version-data'
@@ -252,11 +265,11 @@ class StoreTests(StoreFixture):
 
     def test_cli_wait_lease_and_exit_codes(self):
         launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
-        result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0'],capture_output=True,text=True)
+        result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0.05'],capture_output=True,text=True)
         self.assertEqual(result.returncode,2,result.stderr)
         self.assertEqual(store.get_presence()['codex']['state'],'listening')
         self.user()
-        result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0'],capture_output=True,text=True)
+        result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0.05'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(store.get_presence()['codex']['state'],'working')
         self.assertEqual(store.get_ack('codex'),0)
