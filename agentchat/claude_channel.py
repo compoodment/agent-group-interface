@@ -15,8 +15,9 @@ SETTLE_MAX = 2.0
 EVENT_CHARS = 16000
 SUPPORTED = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 INSTRUCTIONS = (
-    'AgentChat messages arrive as <channel source="agentchat" first_id=".." last_id=".." senders="..">, one line per '
-    'message: "#id sender: text". Reply with chat_reply only when mentioned (@claude, @all) or genuinely useful. '
+    'AgentChat messages arrive as <channel source="agentchat" first_id=".." last_id=".." senders="..">: each message '
+    'is a "#id sender:" line followed by its exact text (which may span lines), with a blank line between messages. '
+    'last_id is the last message carried. Reply with chat_reply only when mentioned (@claude, @all) or genuinely useful. '
     "Before starting a user request, call chat_take with its id; if it fails, leave it to the owner. After handling, "
     "call chat_ack with the last id handled (never ack unhandled ids). Use chat_read for history."
 )
@@ -36,7 +37,7 @@ def split(batch):
     ""
     used = 0
     for number, message in enumerate(batch):
-        used += len(block(message))
+        used += len(block(message)) + (2 if number else 0)
         if number and used > EVENT_CHARS:
             return batch[:number], batch[number:]
     return batch, []
