@@ -691,11 +691,13 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "row 39" in screen.term.text() and fold not in screen.term.text()))
 
     def test_find_jumps_to_an_older_message(self):
+        seed(self.data, 31)
+        log = next((Path(self.data) / "chat").glob("*.jsonl"))
+        lines = log.read_text().splitlines()
+        lines[0] = json.dumps(dict(json.loads(lines[0]), text="the needle is here"))
+        log.write_text("\n".join(lines) + "\n")
         screen = self.open()
-        screen.chat("say", "--from", "codex", "the needle is here")
-        for n in range(30):
-            screen.chat("say", "--from", "user", f"filler message {n}")
-        self.assertTrue(screen.until(lambda: "filler message 29" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "#31" in screen.term.text()))
         self.assertNotIn("the needle is here", screen.term.text())
         screen.type("/find NEEDLE\r")
         self.assertTrue(screen.until(lambda: "the needle is here" in screen.term.text()
@@ -1187,13 +1189,14 @@ class ChatScreenTests(ScreenCase):
 
     def test_paused_and_wait_modes_stay_idle(self):
         screen = self.open()
-        for mode in ("/pause", "/mode wait"):
+        for mode, shown in (("/pause", "paused ·"), ("/mode wait", "your turn")):
             screen.type(mode + "\r")
-            screen.pump(1.5)
+            self.assertTrue(screen.until(lambda: shown in screen.term.text()))
+            screen.pump(0.3)
             ticks = lambda: sum(map(int, Path(f"/proc/{screen.pid}/stat").read_text().split()[13:15]))
             before = ticks()
-            screen.pump(4.0)
-            self.assertLess(ticks() - before, 40, f"{mode}: busy while idle")
+            screen.pump(2.0)
+            self.assertLess(ticks() - before, 20, f"{mode}: busy while idle")
 
     def test_two_press_hints_expire_without_typing(self):
         screen = self.open()
