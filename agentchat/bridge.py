@@ -158,7 +158,7 @@ class Controller:
                 native = self.session.status()
                 label = 'working' if native == 'active' else 'listening'
                 _update(status=label)
-                self._presence(label, 'Same-session watcher ready', now)
+                self._presence(label, '', now)
             self.session.close()
             return 30
         if pending and pending['phase'] == 'failed':
@@ -168,7 +168,7 @@ class Controller:
         native = self.session.status()
         if native == 'active':
             _update(status='working')
-            self._presence('working', 'Existing Codex turn is active', now)
+            self._presence('working', '', now)
             return 1
         if pending is None:
             probe = state.get('probe_requested')
