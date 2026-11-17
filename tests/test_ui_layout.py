@@ -214,6 +214,19 @@ class TranscriptTests(ScreenCase):
                                      and "#2 · Esc returns" in screen.term.text()))
 
 
+class ActivityTests(unittest.TestCase):
+    def test_the_task_in_hand_is_the_newest_with_older_ones_counted(self):
+        from agentchat import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.attr = {"claude": 1, "codex": 2, "dim": 3}
+        screen.presence = {"claude": {"state": "working", "since": time.time()}, "codex": {"state": "listening"}}
+        screen.claims = {"task:715": "claude", "task:1139": "claude", "task:1059": "claude", "task:1090": "codex",
+                         "docs/backlog.md": "claude"}
+        claude, codex = (text for text, _ in screen.activity(80))
+        self.assertTrue(claude.startswith("✻ claude working on #1139 +2"), claude)
+        self.assertEqual(codex, "● codex listening · has #1090")
+
+
 class FormattingTests(unittest.TestCase):
     ""
 

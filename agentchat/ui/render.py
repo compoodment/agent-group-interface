@@ -372,13 +372,15 @@ class Renderer:
             state = info.get("state", "unknown")
             held = sorted(int(path[5:]) for path, who in self.claims.items()
                           if who == agent and path.startswith("task:"))
-            task = f" on #{held[0]}" if held else ""
+
+            newest = f"#{held[-1]}" + (f" +{len(held) - 1}" if len(held) > 1 else "") if held else ""
+            task = f" on {newest}" if held else ""
             since = info.get("since")
             if state == "working":
                 text = f"✻ {agent} working{task}" + (f" · {duration(now - since)}" if since else "")
                 attr = self.attr[agent]
             elif state == "listening":
-                text, attr = f"● {agent} listening" + (f" · has #{held[0]}" if held else ""), self.attr[agent]
+                text, attr = f"● {agent} listening" + (f" · has {newest}" if held else ""), self.attr[agent]
             elif state == "idle":
                 text, attr = f"○ {agent} idle", self.attr["dim"]
             else:
