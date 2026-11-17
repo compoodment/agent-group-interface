@@ -66,6 +66,7 @@ class Channel:
         self.write_lock = threading.Lock()
         self.started = False
         self.notified = 0
+        self.presence = threading.Lock()
 
     def send(self, obj):
         data = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
@@ -97,8 +98,9 @@ class Channel:
             now = time.monotonic()
             wait = 25.0 if not held else max(0.05, due() - now)
             try:
-                if not held and store.get_ack(AGENT) >= self.notified:
-                    store.set_presence(AGENT, "listening", ttl=90)
+                with self.presence:
+                    if not held and store.get_ack(AGENT) >= self.notified:
+                        store.set_presence(AGENT, "listening", ttl=90)
                 store.wait_for_change(delivered, timeout=min(wait, 25.0))
                 rows = store.read_messages(delivered)
             except Exception as error:
@@ -122,9 +124,10 @@ class Channel:
                 if not held:
                     called = None
                 try:
-                    self.notified = batch[-1]["id"]
-                    store.set_presence(AGENT, "working")
-                    self.notify(batch)
+                    with self.presence:
+                        self.notified = batch[-1]["id"]
+                        store.set_presence(AGENT, "working")
+                        self.notify(batch)
                 except Exception as error:
                     log(f"notify failed: {error}")
                     return
@@ -138,9 +141,10 @@ class Channel:
                     return "error: text must be a string", True
                 return f"posted #{store.append_message(AGENT, text)['id']}", False
             if name == "chat_ack":
-                store.set_ack(AGENT, args.get("id"))
-                if args["id"] >= self.notified:
-                    store.set_presence(AGENT, "listening", ttl=90)
+                with self.presence:
+                    store.set_ack(AGENT, args.get("id"))
+                    if args["id"] >= self.notified:
+                        store.set_presence(AGENT, "listening", ttl=90)
                 return f"acked {args['id']}", False
             if name == "chat_take":
                 return f"claimed task {args.get('id')} (#{store.take_task(AGENT, args.get('id'))['id']})", False

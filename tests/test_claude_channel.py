@@ -179,6 +179,44 @@ class ChannelTest(unittest.TestCase):
         self.request("tools/call", {"name": "chat_ack", "arguments": {"id": user["id"]}})
         self.assertEqual(self.store.get_presence()["claude"]["state"], "listening")
 
+    def test_an_ack_cannot_mark_listening_over_a_newer_delivery(self):
+
+
+        import io
+        from unittest import mock
+        from agentchat import claude_channel
+        channel = claude_channel.Channel(out=io.StringIO())
+        first, second = (self.store.append_message("user", text) for text in ("one", "two"))
+        channel.notified = first["id"]
+        writes, gate, release = [], threading.Event(), threading.Event()
+        real = self.store.set_presence
+
+        def set_presence(agent, state, *args, **kwargs):
+            if state == "listening":
+                gate.set()
+                release.wait(2)
+            writes.append(state)
+            return real(agent, state, *args, **kwargs)
+
+        with mock.patch.object(claude_channel.store, "set_presence", set_presence):
+            acking = threading.Thread(target=channel.call_tool, args=("chat_ack", {"id": first["id"]}))
+            acking.start()
+            gate.wait(2)
+
+            def deliver():
+                with channel.presence:
+                    channel.notified = second["id"]
+                    claude_channel.store.set_presence("claude", "working")
+
+            delivering = threading.Thread(target=deliver)
+            delivering.start()
+            time.sleep(0.2)
+            release.set()
+            acking.join(3)
+            delivering.join(3)
+        self.assertEqual(writes, ["listening", "working"])
+        self.assertEqual(self.store.get_presence()["claude"]["state"], "working")
+
     def test_code_and_quoted_mentions_do_not_wake(self):
         self.start()
         self.store.append_message("codex", "a code example: `@all` and `@claude`")
