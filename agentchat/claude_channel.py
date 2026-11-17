@@ -151,7 +151,10 @@ class Channel:
                 with self.presence:
                     store.set_ack(AGENT, args.get("id"))
                     if args["id"] >= self.notified:
-                        store.set_presence(AGENT, "listening", ttl=90)
+                        try:
+                            store.set_presence(AGENT, "listening", ttl=90)
+                        except Exception as error:
+                            log(f"presence not updated: {error}")
                 return f"acked {args['id']}", False
             if name == "chat_take":
                 return f"claimed task {args.get('id')} (#{store.take_task(AGENT, args.get('id'))['id']})", False

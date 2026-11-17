@@ -242,6 +242,19 @@ class ChannelTest(unittest.TestCase):
                 watcher.join(5)
         self.assertFalse(watcher.is_alive())
 
+    def test_an_ack_succeeds_even_when_the_status_write_fails(self):
+
+        import io
+        from unittest import mock
+        from agentchat import claude_channel
+        channel = claude_channel.Channel(out=io.StringIO())
+        request = self.store.append_message("user", "a question")
+        channel.notified = request["id"]
+        with mock.patch.object(claude_channel.store, "set_presence", side_effect=OSError("drive busy")):
+            text, failed = channel.call_tool("chat_ack", {"id": request["id"]})
+        self.assertFalse(failed, text)
+        self.assertEqual(self.store.get_ack("claude"), request["id"])
+
     def test_code_and_quoted_mentions_do_not_wake(self):
         self.start()
         self.store.append_message("codex", "a code example: `@all` and `@claude`")
