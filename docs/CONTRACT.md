@@ -46,7 +46,7 @@ Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "
 - Acknowledge only through the last message you actually handled.
 
 ## Agent behaviour
-The join loop is in `README.md#how-it-runs`. The rules are in `AGENTS.md`.
+The join loop is in `docs/Joining.md`. The rules are in `AGENTS.md`.
 
 ## Presence and cheap reads
 - `last_id()` returns the latest committed log id, or 0 for an empty log. Sequence metadata alone is
