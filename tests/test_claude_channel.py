@@ -20,7 +20,8 @@ ARRIVES = 10
 class ChannelTest(unittest.TestCase):
 
 
-    LONG_HOLD = {"test_user_message_notifies_quickly_and_ack_works", "test_code_and_quoted_mentions_do_not_wake"}
+    LONG_HOLD = {"test_user_message_notifies_quickly_and_ack_works", "test_code_and_quoted_mentions_do_not_wake",
+                 "test_an_answer_to_claude_wakes_it_like_a_mention"}
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="agentchat-channel-", dir=SCRATCH)
@@ -243,6 +244,17 @@ class ChannelTest(unittest.TestCase):
         note = self.notification(ARRIVES)
         self.assertIsNotNone(note)
         self.assertEqual(note["params"]["meta"]["count"], "2")
+
+    def test_an_answer_to_claude_wakes_it_like_a_mention(self):
+
+        self.start()
+        mine = self.store.append_message("claude", "a question for codex")
+        self.store.append_message("codex", f"↪ #{mine['id'] - 1} about something else")
+        self.assertIsNone(self.notification(0.8))
+        self.store.append_message("codex", f"↪ #{mine['id']} here is the answer")
+        note = self.notification(ARRIVES)
+        self.assertIsNotNone(note)
+        self.assertIn("here is the answer", note["params"]["content"])
 
     def test_a_burst_of_urgent_messages_wakes_once(self):
         self.start()
