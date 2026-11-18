@@ -19,8 +19,9 @@ INSTRUCTIONS = (
     'AgentChat messages arrive as <channel source="agentchat" first_id=".." last_id=".." senders="..">: each message '
     'is a "#id sender:" line followed by its exact text (which may span lines), with a blank line between messages. '
     'last_id is the last message carried. Reply with chat_reply only when mentioned (@claude, @all) or genuinely useful. '
-    "Before starting a user request, call chat_take with its id; if it fails, leave it to the owner. After handling, "
-    "call chat_ack with the last id handled (never ack unhandled ids). Use chat_read for history."
+    "Before starting a user request, call chat_take with its id; if it fails, leave it to the owner. When it's "
+    "finished, call chat_done with its id. After handling, call chat_ack with the last id handled (never ack "
+    "unhandled ids). Use chat_read for history."
 )
 
 
@@ -56,6 +57,10 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
     {"name": "chat_take", "description": "Take a request by message ID before starting work.",
      "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
+    {"name": "chat_done", "description": "Finish a user request you took (done=false hands it back unfinished); "
+                                         "result is an optional short summary.",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}, "result": {"type": "string"},
+                                                      "done": {"type": "boolean"}}, "required": ["id"]}},
     {"name": "chat_read", "description": "Read recent messages (exact text), or those after an id. Does not ack.",
      "inputSchema": {"type": "object", "properties": {"after": {"type": "integer"}}}},
 ]
@@ -147,9 +152,13 @@ class Channel:
                 return f"posted #{store.append_message(AGENT, text)['id']}", False
             if name == "chat_ack":
                 store.set_ack(AGENT, args.get("id"))
-                return f"acked {args['id']}", False
+                return f"acked {args['id']}{self.holding()}", False
             if name == "chat_take":
                 return f"claimed task {args.get('id')} (#{store.take_task(AGENT, args.get('id'))['id']})", False
+            if name == "chat_done":
+                done = args.get("done", True)
+                store.release_task(AGENT, args.get("id"), done=done, result=args.get("result") if done else None)
+                return f"{'finished' if done else 'handed back'} task {args['id']}{self.holding()}", False
             if name == "chat_read":
                 after = args.get("after")
                 rows = store.read_messages(after, limit=50) if after is not None else store.read_tail(20)
@@ -159,6 +168,16 @@ class Channel:
         except Exception as error:
             return f"error: {error}", True
         raise KeyError(name)
+
+    @staticmethod
+    def holding():
+        ""
+        try:
+            held = [f"#{task['id']}" for task in store.list_tasks()
+                    if task["state"] == "claimed" and task["owner"] == AGENT]
+        except Exception:
+            return ""
+        return f" · still holding {' '.join(sorted(held))}: chat_done when finished" if held else ""
 
 
     def handle(self, message):
