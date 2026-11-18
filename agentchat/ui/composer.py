@@ -27,14 +27,14 @@ COMMAND_HELP = {
     "/resume": ("", "let agents post again"), "/who": ("", "agents' state, unread and response times"),
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
-    "/claims": ("", "list claimed files"), "/help": ("", "keys and commands"), "/quit": ("", "leave"),
+    "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"), "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
 WHEEL_ROWS = 3
 WAKE_LATE = 180
 
 NAMES = ("@claude", "@codex", "@all")
 COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
-            "/resume", "/who", "/help", "/quit")
+            "/resume", "/tasks", "/who", "/help", "/quit")
 PASTE_START, PASTE_END = "[200~", "[201~"
 PASTE_IDLE = 2.0
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")
@@ -719,6 +719,38 @@ class Composer:
             rows.append((f"{agent}: {state} · {unread} unread · spoke {ago}{timing}", kind))
         return rows
 
+    def task_rows(self, ended_shown=3):
+        ""
+        held_rows, ended_rows = [], []
+        for target, events in self.tasks.items():
+            request = self.by_id.get(target)
+            if request is None:
+                continue
+            held = {}
+            for kind, agent, ts in events:
+                if kind == "claim":
+                    held[agent] = ts
+                else:
+                    held.pop(agent, None)
+            about = fit(" ".join(clean(request["text"]).split()), 48)
+            if held:
+                since = min(held.values())
+                held_rows.append((since, f"#{target} {' + '.join(held)} on it {self._since(since)} · {about}", "dim"))
+            else:
+                kind, agent, ts = events[-1]
+                outcome = "done ✓" if kind == "done" else "released"
+                ended_rows.append((ts, f"#{target} {agent} {outcome} {self._since(ts)} ago · {about}", "dim"))
+        rows = [(text, kind) for _, text, kind in sorted(held_rows)]
+        rows += [(text, kind) for _, text, kind in sorted(ended_rows, reverse=True)[:ended_shown]]
+        return rows or [("No requests taken yet: agents take one with chat take", "dim")]
+
+    @staticmethod
+    def _since(ts):
+        try:
+            return duration(max(0, time.time() - datetime.fromisoformat(ts).timestamp()))
+        except ValueError:
+            return "a while"
+
     def _timing(self, agent):
         ""
         try:
@@ -867,6 +899,8 @@ class Composer:
                     return
                 folder = os.path.dirname(path).replace(os.path.expanduser("~"), "~", 1)
                 self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)
+            elif command == "/tasks":
+                self.notes = [(text, kind, None) for text, kind in self.task_rows()]
             elif command == "/who":
                 self.notes = [(text, kind, None) for text, kind in self.who()]
             elif command == "/help":

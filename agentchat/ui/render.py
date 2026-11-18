@@ -217,17 +217,18 @@ class Renderer:
 
     @staticmethod
     def _task_summary(events):
-        held, order = {}, []
-        for kind, agent in events:
+        ""
+        held, order, ended = {}, [], None
+        for kind, agent, _ in events:
             if kind == "claim":
                 held[agent] = True
                 order.append(agent)
             elif agent in held:
-                held[agent] = False
+                held[agent], ended = False, kind
         names = " → ".join(dict.fromkeys(order))
         if any(held.values()):
             return f"{names} is on it" if len(order) == 1 else f"{names} (on it)"
-        return f"{names} took this · done ✓"
+        return f"{names} took this · {'done ✓' if ended == 'done' else 'released'}"
 
     def _date_rule(self, message, width):
         try:

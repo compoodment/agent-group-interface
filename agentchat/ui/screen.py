@@ -225,7 +225,8 @@ class Screen(Renderer, Composer):
         task = TASK.match(text) if kind in ("claim", "release") else None
         if task:
             target = int(task.group(1))
-            self.tasks.setdefault(target, []).append((kind, sender))
+            ended = "done" if kind == "release" and message.get("done") is True else kind
+            self.tasks.setdefault(target, []).append((ended, sender, message["ts"]))
             self.cache.pop(target, None)
 
     @staticmethod

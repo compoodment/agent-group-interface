@@ -757,6 +757,42 @@ class WhoTests(unittest.TestCase):
             self.assertIn("#1604 handled 40s", self.rows(missed)["claude"][0])
 
 
+class TaskTests(unittest.TestCase):
+    ""
+
+    def screen(self, *records):
+        from datetime import datetime, timedelta
+        screen = ChipTests.screen(self)
+        screen.messages, screen.by_id, screen.tasks, screen.refused = [], {}, {}, False
+        start = datetime.now().astimezone() - timedelta(minutes=30)
+        for number, (sender, kind, text, *done) in enumerate(records, 1):
+            record = {"id": number, "ts": (start + timedelta(minutes=number)).isoformat(),
+                      "sender": sender, "kind": kind, "text": text}
+            if done:
+                record["done"] = True
+            screen._add(record)
+        return screen
+
+    def test_only_a_release_marked_done_reads_as_done(self):
+
+        screen = self.screen(("user", "msg", "make the board"), ("claude", "claim", "task:1"),
+                             ("claude", "release", "task:1"),
+                             ("user", "msg", "fix the water"), ("codex", "claim", "task:4"),
+                             ("codex", "release", "task:4", "done"),
+                             ("user", "msg", "and the docs"), ("claude", "claim", "task:7"))
+        summary = {target: screen._task_summary(events) for target, events in screen.tasks.items()}
+        self.assertEqual(summary, {1: "claude took this · released", 4: "codex took this · done ✓",
+                                   7: "claude is on it"})
+        rows = [text for text, _ in screen.task_rows()]
+        self.assertEqual(len(rows), 3)
+        self.assertRegex(rows[0], r"^#7 claude on it \d+m · and the docs$")
+        self.assertRegex(rows[1], r"^#4 codex done ✓ \d+m ago · fix the water$")
+        self.assertRegex(rows[2], r"^#1 claude released \d+m ago · make the board$")
+
+    def test_an_empty_board_says_how_tasks_get_there(self):
+        self.assertIn("chat take", self.screen(("user", "msg", "hello")).task_rows()[0][0])
+
+
 class ReplyCommandTests(unittest.TestCase):
     def test_only_the_exact_reply_command_is_rewritten(self):
         import sys
