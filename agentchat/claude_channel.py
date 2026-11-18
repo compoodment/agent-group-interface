@@ -7,6 +7,7 @@ import time
 
 from agentchat import store
 
+REACH_EVERY = 30
 AGENT = "claude"
 QUIET = float(os.environ.get("CHANNEL_QUIET_S", 45))
 HOLD = float(os.environ.get("CHANNEL_HOLD_S", 120))
@@ -65,7 +66,7 @@ class Channel:
         self.out = out or sys.stdout
         self.write_lock = threading.Lock()
         self.started = False
-        self.notified = 0
+        self.reached = 0.0
         self.stopping = threading.Event()
 
     def send(self, obj):
@@ -97,10 +98,12 @@ class Channel:
         while not self.stopping.is_set():
             now = time.monotonic()
             wait = 25.0 if not held else max(0.05, due() - now)
-            try:
-                store.set_reachable(AGENT, ttl=90)
-            except Exception as error:
-                log(f"reachability not renewed: {error}")
+            if now - self.reached >= REACH_EVERY:
+                try:
+                    store.set_reachable(AGENT, ttl=90)
+                    self.reached = now
+                except Exception as error:
+                    log(f"reachability not renewed: {error}")
             try:
                 store.wait_for_change(delivered, timeout=min(wait, 25.0))
                 rows = store.read_messages(delivered)
@@ -124,7 +127,6 @@ class Channel:
                 batch, held = split(held)
                 if not held:
                     called = None
-                self.notified = batch[-1]["id"]
                 try:
                     self.notify(batch)
                 except Exception as error:
