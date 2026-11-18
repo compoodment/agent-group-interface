@@ -169,6 +169,16 @@ class Controller:
             _update(status='working')
             self._presence('working', '', now)
             return 1
+
+
+        current = _state()
+        if not current['enabled']:
+            self.session.close()
+            return None
+        if (current['pending'] != pending or current.get('probe_requested') != state.get('probe_requested')
+                or store.get_ack('codex') != ack or store.guard_status()['blocked']):
+            self.session.close()
+            return 0
         if pending is None:
             probe = state.get('probe_requested')
             pending = dict(id=probe or uuid.uuid4().hex, kind='probe' if probe else 'messages',
