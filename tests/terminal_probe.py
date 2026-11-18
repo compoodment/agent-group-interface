@@ -163,7 +163,7 @@ def main():
         os.close(p.master)
         p.master=None
         try:
-            p.process.wait(timeout=2)
+            p.process.wait(timeout=STARTUP_TIMEOUT)
             results['terminal_hangup_exits_promptly']=True
         except subprocess.TimeoutExpired:
             results['terminal_hangup_exits_promptly']=False
