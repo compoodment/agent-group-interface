@@ -124,7 +124,7 @@ class BridgeTests(unittest.TestCase):
         self.user();store.set_policy('paused');self.controller.tick()
         self.assertEqual(self.calls,[]);self.native.status.assert_not_called()
         store.resume_policy()
-        for i in range(4):store.append_message('codex',str(i))
+        for i in range(store.guard_status()['message_limit']):store.append_message('codex',str(i))
         self.controller.tick();self.assertEqual(self.calls,[])
         with mock.patch.object(store.time,'time',return_value=time.time()+61):self.controller.tick()
         self.assertEqual(len(self.calls),1)
