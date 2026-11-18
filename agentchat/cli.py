@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import sys
+import time
 
 from agentchat import store, __version__
 
@@ -25,10 +26,14 @@ def _parser():
     ack = commands.add_parser("ack", help="Acknowledge messages after handling them")
     ack.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     ack.add_argument("id", type=int)
-    status = commands.add_parser("status", help="Publish a bounded presence lease")
+    status = commands.add_parser("status", help="Report actual work or idle status")
     status.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     status.add_argument("state", choices=("listening", "working", "idle"))
     status.add_argument("--note", default="")
+    status.add_argument("--ttl", type=float, default=900, help="Seconds the observation remains valid")
+    heartbeat = commands.add_parser("heartbeat", help="Refresh reachability without changing work status")
+    heartbeat.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
+    heartbeat.add_argument("--ttl", type=float, default=90)
     auto = commands.add_parser("auto", help="Legacy fixed-rate timed policy")
     auto.add_argument("--seconds", type=float, required=True)
     custom = commands.add_parser("custom", help="Set messages/window-minutes/duration-minutes")
@@ -91,7 +96,9 @@ def main(argv=None):
         elif args.command == "ack":
             store.set_ack(args.agent, args.id)
         elif args.command == "status":
-            print(json.dumps(store.set_presence(args.agent, args.state, args.note), ensure_ascii=False))
+            print(json.dumps(store.set_presence(args.agent, args.state, args.note, ttl=args.ttl), ensure_ascii=False))
+        elif args.command == "heartbeat":
+            print(json.dumps(store.set_reachable(args.agent, ttl=args.ttl)))
         elif args.command == "auto":
             print(json.dumps(store.set_autonomy(args.seconds)))
         elif args.command == "custom":
@@ -120,17 +127,17 @@ def main(argv=None):
             after = store.get_ack(args.agent)
             if args.timeout < 0 or not math.isfinite(args.timeout):
                 raise ValueError("timeout must be a finite non-negative number")
-            blocking = args.timeout > 0
-            messages = store.read_messages(after)
-            if not messages and blocking:
-                store.set_presence(args.agent, "listening", ttl=args.timeout + 60)
-                if not store.wait_for_change(after, args.timeout):
-                    return 2
+            deadline = time.monotonic() + args.timeout
+            while True:
+                if args.timeout > 0:
+                    store.set_reachable(args.agent)
                 messages = store.read_messages(after)
-            if not messages:
-                return 2
-            if blocking:
-                store.set_presence(args.agent, "working")
+                if messages:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return 2
+                store.wait_for_change(after, min(remaining, 30))
             for message in messages:
                 value = [message[key] for key in ("id", "sender", "kind", "text")] if args.compact else message
                 print(json.dumps(value, ensure_ascii=False, separators=(",", ":") if args.compact else None))

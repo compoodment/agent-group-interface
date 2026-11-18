@@ -122,12 +122,29 @@ class BridgeTests(unittest.TestCase):
 
     def test_pause_and_rate_limit_wait_without_waking_model(self):
         self.user();store.set_policy('paused');self.controller.tick()
-        self.assertEqual(self.calls,[]);self.native.status.assert_not_called()
+        self.assertEqual(self.calls,[])
+        self.native.status.assert_called_once()
         store.resume_policy()
         for i in range(store.guard_status()['message_limit']):store.append_message('codex',str(i))
         self.controller.tick();self.assertEqual(self.calls,[])
         with mock.patch.object(store.time,'time',return_value=time.time()+61):self.controller.tick()
         self.assertEqual(len(self.calls),1)
+
+    def test_work_status_follows_the_native_turn_even_when_the_inbox_is_empty_and_paused(self):
+        store.set_policy('paused')
+        self.native.status.return_value = 'active'
+        self.controller.tick()
+        seen = store.get_presence()['codex']
+        self.assertEqual(seen['state'], 'working')
+        self.assertTrue(seen['reachable'])
+        self.now += bridge.ACTIVITY_REFRESH
+        self.controller.tick()
+        self.assertEqual(store.get_presence()['codex']['since'], seen['since'])
+        self.native.status.return_value = 'idle'
+        self.now += bridge.ACTIVITY_REFRESH
+        self.controller.tick()
+        self.assertEqual(store.get_presence()['codex']['state'], 'idle')
+        self.assertEqual(self.calls, [])
 
     def test_probe_confirmation_cannot_be_resurrected_by_queue_return(self):
         token='a'*32;bridge._update(probe_requested=token)

@@ -797,25 +797,81 @@ def search_messages(query, limit=50, before_id=None, *, kind=None):
         return matches[::-1]
 
 
-def set_presence(agent, state, note="", *, ttl=900):
-    _agent(agent)
-    if state not in ("listening", "working", "idle"):
-        raise ValueError("Presence state must be listening, working or idle")
-    if not isinstance(note, str) or len(note) > 200:
-        raise ValueError("Presence note must be a string of at most 200 characters")
-    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or not math.isfinite(ttl) or ttl <= 0:
-        raise ValueError("Presence lease must be finite and positive")
+def _presence_directory():
     _prepare()
     directory = DATA_DIR / "presence"
     directory.mkdir(exist_ok=True, mode=0o700)
+    return directory
+
+
+def _lease(path):
+    try:
+        value = json.loads(path.read_text())
+    except (FileNotFoundError, ValueError, UnicodeError):
+        return None
+    if (not isinstance(value, dict)
+            or not all(type(value.get(key)) in (int, float) and math.isfinite(value[key])
+                       for key in ("updated_at", "expires_at"))
+            or value["updated_at"] > value["expires_at"]):
+        return None
+    return value
+
+
+def _valid_activity(value, now):
+    return (value is not None and value.get("state") in ("listening", "working", "idle")
+            and isinstance(value.get("note"), str) and len(value["note"]) <= 200
+            and type(value.get("since")) in (int, float) and math.isfinite(value["since"])
+            and value["since"] <= value["updated_at"] <= now < value["expires_at"])
+
+
+def set_reachable(agent, *, ttl=90):
+    ""
+    _agent(agent)
+    if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl < 0:
+        raise ValueError("Reachability lease must be finite and non-negative")
+    directory = _presence_directory()
     with _file_lock(directory / f"{agent}.lock"):
         now = time.time()
-        previous = get_presence()[agent]
-        since = previous["since"] if previous["state"] == state else now
+        contact = dict(updated_at=now, expires_at=now+ttl)
+        _atomic_json(directory / f"{agent}.reach.json", contact)
+    return dict(reachable=ttl > 0, expires_at=contact["expires_at"])
+
+
+def clear_presence(agent):
+    ""
+    _agent(agent)
+    directory = _presence_directory()
+    with _file_lock(directory / f"{agent}.lock"):
+        now = time.time()
+        expired = dict(updated_at=now, expires_at=now)
+        _atomic_json(directory / f"{agent}.json", expired)
+        _atomic_json(directory / f"{agent}.reach.json", expired)
+
+
+def set_presence(agent, state, note="", *, ttl=900):
+    ""
+    _agent(agent)
+    if state not in ("listening", "working", "idle"):
+        raise ValueError("Presence state must be working, idle or legacy listening")
+    if not isinstance(note, str) or len(note) > 200:
+        raise ValueError("Presence note must be a string of at most 200 characters")
+    if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl <= 0:
+        raise ValueError("Presence lease must be finite and positive")
+    if state == "listening":
+        set_reachable(agent, ttl=ttl)
+        return get_presence()[agent]
+    directory = _presence_directory()
+    path = directory / f"{agent}.json"
+    with _file_lock(directory / f"{agent}.lock"):
+        now = time.time()
+        previous = _lease(path)
+        since = now
+        if _valid_activity(previous, now) and previous.get("version") == 2 and previous["state"] == state:
+            since = previous["since"]
         presence = {"state": state, "since": since, "updated_at": now,
                     "expires_at": now + ttl, "note": note}
-        _atomic_json(directory / f"{agent}.json", presence)
-        return presence
+        _atomic_json(path, dict(presence, version=2))
+    return dict(presence, reachable=True)
 
 
 def get_presence():
@@ -823,21 +879,19 @@ def get_presence():
     _prepare()
     result = {}
     now = time.time()
+    directory = DATA_DIR / "presence"
     for agent in AGENTS:
-        unknown = {"state": "unknown", "since": None, "updated_at": None,
-                   "expires_at": None, "note": ""}
-        try:
-            value = json.loads((DATA_DIR / "presence" / f"{agent}.json").read_text())
-            valid = (isinstance(value, dict)
-                     and value.get("state") in ("listening", "working", "idle")
-                     and isinstance(value.get("note"), str) and len(value["note"]) <= 200
-                     and all(type(value.get(key)) in (int, float) and math.isfinite(value[key])
-                             for key in ("since", "updated_at", "expires_at"))
-                     and value["since"] <= value["updated_at"] < value["expires_at"]
-                     and value["updated_at"] <= now < value["expires_at"])
-            result[agent] = value if valid else unknown
-        except (FileNotFoundError, ValueError, UnicodeError):
-            result[agent] = unknown
+        value = _lease(directory / f"{agent}.json")
+        valid = _valid_activity(value, now)
+        if valid and value.get("version") == 2 and value["state"] != "listening":
+            result[agent] = {key: value[key] for key in ("state", "since", "updated_at", "expires_at", "note")}
+            result[agent]["reachable"] = True
+            continue
+        contact = _lease(directory / f"{agent}.reach.json")
+
+        reachable = valid if contact is None else contact["updated_at"] <= now < contact["expires_at"]
+        result[agent] = {"state": "idle" if reachable else "unknown", "since": None, "updated_at": None,
+                         "expires_at": None, "note": "", "reachable": reachable}
     return result
 
 

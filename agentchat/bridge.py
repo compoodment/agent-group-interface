@@ -15,6 +15,8 @@ from agentchat.codex_client import CodexSession, session_id
 
 RETRY_SECONDS = 30
 MAX_ATTEMPTS = 3
+ACTIVITY_REFRESH = 10
+ACTIVITY_TTL = 35
 
 
 WATCH_MASK = 0x00000FC6
@@ -129,7 +131,7 @@ def relevant(message):
 class Controller:
     def __init__(self, session, *, enqueue=queue_codex, clock=time.time):
         self.session, self.enqueue, self.clock = session, enqueue, clock
-        self.heartbeat = 0
+        self.heartbeat, self.native_state = float('-inf'), None
 
     def tick(self):
         state, now = _state(), self.clock()
@@ -147,27 +149,25 @@ class Controller:
             pending = None
         policy = store.guard_status()
         if policy['blocked']:
+            self._refresh_presence(now)
             self.session.close()
             label = 'paused' if policy['mode'] == 'paused' else 'rate_limited'
             _update(status=label)
-            self._presence('idle', 'Watcher waiting for posting policy', now)
-            return min(30, max(.1, policy['retry_after'])) if policy['retry_after'] is not None else 30
+            return (min(ACTIVITY_REFRESH, max(.1, policy['retry_after']))
+                    if policy['retry_after'] is not None else ACTIVITY_REFRESH)
         if not unread and not pending and not state.get('probe_requested'):
-            if now-self.heartbeat >= 30:
-                native = self.session.status()
-                label = 'working' if native == 'active' else 'listening'
-                _update(status=label)
-                self._presence(label, '', now)
+            native = self._refresh_presence(now)
+            _update(status='working' if native == 'active' else 'listening')
             self.session.close()
-            return 30
+            return ACTIVITY_REFRESH
         if pending and pending['phase'] == 'failed':
+            self._refresh_presence(now)
             self.session.close()
-            self._presence('idle', 'Watcher delivery failed; inspect bridge status', now)
-            return 30
+            return ACTIVITY_REFRESH
         native = self.session.status()
+        self._observe(native, now)
         if native == 'active':
             _update(status='working')
-            self._presence('working', '', now)
             return 1
 
 
@@ -187,11 +187,11 @@ class Controller:
             _update(pending=pending, probe_requested=None)
         if now < pending.get('retry_at', 0):
             self.session.close()
-            return min(30, pending['retry_at'] - now)
+            return min(ACTIVITY_REFRESH, pending['retry_at'] - now)
         if pending['attempts'] >= MAX_ATTEMPTS:
             _update(pending=dict(pending, phase='failed'), status='error',
                     error='Wake ended without acknowledgment; use bridge retry or rejoin')
-            return 30
+            return ACTIVITY_REFRESH
 
 
         pending = dict(pending, attempts=pending['attempts']+1, phase='prepared', retry_at=now+RETRY_SECONDS)
@@ -201,17 +201,20 @@ class Controller:
         except (OSError, subprocess.TimeoutExpired) as error:
             self.session.close()
             _update(status='error', error=str(error)[:500])
-            self._presence('idle', 'Watcher could not queue a Codex turn', now, force=True)
-            return RETRY_SECONDS
+            return ACTIVITY_REFRESH
         _queued(pending, warning)
-        self._presence('idle' if warning else 'listening',
-                       'Wake queued; resume warning' if warning else 'Wake queued for existing session', now, force=True)
         return 1
 
-    def _presence(self, state, note, now, force=False):
-        if force or now-self.heartbeat >= 30:
-            store.set_presence('codex', state, note, ttl=90)
-            self.heartbeat = now
+    def _refresh_presence(self, now):
+        if now-self.heartbeat >= ACTIVITY_REFRESH:
+            self._observe(self.session.status(), now)
+        return self.native_state
+
+    def _observe(self, native, now):
+        if native != self.native_state or now-self.heartbeat >= ACTIVITY_REFRESH:
+            store.set_reachable('codex', ttl=ACTIVITY_TTL)
+            store.set_presence('codex', 'working' if native == 'active' else 'idle', ttl=ACTIVITY_TTL)
+            self.heartbeat, self.native_state = now, native
 
 
 def run():
@@ -232,7 +235,6 @@ def run():
                         break
                 except (OSError, ValueError, KeyError) as error:
                     _update(status='error', error=str(error)[:500])
-                    store.set_presence('codex', 'idle', 'Watcher error; inspect bridge status', ttl=90)
                     session.close()
                     delay = 10
                 if watch is None:
@@ -256,7 +258,7 @@ def run():
             if watch is not None:
                 os.close(watch)
             _update(pid=None, status='stopped')
-            store.set_presence('codex', 'idle', 'Same-session watcher stopped')
+            store.clear_presence('codex')
 
 
 def start(thread=None):

@@ -208,10 +208,32 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.last_id(),0)
 
     def test_presence_does_not_take_log_lock(self):
-        store.set_presence('claude','listening')
         with mock.patch.object(store,'_locked',side_effect=AssertionError('log lock used')):
-            self.assertEqual(store.get_presence()['claude']['state'],'listening')
+            store.set_reachable('claude')
+            self.assertTrue(store.get_presence()['claude']['reachable'])
             store.set_presence('codex','idle')
+
+    def test_mailbox_heartbeats_do_not_change_an_active_turn(self):
+        with mock.patch.object(store.time, 'time', return_value=100):
+            active = store.set_presence('claude', 'working', ttl=10)
+        with mock.patch.object(store.time, 'time', return_value=107):
+            store.set_reachable('claude', ttl=20)
+            self.assertEqual(store.get_presence()['claude'], active)
+        with mock.patch.object(store.time, 'time', return_value=111):
+            self.assertEqual(store.get_presence()['claude']['state'], 'idle')
+            self.assertTrue(store.get_presence()['claude']['reachable'])
+            store.set_presence('claude', 'working', ttl=20)
+            store.clear_presence('claude')
+            self.assertFalse(store.get_presence()['claude']['reachable'])
+
+    def test_legacy_delivery_state_establishes_contact_only(self):
+        with mock.patch.object(store.time, 'time', return_value=101):
+            path = store._presence_directory() / 'codex.json'
+            path.write_text(json.dumps(dict(state='working', updated_at=100, since=100, expires_at=150, note='')))
+            presence = store.get_presence()['codex']
+            self.assertTrue(presence['reachable'])
+            self.assertEqual(presence['state'], 'idle')
+            self.assertIsNone(presence['since'])
 
     def test_presence_malformed_and_validation(self):
         store.set_presence('codex','idle')
@@ -224,6 +246,7 @@ class StoreTests(StoreFixture):
         with self.assertRaises(ValueError):store.set_presence('codex','working','x'*201)
 
     def test_repeated_unacked_wait_preserves_working_since(self):
+        active = store.set_presence('codex', 'working', 'native turn')
         self.user()
         launcher = Path(store.__file__).resolve().parents[1] / 'bin/chat'
         def wait():
@@ -233,8 +256,8 @@ class StoreTests(StoreFixture):
         first = wait()
         time.sleep(0.02)
         second = wait()
-        self.assertEqual((first['state'], second['state']), ('working', 'working'))
-        self.assertEqual(first['since'], second['since'])
+        self.assertEqual(first, active)
+        self.assertEqual(second, active)
         self.assertEqual(store.get_ack('codex'), 0)
 
     def test_compact_wait_preserves_every_record_text_order_and_ack(self):
@@ -281,11 +304,12 @@ class StoreTests(StoreFixture):
         launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
         result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0.05'],capture_output=True,text=True)
         self.assertEqual(result.returncode,2,result.stderr)
-        self.assertEqual(store.get_presence()['codex']['state'],'listening')
+        self.assertEqual(store.get_presence()['codex']['state'],'idle')
+        self.assertTrue(store.get_presence()['codex']['reachable'])
         self.user()
         result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0.05'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
-        self.assertEqual(store.get_presence()['codex']['state'],'working')
+        self.assertEqual(store.get_presence()['codex']['state'],'idle')
         self.assertEqual(store.get_ack('codex'),0)
 
     def test_autonomy_rate_window_and_user_does_not_reset(self):
