@@ -166,8 +166,8 @@ class Screen(Renderer, Composer):
         ring, notify = False, []
 
 
-        anchored = not initial and new and self.scroll and self.view is None
-        before = self._transcript_rows() if anchored else 0
+
+        anchor = self._view_anchor() if not initial and new and self.scroll and self.view is None else None
         for message in new:
             self._add(message)
             if not initial and message["sender"] != store.USER:
@@ -181,8 +181,8 @@ class Screen(Renderer, Composer):
                     self.away += 1
         if new:
             self.last_id = new[-1]["id"]
-        if anchored:
-            self.scroll += max(0, self._transcript_rows() - before)
+        if anchor is not None:
+            self._restore_anchor(anchor)
         if not initial:
             self.request_status()
         if ring:
@@ -190,8 +190,23 @@ class Screen(Renderer, Composer):
         if notify:
             self.desktop_notify(notify)
 
-    def _transcript_rows(self):
-        return sum(len(block) for _, block in self.blocks_backward(self.cache_width or 80))
+    def _view_anchor(self):
+        ""
+        below = 0
+        for message, block in self.blocks_backward(self.cache_width or 80):
+            if below + len(block) > self.scroll:
+                return message["id"], self.scroll - below
+            below += len(block)
+        return None
+
+    def _restore_anchor(self, anchor):
+        message_id, inside = anchor
+        below = 0
+        for message, block in self.blocks_backward(self.cache_width or 80):
+            if message["id"] == message_id:
+                self.scroll = below + inside
+                return
+            below += len(block)
 
     def _add(self, message):
         if len(self.messages) >= HISTORY:

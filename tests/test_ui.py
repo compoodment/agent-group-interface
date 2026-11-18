@@ -363,6 +363,17 @@ class WrapAndShiftTests(unittest.TestCase):
             for row in rows[1:]:
                 self.assertFalse("".join(text for text, _ in row).lstrip().startswith((".", ")")), (width, rows))
 
+    def test_find_lands_on_a_phrase_that_wrapping_split(self):
+
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat import ui
+        block = [([("● claude", 0)], None, False), ([("  line one", 0)], None, False),
+                 ([("  the quick brown", 0)], None, False), ([("  fox jumps", 0)], None, False)]
+        self.assertEqual(ui.Screen._match_row(block, "brown fox"), 2)
+        self.assertEqual(ui.Screen._match_row(block, "FOX"), 3)
+        self.assertIsNone(ui.Screen._match_row(block, "zebra"))
+
     def test_a_dead_x_connection_is_noticed_before_xlib_touches_it(self):
 
         import socket

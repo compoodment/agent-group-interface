@@ -335,6 +335,21 @@ class Renderer:
         self.scroll, self.pinned = scroll, (message_id, needle)
         return True
 
+    @staticmethod
+    def _match_row(block, needle):
+        ""
+        words = needle.casefold().split()
+        if not words:
+            return None
+        flat, starts = "", []
+        for segments, _, _ in block:
+            starts.append(len(flat))
+            flat += " ".join("".join(text for text, _ in segments).casefold().split()) + " "
+        found = flat.find(" ".join(words))
+        if found < 0:
+            return None
+        return max(n for n, start in enumerate(starts) if start <= found)
+
     def _scroll_to(self, message_id, rows, needle=None):
         ""
         below = 0
@@ -343,11 +358,10 @@ class Renderer:
             if message["id"] == message_id:
                 separator = next((n for n, row in enumerate(block) if row[0]), 0)
                 down = 0
-                if needle:
-                    match = next((n for n, (segments, _, _) in enumerate(block)
-                                  if needle.casefold() in "".join(text for text, _ in segments).casefold()), None)
-                    if match is not None and match - separator >= rows - 1:
-                        down = match - separator - 2
+                match = self._match_row(block, needle) if needle else None
+                if match is not None and match - separator >= rows - 1:
+                    context = max(0, min(2, rows - 1))
+                    down = match - separator - context
                 return max(0, below - separator - rows - down)
         return None
 
