@@ -145,6 +145,30 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.mentioned_agents('prefix '+ '`'*16000 + ' @codex'), {'codex'})
         self.assertEqual(store.mentioned_agents('prefix ` example @claude'), {'claude'})
 
+    def test_addressed_to_recognizes_mentions_and_exact_reply_targets(self):
+        user = self.user('question')
+        codex = store.append_message('codex', 'answer')
+        claim = store.append_message('codex', 'review.py', 'claim')
+        message = dict(sender='claude', kind='msg')
+        for text, recipient, expected in (
+            ('@CoDeX please check', 'codex', True),
+            ('@all please check', 'claude', False),
+            ('`@codex` is an example', 'codex', False),
+            ('@you this is ready', store.USER, True),
+            (f"↪ #{codex['id']} response", 'codex', True),
+            (f"↪ #{user['id']} response", 'codex', False),
+            (f"↪ #{claim['id']} response", 'codex', False),
+            ('↪ #0 response', 'codex', False),
+            (f"↪ #{codex['id']}suffix", 'codex', False),
+            ('↪ #1234567890123 response', 'codex', False),
+        ):
+            with self.subTest(text=text, recipient=recipient):
+                self.assertIs(store.addressed_to(dict(message, text=text), recipient), expected)
+        reply = dict(message, text=f"↪ #{user['id']} response")
+        self.assertTrue(store.addressed_to(reply, store.USER, lookup={user['id']: user}.get))
+        self.assertFalse(store.addressed_to(reply, store.USER, lookup={}.get))
+        self.assertFalse(store.addressed_to(dict(reply, kind='claim'), store.USER))
+
     def test_task_race_and_assignment(self):
         task=self.user('shared request')['id']
         def take(agent):

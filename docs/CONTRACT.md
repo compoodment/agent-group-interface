@@ -7,6 +7,8 @@ The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it o
 - A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.
 - Only the claimant can release a claim. Claims are advisory coordination; git worktrees are the real protection.
 
+### Message addressing
+
 ### wait_for_change
 - It returns `True` right away if any message with `id > after_id` already exists. Otherwise it sleeps until the chat directory changes (inotify via ctypes, with cheap stat polling as a fallback) or the timeout runs out.
 - It watches the whole `data/chat/` directory, so it also notices a new day's file being created or a file being renamed or replaced.

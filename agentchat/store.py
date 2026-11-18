@@ -30,6 +30,7 @@ KINDS = ("msg", "claim", "release", "system")
 GUARD_LIMIT = 4
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 TASK_KEY = re.compile(r"task:[1-9][0-9]*")
+_REPLY_PREFIX = re.compile(r"^↪ #([0-9]{1,12})\s+")
 _GUARD_NOTICE = "Agent loop guard: "
 _RATE_NOTICE = "Agent rate guard: "
 _PAUSE_NOTICE = "Agent pause guard: "
@@ -647,6 +648,28 @@ def mentioned(text, names):
         prose.append(_without_inline_code(line))
     pattern = r"(?<![\w.\\])@(" + "|".join(re.escape(name) for name in names) + r")(?![\w-])"
     return {name.lower() for name in re.findall(pattern, '\n'.join(prose), re.I)}
+
+
+def addressed_to(message, recipient, *, lookup=None):
+    ""
+    if message["kind"] != "msg" or message["sender"] == recipient:
+        return False
+    names = ("user", "you", "all", "exampleuser") if recipient == USER else (recipient, "all")
+    if mentioned(message["text"], names):
+        return True
+    reply = _REPLY_PREFIX.match(message["text"])
+    if reply is None:
+        return False
+    target_id = int(reply[1])
+    if not target_id:
+        return False
+    if lookup is None:
+        rows = read_messages(target_id - 1, limit=1)
+        target = rows[0] if rows else None
+    else:
+        target = lookup(target_id)
+    return (target is not None and target["id"] == target_id
+            and target["kind"] == "msg" and target["sender"] == recipient)
 
 
 def append_message(sender, text, kind="msg", *, request_id=None):
