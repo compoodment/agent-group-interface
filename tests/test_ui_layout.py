@@ -130,7 +130,7 @@ class NarrowScreenTests(ScreenCase):
     def test_both_agents_stay_on_the_activity_row(self):
         screen = self.open(5, cols=40)
         screen.chat("status", "--as", "claude", "working", "--note", "on something with a very long presence note")
-        screen.chat("status", "--as", "codex", "listening")
+        screen.chat("status", "--as", "codex", "idle")
         def both():
             lines = screen.term.text().splitlines()
             box = max((n for n, line in enumerate(lines) if line.startswith("❯")), default=None)
@@ -272,12 +272,25 @@ class ActivityTests(unittest.TestCase):
         from agentchat import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.attr = {"claude": 1, "codex": 2, "dim": 3}
-        screen.presence = {"claude": {"state": "working", "since": time.time()}, "codex": {"state": "listening"}}
+        screen.presence = {"claude": {"state": "working", "since": time.time(), "reachable": True},
+                           "codex": {"state": "idle", "reachable": True}}
         screen.claims = {"task:715": "claude", "task:1139": "claude", "task:1059": "claude", "task:1090": "codex",
                          "docs/backlog.md": "claude"}
         claude, codex = (text for text, _ in screen.activity(80))
-        self.assertTrue(claude.startswith("✻ claude working on #1139 +2"), claude)
-        self.assertEqual(codex, "● codex listening · has #1090")
+        self.assertTrue(claude.startswith("✻ claude working · #1139 +2"), claude)
+        self.assertEqual(codex, "○ codex waiting · #1090")
+
+    def test_each_status_word_says_what_is_true(self):
+
+        from agentchat import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.attr = {"claude": 1, "codex": 2, "dim": 3}
+        screen.claims = {"task:7": "codex"}
+        screen.presence = {"claude": {"state": "idle", "reachable": True},
+                           "codex": {"state": "unknown", "reachable": False}}
+        claude, codex = (text for text, _ in screen.activity(80))
+        self.assertEqual(claude, "○ claude idle")
+        self.assertEqual(codex, "○ codex away · #7")
 
 
 class FormattingTests(unittest.TestCase):

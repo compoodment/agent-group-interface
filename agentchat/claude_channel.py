@@ -66,7 +66,6 @@ class Channel:
         self.write_lock = threading.Lock()
         self.started = False
         self.notified = 0
-        self.presence = threading.Lock()
         self.stopping = threading.Event()
 
     def send(self, obj):
@@ -99,11 +98,9 @@ class Channel:
             now = time.monotonic()
             wait = 25.0 if not held else max(0.05, due() - now)
             try:
-                with self.presence:
-                    if not held and store.get_ack(AGENT) >= self.notified:
-                        store.set_presence(AGENT, "listening", ttl=90)
+                store.set_reachable(AGENT, ttl=90)
             except Exception as error:
-                log(f"presence not updated: {error}")
+                log(f"reachability not renewed: {error}")
             try:
                 store.wait_for_change(delivered, timeout=min(wait, 25.0))
                 rows = store.read_messages(delivered)
@@ -127,17 +124,12 @@ class Channel:
                 batch, held = split(held)
                 if not held:
                     called = None
-                with self.presence:
-                    self.notified = batch[-1]["id"]
-                    try:
-                        store.set_presence(AGENT, "working")
-                    except Exception as error:
-                        log(f"presence not updated: {error}")
-                    try:
-                        self.notify(batch)
-                    except Exception as error:
-                        log(f"notify failed: {error}")
-                        return
+                self.notified = batch[-1]["id"]
+                try:
+                    self.notify(batch)
+                except Exception as error:
+                    log(f"notify failed: {error}")
+                    return
 
 
     def call_tool(self, name, args):
@@ -148,13 +140,7 @@ class Channel:
                     return "error: text must be a string", True
                 return f"posted #{store.append_message(AGENT, text)['id']}", False
             if name == "chat_ack":
-                with self.presence:
-                    store.set_ack(AGENT, args.get("id"))
-                    if args["id"] >= self.notified:
-                        try:
-                            store.set_presence(AGENT, "listening", ttl=90)
-                        except Exception as error:
-                            log(f"presence not updated: {error}")
+                store.set_ack(AGENT, args.get("id"))
                 return f"acked {args['id']}", False
             if name == "chat_take":
                 return f"claimed task {args.get('id')} (#{store.take_task(AGENT, args.get('id'))['id']})", False

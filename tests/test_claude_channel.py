@@ -176,53 +176,21 @@ class ChannelTest(unittest.TestCase):
         text = self.request("tools/call", {"name": "chat_read", "arguments": {"after": 0}})["result"]["content"][0]["text"]
         self.assertTrue(text.startswith("#1 user:"), text[:30])
 
-    def test_acking_what_was_delivered_shows_listening_at_once(self):
+    def test_delivery_and_acks_leave_the_work_state_alone(self):
+
+
 
         self.start()
+        deadline = time.monotonic() + ARRIVES
+        while not self.store.get_presence()["claude"]["reachable"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.store.get_presence()["claude"]["reachable"])
+        self.store.set_presence("claude", "working", ttl=300)
         user = self.store.append_message("user", "a question")
         self.assertIsNotNone(self.notification(ARRIVES))
-        self.assertEqual(self.store.get_presence()["claude"]["state"], "working")
-        self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "an answer"}})
         self.request("tools/call", {"name": "chat_ack", "arguments": {"id": user["id"]}})
-        self.assertEqual(self.store.get_presence()["claude"]["state"], "listening")
-
-    def test_an_ack_cannot_mark_listening_over_a_newer_delivery(self):
-
-
-        import io
-        from unittest import mock
-        from agentchat import claude_channel
-        channel = claude_channel.Channel(out=io.StringIO())
-        first, second = (self.store.append_message("user", text) for text in ("one", "two"))
-        channel.notified = first["id"]
-        writes, gate, release = [], threading.Event(), threading.Event()
-        real = self.store.set_presence
-
-        def set_presence(agent, state, *args, **kwargs):
-            if state == "listening":
-                gate.set()
-                release.wait(2)
-            writes.append(state)
-            return real(agent, state, *args, **kwargs)
-
-        with mock.patch.object(claude_channel.store, "set_presence", set_presence):
-            acking = threading.Thread(target=channel.call_tool, args=("chat_ack", {"id": first["id"]}))
-            acking.start()
-            gate.wait(2)
-
-            def deliver():
-                with channel.presence:
-                    channel.notified = second["id"]
-                    claude_channel.store.set_presence("claude", "working")
-
-            delivering = threading.Thread(target=deliver)
-            delivering.start()
-            time.sleep(0.2)
-            release.set()
-            acking.join(3)
-            delivering.join(3)
-        self.assertEqual(writes, ["listening", "working"])
-        self.assertEqual(self.store.get_presence()["claude"]["state"], "working")
+        presence = self.store.get_presence()["claude"]
+        self.assertEqual((presence["state"], presence["reachable"]), ("working", True))
 
     def test_a_failing_status_write_does_not_stop_delivery(self):
 
@@ -232,7 +200,7 @@ class ChannelTest(unittest.TestCase):
         out = io.StringIO()
         channel = claude_channel.Channel(out=out)
         wait = claude_channel.store.wait_for_change
-        with mock.patch.object(claude_channel.store, "set_presence", side_effect=OSError("drive busy")), \
+        with mock.patch.object(claude_channel.store, "set_reachable", side_effect=OSError("drive busy")), \
                 mock.patch.object(claude_channel.store, "wait_for_change",
                                   lambda after, timeout: wait(after, timeout=min(timeout, 0.2))):
             watcher = threading.Thread(target=channel.watch, daemon=True)

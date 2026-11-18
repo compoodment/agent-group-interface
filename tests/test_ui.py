@@ -350,7 +350,7 @@ class MentionAndActivityTests(unittest.TestCase):
         screen.presence = {"claude": {"state": "working"}, "codex": {"state": "listening"}}
         screen.claims = {"task:abc": "claude", "task:²": "claude", "task:12": "claude"}
         screen.attr = {"claude": 0, "codex": 0, "dim": 0}
-        self.assertIn("on #12", screen.activity(80)[0][0])
+        self.assertIn("· #12", screen.activity(80)[0][0])
         screen.presence["codex"]["note"] = "reviewing\nthe batch"
         self.assertIn("reviewing the batch", screen.activity(80)[1][0])
 

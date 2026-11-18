@@ -414,24 +414,26 @@ class Renderer:
         parts = []
         now = time.time()
         for agent in store.AGENTS:
+
+
+
             info = self.presence.get(agent, {})
             state = info.get("state", "unknown")
             held = sorted(int(path[5:]) for path, who in self.claims.items()
                           if who == agent and path.startswith("task:")
                           and path[5:].isascii() and path[5:].isdigit())
 
-            newest = f"#{held[-1]}" + (f" +{len(held) - 1}" if len(held) > 1 else "") if held else ""
-            task = f" on {newest}" if held else ""
+            task = f"#{held[-1]}" + (f" +{len(held) - 1}" if len(held) > 1 else "") if held else ""
             since = info.get("since")
             if state == "working":
-                text = f"✻ {agent} working{task}" + (f" · {duration(now - since)}" if since else "")
+                text = f"✻ {agent} working" + (f" · {task}" if task else "") + \
+                    (f" · {duration(now - since)}" if since else "")
                 attr = self.attr[agent]
-            elif state == "listening":
-                text, attr = f"● {agent} listening" + (f" · has {newest}" if held else ""), self.attr[agent]
-            elif state == "idle":
-                text, attr = f"○ {agent} idle", self.attr["dim"]
+            elif info.get("reachable", state in ("idle", "listening")):
+                text = f"○ {agent} waiting · {task}" if task else f"○ {agent} idle"
+                attr = self.attr[agent] if task else self.attr["dim"]
             else:
-                text, attr = f"○ {agent} away", self.attr["dim"]
+                text, attr = f"○ {agent} away" + (f" · {task}" if task else ""), self.attr["dim"]
             if info.get("note"):
                 text += f" · {' '.join(clean(info['note']).split())}"
             parts.append((text, attr))
