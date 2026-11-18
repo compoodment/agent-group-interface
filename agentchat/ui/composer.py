@@ -296,7 +296,7 @@ class Composer:
             if chip_start < end and start < chip_end:
                 start, end = min(start, chip_start), max(end, chip_end)
         self.draft = self.draft[:start] + self.draft[end:]
-        self.cursor = start
+        self.cursor = self.snap(start, forward=False)
         self.chips = {chip: text for chip, text in self.chips.items() if chip in self.draft}
 
     def busy(self):
@@ -318,7 +318,7 @@ class Composer:
             self.chips[fresh] = self.chips.pop(chip)
             self.chip_numbers[fresh] = self.chip_numbers.pop(chip, ord(chip) - CHIP_FIRST)
         self.draft = self.draft[:self.cursor] + text + self.draft[self.cursor:]
-        self.cursor += len(text)
+        self.cursor = self.snap(self.cursor + len(text))
         self.history_pos = None
 
     def newline(self):

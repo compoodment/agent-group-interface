@@ -428,6 +428,21 @@ class ChipTests(unittest.TestCase):
         screen.paste("b" * 1001)
         self.assertEqual(screen.expand(screen.draft), first + "b" * 1001)
 
+    def test_deleting_keeps_line_breaks_and_separate_letters_whole(self):
+
+
+        import curses
+        screen = self.screen()
+        for draft, left in (("hi\n\u0301", "hi\n"), ("a\u200db", "a\u200d"), ("👨\u200d👩!", "👨\u200d👩")):
+            screen.draft, screen.cursor = draft, len(draft)
+            screen.key(curses.KEY_BACKSPACE)
+            self.assertEqual(screen.draft, left, repr(draft))
+        screen.draft, screen.cursor = "\u0301", 0
+        screen.key("e")
+        self.assertEqual(screen.cursor, 2)
+        screen.key(curses.KEY_BACKSPACE)
+        self.assertEqual(screen.draft, "")
+
     def test_deleting_a_chip_forgets_its_text(self):
         screen = self.screen()
         screen.paste("x" * 5000)

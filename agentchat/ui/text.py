@@ -22,20 +22,34 @@ def _joins(ch):
             or "\U000e0020" <= ch <= "\U000e007f")
 
 
+def _pictographic(ch):
+    ""
+    return ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF or unicodedata.category(ch) == "So"
+
+
 def clusters(text):
     ""
     starts, index = [], 0
     while index < len(text):
         starts.append(index)
-        ch = text[index]
+        base = text[index]
         index += 1
-        if ch == "\r" and text[index:index + 1] == "\n":
-            index += 1
+        if unicodedata.category(base) == "Cc":
+            if base == "\r" and text[index:index + 1] == "\n":
+                index += 1
             continue
-        if "\U0001f1e6" <= ch <= "\U0001f1ff" and index < len(text) and "\U0001f1e6" <= text[index] <= "\U0001f1ff":
+        if "\U0001f1e6" <= base <= "\U0001f1ff" and index < len(text) and "\U0001f1e6" <= text[index] <= "\U0001f1ff":
             index += 1
-        while index < len(text) and (_joins(text[index]) or text[index] == "\u200d"):
-            index += 2 if text[index] == "\u200d" and index + 1 < len(text) else 1
+        while index < len(text):
+            ch = text[index]
+            if _joins(ch):
+                index += 1
+            elif ch == "\u200d":
+                index += 1
+                if (index < len(text) and _pictographic(base) and _pictographic(text[index])):
+                    index += 1
+            else:
+                break
     starts.append(len(text))
     return starts
 
