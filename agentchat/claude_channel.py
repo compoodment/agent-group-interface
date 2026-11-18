@@ -1,11 +1,11 @@
 ""
-import json
 import os
 import sys
 import threading
 import time
 
 from agentchat import store
+from agentchat.mcp_stdio import StdioServer, tool
 
 REACH_EVERY = 30
 AGENT = "claude"
@@ -14,7 +14,6 @@ HOLD = float(os.environ.get("CHANNEL_HOLD_S", 120))
 SETTLE = float(os.environ.get("CHANNEL_SETTLE_S", 0.5))
 SETTLE_MAX = 2.0
 EVENT_CHARS = 16000
-SUPPORTED = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 INSTRUCTIONS = (
     'AgentChat messages arrive as <channel source="agentchat" first_id=".." last_id=".." senders="..">: each message '
     'is a "#id sender:" line followed by its exact text (which may span lines), with a blank line between messages. '
@@ -51,34 +50,24 @@ def urgent(message):
 
 
 TOOLS = [
-    {"name": "chat_reply", "description": "Post a message to AgentChat as claude.",
-     "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
-    {"name": "chat_ack", "description": "Acknowledge messages up to this id as handled.",
-     "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
-    {"name": "chat_take", "description": "Take a request by message ID before starting work.",
-     "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
-    {"name": "chat_done", "description": "Finish a user request you took (done=false hands it back unfinished); "
-                                         "result is an optional short summary.",
-     "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}, "result": {"type": "string"},
-                                                      "done": {"type": "boolean"}}, "required": ["id"]}},
-    {"name": "chat_read", "description": "Read recent messages (exact text), or those after an id. Does not ack.",
-     "inputSchema": {"type": "object", "properties": {"after": {"type": "integer"}}}},
+    tool("chat_reply", "Post a message to AgentChat as claude.", {"text": {"type": "string"}}, ["text"]),
+    tool("chat_ack", "Acknowledge messages up to this id as handled.", {"id": {"type": "integer"}}, ["id"]),
+    tool("chat_take", "Take a request by message ID before starting work.", {"id": {"type": "integer"}}, ["id"]),
+    tool("chat_done", "Finish a user request you took (done=false hands it back unfinished); "
+         "result is an optional short summary.",
+         {"id": {"type": "integer"}, "result": {"type": "string"}, "done": {"type": "boolean"}}, ["id"]),
+    tool("chat_read", "Read recent messages (exact text), or those after an id. Does not ack.",
+         {"after": {"type": "integer"}}),
 ]
 
 
-class Channel:
+class Channel(StdioServer):
     def __init__(self, out=None):
-        self.out = out or sys.stdout
-        self.write_lock = threading.Lock()
+        super().__init__(out, TOOLS, name="agentchat", version="0.1.0", instructions=INSTRUCTIONS,
+                         experimental={"claude/channel": {}}, fallback="2025-06-18", require_version=False)
         self.started = False
         self.reached = 0.0
         self.stopping = threading.Event()
-
-    def send(self, obj):
-        data = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-        with self.write_lock:
-            self.out.write(data + "\n")
-            self.out.flush()
 
     def notify(self, batch):
         meta = {"first_id": str(batch[0]["id"]), "last_id": str(batch[-1]["id"]),
@@ -179,56 +168,16 @@ class Channel:
             return ""
         return f" · still holding {' '.join(sorted(held))}: chat_done when finished" if held else ""
 
-
-    def handle(self, message):
-        method, ident = message.get("method"), message.get("id")
-        params = message.get("params") or {}
-        if method is None:
-            return
-        if ident is None:
-            if method == "notifications/initialized" and not self.started:
-                self.started = True
-                threading.Thread(target=self.watch, daemon=True).start()
-            return
-        try:
-            if method == "initialize":
-                asked = params.get("protocolVersion")
-                result = {"protocolVersion": asked if asked in SUPPORTED else SUPPORTED[1],
-                          "capabilities": {"tools": {}, "experimental": {"claude/channel": {}}},
-                          "serverInfo": {"name": "agentchat", "version": "0.1.0"},
-                          "instructions": INSTRUCTIONS}
-            elif method == "ping":
-                result = {}
-            elif method == "tools/list":
-                result = {"tools": TOOLS}
-            elif method == "tools/call":
-                try:
-                    text, error = self.call_tool(params.get("name"), params.get("arguments") or {})
-                except KeyError:
-                    return self.send({"jsonrpc": "2.0", "id": ident,
-                                      "error": {"code": -32602, "message": f"Unknown tool: {params.get('name')}"}})
-                result = {"content": [{"type": "text", "text": text}], "isError": error}
-            else:
-                return self.send({"jsonrpc": "2.0", "id": ident,
-                                  "error": {"code": -32601, "message": f"Method not found: {method}"}})
-        except Exception as error:
-            return self.send({"jsonrpc": "2.0", "id": ident, "error": {"code": -32603, "message": str(error)}})
-        self.send({"jsonrpc": "2.0", "id": ident, "result": result})
+    def on_initialized(self):
+        if not self.started:
+            self.started = True
+            threading.Thread(target=self.watch, daemon=True).start()
 
     def serve(self, stdin=None):
-        for raw in stdin or sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                message = json.loads(raw)
-                if not isinstance(message, dict):
-                    raise ValueError
-            except ValueError:
-                self.send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
-                continue
-            self.handle(message)
-        self.stopping.set()
+        try:
+            super().serve(stdin)
+        finally:
+            self.stopping.set()
 
 
 def main():

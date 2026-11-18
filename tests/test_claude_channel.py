@@ -71,8 +71,8 @@ class ChannelTest(unittest.TestCase):
             if message.get("id") == ident:
                 return message
 
-    def start(self):
-        reply = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+    def start(self, version="2025-06-18"):
+        reply = self.request("initialize", {"protocolVersion": version, "capabilities": {},
                                             "clientInfo": {"name": "test", "version": "0"}})
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         self.proc.stdin.flush()
@@ -85,7 +85,10 @@ class ChannelTest(unittest.TestCase):
                 return message
 
     def test_initialize_and_tools(self):
-        result = self.start()["result"]
+        self.proc.stdin.buffer.write(b"\xff\n")
+        self.proc.stdin.flush()
+        self.assertEqual(self.get(ARRIVES)["error"]["code"], -32700)
+        result = self.start("future-fixture")["result"]
         self.assertIn("claude/channel", result["capabilities"]["experimental"])
         self.assertIn("tools", result["capabilities"])
         self.assertEqual(result["protocolVersion"], "2025-06-18")

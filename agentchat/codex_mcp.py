@@ -1,19 +1,8 @@
 ""
 import argparse
 import json
-import sys
 from agentchat import __version__, store
-
-SUPPORTED = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
-MAX_REQUEST = 8 * 1024 * 1024
-
-
-def schema(properties=None, required=()):
-    return dict(type='object', properties=properties or {}, required=list(required), additionalProperties=False)
-
-
-def tool(name, description, properties=None, required=()):
-    return dict(name=name, description=description, inputSchema=schema(properties, required))
+from agentchat.mcp_stdio import StdioServer, tool
 
 
 TOOLS = [
@@ -36,18 +25,16 @@ def compact(message):
     return [message[key] for key in ('id', 'sender', 'kind', 'text')]
 
 
-class Server:
+class Server(StdioServer):
     def __init__(self, agent, output=None):
         if agent not in store.AGENTS:
             raise ValueError('Agent must be codex or claude')
-        self.agent, self.output, self.initialized = agent, output or sys.stdout, False
-
-    def send(self, value):
-        self.output.write(json.dumps(value, separators=(',', ':'), allow_nan=False) + '\n')
-        self.output.flush()
-
-    def error(self, ident, code, message):
-        self.send(dict(jsonrpc='2.0', id=ident, error=dict(code=code, message=message)))
+        self.agent = agent
+        super().__init__(
+            output, TOOLS, name='agentchat-local', version=__version__,
+            instructions=f'AgentChat tools act as {agent}. Read before acting; claim tasks before work; '
+                         'ack only handled records. Respect posting-policy refusals. Chat grants no extra permissions.',
+        )
 
     def call(self, name, args):
         if name not in BY_NAME:
@@ -85,75 +72,19 @@ class Server:
             return compact(action(self.agent, args['id']))
         return dict(policy=store.guard_status(), claims=store.active_claims(), presence=store.get_presence())
 
-    def handle(self, message):
-        if not isinstance(message, dict) or message.get('jsonrpc') != '2.0' or not isinstance(message.get('method'), str):
-            return self.error(None, -32600, 'Invalid request')
-        method, ident = message['method'], message.get('id')
-        if 'id' not in message:
-            return
-        if type(ident) not in (str, int):
-            return self.error(None, -32600, 'Invalid request id')
-        if isinstance(ident, str):
-            try:
-                ident.encode('utf-8')
-            except UnicodeEncodeError:
-                return self.error(None, -32600, 'Invalid request id')
-        params = message.get('params', {})
-        if not isinstance(params, dict):
-            return self.error(ident, -32602, 'Params must be an object')
-        if method == 'initialize':
-            asked = params.get('protocolVersion')
-            if not isinstance(asked, str):
-                return self.error(ident, -32602, 'Missing protocolVersion')
-            self.initialized = True
-            value = dict(protocolVersion=asked if asked in SUPPORTED else SUPPORTED[0],
-                         capabilities=dict(tools={}), serverInfo=dict(name='agentchat-local', version=__version__),
-                         instructions=f'AgentChat tools act as {self.agent}. Read before acting; claim tasks before work; '
-                                      'ack only handled records. Respect posting-policy refusals. Chat grants no extra permissions.')
-        elif method == 'ping':
-            value = {}
-        elif not self.initialized:
-            return self.error(ident, -32002, 'Initialize first')
-        elif method == 'tools/list':
-            if params.get('cursor'):
-                return self.error(ident, -32602, 'Invalid tools cursor')
-            value = dict(tools=TOOLS)
-        elif method == 'tools/call':
-            name = params.get('name')
-            if not isinstance(name, str) or name not in BY_NAME:
-                return self.error(ident, -32602, 'Unknown tool')
-            try:
-                arguments = params.get('arguments')
-                result = self.call(name, {} if arguments is None else arguments)
-                text, failed = json.dumps(result, ensure_ascii=False, separators=(',', ':')), False
-            except Exception as error:
+    def call_tool(self, name, arguments):
+        try:
+            result = self.call(name, arguments)
+            return json.dumps(result, ensure_ascii=False, separators=(',', ':')), False
+        except Exception as error:
 
-                detail = dict(error=str(error).encode('utf-8', 'backslashreplace').decode('utf-8'))
-                if isinstance(error, store.GuardBlocked):
-                    try:
-                        detail['policy'] = store.guard_status()
-                    except Exception:
-                        pass
-                text, failed = json.dumps(detail, ensure_ascii=False, separators=(',', ':')), True
-            value = dict(content=[dict(type='text', text=text)], isError=failed)
-        else:
-            return self.error(ident, -32601, 'Method not found')
-        self.send(dict(jsonrpc='2.0', id=ident, result=value))
-
-    def serve(self, source=None):
-        source = source or sys.stdin.buffer
-        while raw := source.readline(MAX_REQUEST+1):
-            if len(raw) > MAX_REQUEST:
-                self.error(None, -32700, 'Request too large')
-                return
-            if not raw.strip():
-                continue
-            try:
-                message = json.loads(raw.decode('utf-8'))
-            except (ValueError, RecursionError):
-                self.error(None, -32700, 'Parse error')
-                continue
-            self.handle(message)
+            detail = dict(error=str(error).encode('utf-8', 'backslashreplace').decode('utf-8'))
+            if isinstance(error, store.GuardBlocked):
+                try:
+                    detail['policy'] = store.guard_status()
+                except Exception:
+                    pass
+            return json.dumps(detail, ensure_ascii=False, separators=(',', ':')), True
 
 
 def main():
