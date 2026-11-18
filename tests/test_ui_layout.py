@@ -256,7 +256,7 @@ class LinkTests(ScreenCase):
         lines = screen.term.text().splitlines()
         row = [n for n, line in enumerate(lines) if "Audit ↗" in line][-1]
         self.click(screen, row, lines[row].rindex("Audit") + 1)
-        self.assertTrue(screen.until(lambda: open(opened).read().split() == [report, second]))
+        self.assertTrue(screen.until(lambda: Path(opened).read_text().split() == [report, second]))
         lines = screen.term.text().splitlines()
         row = next(n for n, line in enumerate(lines) if "a script" in line)
         self.click(screen, row, lines[row].index("a script") + 1)
