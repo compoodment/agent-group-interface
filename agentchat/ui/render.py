@@ -76,12 +76,13 @@ class Renderer:
                     else:
                         out.append((piece, attr))
 
-    def _spans(self, text, attr=0):
+    def _spans(self, text, attr=0, hangs=None):
         ""
-        out, fenced = [], False
+        out, fenced, hangs = [], False, [] if hangs is None else hangs
         for number, line in enumerate(clean(text).split("\n")):
             if number:
                 out.append(("\n", attr))
+            hangs.append([])
             if line.lstrip().startswith("```"):
                 fenced = not fenced
                 label = line.strip()[3:].strip()
@@ -89,6 +90,7 @@ class Renderer:
                 continue
             if fenced:
                 out += [("│ ", self.attr["dim"]), (line, self.attr["code"])]
+                hangs[-1] = [("│ ", self.attr["dim"])]
                 continue
             heading = re.match(r"#{1,4} (.*)", line)
             task = re.match(r"(\s*)[-*] \[([ xX])\] (.*)", line)
@@ -101,15 +103,19 @@ class Renderer:
                 out.append(("─" * 12, self.attr["dim"]))
             elif task:
                 out.append((task.group(1) + ("☑ " if task.group(2) != " " else "☐ "), self.attr["dim"]))
+                hangs[-1] = [(" " * text_width(task.group(1) + "☐ "), 0)]
                 self._inline(task.group(3), attr | curses.A_DIM if task.group(2) != " " else attr, out)
             elif bullet:
                 out.append((bullet.group(1) + "• ", self.attr["dim"]))
+                hangs[-1] = [(" " * text_width(bullet.group(1) + "• "), 0)]
                 self._inline(bullet.group(2), attr, out)
             elif numbered:
                 out.append((f"{numbered.group(1)}{numbered.group(2)} ", self.attr["dim"]))
+                hangs[-1] = [(" " * text_width(f"{numbered.group(1)}{numbered.group(2)} "), 0)]
                 self._inline(numbered.group(3), attr, out)
             elif quote:
                 out.append(("▎ ", self.attr["dim"]))
+                hangs[-1] = [("▎ ", self.attr["dim"])]
                 self._inline(quote.group(1), attr | ITALIC, out)
             else:
                 self._inline(line, attr, out)
@@ -149,7 +155,8 @@ class Renderer:
         text, quote = self._reply(message, width) if kind == "msg" else (message["text"], [])
         if kind == "msg" and sender == store.USER:
             arrow = self.attr.get("user_band", self.attr["user"])
-            body = wrap([("❯ ", arrow)], "  ", self._spans(text), room)
+            hangs = []
+            body = wrap([("❯ ", arrow)], "  ", self._spans(text, hangs=hangs), room, hangs=hangs)
             rows = quote + _rows(body, meta, band=True)
             events = self.tasks.get(message["id"], [])
             if events:
@@ -160,7 +167,8 @@ class Renderer:
             mine = self.addressed_to_me(message)
             rows = [(header, meta, False)] + quote
 
-            body = wrap([("  ", 0)], "  ", self._spans(text), width, first_width=room)
+            hangs = []
+            body = wrap([("  ", 0)], "  ", self._spans(text, hangs=hangs), width, first_width=room, hangs=hangs)
             if len(body) > FOLD_ROWS and message["id"] not in self.expanded:
                 hidden = len(body) - FOLD_SHOW
                 body = body[:FOLD_SHOW] + [[("  … ", self.attr["dim"]),

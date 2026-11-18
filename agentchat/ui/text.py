@@ -98,19 +98,23 @@ def fit(text, width):
     return out + "…"
 
 
-def wrap(first, indent, segments, width, first_width=None):
+def wrap(first, indent, segments, width, first_width=None, hangs=()):
     ""
     limit = width if first_width is None else min(width, first_width)
     rows, row = [], list(first)
     start = text_width(indent)
     used = sum(text_width(text) for text, _ in first)
     fresh = True
+    source = 0
 
-    def newline():
-        nonlocal row, used, limit, fresh
+    def newline(hard=False):
+        nonlocal row, used, limit, fresh, start
         fresh = False
         rows.append(row)
-        row, used, limit = [(indent, 0)] if indent else [], start, width
+        hang = list(hangs[source]) if not hard and source < len(hangs) else []
+        row = ([(indent, 0)] if indent else []) + hang
+        start = text_width(indent) + sum(text_width(text) for text, _ in hang)
+        used, limit = start, width
 
 
 
@@ -130,7 +134,8 @@ def wrap(first, indent, segments, width, first_width=None):
                     tokens.append(("word", [(piece, attr)]))
     for token in tokens:
         if token[0] == "newline":
-            newline()
+            newline(hard=True)
+            source += 1
             fresh = True
             continue
         if token[0] == "space":

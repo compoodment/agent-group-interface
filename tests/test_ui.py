@@ -417,9 +417,25 @@ class ChipTests(unittest.TestCase):
         screen.chips, screen.chip_count, screen.chip_numbers = {}, 0, {}
         screen.history, screen.stash, screen.stash_chips, screen.saved_draft = [], "", {}, ("", {})
         screen.notes, screen.help, screen.ctrl_c_at, screen.running = [], False, 0, True
-        screen.menu_index, screen.menu_closed = 0, False
+        screen.menu_index, screen.menu_closed, screen.asked = 0, False, False
         screen.win = type("Window", (), {"getmaxyx": lambda self: (24, 80)})()
         return screen
+
+    def test_a_chip_sends_without_its_edge_newlines_and_whitespace_alone_is_not_sent(self):
+
+        from unittest import mock
+        from agentchat import store
+        sent = []
+        screen = self.screen()
+        screen.drafts, screen.view, screen.scroll, screen.unseen = None, None, 0, {}
+        with mock.patch.object(store, "append_message", lambda sender, text: sent.append(text)), \
+                mock.patch.object(screen, "refresh_data", lambda *a, **k: None, create=True):
+            screen.paste("\n\nline 1\n" + "x\n" * 12 + "\n\n")
+            screen.submit(screen.draft)
+            screen.draft, screen.cursor, screen.chips = "", 0, {}
+            screen.paste(" \n" * 12)
+            screen.submit(screen.draft)
+        self.assertEqual(sent, ["line 1\n" + "x\n" * 11 + "x"])
 
     def test_pasted_text_that_looks_like_a_label_is_not_expanded_again(self):
         screen = self.screen()
@@ -563,6 +579,29 @@ class DraftEditingTests(unittest.TestCase):
         screen.history, screen.stash, screen.saved_draft = ["old message"], "", ("", {})
         screen.win = type("Window", (), {"getmaxyx": lambda self: (24, width)})()
         return screen
+
+    def test_question_mark_shows_the_keys_and_still_starts_a_message(self):
+
+        screen = self.screen()
+        screen.key("?")
+        self.assertEqual((screen.draft, screen.help), ("?", True))
+        for ch in "why":
+            screen.key(ch)
+        self.assertEqual((screen.draft, screen.help), ("?why", False))
+        for close in ("esc", "\r"):
+            screen.draft, screen.cursor = "", 0
+            screen.key("?")
+            screen.escape() if close == "esc" else screen.key(close)
+            self.assertEqual((screen.draft, screen.help, screen.running), ("", False, True), close)
+
+    def test_the_cursor_after_a_full_row_starts_the_next_one(self):
+
+        screen = self.screen()
+        screen.draft, screen.cursor = "a" * 18, 18
+        rows, cursor = screen.composer_lines(20)
+        self.assertEqual((rows, cursor), (["a" * 18, ""], (1, 0)))
+        screen.cursor = 17
+        self.assertEqual(screen.composer_lines(20), (["a" * 18], (0, 17)))
 
     def test_up_and_down_move_through_a_wrapped_line_then_to_its_ends(self):
         screen = self.screen()

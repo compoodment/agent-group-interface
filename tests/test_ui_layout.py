@@ -316,6 +316,21 @@ class FormattingTests(unittest.TestCase):
         plain = "".join(t for t, _ in c)
         self.assertIn("snake_case_name 2*3*4", plain)
 
+    def test_wrapped_rows_keep_their_line_s_bar_gutter_or_hanging_indent(self):
+
+        self.spans("")
+        from agentchat import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.highlight = None
+        screen.attr = {"code": 0, "dim": 0, "me": 0}
+        hangs = []
+        spans = screen._spans("- one two three four\n  - five six seven\n12. eight nine ten\n> ab cd ef gh ij\n"
+                              "```\nalpha beta gamma\n```", hangs=hangs)
+        rows = [row.rstrip() for row in flat(text.wrap([("  ", 0)], "  ", spans, 16, hangs=hangs))]
+        self.assertEqual(rows, ["  • one two", "    three four", "    • five six", "      seven",
+                                "  12. eight nine", "      ten", "  ▎ ab cd ef gh", "  ▎ ij", "  ──", "  │ alpha beta",
+                                "  │ gamma", "  ──"])
+
     def test_line_styles(self):
         c = self.spans("> quoted words\n3. third\n- [ ] todo\n- [x] done\n---\n# Title")
         texts = [t for t, _ in c]

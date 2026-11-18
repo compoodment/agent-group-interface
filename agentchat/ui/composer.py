@@ -74,6 +74,10 @@ class Composer:
             for offset, ch in enumerate(line + "\0"):
                 if offset == len(line):
                     if position + offset == self.cursor and cursor is None:
+                        if used >= room:
+                            rows.append(chunk)
+                            starts.append(row_start)
+                            chunk, used, row_start = "", 0, position + offset
                         cursor = (len(rows), used)
                     break
                 size = self._cells(ch, width)
@@ -431,6 +435,9 @@ class Composer:
         self.set_highlight(None)
         if self.help:
             self.help = False
+            if self.asked and self.draft == "?":
+                self.cut(0, 1)
+            self.asked = False
         elif self.menu():
             self.menu_closed = True
         elif self.view is not None:
@@ -566,10 +573,15 @@ class Composer:
                 return False
             self.ctrl_c_at = time.time()
             return True
-        if key == "?" and not self.draft:
-            self.help = not self.help
+        if key == "?" and not self.draft and not self.busy():
+            self.insert("?")
+            self.help = self.asked = True
             return True
-        self.help = False
+        if self.asked and self.draft == "?" and key in ("\r", curses.KEY_ENTER):
+            self.cut(0, 1)
+            self.help = self.asked = False
+            return True
+        self.help = self.asked = False
         options = self.menu()
         if options and key in (curses.KEY_UP, curses.KEY_DOWN):
             step = 1 if key == curses.KEY_DOWN else -1
@@ -770,6 +782,9 @@ class Composer:
         try:
             if not text.lstrip().startswith("/") or text.startswith("//"):
                 final = self.expand(text[1:] if text.startswith("//") else text)
+                final = final.strip("\n").rstrip()
+                if not final.strip():
+                    return
                 if self.writer:
                     self.sending = self._draft_state()
                     if self.drafts:
