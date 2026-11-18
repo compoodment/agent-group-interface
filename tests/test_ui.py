@@ -621,6 +621,12 @@ class DraftEditingTests(unittest.TestCase):
         screen.cursor = 30
         screen.vertical(1)
         self.assertEqual((screen.draft, screen.cursor), ("a" * 40, 40))
+        screen = self.screen(width=1)
+        for draft in ("", "abc", "日本"):
+            for step in (-1, 1, -1):
+                screen.draft, screen.cursor, screen.history_pos = draft, len(draft), None
+                screen.vertical(step)
+                self.assertTrue(0 <= screen.cursor <= len(screen.draft), (draft, step, screen.cursor))
 
     def test_up_on_an_empty_draft_recalls_and_down_walks_back(self):
         screen = self.screen()

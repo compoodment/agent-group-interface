@@ -285,7 +285,9 @@ class Composer:
         bounds = clusters(self.draft, self.chips)
         if position in bounds:
             return position
-        return next(b for b in bounds if b > position) if forward else max(b for b in bounds if b < position)
+        if forward:
+            return next((b for b in bounds if b > position), len(self.draft))
+        return max((b for b in bounds if b < position), default=0)
 
     def _step(self, position, forward):
         ""
@@ -479,8 +481,9 @@ class Composer:
             used += size
             offset += 1
         wrapped = target + 1 < len(starts) and starts[target + 1] == starts[target] + len(rows[target])
-        if wrapped and offset == starts[target + 1]:
+        if wrapped and offset == starts[target + 1] and rows[target]:
             offset -= 1
+
         self.cursor = self.snap(offset, forward=step > 0)
 
     def recall(self, step):
