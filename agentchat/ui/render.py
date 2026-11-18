@@ -419,7 +419,7 @@ class Renderer:
             else:
                 text, attr = f"○ {agent} away", self.attr["dim"]
             if info.get("note"):
-                text += f" · {clean(info['note'])}"
+                text += f" · {' '.join(clean(info['note']).split())}"
             parts.append((text, attr))
         return parts
 

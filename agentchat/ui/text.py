@@ -15,6 +15,31 @@ ISO = re.compile(r"\d{4}-\d\d-\d\dT(\d\d:\d\d)[\d:.]*(?:[+-]\d\d:\d\d|Z)?")
 _widths = {}
 
 
+def _joins(ch):
+    ""
+    return (unicodedata.category(ch) in ("Mn", "Me", "Mc") or "\ufe00" <= ch <= "\ufe0f"
+            or "\U000e0100" <= ch <= "\U000e01ef" or "\U0001f3fb" <= ch <= "\U0001f3ff"
+            or "\U000e0020" <= ch <= "\U000e007f")
+
+
+def clusters(text):
+    ""
+    starts, index = [], 0
+    while index < len(text):
+        starts.append(index)
+        ch = text[index]
+        index += 1
+        if ch == "\r" and text[index:index + 1] == "\n":
+            index += 1
+            continue
+        if "\U0001f1e6" <= ch <= "\U0001f1ff" and index < len(text) and "\U0001f1e6" <= text[index] <= "\U0001f1ff":
+            index += 1
+        while index < len(text) and (_joins(text[index]) or text[index] == "\u200d"):
+            index += 2 if text[index] == "\u200d" and index + 1 < len(text) else 1
+    starts.append(len(text))
+    return starts
+
+
 def cell_width(ch):
     ""
     width = _widths.get(ch)

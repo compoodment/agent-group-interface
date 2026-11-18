@@ -13,7 +13,7 @@ from datetime import datetime
 from agentchat import store
 from agentchat.ui import keys as modified
 from agentchat.ui.shiftkey import shift_held
-from agentchat.ui.text import REPLY, cell_width, clean, duration, fit, parse_duration, text_width
+from agentchat.ui.text import REPLY, cell_width, clean, clusters, duration, fit, parse_duration, text_width
 
 
 QUIT_WINDOW = 2
@@ -275,7 +275,17 @@ class Composer:
         for start, end in self.chip_spans():
             if start < position < end:
                 return end if forward else start
-        return position
+        bounds = clusters(self.draft)
+        if position in bounds:
+            return position
+        return next(b for b in bounds if b > position) if forward else max(b for b in bounds if b < position)
+
+    def _step(self, position, forward):
+        ""
+        bounds = clusters(self.draft)
+        if forward:
+            return next((b for b in bounds if b > position), len(self.draft))
+        return max((b for b in bounds if b < position), default=0)
 
     def cut(self, start, end):
         ""
@@ -565,14 +575,14 @@ class Composer:
             self.newline()
         elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
             if self.cursor:
-                self.cut(self.cursor - 1, self.cursor)
+                self.cut(self._step(self.cursor, False), self.cursor)
         elif key == curses.KEY_DC or key == "\x04":
             if self.cursor < len(self.draft):
-                self.cut(self.cursor, self.cursor + 1)
+                self.cut(self.cursor, self._step(self.cursor, True))
         elif key == curses.KEY_LEFT:
-            self.cursor = self.snap(max(0, self.cursor - 1), forward=False)
+            self.cursor = self._step(self.cursor, False)
         elif key == curses.KEY_RIGHT:
-            self.cursor = self.snap(min(len(self.draft), self.cursor + 1))
+            self.cursor = self._step(self.cursor, True)
         elif key in (curses.KEY_HOME, "\x01"):
             self.cursor = self._line_bounds()[0]
         elif key in (curses.KEY_END, "\x05"):

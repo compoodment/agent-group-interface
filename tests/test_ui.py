@@ -351,6 +351,8 @@ class MentionAndActivityTests(unittest.TestCase):
         screen.claims = {"task:abc": "claude", "task:²": "claude", "task:12": "claude"}
         screen.attr = {"claude": 0, "codex": 0, "dim": 0}
         self.assertIn("on #12", screen.activity(80)[0][0])
+        screen.presence["codex"]["note"] = "reviewing\nthe batch"
+        self.assertIn("reviewing the batch", screen.activity(80)[1][0])
 
 
 class WrapAndShiftTests(unittest.TestCase):
@@ -362,6 +364,17 @@ class WrapAndShiftTests(unittest.TestCase):
             rows = wrap([], "", [("aaaa bbbb ", 0), ("bold", 1), (". Next (", 0), ("@user", 2), (") ok", 0)], width)
             for row in rows[1:]:
                 self.assertFalse("".join(text for text, _ in row).lstrip().startswith((".", ")")), (width, rows))
+
+    def test_visible_characters_edit_whole(self):
+
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat.ui.text import clusters
+        self.assertEqual(clusters("e\u0301x"), [0, 2, 3])
+        self.assertEqual(clusters("👍🏽!"), [0, 2, 3])
+        self.assertEqual(clusters("👨\u200d👩\u200d👧x"), [0, 5, 6])
+        self.assertEqual(clusters("🇳🇱🇧🇪"), [0, 2, 4])
+        self.assertEqual(clusters("❤\ufe0f"), [0, 2])
 
     def test_find_lands_on_a_phrase_that_wrapping_split(self):
 
