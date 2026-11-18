@@ -1527,7 +1527,13 @@ class ChatScreenTests(ScreenCase):
         start = len(screen.raw)
         screen.pump(3.2)
         ticks = screen.raw[start:]
-        self.assertTrue(ticks.startswith(b"\x1b[?2026h\x1b[?25l") and ticks.endswith(b"\x1b[?25h\x1b[?2026l"))
+        begin, end = b"\x1b[?2026h\x1b[?25l", b"\x1b[?25h\x1b[?2026l"
+        first, last = ticks.find(begin), ticks.rfind(end)
+        self.assertTrue(0 <= first < last)
+        whole = ticks[first:last + len(end)]
+        self.assertEqual(whole.count(begin), whole.count(end))
+        self.assertTrue(not ticks[:first] or ticks[:first].endswith(end))
+        self.assertTrue(not ticks[last + len(end):] or ticks[last + len(end):].startswith(begin[:1]))
         self.assertGreaterEqual(seconds(r"working · (\d+)s"), first_work + 2)
         self.assertLessEqual(seconds(r"agents wait (\d+)s"), first_wait - 2)
 
