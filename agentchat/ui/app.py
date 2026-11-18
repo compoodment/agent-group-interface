@@ -136,8 +136,10 @@ def _loop(win, screen):
         poller.register(fd, select.POLLIN)
     hangup = select.POLLHUP | select.POLLERR | select.POLLNVAL
     while True:
+        edited = screen.edited_at
+        due = 1000 if edited is None else int((edited + 1 - time.monotonic()) * 1000) + 5
         try:
-            events = poller.poll(1000)
+            events = poller.poll(max(10, min(1000, due)))
         except InterruptedError:
             events = []
         if any(fd == stdin and flags & hangup for fd, flags in events):
