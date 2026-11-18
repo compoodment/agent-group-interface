@@ -12,7 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-SCRATCH = "/var/tmp"
+SCRATCH = os.environ.get("AGENTCHAT_SCRATCH") or "/var/tmp"
+
 
 
 ARRIVES = 10

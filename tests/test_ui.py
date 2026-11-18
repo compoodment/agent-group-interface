@@ -20,7 +20,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = str(ROOT / "bin" / "chat")
-SCRATCH = "/var/tmp"
+SCRATCH = os.environ.get("AGENTCHAT_SCRATCH") or "/var/tmp"
+
 
 
 def _cells(ch):
