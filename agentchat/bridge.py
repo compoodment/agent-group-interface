@@ -89,7 +89,12 @@ def running():
 
 
 def status():
-    return dict(_state(), running=running())
+    state = _state()
+    alive = running()
+    if not alive:
+
+        state.update(status='stopped', pid=None)
+    return dict(state, running=alive)
 
 
 def queue_codex(thread, pending):

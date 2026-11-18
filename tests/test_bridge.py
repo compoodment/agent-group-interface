@@ -399,11 +399,18 @@ class ProcessDeliveryTests(unittest.TestCase):
 
     def test_process_restart_retains_unacknowledged_wake_identity(self):
         message=store.append_message('user','must survive a watcher restart')
-        bridge.start(THREAD)
+        started=bridge.start(THREAD)
         self.until(lambda:len(self.native.queues())==1)
         self.until(lambda:(bridge.status()['pending'] or {}).get('phase')=='queued')
         original=bridge.status()['pending']['id']
-        bridge.stop();bridge.start(THREAD)
+        child=next(process for process in self.children if process.pid==started['pid'])
+        child.kill()
+        child.wait(timeout=4)
+        stopped=bridge.status()
+        self.assertFalse(stopped['running'])
+        self.assertEqual((stopped['status'], stopped['pid']), ('stopped', None))
+        self.assertEqual(stopped['pending']['id'], original)
+        bridge.start(THREAD)
         self.assertEqual(bridge.status()['pending']['id'],original)
         self.assertEqual(len(self.native.queues()),1)
         self.assertEqual(store.get_ack('codex'),0)
