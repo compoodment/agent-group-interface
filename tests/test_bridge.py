@@ -51,8 +51,13 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.calls,[])
         self.native.status.return_value='idle';self.controller.tick();self.controller.tick()
         self.assertEqual(len(self.calls),1);self.assertEqual(self.calls[0][0],THREAD)
+        timing = store.wake_timing('codex')
+        self.assertEqual(timing['last']['id'], message['id'])
+        self.assertTrue(timing['oldest_unacked']['queued'])
+        self.assertIsNone(timing['last']['ack_s'])
         store.set_ack('codex',message['id']);self.controller.tick()
         self.assertIsNone(bridge._state()['pending']);self.assertEqual(len(self.calls),1)
+        self.assertIsNotNone(store.wake_timing('codex')['last']['ack_s'])
 
     def test_ack_during_native_status_does_not_queue_an_already_handled_message(self):
         message = self.user()

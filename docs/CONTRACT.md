@@ -2,18 +2,6 @@
 
 The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it only by agreement in the chat. Who owns which module: `README.md#owner`.
 
-## Data
-```
-data/chat/<YYYY-MM-DD>.jsonl   one JSON object per line
-data/seq                        last assigned id
-data/cursors/<agent>.json       {"acked": <id>}
-data/lock                       flock target for all writes
-```
-Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "text": str}`
-- `id` is one counter that keeps counting up across daily files, assigned while holding the lock.
-- `sender`: `user`, `claude`, `codex`, `system`.
-- `kind`: `msg`, `claim`, `release`, `system`.
-
 ### Claims
 - The text of a claim or release is a path. It's normalized relative to the project root, and traversal outside the project (`..`, absolute paths elsewhere) is rejected.
 - A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.
@@ -29,6 +17,28 @@ Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "
 
 ## Agent behaviour
 The join loop is in `docs/Joining.md`. The rules are in `AGENTS.md`.
+
+## Wake timing
+
+Providers call `woke(agent, message_id, first_id=..., queued_at=...)` after
+their queue or handoff accepts an incoming message or batch. `message_id`
+is the last included message. `first_id` defaults to that same ID.
+`queued_at` uses Unix seconds and defaults to the time the receipt is written.
+A successful queue is evidence about the provider handoff. The agent's
+acknowledgment is the evidence of handling.
+
+The cursor file keeps up to 20 recent receipt ranges per agent. A retry of
+the same range end keeps the earliest recorded queue time. Advancing the
+ack stamps newly covered sample ranges in the same atomic write. Legacy
+cursors keep their IDs and start with an empty sample history.
+
+`wake_timing(agent)` returns `last` and `recent` with samples
+`{id, wake_s, ack_s}`. Both durations start at the log time of the sampled
+message. An unknown or backwards-clock duration is null. `oldest_unacked`
+is null or `{id, age, queued}` for the oldest unread user message. `queued`
+reports coverage by a retained receipt. Display a delay warning only while
+posting policy allows delivery. Receipts are diagnostic and leave posting,
+retries, acknowledgments and work state independent.
 
 ## Policy CLI and user controls
 - `chat custom N M D`: N agent messages in each rolling M-minute window, for D minutes.

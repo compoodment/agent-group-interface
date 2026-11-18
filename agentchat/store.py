@@ -34,6 +34,7 @@ _RATE_NOTICE = "Agent rate guard: "
 _PAUSE_NOTICE = "Agent pause guard: "
 RATE_LIMIT = 50
 RATE_WINDOW = 600
+WAKE_SAMPLE_LIMIT = 20
 _cache_lock = threading.RLock()
 _file_cache = {}
 _record_signature = None
@@ -918,14 +919,20 @@ def _agent(agent):
         raise ValueError(f"Unknown agent: {agent}")
 
 
-def _ack(agent):
+def _cursor(agent):
     path = CURSOR_DIR / f"{agent}.json"
-    if not path.exists():
-        return 0
     try:
-        return _integer(json.loads(path.read_text())["acked"], "acked id")
+        value = json.loads(path.read_text())
+        _integer(value["acked"], "acked id")
+        return value
+    except FileNotFoundError:
+        return {"acked": 0}
     except (ValueError, TypeError, KeyError) as error:
         raise ValueError(f"Invalid acknowledgment file for {agent}: {path}") from error
+
+
+def _ack(agent):
+    return _cursor(agent)["acked"]
 
 
 def get_ack(agent):
@@ -942,9 +949,96 @@ def set_ack(agent, msg_id):
         last = messages[-1]["id"] if messages else 0
         if msg_id > last:
             raise ValueError(f"Cannot acknowledge {msg_id}; last message is {last}")
-        if msg_id < _ack(agent):
+        cursor = _cursor(agent)
+        if msg_id < cursor["acked"]:
             raise ValueError("Acknowledgments cannot move backwards")
-        _atomic_json(CURSOR_DIR / f"{agent}.json", {"acked": msg_id})
+        if msg_id == cursor["acked"]:
+            return
+        stamp = time.time()
+        samples = _wake_samples(cursor)
+        for sample in samples:
+            if sample["id"] <= msg_id and sample["acked_at"] is None:
+                sample["acked_at"] = stamp
+        _atomic_json(CURSOR_DIR / f"{agent}.json",
+                     {"acked": msg_id, "acked_at": stamp, "wakes": samples})
+
+
+def _timestamp_value(value):
+    try:
+        return type(value) in (int, float) and value >= 0 and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _wake_samples(cursor):
+    samples = cursor.get("wakes")
+    if not isinstance(samples, list):
+        return []
+    result = []
+    for sample in samples[-WAKE_SAMPLE_LIMIT:]:
+        if (isinstance(sample, dict) and type(sample.get("id")) is int
+                and type(sample.get("first_id")) is int and 0 < sample["first_id"] <= sample["id"]
+                and _timestamp_value(sample.get("queued_at"))):
+            posted_at, acked_at = sample.get("posted_at"), sample.get("acked_at")
+            result.append(dict(id=sample["id"], first_id=sample["first_id"], queued_at=sample["queued_at"],
+                               posted_at=posted_at if _timestamp_value(posted_at) else None,
+                               acked_at=acked_at if _timestamp_value(acked_at) else None))
+    return result
+
+
+def woke(agent, message_id, *, first_id=None, queued_at=None):
+    ""
+    _agent(agent)
+    _integer(message_id, "wake position")
+    first = message_id if first_id is None else _integer(first_id, "first wake message")
+    stamp = time.time() if queued_at is None else queued_at
+    if not 0 < first <= message_id or not _timestamp_value(stamp):
+        raise ValueError("Invalid wake range or time")
+    with _locked(exclusive=True):
+        records = _records()
+        end = bisect_right(records, message_id, key=lambda message: message["id"])
+        message = records[end-1] if end else None
+        if (message is None or message["id"] != message_id or message["kind"] != "msg"
+                or message["sender"] == agent):
+            raise ValueError("Wake position must refer to an incoming message")
+        cursor = _cursor(agent)
+        samples = _wake_samples(cursor)
+        previous = next((sample for sample in samples if sample["id"] == message_id), None)
+        if previous is None:
+            samples.append(dict(id=message_id, first_id=first, queued_at=stamp,
+                                posted_at=_timestamp(message, None),
+                                acked_at=cursor.get("acked_at") if cursor["acked"] == message_id else None))
+        else:
+            previous["first_id"] = min(previous["first_id"], first)
+            previous["queued_at"] = min(previous["queued_at"], stamp)
+        bounded = samples[-WAKE_SAMPLE_LIMIT:]
+        if bounded != cursor.get("wakes"):
+            _atomic_json(CURSOR_DIR / f"{agent}.json", dict(cursor, wakes=bounded))
+
+
+def _elapsed(start, end):
+    if _timestamp_value(start) and _timestamp_value(end) and end >= start:
+        return round(end-start, 3)
+    return None
+
+
+def wake_timing(agent):
+    ""
+    _agent(agent)
+    with _locked():
+        cursor = _cursor(agent)
+        samples = _wake_samples(cursor)
+        records = _records()
+        start = bisect_right(records, cursor["acked"], key=lambda message: message["id"])
+        oldest = next((row for row in records[start:] if row["kind"] == "msg" and row["sender"] == USER), None)
+    waiting = None
+    if oldest is not None:
+        id_ = oldest["id"]
+        waiting = dict(id=id_, age=_elapsed(_timestamp(oldest, None), time.time()),
+                       queued=any(sample["first_id"] <= id_ <= sample["id"] for sample in samples))
+    recent = [dict(id=sample["id"], wake_s=_elapsed(sample["posted_at"], sample["queued_at"]),
+                   ack_s=_elapsed(sample["posted_at"], sample["acked_at"])) for sample in samples]
+    return dict(oldest_unacked=waiting, last=recent[-1] if recent else None, recent=recent)
 
 
 def _inotify(directories=None, *, event_mask=0x00000FCE):

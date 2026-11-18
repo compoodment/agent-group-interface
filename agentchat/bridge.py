@@ -204,7 +204,13 @@ class Controller:
             self.session.close()
             _update(status='error', error=str(error)[:500])
             return ACTIVITY_REFRESH
+        queued_at = time.time()
         _queued(pending, warning)
+        if pending['kind'] == 'messages':
+            through = pending['through']
+            first = next((row['id'] for row in unread if row['id'] <= through), through)
+            with suppress(OSError, ValueError):
+                store.woke('codex', through, first_id=first, queued_at=queued_at)
         return 1
 
     def _refresh_presence(self, now):

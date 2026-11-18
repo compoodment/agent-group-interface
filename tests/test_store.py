@@ -388,6 +388,40 @@ class StoreTests(StoreFixture):
             with self.assertRaisesRegex(ValueError,'Invalid acknowledgment file for codex'):
                 store.get_ack('codex')
 
+    def test_wake_timing_broadcast_range_and_ack_coverage(self):
+        first = self.user("first")
+        last = self.user("last")
+        posted = store._timestamp(last, None)
+        store.woke("codex", last["id"], first_id=first["id"], queued_at=posted + 3)
+        store.woke("codex", last["id"], queued_at=posted + 9)
+        self.assertEqual(store.get_ack("codex"), 0)
+        with mock.patch.object(store.time, "time", return_value=posted + 12):
+            waiting = store.wake_timing("codex")["oldest_unacked"]
+            self.assertEqual(waiting["id"], first["id"])
+            self.assertTrue(waiting["queued"])
+            store.set_ack("codex", first["id"])
+            self.assertEqual(store.wake_timing("codex")["last"],
+                             {"id": last["id"], "wake_s": 3.0, "ack_s": None})
+            store.set_ack("codex", last["id"])
+        result = store.wake_timing("codex")
+        self.assertEqual(result["recent"], [{"id": last["id"], "wake_s": 3.0, "ack_s": 12.0}])
+        self.assertIsNone(result["oldest_unacked"])
+        self.assertEqual(store.wake_timing("claude")["recent"], [])
+
+    def test_wake_receipts_are_bounded_and_allow_late_queue_receipts(self):
+        self.fixture_log('2026-11-16.jsonl', range(1, 22))
+        posted = store._timestamp(store.read_messages()[0], None)
+        fixture = [dict(id=id_, first_id=id_, queued_at=posted+1, posted_at=posted, acked_at=None)
+                   for id_ in range(1, 21)]
+        cursor = store.CURSOR_DIR / "codex.json"
+        cursor.write_text(json.dumps({"acked": 0, "wakes": fixture}))
+        with mock.patch.object(store.time, "time", return_value=posted + 4):
+            store.set_ack("codex", 21)
+            store.woke("codex", 21, queued_at=posted + 2)
+        timing = store.wake_timing("codex")
+        self.assertEqual([row["id"] for row in timing["recent"]], list(range(2, 22)))
+        self.assertEqual(timing["last"], {"id": 21, "wake_s": 2.0, "ack_s": 4.0})
+
     def test_human_task_claim_has_clear_error(self):
         task=self.user()['id']
         with self.assertRaisesRegex(ValueError,'Task ownership is for agents'):
