@@ -33,6 +33,7 @@ NAMES = ("@claude", "@codex", "@all")
 COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
             "/resume", "/who", "/help", "/quit")
 PASTE_START, PASTE_END = "[200~", "[201~"
+PASTE_IDLE = 2.0
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")
 CHIP_CHARS, CHIP_LINES = 1000, 12
 CHIP_FIRST = 0xF0000
@@ -104,6 +105,10 @@ class Composer:
         index = 0
         while index < len(keys):
             key = keys[index]
+            if self.pasting is not None and time.monotonic() - self.paste_at > PASTE_IDLE:
+                self.paste("".join(self.pasting).replace("\r\n", "\n").replace("\r", "\n"))
+                self.pasting = None
+
             if self.pasting is not None:
                 if key == "\x1b" and "".join(str(k) for k in keys[index + 1:index + 6]) == PASTE_END:
                     self.paste("".join(self.pasting).replace("\r\n", "\n").replace("\r", "\n"))
@@ -115,6 +120,7 @@ class Composer:
                     break
                 if isinstance(key, str):
                     self.pasting.append(key)
+                    self.paste_at = time.monotonic()
                 index += 1
                 continue
             if key == "\x1b":
@@ -127,7 +133,7 @@ class Composer:
                     if started:
                         break
                 if "".join(str(k) for k in rest[:5]) == PASTE_START:
-                    self.pasting = []
+                    self.pasting, self.paste_at = [], time.monotonic()
                     index += 6
                     continue
                 alt = self.alt_keys().get(rest[0]) if rest else None

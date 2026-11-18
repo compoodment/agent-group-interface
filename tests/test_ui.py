@@ -1266,6 +1266,14 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "Usage: /claim path/to/file" in screen.term.text()))
         self.assertNotIn("did you mean", screen.term.text())
 
+    def test_a_paste_whose_end_never_comes_lets_go_after_a_pause(self):
+
+        screen = self.open()
+        screen.type("\x1b[200~half a paste")
+        screen.pump(2.4)
+        screen.type(" and typing")
+        self.assertTrue(screen.until(lambda: "❯ half a paste and typing" in screen.term.text()))
+
     def test_history_recall_waits_while_a_send_is_in_flight(self):
         env, gate, _ = self.journal_shim()
         screen = self.open(**env)

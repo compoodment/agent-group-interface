@@ -104,6 +104,7 @@ class Screen(Renderer, Composer):
         self.menu_index = 0
         self.menu_closed = False
         self.pasting = None
+        self.paste_at = 0.0
         self.chips = {}
         self.chip_count = 0
         self.saved_draft = ("", {})
