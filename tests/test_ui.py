@@ -437,6 +437,13 @@ class ChipTests(unittest.TestCase):
             screen.draft, screen.cursor = draft, len(draft)
             screen.key(curses.KEY_BACKSPACE)
             self.assertEqual(screen.draft, left, repr(draft))
+        screen.draft, screen.cursor = "", 0
+        screen.paste("👍\u200d")
+        screen.paste("x" * 1001)
+        screen.key(curses.KEY_BACKSPACE)
+        self.assertEqual(screen.draft, "👍\u200d")
+        from agentchat.ui.text import clusters
+        self.assertEqual(clusters("👍\u200d\U00020000"), [0, 2, 3])
         screen.draft, screen.cursor = "\u0301", 0
         screen.key("e")
         self.assertEqual(screen.cursor, 2)

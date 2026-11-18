@@ -22,9 +22,13 @@ def _joins(ch):
             or "\U000e0020" <= ch <= "\U000e007f")
 
 
+PICTOGRAPHS = ((0x1F000, 0x1FAFF), (0x2600, 0x27BF), (0x2300, 0x23FF), (0x2B00, 0x2BFF))
+
+
 def _pictographic(ch):
     ""
-    return ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF or unicodedata.category(ch) == "So"
+    code = ord(ch)
+    return any(low <= code <= high for low, high in PICTOGRAPHS) or (code < 0x10000 and unicodedata.category(ch) == "So")
 
 
 def clusters(text):
