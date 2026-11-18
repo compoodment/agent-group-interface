@@ -157,6 +157,40 @@ class StoreTests(StoreFixture):
         with self.assertRaises(store.ClaimConflict):store.take_task('claude',targeted)
         store.take_task('codex',targeted)
 
+    def test_task_handoff_stays_open_and_completion_closes_it(self):
+        request = self.user("repair this")
+        task = request["id"]
+        store.take_task("codex", task)
+        release = store.release_task("codex", task)
+        self.assertEqual(store.list_tasks()[0]["state"], "released")
+        self.assertIsNone(store.list_tasks()[0]["owner"])
+        self.assertNotIn("done", release)
+        store.take_task("claude", task)
+        with self.assertRaises(store.ClaimConflict):
+            store.release_task("codex", task, done=True)
+        completion = store.release_task("claude", task, done=True, result="fixed in abc123")
+        self.assertEqual(completion["kind"], "release")
+        self.assertTrue(completion["done"])
+        self.assertEqual(store.list_tasks(), [{
+            "id": task, "text": request["text"], "ts": request["ts"], "state": "done",
+            "owner": "claude", "result": "fixed in abc123", "event_id": completion["id"],
+        }])
+        self.assertEqual(store.active_claims(), {})
+        self.assertEqual(store.release_task("claude", task, done=True, result="fixed in abc123"), completion)
+        self.assertEqual(store.last_id(), completion["id"])
+        with self.assertRaises(store.ClaimConflict):
+            store.release_task("claude", task, done=True, result="different")
+        with self.assertRaises(store.ClaimConflict):
+            store.take_task("codex", task)
+
+    def test_completion_metadata_is_only_valid_on_agent_task_releases(self):
+        completion = dict(self.user(), sender="codex", text="task:1", kind="release", done=True)
+        self.assertEqual(store._parse_record(json.dumps(completion), "fixture"), completion)
+        for invalid in (dict(sender="user"), dict(kind="msg"), dict(text="README.md"),
+                        dict(text="task:0"), dict(done=False), dict(result=" ")):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Invalid log record"):
+                store._parse_record(json.dumps(dict(completion, **invalid)), "fixture")
+
     def test_claim_overlap_release_and_escape(self):
         store.append_message('codex','agentchat','claim')
         with self.assertRaises(store.ClaimConflict):store.append_message('claude','agentchat/ui.py','claim')

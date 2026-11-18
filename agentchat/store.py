@@ -29,6 +29,7 @@ SENDERS = (USER, "system") + AGENTS
 KINDS = ("msg", "claim", "release", "system")
 GUARD_LIMIT = 4
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
+TASK_KEY = re.compile(r"task:[1-9][0-9]*")
 _GUARD_NOTICE = "Agent loop guard: "
 _RATE_NOTICE = "Agent rate guard: "
 _PAUSE_NOTICE = "Agent pause guard: "
@@ -179,6 +180,12 @@ def _parse_record(line, location):
             _request_id(message["request_id"])
             if message["kind"] != "msg" or message["sender"] == "system":
                 raise ValueError("request_id is only valid for participant messages")
+        if "done" in message:
+            if (message.get("done") is not True or message["kind"] != "release"
+                    or message["sender"] not in AGENTS or not TASK_KEY.fullmatch(message["text"])):
+                raise ValueError("Completion requires an agent task release")
+            if "result" in message and (not isinstance(message["result"], str) or not message["result"].strip()):
+                raise ValueError("Task result must contain text")
         return message
     except (ValueError, UnicodeError) as error:
         raise ValueError(f"Invalid log record at {location}: {error}") from error
@@ -275,11 +282,11 @@ def _summary(messages):
                        and all(a is b for a, b in zip(messages, previous[0])))
         if incremental:
             old = previous[1]
-            result = dict(old, claims=dict(old["claims"]), times=list(old["times"]),
+            result = dict(old, claims=dict(old["claims"]), tasks=dict(old["tasks"]), times=list(old["times"]),
                           rate_notices=list(old["rate_notices"]))
             tail = messages[len(previous[0]):]
         else:
-            result = {"streak": 0, "noticed": False, "claims": {},
+            result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
                       "times": [], "rate_notices": []}
             tail = messages
         now = time.time()
@@ -295,10 +302,19 @@ def _summary(messages):
                     result["noticed"] = True
                 elif text.startswith(_RATE_NOTICE):
                     result["rate_notices"].append(_timestamp(message, 0))
-            if kind == "claim":
-                result["claims"][text] = sender
-            elif kind == "release" and result["claims"].get(text) == sender:
-                del result["claims"][text]
+            if kind in ("claim", "release"):
+                claims, tasks = result["claims"], result["tasks"]
+                task = TASK_KEY.fullmatch(text) is not None
+                if kind == "claim":
+                    if task and tasks.get(text, {}).get("done"):
+                        continue
+                    claims[text] = sender
+                elif claims.get(text) == sender:
+                    del claims[text]
+                else:
+                    continue
+                if task:
+                    tasks[text] = message
         result["times"].sort()
         result["rate_notices"].sort()
         _summary_cache = (messages, result)
@@ -523,7 +539,7 @@ def _overlaps(first, second):
     return a[:len(b)] == b or b[:len(a)] == a
 
 
-def _write_record(sender, text, kind, messages, request_id=None):
+def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -532,6 +548,10 @@ def _write_record(sender, text, kind, messages, request_id=None):
                "sender": sender, "kind": kind, "text": text}
     if request_id is not None:
         message["request_id"] = request_id
+    if done:
+        message["done"] = True
+        if result is not None:
+            message["result"] = result
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
@@ -671,6 +691,9 @@ def append_message(sender, text, kind="msg", *, request_id=None):
             source = next((m for m in messages if m["id"] == task_id), None)
             if source is None or source["sender"] != USER or source["kind"] != "msg":
                 raise ValueError(f"Task {task_id} must refer to a user message")
+            completed = _summary(messages)["tasks"].get(text, {})
+            if completed.get("done"):
+                raise ClaimConflict(f"Task {task_id} was completed by {completed['sender']}")
             assigned = mentioned_agents(source["text"])
             if len(assigned) == 1 and sender not in assigned:
                 raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}")
@@ -692,10 +715,8 @@ def append_message(sender, text, kind="msg", *, request_id=None):
                 for held, holder in claims.items():
                     if holder != sender and _overlaps(text, held):
                         raise ClaimConflict(f"{text} overlaps {held}, held by {holder}")
-            elif claims.get(text) != sender:
-                holder = claims.get(text)
-                raise ClaimConflict(f"{text} is held by {holder}" if holder else
-                                    f"No active claim for {text}")
+            else:
+                _require_claim(claims, text, sender)
         return _write_record(sender, text, kind, messages, request_id)
 
 
@@ -708,13 +729,56 @@ def take_task(agent, msg_id):
     return append_message(agent, f"task:{msg_id}", kind="claim")
 
 
-def release_task(agent, msg_id):
+def _require_claim(claims, text, sender):
+    holder = claims.get(text)
+    if holder != sender:
+        raise ClaimConflict(f"{text} is held by {holder}" if holder else f"No active claim for {text}")
+
+
+def release_task(agent, msg_id, *, done=False, result=None):
     ""
     _agent(agent)
     _integer(msg_id, "task id")
     if msg_id == 0:
         raise ValueError("Task id must be positive")
-    return append_message(agent, f"task:{msg_id}", kind="release")
+    if type(done) is not bool:
+        raise ValueError("Task completion must be a boolean")
+    if result is not None and (not done or not isinstance(result, str) or not result.strip()):
+        raise ValueError("A completion result must contain text")
+    key = f"task:{msg_id}"
+    if not done:
+        return append_message(agent, key, kind="release")
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        summary = _summary(messages)
+        prior = summary["tasks"].get(key, {})
+        if prior.get("done"):
+            if prior["sender"] == agent and prior.get("result") == result:
+                _sync_committed_logs()
+                return dict(prior)
+            raise ClaimConflict(f"Task {msg_id} was completed by {prior['sender']}")
+        _require_claim(summary["claims"], key, agent)
+        return _write_record(agent, key, "release", messages, done=True, result=result)
+
+
+def list_tasks():
+    ""
+    with _locked():
+        messages = _records()
+        events = _summary(messages)["tasks"]
+        rows = []
+        for key, event in events.items():
+            msg_id = int(key[5:])
+            end = bisect_right(messages, msg_id, key=lambda message: message["id"])
+            source = messages[end-1] if end else None
+            if source is None or source["id"] != msg_id or source["sender"] != USER or source["kind"] != "msg":
+                continue
+            state = "done" if event.get("done") else {"claim": "claimed", "release": "released"}[event["kind"]]
+            rows.append(dict(id=msg_id, text=source["text"], ts=source["ts"], state=state,
+                             owner=event["sender"] if state != "released" else None,
+                             result=event.get("result") if state == "done" else None, event_id=event["id"]))
+    return sorted(rows, key=lambda row: row["event_id"], reverse=True)
 
 
 def read_messages(after_id=None, limit=None):

@@ -54,10 +54,13 @@ def _parser():
     search.add_argument("--last", type=int, default=50, metavar="N")
     search.add_argument("--before", type=int, dest="before_id", metavar="ID")
     for command, help_text in [("take", "Atomically claim a user request before starting work"),
-                               ("release-task", "Release a completed or handed-off request")]:
+                               ("release-task", "Release ownership of a request"),
+                               ("done", "Mark an owned request complete")]:
         task = commands.add_parser(command, help=help_text)
         task.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
         task.add_argument("id", type=int, help="User message id")
+        if command == "done":
+            task.add_argument("--result", help="Optional completion summary or reference")
     bridge = commands.add_parser("bridge", help="Manage the same-session Codex watcher")
     bridge.add_argument("action", choices=("start", "status", "stop", "retry", "probe", "confirm"))
     bridge.add_argument("wake_id", nargs="?")
@@ -93,6 +96,9 @@ def main(argv=None):
         elif args.command in ("take", "release-task"):
             action = store.take_task if args.command == "take" else store.release_task
             print(json.dumps(action(args.agent, args.id), ensure_ascii=False))
+        elif args.command == "done":
+            value = store.release_task(args.agent, args.id, done=True, result=args.result)
+            print(json.dumps(value, ensure_ascii=False))
         elif args.command == "ack":
             store.set_ack(args.agent, args.id)
         elif args.command == "status":
