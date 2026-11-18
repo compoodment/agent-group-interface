@@ -112,6 +112,8 @@ def wrap(first, indent, segments, width, first_width=None, hangs=()):
         fresh = False
         rows.append(row)
         hang = list(hangs[source]) if not hard and source < len(hangs) else []
+        if text_width(indent) + sum(text_width(text) for text, _ in hang) > width // 2:
+            hang = []
         row = ([(indent, 0)] if indent else []) + hang
         start = text_width(indent) + sum(text_width(text) for text, _ in hang)
         used, limit = start, width

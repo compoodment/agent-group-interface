@@ -331,6 +331,18 @@ class FormattingTests(unittest.TestCase):
                                 "  12. eight nine", "      ten", "  ▎ ab cd ef gh", "  ▎ ij", "  ──", "  │ alpha beta",
                                 "  │ gamma", "  ──"])
 
+    def test_a_hang_never_pushes_a_row_past_its_width(self):
+
+        import random
+        rng = random.Random(7)
+        atoms = ["a", "bb", "dddd", "日本", "👍🏽", " ", "\n", "x" * 30]
+        for _ in range(3000):
+            width = rng.randint(4, 40)
+            spans = [("".join(rng.choice(atoms) for _ in range(rng.randint(1, 12))), 0)]
+            hangs = [[(" " * rng.randint(0, 30), 0)] if rng.random() < .7 else [("│ ", 0)] for _ in range(20)]
+            for row in flat(text.wrap([("  ", 0)], "  ", spans, width, hangs=hangs)):
+                self.assertLessEqual(text.text_width(row), max(width, 4), (width, spans))
+
     def test_line_styles(self):
         c = self.spans("> quoted words\n3. third\n- [ ] todo\n- [x] done\n---\n# Title")
         texts = [t for t, _ in c]
