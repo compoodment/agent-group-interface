@@ -64,7 +64,7 @@ class ChannelTest(unittest.TestCase):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}}) + "\n")
         self.proc.stdin.flush()
         while True:
-            message = self.get()
+            message = self.get(ARRIVES)
             self.assertIsNotNone(message, f"no reply to {method}")
             if message.get("id") == ident:
                 return message
