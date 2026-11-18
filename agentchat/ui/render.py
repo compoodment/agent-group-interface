@@ -376,7 +376,8 @@ class Renderer:
             info = self.presence.get(agent, {})
             state = info.get("state", "unknown")
             held = sorted(int(path[5:]) for path, who in self.claims.items()
-                          if who == agent and path.startswith("task:") and path[5:].isdigit())
+                          if who == agent and path.startswith("task:")
+                          and path[5:].isascii() and path[5:].isdigit())
 
             newest = f"#{held[-1]}" + (f" +{len(held) - 1}" if len(held) > 1 else "") if held else ""
             task = f" on {newest}" if held else ""

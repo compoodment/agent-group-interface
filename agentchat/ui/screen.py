@@ -317,7 +317,7 @@ class Screen(Renderer, Composer):
             if error:
                 reason = error.strerror.lower() if isinstance(error, OSError) and error.strerror else str(error)
                 self.note(f"Not sent: {reason} · your text is still here, press Enter to retry", "error", sticky=True)
-                self._replay_typed_ahead()
+                self._keep_typed_ahead()
                 continue
             self.draft, self.cursor, self.history_pos, self.stash, self.chips = "", 0, None, "", {}
             self.stash_chips = {}
@@ -330,6 +330,15 @@ class Screen(Renderer, Composer):
                 self.note(f"Sent · the screen couldn't refresh yet: {error}", "error", sticky=True)
             self._replay_typed_ahead()
         return changed
+
+    def _keep_typed_ahead(self):
+        ""
+        ahead, self.typed_ahead = self.typed_ahead, []
+        text = "".join("\n" if key in ("\r", "\n") else key for key in ahead
+                       if key in ("\r", "\n") or key.isprintable())
+        if text.strip():
+            self.draft = self.draft.rstrip("\n") + "\n" + text.lstrip("\n")
+            self.cursor = len(self.draft)
 
     def _replay_typed_ahead(self):
         ""

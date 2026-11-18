@@ -348,7 +348,7 @@ class MentionAndActivityTests(unittest.TestCase):
         from agentchat import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.presence = {"claude": {"state": "working"}, "codex": {"state": "listening"}}
-        screen.claims = {"task:abc": "claude", "task:12": "claude"}
+        screen.claims = {"task:abc": "claude", "task:²": "claude", "task:12": "claude"}
         screen.attr = {"claude": 0, "codex": 0, "dim": 0}
         self.assertIn("on #12", screen.activity(80)[0][0])
 
@@ -1265,6 +1265,28 @@ class ChatScreenTests(ScreenCase):
         screen.type("\x15/claim\r\r")
         self.assertTrue(screen.until(lambda: "Usage: /claim path/to/file" in screen.term.text()))
         self.assertNotIn("did you mean", screen.term.text())
+
+    def test_a_failed_send_keeps_what_was_typed_meanwhile_without_sending_it(self):
+
+        env, gate, _ = self.journal_shim()
+        screen = self.open(**env)
+        screen.chat("say", "--from", "user", "first")
+        screen.until(lambda: "first" in screen.term.text())
+        log = next((Path(self.data) / "chat").glob("*.jsonl"))
+        Path(gate).touch()
+        screen.type("lost?\r")
+        self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
+        screen.type("next\rline")
+        screen.pump(0.3)
+        log.chmod(0o444)
+        os.remove(gate)
+        self.assertTrue(screen.until(lambda: "Not sent" in screen.term.text()))
+        log.chmod(0o644)
+        screen.pump(0.5)
+        self.assertEqual([m["text"] for m in screen.messages()], ["first"])
+        self.assertIn("lost?", screen.term.text())
+        self.assertIn("line", screen.term.text())
+        self.assertNotIn("lost?next", screen.term.text())
 
     def test_a_paste_whose_end_never_comes_lets_go_after_a_pause(self):
 
