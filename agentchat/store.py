@@ -358,14 +358,17 @@ def _validate_policy(value, *, nested=False):
     if mode == "custom":
         if value['limit'] < 1:
             raise ValueError("Message limit must be positive")
-        for name in ("window_s", "expires_at"):
-            number = value.get(name)
-            if type(number) not in (int, float) or not math.isfinite(number) or number <= 0:
-                raise ValueError(f"Invalid policy {name}")
-        if value['expires_at'] > time.time() + 86400:
-            raise ValueError('Policy expiry exceeds one day')
-        if value['window_s'] > 86400:
+        window = value.get('window_s')
+        if type(window) not in (int, float) or not 0 < window:
+            raise ValueError("Invalid policy window_s")
+        if window > 86400:
             raise ValueError("Policy window exceeds one day")
+        expires = value['expires_at']
+        if expires is not None:
+            if type(expires) not in (int, float) or not 0 < expires:
+                raise ValueError("Invalid policy expires_at")
+            if expires > time.time() + 86400:
+                raise ValueError('Policy expiry exceeds one day')
     else:
         default = _policy(mode)
         parameters = (value['limit'], value.get('window_s'), value.get('expires_at'))
@@ -378,6 +381,10 @@ def _validate_policy(value, *, nested=False):
     return policy
 
 
+def _custom_expired(policy, now):
+    return policy['mode'] == 'custom' and policy['expires_at'] is not None and policy['expires_at'] <= now
+
+
 def _current_policy(now):
     try:
         value = _validate_policy(json.loads((DATA_DIR / "policy.json").read_text()))
@@ -386,7 +393,7 @@ def _current_policy(now):
         return dict(_policy('custom'), limit=RATE_LIMIT, window_s=RATE_WINDOW, expires_at=expires) if expires else _policy()
     except (ValueError, KeyError, TypeError):
         return _policy('wait')
-    if value['mode'] == 'custom' and value['expires_at'] <= now:
+    if _custom_expired(value, now):
         return _policy()
     return value
 
@@ -448,6 +455,7 @@ def _save_policy(policy, messages):
 
 
 def set_policy(mode, *, limit=None, window_s=None, duration_s=None):
+    ""
     if not isinstance(mode, str):
         raise ValueError('Policy mode must be a string')
     mode = {'auto': 'custom', 'quiet': 'paused'}.get(mode, mode)
@@ -457,20 +465,25 @@ def set_policy(mode, *, limit=None, window_s=None, duration_s=None):
         _integer(limit, 'message limit')
         if limit < 1:
             raise ValueError('Message limit must be positive')
-        for name, number in [('window', window_s), ('duration', duration_s)]:
-            if type(number) not in (int, float) or not math.isfinite(number) or not 0 < number <= 86400:
+        intervals = [('window', window_s)]
+        if duration_s is not None:
+            intervals.append(('duration', duration_s))
+        for name, number in intervals:
+            if type(number) not in (int, float) or not 0 < number <= 86400:
                 raise ValueError(f'Policy {name} must be finite, positive and at most 86400 seconds')
     elif any(value is not None for value in (limit, window_s, duration_s)):
         raise ValueError('Only custom accepts custom rate/duration parameters')
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
-        current = _current_policy(time.time())
+        now = time.time()
+        current = _current_policy(now)
         if mode == 'paused' and current['mode'] == 'paused':
             return _guard_state(messages)[0]
         policy = _policy(mode, start_after_id=messages[-1]['id'] if messages else 0)
         if mode == 'custom':
-            policy.update(limit=limit, window_s=window_s, expires_at=time.time()+duration_s)
+            policy.update(limit=limit, window_s=window_s,
+                          expires_at=now + duration_s if duration_s is not None else None)
         elif mode == 'paused':
             policy['resume'] = current
         return _save_policy(policy, messages)
@@ -480,11 +493,12 @@ def resume_policy():
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
-        current = _current_policy(time.time())
+        now = time.time()
+        current = _current_policy(now)
         if current['mode'] != 'paused':
             return _guard_state(messages)[0]
         policy = dict(current['resume'])
-        if policy['mode'] == 'custom' and policy['expires_at'] <= time.time():
+        if _custom_expired(policy, now):
             policy = _policy()
         policy['start_after_id'] = messages[-1]['id'] if messages else 0
         return _save_policy(policy, messages)

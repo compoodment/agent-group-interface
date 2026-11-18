@@ -36,10 +36,11 @@ def _parser():
     heartbeat.add_argument("--ttl", type=float, default=90)
     auto = commands.add_parser("auto", help="Legacy fixed-rate timed policy")
     auto.add_argument("--seconds", type=float, required=True)
-    custom = commands.add_parser("custom", help="Set messages/window-minutes/duration-minutes")
+    custom = commands.add_parser("custom", help="Set a custom message budget")
     custom.add_argument("limit", type=int)
     custom.add_argument("window_minutes", type=float)
-    custom.add_argument("duration_minutes", type=float)
+    custom.add_argument("duration_minutes", type=float, nargs="?",
+                        help="Optional duration in minutes. Omit to keep the budget until changed.")
     mode = commands.add_parser("mode", help="Choose a posting policy")
     mode.add_argument("mode", choices=("normal", "wait", "paused", "resume"))
     commands.add_parser("pause", help="Pause agent posts")
@@ -108,8 +109,10 @@ def main(argv=None):
         elif args.command == "auto":
             print(json.dumps(store.set_autonomy(args.seconds)))
         elif args.command == "custom":
+            duration = args.duration_minutes
             print(json.dumps(store.set_policy("custom", limit=args.limit,
-                             window_s=args.window_minutes*60, duration_s=args.duration_minutes*60)))
+                             window_s=args.window_minutes * 60,
+                             duration_s=duration * 60 if duration is not None else None)))
         elif args.command in ("mode", "pause", "resume"):
             mode = args.mode if args.command == "mode" else ("paused" if args.command == "pause" else "resume")
             print(json.dumps(store.resume_policy() if mode == "resume" else store.set_policy(mode)))

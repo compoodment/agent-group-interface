@@ -753,6 +753,29 @@ class PolicyTests(StoreFixture):
             status=store.guard_status();self.assertEqual(status['mode'],'normal')
             self.assertFalse(status['blocked']);self.assertEqual(status['used'],6)
 
+    def test_persistent_custom_refills_and_survives_pause(self):
+        start = time.time()
+        store.set_policy('custom', limit=1, window_s=60)
+        store.append_message('codex', 'uses the budget')
+        with self.assertRaises(store.GuardBlocked):
+            store.append_message('claude', 'no capacity')
+
+        with mock.patch.object(store.time, 'time', return_value=start + 86401):
+            status = store.guard_status()
+            self.assertEqual((status['mode'], status['limit'], status['expires_at']), ('custom', 1, None))
+            self.assertFalse(status['blocked'])
+            self.assertEqual(store.set_policy('paused')['mode'], 'paused')
+            resumed = store.resume_policy()
+            self.assertEqual((resumed['mode'], resumed['limit'], resumed['expires_at']), ('custom', 1, None))
+
+    def test_persistent_custom_requires_an_explicit_null_expiry_on_disk(self):
+        store.set_policy('custom', limit=4, window_s=60)
+        path = store.DATA_DIR / 'policy.json'
+        saved = json.loads(path.read_text())
+        self.assertIsNone(saved.pop('expires_at'))
+        path.write_text(json.dumps(saved))
+        self.assertEqual(store.guard_status()['mode'], 'wait')
+
     def test_legacy_normal_policy_adopts_the_new_limit_even_after_pause(self):
         path = store.DATA_DIR / 'policy.json'
         store.set_policy('normal')
@@ -838,7 +861,8 @@ class PolicyTests(StoreFixture):
                 ('custom',{}),('custom',dict(limit=True,window_s=60,duration_s=60)),
                 ('custom',dict(limit=0,window_s=60,duration_s=60)),
                 ('custom',dict(limit=5,window_s=float('nan'),duration_s=60)),
-                ('custom',dict(limit=5,window_s=60,duration_s=86401))]:
+                ('custom',dict(limit=5,window_s=60,duration_s=86401)),
+                ('custom',dict(limit=5,window_s=60,duration_s=0))]:
             with self.assertRaises(ValueError):store.set_policy(mode,**kwargs)
         self.assertEqual(store.read_messages(),[])
 
@@ -856,6 +880,9 @@ class PolicyTests(StoreFixture):
         self.assertEqual(command('custom','10','1','60')['limit'],10)
         self.assertEqual(command('pause')['mode'],'paused')
         self.assertEqual(command('resume')['mode'],'custom')
+        self.assertIsNone(command('custom', '4', '1')['expires_at'])
+        persisted = command('guard')
+        self.assertEqual((persisted['mode'], persisted['limit'], persisted['expires_at']), ('custom', 4, None))
         normal = command('mode','normal')
         self.assertEqual((normal['mode'], normal['limit']), ('normal', 10))
 
