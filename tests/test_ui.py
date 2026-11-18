@@ -353,6 +353,32 @@ class MentionAndActivityTests(unittest.TestCase):
         self.assertIn("on #12", screen.activity(80)[0][0])
 
 
+class WrapAndShiftTests(unittest.TestCase):
+    def test_punctuation_stays_with_a_styled_word(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat.ui.text import wrap
+        for width in range(12, 30):
+            rows = wrap([], "", [("aaaa bbbb ", 0), ("bold", 1), (". Next (", 0), ("@user", 2), (") ok", 0)], width)
+            for row in rows[1:]:
+                self.assertFalse("".join(text for text, _ in row).lstrip().startswith((".", ")")), (width, rows))
+
+    def test_a_dead_x_connection_is_noticed_before_xlib_touches_it(self):
+
+        import socket
+        import sys
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from agentchat.ui import shiftkey
+        ours, theirs = socket.socketpair()
+        library = mock.Mock()
+        library.XConnectionNumber.return_value = ours.fileno()
+        self.assertTrue(shiftkey._alive(object(), library))
+        theirs.close()
+        self.assertFalse(shiftkey._alive(object(), library))
+        ours.close()
+
+
 class ChipTests(unittest.TestCase):
     ""
 
@@ -1295,6 +1321,40 @@ class ChatScreenTests(ScreenCase):
         screen.pump(2.4)
         screen.type(" and typing")
         self.assertTrue(screen.until(lambda: "❯ half a paste and typing" in screen.term.text()))
+
+    def test_find_shows_the_match_with_its_sender_even_in_a_folded_message(self):
+
+        screen = self.open()
+        long = "\n".join(f"line {n}" for n in range(1, 31)) + "\nthe NEEDLE is on line 31"
+        screen.chat("say", "--from", "codex", long)
+        for n in range(8):
+            screen.chat("say", "--from", "user", f"filler {n}")
+        screen.until(lambda: "filler 7" in screen.term.text())
+        screen.type("/find needle\r")
+        self.assertTrue(screen.until(lambda: "NEEDLE" in screen.term.text()))
+        screen.type("\x1b")
+        screen.chat("say", "--from", "codex", "the unique zebra token")
+        for n in range(8):
+            screen.chat("say", "--from", "user", f"more {n}")
+        screen.until(lambda: "more 7" in screen.term.text())
+        screen.type("/find zebra\r")
+        self.assertTrue(screen.until(lambda: "Found #" in screen.term.text()))
+        rows = screen.term.text().splitlines()
+        top = next(n for n, row in enumerate(rows) if row.strip())
+        self.assertIn("codex", rows[top])
+
+    def test_reading_older_messages_stays_put_when_new_ones_arrive(self):
+        screen = self.open()
+        for n in range(40):
+            screen.chat("say", "--from", "user", f"message {n}")
+        screen.until(lambda: "message 39" in screen.term.text())
+        screen.type("\x1b[5~")
+        self.assertTrue(screen.until(lambda: "Esc to jump" in screen.term.text()))
+        screen.pump(0.3)
+        shown = [row for row in screen.term.text().splitlines() if "message" in row]
+        screen.chat("say", "--from", "user", "a new one\nwith a second line")
+        screen.pump(1.0)
+        self.assertEqual([row for row in screen.term.text().splitlines() if "message" in row], shown)
 
     def test_history_recall_waits_while_a_send_is_in_flight(self):
         env, gate, _ = self.journal_shim()

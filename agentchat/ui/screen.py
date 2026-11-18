@@ -61,6 +61,7 @@ class Screen(Renderer, Composer):
         self.expanded = set()
         self.body_height = 20
         self.hint_shown = False
+        self.pinned = None
         self.rows_top, self.shown_rows, self.row_owners = 0, [], []
         self.found = None
         self.highlight = None
@@ -163,6 +164,10 @@ class Screen(Renderer, Composer):
         else:
             new = store.read_messages(self.last_id)
         ring, notify = False, []
+
+
+        anchored = not initial and new and self.scroll and self.view is None
+        before = self._transcript_rows() if anchored else 0
         for message in new:
             self._add(message)
             if not initial and message["sender"] != store.USER:
@@ -176,12 +181,17 @@ class Screen(Renderer, Composer):
                     self.away += 1
         if new:
             self.last_id = new[-1]["id"]
+        if anchored:
+            self.scroll += max(0, self._transcript_rows() - before)
         if not initial:
             self.request_status()
         if ring:
             curses.beep()
         if notify:
             self.desktop_notify(notify)
+
+    def _transcript_rows(self):
+        return sum(len(block) for _, block in self.blocks_backward(self.cache_width or 80))
 
     def _add(self, message):
         if len(self.messages) >= HISTORY:

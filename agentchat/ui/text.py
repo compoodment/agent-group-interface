@@ -67,36 +67,57 @@ def wrap(first, indent, segments, width, first_width=None):
         rows.append(row)
         row, used, limit = [(indent, 0)] if indent else [], start, width
 
+
+
+    tokens = []
     for text, attr in segments:
         for number, line in enumerate(text.split("\n")):
             if number:
-                newline()
-                fresh = True
-            for word in re.split(r"(\s+)", line):
-                if not word:
+                tokens.append(("newline",))
+            for piece in re.split(r"(\s+)", line):
+                if not piece:
                     continue
-                size = text_width(word)
-                if word.isspace():
-                    if (used > start or fresh) and used + size <= limit:
-                        row.append((word, attr))
-                        used += size
-                    continue
-                if used + size > limit and used > start:
-                    newline()
-                if used + size > limit:
-                    begin, taken = 0, 0
-                    for index, ch in enumerate(word):
-                        cells = cell_width(ch)
-                        if used + taken + cells > limit and index > begin:
-                            row.append((word[begin:index], attr))
-                            newline()
-                            begin, taken = index, 0
-                        taken += cells
-                    word, size = word[begin:], taken
-                if word:
-                    row.append((word, attr))
-                    used += size
-                    fresh = False
+                if piece.isspace():
+                    tokens.append(("space", piece, attr))
+                elif tokens and tokens[-1][0] == "word":
+                    tokens[-1][1].append((piece, attr))
+                else:
+                    tokens.append(("word", [(piece, attr)]))
+    for token in tokens:
+        if token[0] == "newline":
+            newline()
+            fresh = True
+            continue
+        if token[0] == "space":
+            _, word, attr = token
+            size = text_width(word)
+            if (used > start or fresh) and used + size <= limit:
+                row.append((word, attr))
+                used += size
+            continue
+        parts = token[1]
+        size = sum(text_width(text) for text, _ in parts)
+        if used + size > limit and used > start:
+            newline()
+        if used + size > limit:
+            for text, attr in parts:
+                begin, taken = 0, 0
+                for index, ch in enumerate(text):
+                    cells = cell_width(ch)
+                    if used + taken + cells > limit and (index > begin or used > start):
+                        if index > begin:
+                            row.append((text[begin:index], attr))
+                        newline()
+                        begin, taken = index, 0
+                    taken += cells
+                if text[begin:]:
+                    row.append((text[begin:], attr))
+                    used += taken
+            fresh = False
+            continue
+        row.extend(parts)
+        used += size
+        fresh = False
     rows.append(row)
     return rows
 

@@ -704,7 +704,7 @@ class Composer:
                 self.set_highlight(query)
                 if shown is self.messages:
                     self.view = None
-                self.jump_to(message["id"])
+                self._show_found(message["id"])
                 self.note(f"Found #{message['id']} · /find for older · Esc to return")
                 return
         oldest = shown[0]["id"] if shown else None
@@ -715,11 +715,17 @@ class Composer:
             self.found = (query, older["id"])
             self.set_highlight(query)
             self.view = store.read_messages(max(0, older["id"] - 15), limit=40)
-            self.jump_to(older["id"])
+            self._show_found(older["id"])
             self.note(f"Found #{older['id']} in history · /find for older · Esc returns to latest")
         else:
             self.found = None
             self.note(f"No older message contains \"{query}\"")
+
+    def _show_found(self, message_id):
+        ""
+        self.expanded.add(message_id)
+        self.cache.pop(message_id, None)
+        self.jump_to(message_id, self.found[0] if self.found else None)
 
     def submit(self, text):
         ""

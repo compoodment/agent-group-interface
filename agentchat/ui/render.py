@@ -326,17 +326,30 @@ class Renderer:
                 return
         self.note(f"#{message_id} · Esc returns to latest")
 
-    def jump_to(self, message_id):
+    def jump_to(self, message_id, needle=None):
+        ""
+        rows = self.body_height - (0 if self.hint_shown else 1)
+        scroll = self._scroll_to(message_id, rows, needle)
+        if scroll is None:
+            return False
+        self.scroll, self.pinned = scroll, (message_id, needle)
+        return True
+
+    def _scroll_to(self, message_id, rows, needle=None):
         ""
         below = 0
         for message, block in self.blocks_backward(self.cache_width or 80):
             below += len(block)
             if message["id"] == message_id:
                 separator = next((n for n, row in enumerate(block) if row[0]), 0)
-                rows = self.body_height - (0 if self.hint_shown else 1)
-                self.scroll = max(0, below - separator - rows)
-                return True
-        return False
+                down = 0
+                if needle:
+                    match = next((n for n, (segments, _, _) in enumerate(block)
+                                  if needle.casefold() in "".join(text for text, _ in segments).casefold()), None)
+                    if match is not None and match - separator >= rows - 1:
+                        down = match - separator - 2
+                return max(0, below - separator - rows - down)
+        return None
 
 
 
@@ -489,6 +502,10 @@ class Renderer:
         bottom = 1 + 1 + shown + 1 + 1 + len(note_rows) + bool(hint)
         body = max(1, height - bottom)
         self.body_height, self.hint_shown = body, bool(hint)
+        if self.pinned is not None:
+            (message_id, needle), self.pinned = self.pinned, None
+            scroll = self._scroll_to(message_id, body, needle)
+            self.scroll = self.scroll if scroll is None else scroll
         rows = self.body_rows(width, body)
         y = body - len(rows)
         self.rows_top, self.shown_rows = y, rows
