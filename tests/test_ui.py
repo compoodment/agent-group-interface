@@ -722,6 +722,38 @@ class DraftEditingTests(unittest.TestCase):
         self.assertEqual(screen.draft, "a    bcd\ne")
 
 
+class WhoTests(unittest.TestCase):
+    ""
+
+    def rows(self, timings, mode=None):
+        from unittest import mock
+        from agentchat import store
+        screen = ChipTests.screen(self)
+        screen.presence, screen.messages, screen.guard = {"claude": {"state": "working"}}, [], {"mode": mode}
+        with mock.patch.object(store, "get_ack", lambda agent: 0), \
+                mock.patch.object(store, "wake_timing", lambda agent: timings.get(agent, {}), create=True):
+            return dict(zip(store.AGENTS, screen.who()))
+
+    def test_each_agent_gets_a_row_with_its_last_and_slowest_times(self):
+        rows = self.rows({"claude": {"last": {"id": 1604, "wake_s": 2, "ack_s": 40},
+                                     "recent": [{"id": 1600, "wake_s": 1, "ack_s": 180}, {"id": 1604, "ack_s": 40}]}})
+        self.assertEqual(rows["claude"], ("claude: working · 0 unread · spoke not yet · #1604 woken 2s, handled 40s"
+                                          " · slowest of 2 3m", "dim"))
+        self.assertEqual(rows["codex"], ("codex: unknown · 0 unread · spoke not yet", "dim"))
+
+    def test_a_missed_wake_is_red_a_queued_one_is_not_and_pause_is_quiet(self):
+        missed = {"claude": {"oldest_unacked": {"id": 1610, "age": 360}, "last": {"id": 1604, "ack_s": 40}}}
+        self.assertEqual(self.rows(missed)["claude"],
+                         ("claude: working · 0 unread · spoke not yet · your #1610 unhandled 6m, no wake queued", "error"))
+        missed["claude"]["oldest_unacked"]["queued_at"] = 1.0
+        self.assertEqual(self.rows(missed)["claude"][1], "dim")
+        self.assertIn("woken", self.rows(missed)["claude"][0])
+        del missed["claude"]["oldest_unacked"]["queued_at"]
+        self.assertNotIn("unhandled", self.rows(missed, mode="paused")["claude"][0])
+        missed["claude"]["oldest_unacked"]["age"] = 30
+        self.assertIn("#1604 handled 40s", self.rows(missed)["claude"][0])
+
+
 class ReplyCommandTests(unittest.TestCase):
     def test_only_the_exact_reply_command_is_rewritten(self):
         import sys

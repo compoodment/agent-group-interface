@@ -24,12 +24,13 @@ COMMAND_HELP = {
     "/open": ("N", "unfold long message N"), "/export": ("[A-B]", "save the chat as Markdown"),
     "/custom": ("N M D | off", "N agent messages per M min, for D min"),
     "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
-    "/resume": ("", "let agents post again"), "/who": ("", "agents' state and unread counts"),
+    "/resume": ("", "let agents post again"), "/who": ("", "agents' state, unread and response times"),
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
 WHEEL_ROWS = 3
+WAKE_LATE = 120
 NAMES = ("@claude", "@codex", "@all")
 COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
             "/resume", "/who", "/help", "/quit")
@@ -706,15 +707,36 @@ class Composer:
 
     def who(self):
         ""
-        parts = []
+        rows = []
         for agent in store.AGENTS:
             state = self.presence.get(agent, {}).get("state", "unknown")
             acked = store.get_ack(agent)
             unread = sum(1 for m in self.messages if m["id"] > acked and m["kind"] == "msg" and m["sender"] != agent)
             spoke = next((m for m in reversed(self.messages) if m["sender"] == agent and m["kind"] == "msg"), None)
             ago = "not yet" if spoke is None else self._ago(spoke)
-            parts.append(f"{agent}: {state} · {unread} unread · spoke {ago}")
-        return "   ".join(parts)
+            timing, kind = self._timing(agent)
+            rows.append((f"{agent}: {state} · {unread} unread · spoke {ago}{timing}", kind))
+        return rows
+
+    def _timing(self, agent):
+        ""
+        try:
+            timing = store.wake_timing(agent)
+        except (OSError, ValueError):
+            return "", "dim"
+        waiting = timing.get("oldest_unacked")
+        if waiting and waiting.get("age", 0) >= WAKE_LATE and self.guard.get("mode") not in ("quiet", "paused"):
+            queued = waiting.get("queued_at") is not None
+            return (f" · your #{waiting['id']} unhandled {duration(waiting['age'])}, "
+                    f"{'woken' if queued else 'no wake queued'}", "dim" if queued else "error")
+        last = timing.get("last") or {}
+        times = [f"{label} {duration(last[key])}" for key, label in (("wake_s", "woken"), ("ack_s", "handled"))
+                 if last.get(key) is not None]
+        text = f" · #{last['id']} {', '.join(times)}" if times else ""
+        handled = [row["ack_s"] for row in timing.get("recent", []) if row.get("ack_s") is not None]
+        if len(handled) > 1:
+            text += f" · slowest of {len(handled)} {duration(max(handled))}"
+        return text, "dim"
 
     @staticmethod
     def _ago(message):
@@ -844,7 +866,7 @@ class Composer:
                 folder = os.path.dirname(path).replace(os.path.expanduser("~"), "~", 1)
                 self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)
             elif command == "/who":
-                self.note(self.who(), sticky=True)
+                self.notes = [(text, kind, None) for text, kind in self.who()]
             elif command == "/help":
                 self.help = True
             else:
