@@ -1,5 +1,6 @@
 ""
 import concurrent.futures
+from datetime import datetime
 import importlib
 import json
 import os
@@ -387,22 +388,34 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.get_ack('codex'),0)
 
     def test_autonomy_rate_window_and_user_does_not_reset(self):
-        with mock.patch.object(store.time,'time',return_value=time.time()):
+        class PolicyClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromtimestamp(store.time.time(), tz)
+
+        with (mock.patch.object(store.time, 'time', return_value=1_800_000_000) as clock,
+              mock.patch.object(store, 'datetime', PolicyClock)):
             store.set_autonomy(3600)
-        for index in range(store.RATE_LIMIT):store.append_message(store.AGENTS[index % 2],str(index))
-        status=store.guard_status()
-        self.assertEqual(status['mode'],'custom')
-        self.assertTrue(status['blocked'])
-        self.assertGreater(status['retry_after'],590)
-        self.user('user still allowed')
-        for _ in range(2):
-            with self.assertRaisesRegex(store.GuardBlocked,'retry after'):
-                store.append_message('codex','blocked')
-        notices=[m for m in store.read_messages() if m['text'].startswith(store._RATE_NOTICE)]
-        self.assertEqual(len(notices),1)
-        with mock.patch.object(store.time,'time',return_value=time.time()+601):
+            for index in range(store.RATE_LIMIT):
+                store.append_message(store.AGENTS[index % 2], str(index))
+            status = store.guard_status()
+            self.assertEqual(status['mode'], 'custom')
+            self.assertTrue(status['blocked'])
+            self.assertEqual(status['retry_after'], store.RATE_WINDOW)
+            self.user('user still allowed')
+            for _ in range(2):
+                with self.assertRaisesRegex(store.GuardBlocked, 'retry after'):
+                    store.append_message('codex', 'blocked')
+            notices = [m for m in store.read_messages() if m['text'].startswith(store._RATE_NOTICE)]
+            self.assertEqual(len(notices), 1)
+
+            clock.return_value += store.RATE_WINDOW - 1
+            status = store.guard_status()
+            self.assertTrue(status['blocked'])
+            self.assertEqual(status['retry_after'], 1)
+            clock.return_value += 1
             self.assertFalse(store.guard_status()['blocked'])
-            store.append_message('codex','resumed without user')
+            store.append_message('codex', 'resumed without user')
 
     def test_autonomy_expiry_disable_and_malformed(self):
         start=time.time()
