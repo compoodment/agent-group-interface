@@ -689,8 +689,8 @@ class ModeTests(unittest.TestCase):
 
     def test_footer_describes_each_mode(self):
         screen = self.screen()
-        screen.set_guard({"mode": "normal", "used": 1, "message_limit": 4, "window_seconds": 60})
-        self.assertEqual(screen.footer()[0], "normal · 1/4 per min")
+        screen.set_guard({"mode": "normal", "used": 1, "message_limit": 10, "window_seconds": 60})
+        self.assertEqual(screen.footer()[0], "normal · 1/10 per min")
         screen.set_guard({"mode": "auto", "used": 3, "message_limit": 10, "window_seconds": 120,
                           "expires_at": 1794837600, "blocked": True, "retry_after": 30})
         self.assertTrue(screen.footer()[0].startswith("custom · 3/10 per 2 min until "))
@@ -1168,7 +1168,7 @@ class ChatScreenTests(ScreenCase):
         screen = self.open()
         footer = lambda: screen.term.text().splitlines()[-1]
         for command, expect in [("/custom 10 1 60", "custom · 0/10 per min until"), ("/pause", "paused ·"),
-                                ("/resume", "custom · "), ("/custom off", "normal · 0/4 per min")]:
+                                ("/resume", "custom · "), ("/custom off", "normal · 0/10 per min")]:
             screen.type(command + "\r")
             self.assertTrue(screen.until(lambda: expect in footer(), 5), f"{command}: {footer()}")
 
