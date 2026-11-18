@@ -204,11 +204,7 @@ class Renderer:
 
     def addressed_to_me(self, message):
         ""
-        if self.mentions_me(message):
-            return True
-        match = REPLY.match(message["text"]) if message.get("kind") == "msg" else None
-        target = self.by_id.get(int(match.group(1))) if match else None
-        return bool(target) and target["sender"] == store.USER and message["sender"] != store.USER
+        return store.addressed_to(message, store.USER, lookup=self.by_id.get)
 
     @staticmethod
     def mentions_me(message):

@@ -1,7 +1,6 @@
 ""
 import json
 import os
-import re
 import sys
 import threading
 import time
@@ -45,19 +44,9 @@ def split(batch):
     return batch, []
 
 
-REPLY = re.compile(r"^↪ #([0-9]{1,12})(?![0-9])\s+")
-
-
 def urgent(message):
     ""
-    if message["sender"] == "user" or AGENT in store.mentioned_agents(message["text"]):
-        return True
-    reply = REPLY.match(message["text"])
-    if not reply or int(reply.group(1)) < 1:
-        return False
-    target_id = int(reply.group(1))
-    target = store.read_messages(target_id - 1, limit=1)
-    return bool(target) and target[0]["id"] == target_id and target[0]["sender"] == AGENT and target[0]["kind"] == "msg"
+    return message["sender"] == "user" or store.addressed_to(message, AGENT)
 
 
 TOOLS = [

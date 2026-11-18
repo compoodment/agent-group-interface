@@ -560,7 +560,7 @@ class GroupingTests(unittest.TestCase):
         sys.path.insert(0, str(ROOT))
         from agentchat import ui
         screen = ui.Screen.__new__(ui.Screen)
-        screen.highlight, screen.cache = None, {}
+        screen.highlight, screen.cache, screen.by_id = None, {}, {}
         screen.writer, screen.sending = None, None
         aware = {"kind": "msg", "sender": "codex", "text": "a", "ts": "2026-11-16T10:00:00+01:00"}
         naive = dict(aware, ts="2026-11-16T10:00:30")
@@ -1072,10 +1072,12 @@ class ChatScreenTests(ScreenCase):
     def test_a_draft_saved_with_label_chips_reopens_and_sends_once(self):
 
         label, paste = "[Pasted text #1 · 3 lines]", "one\ntwo 🟣\nthree"
+        import importlib
+        import sys
+        sys.path.insert(0, str(ROOT))
         os.environ["AGENTCHAT_DATA"] = self.data
         try:
             from agentchat import store, ui_state
-            import importlib
             importlib.reload(store)
             with ui_state.DraftSession() as drafts:
                 drafts.save(f"see {label} done", 0, {label: paste}, 1)
