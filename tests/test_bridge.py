@@ -1,5 +1,6 @@
 ""
 import base64
+from contextlib import ExitStack
 import hashlib
 import importlib
 import json
@@ -327,28 +328,28 @@ class BridgeTests(unittest.TestCase):
 class ProcessDeliveryTests(unittest.TestCase):
     ""
     def setUp(self):
-        from bridge_native_fixture import NativeFixture
-        self.folder = tempfile.TemporaryDirectory(prefix='agentchat-delivery-', dir=SCRATCH)
-        self.native = NativeFixture(self.folder.name, THREAD)
-        self.env = mock.patch.dict(os.environ, AGENTCHAT_DATA=self.folder.name,
+        from bridge_native_fixture import NativeFixture, socket_address
+        resources = ExitStack()
+        self.addCleanup(resources.close)
+        directory = resources.enter_context(tempfile.TemporaryDirectory(prefix='agentchat-delivery-', dir=SCRATCH))
+        address = resources.enter_context(socket_address(directory, 'native.sock'))
+        self.native = NativeFixture(directory, THREAD, address)
+        resources.callback(self.native.close)
+        resources.enter_context(mock.patch.dict(os.environ, AGENTCHAT_DATA=directory,
             CODEX_THREAD_ID=THREAD, AGENTCHAT_CODEX_SOCKET=str(self.native.path),
-            FAKE_NATIVE_ROOT=self.folder.name, PATH=str(self.native.bin)+os.pathsep+os.environ['PATH'])
-        self.env.start(); importlib.reload(store)
+            FAKE_NATIVE_ROOT=directory, PATH=str(self.native.bin)+os.pathsep+os.environ['PATH']))
+        importlib.reload(store)
         self.children=[]
         self.popen=subprocess.Popen
         def launch(*args, **kwargs):
             child=self.popen(*args, **kwargs); self.children.append(child); return child
-        self.launch=mock.patch.object(bridge.subprocess,'Popen',side_effect=launch)
-        self.launch.start()
+        resources.enter_context(mock.patch.object(bridge.subprocess,'Popen',side_effect=launch))
 
     def tearDown(self):
-        try:
-            bridge.stop()
-            for child in self.children:
-                try: child.wait(timeout=4)
-                except subprocess.TimeoutExpired: child.terminate();child.wait(timeout=4)
-        finally:
-            self.launch.stop();self.native.close();self.env.stop();self.folder.cleanup()
+        bridge.stop()
+        for child in self.children:
+            try: child.wait(timeout=4)
+            except subprocess.TimeoutExpired: child.terminate();child.wait(timeout=4)
 
     def until(self, predicate):
         deadline=time.monotonic()+8
@@ -431,8 +432,10 @@ class ProcessDeliveryTests(unittest.TestCase):
 
 class TransportTests(unittest.TestCase):
     def test_real_unix_websocket_handshake_ping_fragmentation_and_thread_identity(self):
-        with tempfile.TemporaryDirectory(prefix='agentchat-ws-',dir=SCRATCH) as directory:
-            path=Path(directory)/'s';server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);server.bind(str(path));server.listen(1)
+        from bridge_native_fixture import socket_address
+        with (tempfile.TemporaryDirectory(prefix='agentchat-ws-',dir=SCRATCH) as directory,
+              socket_address(directory, 's') as path):
+            server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);server.bind(str(path));server.listen(1)
             failures=[]
             def serve():
                 try:

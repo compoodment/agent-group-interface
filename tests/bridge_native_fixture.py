@@ -1,7 +1,9 @@
 ""
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 import socket
 import struct
@@ -9,10 +11,20 @@ import sys
 import threading
 
 
+@contextmanager
+def socket_address(directory, name):
+    ""
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        yield Path(f'/proc/{os.getpid()}/fd/{descriptor}') / name
+    finally:
+        os.close(descriptor)
+
+
 class NativeFixture:
-    def __init__(self, directory, thread):
+    def __init__(self, directory, thread, socket_path):
         self.root, self.thread = Path(directory), thread
-        self.path = self.root / 'native.sock'
+        self.path = socket_path
         self.active = self.root / 'native-active'
         self.queue_log = self.root / 'queue.jsonl'
         self.errors, self.reads = [], []
