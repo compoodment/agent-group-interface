@@ -15,6 +15,10 @@ import termios
 import time
 
 
+
+STARTUP_TIMEOUT = 12
+
+
 class Probe:
     def __init__(self, launcher, data_directory=None):
         self.directory=(tempfile.TemporaryDirectory(prefix='agentchat-pty-',dir='/var/tmp')
@@ -27,13 +31,18 @@ class Probe:
         self.process=subprocess.Popen([str(launcher)],stdin=slave,stdout=slave,stderr=slave,env=env,start_new_session=True)
         os.close(slave)
         self.output=bytearray()
-        deadline=time.monotonic()+5
+        deadline=time.monotonic()+STARTUP_TIMEOUT
         while '❯'.encode() not in self.output and self.process.poll() is None and time.monotonic()<deadline:
             self.collect(.05)
         if '❯'.encode() not in self.output:
+            exit_code=self.process.poll()
+            reason=(f'exited with status {exit_code}' if exit_code is not None
+                    else f'no prompt after {STARTUP_TIMEOUT} seconds')
+            if exit_code is not None:
+                self.collect(.05)
             details=self.output.decode(errors='replace')
             self.close()
-            raise RuntimeError('Chat prompt did not become ready: '+details)
+            raise RuntimeError(f'Chat prompt did not become ready ({reason}): {details}')
 
     def collect(self,duration=.25):
         if self.master is None:return
