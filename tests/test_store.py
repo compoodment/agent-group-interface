@@ -627,6 +627,35 @@ class PolicyTests(StoreFixture):
         self.assertEqual(status['limit'],10)
         store.append_message('codex','resumed')
 
+        store.set_policy('paused')
+        for _ in range(2):
+            with self.assertRaisesRegex(store.GuardBlocked, 'paused'):
+                store.append_message('codex', 'still paused')
+        notices = [m for m in store.read_messages() if m['text'].startswith(store._PAUSE_NOTICE)]
+        self.assertEqual(len(notices), 2)
+
+    def test_paused_notice_scan_stops_at_pause_watermark(self):
+        visited = []
+
+        class History(list):
+            def __reversed__(self):
+                for message in super().__reversed__():
+                    visited.append(message['id'])
+                    yield message
+
+        watermark = 1000
+        messages = History(dict(id=number, sender='user', kind='msg', text='hello')
+                           for number in range(1, watermark + 3))
+        messages[watermark - 1] = dict(id=watermark, sender='system', kind='system',
+                                       text=store._PAUSE_NOTICE + 'previous episode')
+        store._summary(messages)
+        policy = store._policy('paused', start_after_id=watermark)
+        with mock.patch.object(store, '_current_policy', return_value=policy):
+            status, noticed = store._guard_state(messages)
+        self.assertTrue(status['blocked'])
+        self.assertFalse(noticed)
+        self.assertEqual(visited, [watermark + 2, watermark + 1, watermark])
+
     def test_expired_custom_resumes_as_normal(self):
         start=time.time();store.set_policy('custom',limit=10,window_s=60,duration_s=5)
         store.set_policy('paused')

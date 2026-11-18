@@ -380,8 +380,13 @@ def _guard_state(messages):
                   window_seconds=window, expires_at=expires, retry_after=0,
                   agent_streak=summary['streak'])
     if mode == 'paused':
-        noticed = any(m['id'] > policy['start_after_id'] and m['sender'] == 'system'
-                      and m['text'].startswith(_PAUSE_NOTICE) for m in reversed(messages))
+        noticed = False
+        for message in reversed(messages):
+            if message['id'] <= policy['start_after_id']:
+                break
+            if message['sender'] == 'system' and message['text'].startswith(_PAUSE_NOTICE):
+                noticed = True
+                break
         result.update(blocked=True, retry_after=None)
     elif mode == 'wait':
         used, noticed = 0, False
