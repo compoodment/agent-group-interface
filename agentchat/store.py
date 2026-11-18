@@ -649,6 +649,9 @@ def append_message(sender, text, kind="msg", *, request_id=None):
             _agent(sender)
         else:
             text = _normalize_claim(text)
+            if kind == "claim" and text.startswith("task:"):
+
+                raise ValueError("File claims cannot use the reserved task: namespace")
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()

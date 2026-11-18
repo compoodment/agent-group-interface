@@ -165,6 +165,20 @@ class StoreTests(StoreFixture):
         store.append_message('codex','agentchat','release')
         self.assertEqual(store.active_claims(),{})
 
+    def test_normalized_file_claim_cannot_use_task_namespace(self):
+        addressed = self.user("@claude the request is yours")["id"]
+        for alias in (f"./task:{addressed}", str(store.CHECKOUT_ROOT / f"task:{addressed}"), "./task:note"):
+            with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, "reserved task: namespace"):
+                store.append_message("codex", alias, "claim")
+        with self.assertRaises(store.ClaimConflict):
+            store.take_task("codex", addressed)
+        self.assertEqual(store.take_task("claude", addressed)["text"], f"task:{addressed}")
+
+        with store._locked(exclusive=True):
+            store._write_record("codex", "task:note", "claim", store._records())
+        store.append_message("codex", "./task:note", "release")
+        self.assertNotIn("task:note", store.active_claims())
+
     def test_wait_arrival_and_timeout(self):
         self.assertFalse(store.wait_for_change(0,0.01))
         thread=threading.Thread(target=lambda:(time.sleep(.05),self.user()))
