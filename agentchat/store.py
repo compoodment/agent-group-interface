@@ -824,6 +824,10 @@ def _valid_activity(value, now):
             and value["since"] <= value["updated_at"] <= now < value["expires_at"])
 
 
+def _live_contact(contact, now):
+    return contact is not None and contact["updated_at"] <= now < contact["expires_at"]
+
+
 def set_reachable(agent, *, ttl=90):
     ""
     _agent(agent)
@@ -871,7 +875,8 @@ def set_presence(agent, state, note="", *, ttl=900):
         presence = {"state": state, "since": since, "updated_at": now,
                     "expires_at": now + ttl, "note": note}
         _atomic_json(path, dict(presence, version=2))
-    return dict(presence, reachable=True)
+        reachable = state == "working" or _live_contact(_lease(directory / f"{agent}.reach.json"), now)
+    return dict(presence, reachable=reachable)
 
 
 def get_presence():
@@ -883,13 +888,16 @@ def get_presence():
     for agent in AGENTS:
         value = _lease(directory / f"{agent}.json")
         valid = _valid_activity(value, now)
-        if valid and value.get("version") == 2 and value["state"] != "listening":
+        recorded = valid and value.get("version") == 2 and value["state"] != "listening"
+        contact = _lease(directory / f"{agent}.reach.json")
+        reachable = _live_contact(contact, now)
+        if recorded and (value["state"] == "working" or reachable):
             result[agent] = {key: value[key] for key in ("state", "since", "updated_at", "expires_at", "note")}
             result[agent]["reachable"] = True
             continue
-        contact = _lease(directory / f"{agent}.reach.json")
 
-        reachable = valid if contact is None else contact["updated_at"] <= now < contact["expires_at"]
+        if contact is None and valid and not recorded:
+            reachable = True
         result[agent] = {"state": "idle" if reachable else "unknown", "since": None, "updated_at": None,
                          "expires_at": None, "note": "", "reachable": reachable}
     return result

@@ -235,6 +235,19 @@ class StoreTests(StoreFixture):
             self.assertEqual(presence['state'], 'idle')
             self.assertIsNone(presence['since'])
 
+    def test_a_stopped_turn_cannot_keep_a_dead_mailbox_reachable(self):
+        with mock.patch.object(store.time, 'time', return_value=100):
+            store.set_reachable('claude', ttl=30)
+            store.set_presence('claude', 'working', ttl=300)
+        with mock.patch.object(store.time, 'time', return_value=109):
+            idle = store.set_presence('claude', 'idle', ttl=900)
+            self.assertTrue(idle['reachable'])
+            self.assertEqual(store.get_presence()['claude'], idle)
+        with mock.patch.object(store.time, 'time', return_value=131):
+            presence = store.get_presence()['claude']
+            self.assertEqual(presence['state'], 'unknown')
+            self.assertFalse(presence['reachable'])
+
     def test_presence_malformed_and_validation(self):
         store.set_presence('codex','idle')
         path=store.DATA_DIR/'presence/codex.json'
