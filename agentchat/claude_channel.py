@@ -132,6 +132,10 @@ class Channel:
                 except Exception as error:
                     log(f"notify failed: {error}")
                     return
+                try:
+                    store.woke(AGENT, batch[-1]["id"], first_id=batch[0]["id"])
+                except Exception as error:
+                    log(f"wake receipt not written: {error}")
 
 
     def call_tool(self, name, args):

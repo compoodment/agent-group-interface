@@ -191,6 +191,10 @@ class ChannelTest(unittest.TestCase):
         self.request("tools/call", {"name": "chat_ack", "arguments": {"id": user["id"]}})
         presence = self.store.get_presence()["claude"]
         self.assertEqual((presence["state"], presence["reachable"]), ("working", True))
+        last = self.store.wake_timing("claude")["last"]
+        self.assertEqual(last["id"], user["id"])
+        self.assertIsNotNone(last["wake_s"])
+        self.assertIsNotNone(last["ack_s"])
 
     def test_a_failing_status_write_does_not_stop_delivery(self):
 

@@ -30,7 +30,8 @@ COMMAND_HELP = {
     "/claims": ("", "list claimed files"), "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
 WHEEL_ROWS = 3
-WAKE_LATE = 120
+WAKE_LATE = 180
+
 NAMES = ("@claude", "@codex", "@all")
 COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
             "/resume", "/who", "/help", "/quit")
@@ -725,12 +726,13 @@ class Composer:
         except (OSError, ValueError):
             return "", "dim"
         waiting = timing.get("oldest_unacked")
-        if waiting and waiting.get("age", 0) >= WAKE_LATE and self.guard.get("mode") not in ("quiet", "paused"):
-            queued = waiting.get("queued_at") is not None
+        if waiting and (waiting.get("age") or 0) >= WAKE_LATE:
+            busy = self.guard.get("blocked") or self.presence.get(agent, {}).get("state") == "working"
+            missed = not waiting.get("queued") and not busy
             return (f" · your #{waiting['id']} unhandled {duration(waiting['age'])}, "
-                    f"{'woken' if queued else 'no wake queued'}", "dim" if queued else "error")
+                    f"{'queued' if waiting.get('queued') else 'not queued'}", "error" if missed else "dim")
         last = timing.get("last") or {}
-        times = [f"{label} {duration(last[key])}" for key, label in (("wake_s", "woken"), ("ack_s", "handled"))
+        times = [f"{label} {duration(last[key])}" for key, label in (("wake_s", "queued"), ("ack_s", "handled"))
                  if last.get(key) is not None]
         text = f" · #{last['id']} {', '.join(times)}" if times else ""
         handled = [row["ack_s"] for row in timing.get("recent", []) if row.get("ack_s") is not None]
