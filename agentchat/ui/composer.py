@@ -719,6 +719,9 @@ class Composer:
             rows.append((f"{agent}: {state} · {unread} unread · spoke {ago}{timing}", kind))
         return rows
 
+    def show_board(self):
+        self.notes = self.board = [(text, kind, None) for text, kind in self.task_rows()]
+
     def task_rows(self, ended_shown=3):
         ""
         if self.task_list is None:
@@ -892,7 +895,7 @@ class Composer:
                 folder = os.path.dirname(path).replace(os.path.expanduser("~"), "~", 1)
                 self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)
             elif command == "/tasks":
-                self.notes = [(text, kind, None) for text, kind in self.task_rows()]
+                self.show_board()
             elif command == "/who":
                 self.notes = [(text, kind, None) for text, kind in self.who()]
             elif command == "/help":

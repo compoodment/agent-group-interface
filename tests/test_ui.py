@@ -1366,6 +1366,19 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("claude: ", screen.term.text())
         self.assertIn("3 unread", screen.term.text())
 
+    def test_an_open_board_fills_in_and_follows_new_tasks(self):
+
+        screen = self.open()
+        screen.type("/tasks\r")
+        self.assertTrue(screen.until(lambda: "Checking tasks" in screen.term.text()
+                                     or "No requests taken yet" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "No requests taken yet" in screen.term.text()))
+        request = screen.chat("say", "--from", "user", "make the board")
+        screen.chat("take", "--as", "claude", str(request["id"]))
+        screen.chat("done", "--as", "claude", str(request["id"]), "--result", "in abc123")
+        self.assertTrue(screen.until(lambda: f"#{request['id']} claude done ✓" in screen.term.text()
+                                     and "in abc123" in screen.term.text()))
+
     def test_slash_opens_a_command_menu(self):
         screen = self.open()
         screen.type("/")

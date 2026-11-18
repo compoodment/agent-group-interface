@@ -59,6 +59,7 @@ class Screen(Renderer, Composer):
         self.by_id = {}
         self.tasks = {}
         self.task_list = None
+        self.board = None
         self.expanded = set()
         self.body_height = 20
         self.hint_shown = False
@@ -442,11 +443,13 @@ class Screen(Renderer, Composer):
         if isinstance(result, Exception):
             self.note(f"Store error: {result}", "error")
             return True
-        guard, claims, presence, latest, self.task_list = result
-        before = (self.guard, self.claims, self.presence)
+        guard, claims, presence, latest, tasks = result
+        before = (self.guard, self.claims, self.presence, self.task_list)
         self.set_guard(guard)
-        self.claims, self.presence = claims, presence
-        changed = (guard, claims, presence) != before
+        self.claims, self.presence, self.task_list = claims, presence, tasks
+        changed = (guard, claims, presence, tasks) != before
+        if changed and self.board and self.notes == self.board:
+            self.show_board()
         if latest > self.last_id:
             try:
                 self.refresh_data()
