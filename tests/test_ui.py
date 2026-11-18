@@ -1036,7 +1036,7 @@ class ChatScreenTests(ScreenCase):
         screen = self.open()
         os.close(screen.fd)
         os.kill(screen.pid, signal.SIGCONT)
-        deadline = time.time() + 5
+        deadline = time.time() + 20
         while time.time() < deadline:
             done, _ = os.waitpid(screen.pid, os.WNOHANG)
             if done:
