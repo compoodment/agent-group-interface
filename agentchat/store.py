@@ -322,7 +322,8 @@ def _autonomy_expiry(now):
 
 
 def _policy(mode="normal", *, start_after_id=0, **values):
-    limit, window = {"normal": (4, 60), "wait": (4, None), "paused": (0, None), "custom": (None, None)}[mode]
+    limit, window = {"normal": (10, 60), "wait": (GUARD_LIMIT, None),
+                     "paused": (0, None), "custom": (None, None)}[mode]
     return dict(version=1, mode=mode, limit=limit, window_s=window, expires_at=None,
                 start_after_id=start_after_id, **values)
 
@@ -335,6 +336,7 @@ def _validate_policy(value, *, nested=False):
         raise ValueError("Invalid policy mode")
     _integer(value.get("start_after_id"), "policy start id")
     _integer(value.get("limit"), "message limit")
+    policy = dict(value)
     if mode == "custom":
         if value['limit'] < 1:
             raise ValueError("Message limit must be positive")
@@ -348,12 +350,14 @@ def _validate_policy(value, *, nested=False):
             raise ValueError("Policy window exceeds one day")
     else:
         default = _policy(mode)
-        if (value.get('limit'), value.get('window_s'), value.get('expires_at')) != (
-                default['limit'], default['window_s'], None):
+        parameters = (value['limit'], value.get('window_s'), value.get('expires_at'))
+        if mode == 'normal' and parameters == (4, 60, None):
+            policy['limit'] = default['limit']
+        elif parameters != (default['limit'], default['window_s'], None):
             raise ValueError("Invalid fixed policy parameters")
     if mode == "paused":
-        _validate_policy(value.get('resume'), nested=True)
-    return dict(value)
+        policy['resume'] = _validate_policy(value.get('resume'), nested=True)
+    return policy
 
 
 def _current_policy(now):

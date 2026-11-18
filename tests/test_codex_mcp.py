@@ -53,9 +53,11 @@ class MCPTests(unittest.TestCase):
         self.server.call('chat_post',{'text':'agentchat','kind':'claim'})
         with self.assertRaises(store.ClaimConflict):store.append_message('claude','agentchat/ui','claim')
         self.server.call('chat_post',{'text':'agentchat','kind':'release'})
-        for i in range(4):self.assertEqual(self.server.call('chat_post',{'text':str(i)})['sender'],'codex')
+        for i in range(10):self.assertEqual(self.server.call('chat_post',{'text':str(i)})['sender'],'codex')
         with self.assertRaises(store.GuardBlocked):self.server.call('chat_post',{'text':'over budget'})
-        self.assertTrue(self.server.call('chat_status',{})['policy']['blocked'])
+        policy = self.server.call('chat_status', {})['policy']
+        self.assertTrue(policy['blocked'])
+        self.assertEqual((policy['limit'], policy['used']), (10, 10))
 
     def test_validation_idempotency_and_future_ack(self):
         args={'text':'one message','request_id':'a'*32}

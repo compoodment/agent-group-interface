@@ -309,7 +309,7 @@ class StoreTests(StoreFixture):
     def test_autonomy_expiry_disable_and_malformed(self):
         start=time.time()
         store.set_autonomy(30)
-        for i in range(4):store.append_message('codex',str(i))
+        for i in range(10):store.append_message('codex',str(i))
         with mock.patch.object(store.time,'time',return_value=start+31):
             self.assertEqual(store.guard_status()['mode'],'normal')
             self.assertTrue(store.guard_status()['blocked'])
@@ -590,14 +590,15 @@ class StoreTests(StoreFixture):
 
 class PolicyTests(StoreFixture):
     def test_default_normal_refills_without_user_reset(self):
-        self.assertEqual(store.guard_status()['mode'], 'normal')
-        for i in range(4):store.append_message(store.AGENTS[i%2], str(i))
+        status = store.guard_status()
+        self.assertEqual((status['mode'], status['limit']), ('normal', 10))
+        for i in range(10):store.append_message(store.AGENTS[i%2], str(i))
         self.user('does not reset the rolling window')
         store.append_message('codex', 'README.md', 'claim')
         status=store.guard_status()
-        self.assertTrue(status['blocked']);self.assertEqual(status['used'], 4)
+        self.assertTrue(status['blocked']);self.assertEqual(status['used'], 10)
         self.assertEqual(status['window_seconds'], 60)
-        with self.assertRaises(store.GuardBlocked):store.append_message('claude', 'fifth')
+        with self.assertRaises(store.GuardBlocked):store.append_message('claude', 'eleventh')
         with mock.patch.object(store.time, 'time', return_value=time.time()+61):
             self.assertFalse(store.guard_status()['blocked'])
 
@@ -618,7 +619,22 @@ class PolicyTests(StoreFixture):
         for i in range(6):store.append_message('codex',str(i))
         with mock.patch.object(store.time,'time',return_value=start+6):
             status=store.guard_status();self.assertEqual(status['mode'],'normal')
-            self.assertTrue(status['blocked']);self.assertEqual(status['used'],6)
+            self.assertFalse(status['blocked']);self.assertEqual(status['used'],6)
+
+    def test_legacy_normal_policy_adopts_the_new_limit_even_after_pause(self):
+        path = store.DATA_DIR / 'policy.json'
+        store.set_policy('normal')
+        legacy = dict(json.loads(path.read_text()), limit=4)
+        path.write_text(json.dumps(legacy))
+        status = store.guard_status()
+        self.assertEqual((status['mode'], status['limit']), ('normal', 10))
+
+        store.set_policy('paused')
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), resume=legacy)))
+        self.assertEqual(store.guard_status()['mode'], 'paused')
+        status = store.resume_policy()
+        self.assertEqual((status['mode'], status['limit']), ('normal', 10))
+        self.assertEqual(json.loads(path.read_text())['limit'], 10)
 
     def test_wait_starts_fresh_and_user_resets_it(self):
         for i in range(4):store.append_message('codex',str(i))
@@ -708,14 +724,15 @@ class PolicyTests(StoreFixture):
         self.assertEqual(command('custom','10','1','60')['limit'],10)
         self.assertEqual(command('pause')['mode'],'paused')
         self.assertEqual(command('resume')['mode'],'custom')
-        self.assertEqual(command('mode','normal')['mode'],'normal')
+        normal = command('mode','normal')
+        self.assertEqual((normal['mode'], normal['limit']), ('normal', 10))
 
     def test_shared_normal_rate_is_atomic_between_processes(self):
         launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
-        children=[subprocess.Popen([str(launcher),'say','--from','codex',str(i)],
-                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) for i in range(8)]
-        self.assertEqual(sorted(p.wait(timeout=15) for p in children),[0]*4+[1]*4)
-        self.assertEqual(len([m for m in store.read_messages() if m['kind']=='msg']),4)
+        children=[subprocess.Popen([str(launcher),'say','--from',store.AGENTS[i%2],str(i)],
+                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) for i in range(12)]
+        self.assertEqual(sorted(p.wait(timeout=15) for p in children),[0]*10+[1]*2)
+        self.assertEqual(len([m for m in store.read_messages() if m['kind']=='msg']),10)
         self.assertEqual(len([m for m in store.read_messages() if m['text'].startswith(store._RATE_NOTICE)]),1)
 
     def test_in_progress_ui_aliases_return_canonical_modes(self):
