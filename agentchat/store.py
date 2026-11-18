@@ -777,7 +777,8 @@ def list_tasks():
             state = "done" if event.get("done") else {"claim": "claimed", "release": "released"}[event["kind"]]
             rows.append(dict(id=msg_id, text=source["text"], ts=source["ts"], state=state,
                              owner=event["sender"] if state != "released" else None,
-                             result=event.get("result") if state == "done" else None, event_id=event["id"]))
+                             result=event.get("result") if state == "done" else None, event_id=event["id"],
+                             event_ts=event["ts"]))
     return sorted(rows, key=lambda row: row["event_id"], reverse=True)
 
 

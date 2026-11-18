@@ -174,6 +174,7 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.list_tasks(), [{
             "id": task, "text": request["text"], "ts": request["ts"], "state": "done",
             "owner": "claude", "result": "fixed in abc123", "event_id": completion["id"],
+            "event_ts": completion["ts"],
         }])
         self.assertEqual(store.active_claims(), {})
         self.assertEqual(store.release_task("claude", task, done=True, result="fixed in abc123"), completion)

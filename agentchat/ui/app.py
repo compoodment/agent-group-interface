@@ -71,7 +71,8 @@ class StatusThread(threading.Thread):
             time.sleep(0.25)
         while True:
             try:
-                self.result = (store.guard_status(), store.active_claims(), store.get_presence(), store.last_id())
+                self.result = (store.guard_status(), store.active_claims(), store.get_presence(), store.last_id(),
+                               store.list_tasks())
             except Exception as error:
                 self.result = error
             os.write(self.wake_fd, b"s")

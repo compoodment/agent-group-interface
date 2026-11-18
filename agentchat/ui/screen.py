@@ -58,6 +58,7 @@ class Screen(Renderer, Composer):
         self.messages = deque()
         self.by_id = {}
         self.tasks = {}
+        self.task_list = None
         self.expanded = set()
         self.body_height = 20
         self.hint_shown = False
@@ -441,7 +442,7 @@ class Screen(Renderer, Composer):
         if isinstance(result, Exception):
             self.note(f"Store error: {result}", "error")
             return True
-        guard, claims, presence, latest = result
+        guard, claims, presence, latest, self.task_list = result
         before = (self.guard, self.claims, self.presence)
         self.set_guard(guard)
         self.claims, self.presence = claims, presence

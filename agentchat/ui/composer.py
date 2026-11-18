@@ -721,28 +721,20 @@ class Composer:
 
     def task_rows(self, ended_shown=3):
         ""
-        held_rows, ended_rows = [], []
-        for target, events in self.tasks.items():
-            request = self.by_id.get(target)
-            if request is None:
-                continue
-            held = {}
-            for kind, agent, ts in events:
-                if kind == "claim":
-                    held[agent] = ts
-                else:
-                    held.pop(agent, None)
-            about = fit(" ".join(clean(request["text"]).split()), 48)
-            if held:
-                since = min(held.values())
-                held_rows.append((since, f"#{target} {' + '.join(held)} on it {self._since(since)} · {about}", "dim"))
-            else:
-                kind, agent, ts = events[-1]
-                outcome = "done ✓" if kind == "done" else "released"
-                ended_rows.append((ts, f"#{target} {agent} {outcome} {self._since(ts)} ago · {about}", "dim"))
-        rows = [(text, kind) for _, text, kind in sorted(held_rows)]
-        rows += [(text, kind) for _, text, kind in sorted(ended_rows, reverse=True)[:ended_shown]]
-        return rows or [("No requests taken yet: agents take one with chat take", "dim")]
+        if self.task_list is None:
+            return [("Checking tasks…", "dim")]
+        held, ended = [], []
+        for task in self.task_list:
+            about = fit(" ".join(clean(task["text"]).split()), 48)
+            since = self._since(task["event_ts"])
+            if task["state"] == "claimed":
+                held.append(f"#{task['id']} {task['owner']} on it {since} · {about}")
+            elif len(ended) < ended_shown:
+                who = f"{task['owner']} done ✓" if task["state"] == "done" else "released"
+                result = f" · {fit(task['result'], 40)}" if task.get("result") else ""
+                ended.append(f"#{task['id']} {who} {since} ago{result} · {about}")
+        rows = held[::-1] + ended
+        return [(text, "dim") for text in rows] or [("No requests taken yet: agents take one with chat take", "dim")]
 
     @staticmethod
     def _since(ts):

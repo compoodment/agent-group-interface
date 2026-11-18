@@ -764,6 +764,7 @@ class TaskTests(unittest.TestCase):
         from datetime import datetime, timedelta
         screen = ChipTests.screen(self)
         screen.messages, screen.by_id, screen.tasks, screen.refused = [], {}, {}, False
+        screen.task_list = None
         start = datetime.now().astimezone() - timedelta(minutes=30)
         for number, (sender, kind, text, *done) in enumerate(records, 1):
             record = {"id": number, "ts": (start + timedelta(minutes=number)).isoformat(),
@@ -783,14 +784,28 @@ class TaskTests(unittest.TestCase):
         summary = {target: screen._task_summary(events) for target, events in screen.tasks.items()}
         self.assertEqual(summary, {1: "claude took this · released", 4: "codex took this · done ✓",
                                    7: "claude is on it"})
-        rows = [text for text, _ in screen.task_rows()]
-        self.assertEqual(len(rows), 3)
-        self.assertRegex(rows[0], r"^#7 claude on it \d+m · and the docs$")
-        self.assertRegex(rows[1], r"^#4 codex done ✓ \d+m ago · fix the water$")
-        self.assertRegex(rows[2], r"^#1 claude released \d+m ago · make the board$")
 
-    def test_an_empty_board_says_how_tasks_get_there(self):
-        self.assertIn("chat take", self.screen(("user", "msg", "hello")).task_rows()[0][0])
+    def test_the_board_lists_what_is_in_hand_then_what_ended(self):
+
+        from datetime import datetime, timedelta
+        now = datetime.now().astimezone()
+        ago = lambda minutes: (now - timedelta(minutes=minutes)).isoformat()
+        screen = self.screen()
+        self.assertEqual(screen.task_rows(), [("Checking tasks…", "dim")])
+        screen.task_list = []
+        self.assertIn("chat take", screen.task_rows()[0][0])
+        screen.task_list = [
+            {"id": 9, "text": "and the docs", "state": "claimed", "owner": "claude", "result": None, "event_ts": ago(2)},
+            {"id": 7, "text": "fix the water", "state": "done", "owner": "codex", "result": "in f4974b8",
+             "event_ts": ago(5)},
+            {"id": 5, "text": "the board\nplease", "state": "claimed", "owner": "codex", "result": None,
+             "event_ts": ago(40)},
+            {"id": 1, "text": "make it", "state": "released", "owner": None, "result": None, "event_ts": ago(60)}]
+        self.assertEqual([text for text, _ in screen.task_rows()], [
+            "#5 codex on it 40m · the board please",
+            "#9 claude on it 2m · and the docs",
+            "#7 codex done ✓ 5m ago · in f4974b8 · fix the water",
+            "#1 released 1h 00m ago · make it"])
 
 
 class ReplyCommandTests(unittest.TestCase):
