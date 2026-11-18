@@ -597,6 +597,15 @@ def _without_inline_code(line):
 
 def mentioned_agents(text):
     ""
+    result = mentioned(text, ('claude', 'codex', 'all'))
+    if 'all' in result:
+        result.remove('all')
+        result.update(AGENTS)
+    return result
+
+
+def mentioned(text, names):
+    ""
     prose = []
     fence = None
     for line in text.splitlines():
@@ -611,12 +620,8 @@ def mentioned_agents(text):
         if line.lstrip().startswith('>') or line.startswith(('    ', '\t')):
             continue
         prose.append(_without_inline_code(line))
-    names = re.findall(r"(?<![\w.\\])@(claude|codex|all)(?![\w-])", '\n'.join(prose), re.I)
-    result = {name.lower() for name in names}
-    if 'all' in result:
-        result.remove('all')
-        result.update(AGENTS)
-    return result
+    pattern = r"(?<![\w.\\])@(" + "|".join(re.escape(name) for name in names) + r")(?![\w-])"
+    return {name.lower() for name in re.findall(pattern, '\n'.join(prose), re.I)}
 
 
 def append_message(sender, text, kind="msg", *, request_id=None):

@@ -353,7 +353,8 @@ class Composer:
             return True
         options = self.menu()
         name = options[min(self.menu_index, len(options) - 1)]
-        if run and not COMMAND_HELP[name][0]:
+        again = name == "/find" and self.found
+        if run and (not COMMAND_HELP[name][0] or again):
             self.draft, self.cursor = name, len(name)
             return self.submit(name)
         self.draft, self.cursor, self.menu_index = name + " ", len(name) + 1, 0
@@ -494,6 +495,10 @@ class Composer:
 
     def key(self, key):
         ""
+        if self.sending and isinstance(key, str) and key != "\x03":
+            self.typed_ahead.append(key)
+            return True
+
         height = self.win.getmaxyx()[0]
         if isinstance(key, int) and key > 255:
             try:
@@ -620,7 +625,11 @@ class Composer:
             return False
         return True
 
-    EXPORTS = os.environ.get("AGENTCHAT_EXPORTS", "/srv/workspace/Projects/AgentChat/exports")
+    @staticmethod
+    def exports_folder():
+        ""
+        return os.environ.get("AGENTCHAT_EXPORTS") or os.path.join(os.path.dirname(os.path.abspath(store.DATA_DIR)),
+                                                                   "exports")
 
     def export(self, argument):
         ""
@@ -643,8 +652,9 @@ class Composer:
                 lines += [f"**#{message['id']} {name}** · {when}", "", message["text"], ""]
             else:
                 lines += [f"*#{message['id']} {name} {message['kind']}: {message['text']}* · {when}", ""]
-        os.makedirs(self.EXPORTS, exist_ok=True)
-        path = os.path.join(self.EXPORTS, f"{datetime.now():%Y-%m-%d-%H%M%S}-chat-{messages[0]['id']}-{messages[-1]['id']}.md")
+        folder = self.exports_folder()
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"{datetime.now():%Y-%m-%d-%H%M%S}-chat-{messages[0]['id']}-{messages[-1]['id']}.md")
         with open(path, "w", encoding="utf-8") as out:
             out.write("\n".join(lines))
         return path
@@ -746,18 +756,25 @@ class Composer:
                 if not self.set_mode(command, argument):
                     return
                 changed = True
-            elif command in ("/claim", "/release") and argument:
+            elif command in ("/claim", "/release"):
+                if not argument:
+                    self.note(f"Usage: {command} path/to/file", "error")
+                    return
                 store.append_message(store.USER, argument, command[1:])
                 changed = True
             elif command == "/open":
-                ids = [int(part.lstrip("#")) for part in argument.split() if part.lstrip("#").isdigit()]
+                ids = [int(part.lstrip("#")) for part in argument.split()
+                       if part.lstrip("#").isascii() and part.lstrip("#").isdigit()]
                 if not ids:
                     self.note("Usage: /open 123 (the number shown on a folded message)", "error")
                     return
                 for message_id in ids:
                     self.expanded ^= {message_id}
                     self.cache.pop(message_id, None)
-            elif command == "/mouse" and argument in ("on", "off"):
+            elif command == "/mouse" and argument not in ("on", "off"):
+                self.note("Usage: /mouse on (scroll the chat) · /mouse off (select text normally)", "error")
+                return
+            elif command == "/mouse":
                 self.set_mouse(argument == "on")
                 self.note("Scrolling moves the chat · Shift+drag selects text" if self.mouse
                           else "Mouse off · normal selection · PgUp/PgDn scroll")
@@ -768,15 +785,18 @@ class Composer:
                           or "No active claims.", sticky=True)
             elif command == "/export":
                 path = self.export(argument)
-                if path:
-                    self.note(f"Saved to {path}", sticky=True)
+                if path is None:
+                    return
+                folder = os.path.dirname(path).replace(os.path.expanduser("~"), "~", 1)
+                self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)
             elif command == "/who":
                 self.note(self.who(), sticky=True)
             elif command == "/help":
                 self.help = True
             else:
                 guess = difflib.get_close_matches(command, COMMANDS, n=1)
-                hint = f" · did you mean {guess[0]}?" if guess else " · ? lists commands"
+                hint = (f" · did you mean {guess[0]}?" if guess else " · ? lists commands") + \
+                    " · start with // to send text beginning with /"
                 self.note(f"Unknown command {command}{hint}", "error")
                 return
         except (store.GuardBlocked, store.ClaimConflict, ValueError, OSError) as error:

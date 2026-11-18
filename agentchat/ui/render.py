@@ -199,7 +199,8 @@ class Renderer:
 
     @staticmethod
     def mentions_me(message):
-        return any(token.lower() in ME for token in MENTION.findall(message["text"]))
+        ""
+        return bool(store.mentioned(message["text"], tuple(name[1:] for name in ME)))
 
     @staticmethod
     def _task_summary(events):
@@ -246,7 +247,9 @@ class Renderer:
                     break
             if (self.view is None and previous is not None and self.new_after is not None
                     and previous["id"] <= self.new_after < message["id"]):
-                separator = [([], None, False), self._rule("new", self.attr["user"], width), ([], None, False)]
+                day = [self._date_rule(message, width)] if previous["ts"][:10] != message["ts"][:10] else []
+
+                separator = [([], None, False), *day, self._rule("new", self.attr["user"], width), ([], None, False)]
             elif previous is None or previous["ts"][:10] != message["ts"][:10]:
                 separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
             elif self._continues(previous, message):
@@ -373,7 +376,7 @@ class Renderer:
             info = self.presence.get(agent, {})
             state = info.get("state", "unknown")
             held = sorted(int(path[5:]) for path, who in self.claims.items()
-                          if who == agent and path.startswith("task:"))
+                          if who == agent and path.startswith("task:") and path[5:].isdigit())
 
             newest = f"#{held[-1]}" + (f" +{len(held) - 1}" if len(held) > 1 else "") if held else ""
             task = f" on {newest}" if held else ""

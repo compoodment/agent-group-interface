@@ -328,6 +328,31 @@ class SubmitTests(unittest.TestCase):
         self.assertIn("Sent", screen.notes[0][0])
 
 
+class MentionAndActivityTests(unittest.TestCase):
+    ""
+
+    def test_the_users_highlight_follows_the_stores_mention_rule(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat import ui
+        mentions = lambda text: ui.Screen.mentions_me({"text": text})
+        self.assertTrue(mentions("@user please look"))
+        self.assertTrue(mentions("and @exampleuser too"))
+        for quiet in ("use `@user` to mention", "```\nnotify @all\n```", "> you wrote @user", "\\@user",
+                      "bob@user.example", "@user-agent header"):
+            self.assertFalse(mentions(quiet), quiet)
+
+    def test_a_file_claim_that_looks_like_a_task_does_not_break_the_status_row(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.presence = {"claude": {"state": "working"}, "codex": {"state": "listening"}}
+        screen.claims = {"task:abc": "claude", "task:12": "claude"}
+        screen.attr = {"claude": 0, "codex": 0, "dim": 0}
+        self.assertIn("on #12", screen.activity(80)[0][0])
+
+
 class ChipTests(unittest.TestCase):
     ""
 
@@ -1128,7 +1153,7 @@ class ChatScreenTests(ScreenCase):
             screen.chat("say", "--from", "codex", text)
         screen.until(lambda: "third" in screen.term.text())
         screen.type("/export 2-3\r")
-        self.assertTrue(screen.until(lambda: "Saved to" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "Saved " in screen.term.text() and "chat-2-3.md" in screen.term.text()))
         [name] = os.listdir(exports)
         text = Path(exports, name).read_text()
         self.assertIn("**#2 codex**", text)
@@ -1217,6 +1242,29 @@ class ChatScreenTests(ScreenCase):
         self.assertNotIn("Restored your unsent draft", again.term.text())
         composer = again.term.text().splitlines()[-3]
         self.assertIn("Message claude and codex", composer)
+
+    def test_text_typed_during_a_stalled_send_is_kept_for_the_next_message(self):
+
+        env, gate, _ = self.journal_shim()
+        screen = self.open(**env)
+        Path(gate).touch()
+        screen.type("first\r")
+        self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
+        screen.type("next one")
+        screen.pump(0.3)
+        os.remove(gate)
+        self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()][-1:] == ["first"]))
+        self.assertTrue(screen.until(lambda: "❯ next one" in screen.term.text()))
+
+    def test_a_command_that_fails_says_why_and_keeps_the_draft(self):
+
+        screen = self.open()
+        screen.type("/export 3-1\r")
+        self.assertTrue(screen.until(lambda: "Usage: /export" in screen.term.text()))
+        self.assertIn("❯ /export 3-1", screen.term.text())
+        screen.type("\x15/claim\r\r")
+        self.assertTrue(screen.until(lambda: "Usage: /claim path/to/file" in screen.term.text()))
+        self.assertNotIn("did you mean", screen.term.text())
 
     def test_history_recall_waits_while_a_send_is_in_flight(self):
         env, gate, _ = self.journal_shim()
