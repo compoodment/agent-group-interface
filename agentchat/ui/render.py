@@ -12,10 +12,13 @@ from agentchat.ui.composer import COMMAND_HELP, MENU_ROWS, QUIT_WINDOW
 from agentchat.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, text_width, wrap
 
 
+LINK_ROOT = os.path.realpath(os.path.expanduser(os.environ.get("AGENTCHAT_LINK_ROOT", "~")))
 FOLD_ROWS, FOLD_SHOW = 16, 12
 INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|(?<![\w*])\*[^*\s][^*\n]*?\*(?![\w*])"
-                    r"|(?<!\w)_[^_\s][^_\n]*?_(?!\w)|\[[^\[\]\n]+\]\(https?://[^)\s]+\)|https?://[^\s)>]+)")
+                    r"|(?<!\w)_[^_\s][^_\n]*?_(?!\w)|\[[^\[\]\n]+\]\((?:https?://|/|~/)[^)\s]+\)|https?://[^\s)>]+)")
 
+LINK = re.compile(r"\[([^\[\]\n]+)\]\(((?:https?://|/|~/)[^)\s]+)\)")
+URL = re.compile(r"https?://[^\s)>]+")
 ITALIC = getattr(curses, "A_ITALIC", curses.A_DIM)
 COMPOSER_ROWS = 5
 FRAME_START = b"\x1b[?2026h\x1b[?25l"
@@ -42,7 +45,7 @@ class Renderer:
         for part in INLINE.split(text):
             if not part:
                 continue
-            link = re.fullmatch(r"\[([^\[\]\n]+)\]\((https?://[^)\s]+)\)", part)
+            link = LINK.fullmatch(part)
             if part.startswith("`") and part.endswith("`") and len(part) > 2:
                 out.append((part[1:-1], self.attr["code"]))
             elif part.startswith("**") and part.endswith("**") and len(part) > 4:
@@ -52,7 +55,9 @@ class Renderer:
             elif len(part) > 2 and part[0] == part[-1] and part[0] in "*_":
                 self._inline(part[1:-1], attr | ITALIC, out)
             elif link:
-                out += [(link.group(1), attr | curses.A_UNDERLINE), (f" ({link.group(2)})", self.attr["dim"])]
+                site = re.match(r"https?://([^/]+)", link.group(2))
+                out += [(link.group(1), attr | curses.A_UNDERLINE),
+                        (f" ↗ {site.group(1)}" if site else " ↗", self.attr["dim"])]
             elif part.startswith(("http://", "https://")):
                 out.append((part, attr | curses.A_UNDERLINE))
             else:
@@ -314,6 +319,19 @@ class Renderer:
         if quoted:
             self.go_to(int(quoted.group(1)))
             return True
+        column, hit = 0, None
+        for number, (text, _) in enumerate(segments):
+            column += text_width(text)
+            if x < column:
+                hit = number
+                break
+        words = _link_words(segments, hit) if hit is not None else ""
+        if words:
+            message = self.by_id.get(self.row_owners[index])
+            target = message and link_target(message["text"], words)
+            if target:
+                self.open_link(target)
+                return True
         return False
 
     def go_to(self, message_id):
@@ -568,3 +586,44 @@ class Renderer:
         self.win.noutrefresh()
         curses.doupdate()
         os.write(sys.stdout.fileno(), FRAME_END)
+
+
+def _link_words(segments, hit):
+    ""
+    if segments[hit][0].strip() == "↗":
+        hit = next((n for n in range(hit - 1, max(-1, hit - 3), -1) if segments[n][1] & curses.A_UNDERLINE), None)
+        if hit is None:
+            return ""
+    if not segments[hit][1] & curses.A_UNDERLINE:
+        return ""
+    start = end = hit
+    while start > 0 and segments[start - 1][1] & curses.A_UNDERLINE:
+        start -= 1
+    while end + 1 < len(segments) and segments[end + 1][1] & curses.A_UNDERLINE:
+        end += 1
+    return "".join(text for text, _ in segments[start:end + 1]).strip()
+
+
+def link_target(text, clicked):
+    ""
+    piece = clicked.strip()
+    if not piece:
+        return None
+    for match in LINK.finditer(text):
+        if piece in match.group(1):
+            return match.group(2)
+    return next((match.group(0) for match in URL.finditer(text) if piece in match.group(0)), None)
+
+
+def safe_target(target):
+    ""
+    if target.startswith(("http://", "https://")):
+        return target, None
+    path = os.path.realpath(os.path.expanduser(target))
+    if not path.startswith(LINK_ROOT + os.sep):
+        return None, f"only links inside {LINK_ROOT.replace(os.path.expanduser('~'), '~', 1)} open"
+    if not os.path.exists(path):
+        return None, f"{os.path.basename(path)} doesn't exist (any more)"
+    if path.endswith(".desktop") or (os.path.isfile(path) and os.access(path, os.X_OK)):
+        return None, f"{os.path.basename(path)} is a program; open it yourself if you mean to"
+    return path, None

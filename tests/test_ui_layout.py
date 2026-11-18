@@ -225,6 +225,39 @@ class TranscriptTests(ScreenCase):
                                      and "#2 · Esc returns" in screen.term.text()))
 
 
+class LinkTests(ScreenCase):
+    ""
+
+    def test_a_link_shows_its_words_and_a_click_opens_it(self):
+        import os, stat, tempfile
+        root = tempfile.mkdtemp(dir=os.path.dirname(self.data))
+        report, opened = os.path.join(root, "audit.md"), os.path.join(root, "opened")
+        with open(report, "w") as file:
+            file.write("# audit\n")
+        opener = os.path.join(root, "opener")
+        with open(opener, "w") as file:
+            file.write(f"#!/bin/sh\necho \"$1\" >> {opened}\n")
+        os.chmod(opener, stat.S_IRWXU)
+        screen = self.open(0, rows=20, cols=60, AGENTCHAT_OPEN=opener, AGENTCHAT_LINK_ROOT=root)
+        screen.chat("say", "--from", "codex", f"See the [Audit and measurements]({report}) and [a script]({opener}).")
+        self.assertTrue(screen.until(lambda: "Audit and measurements ↗" in screen.term.text()))
+        self.assertNotIn(report, screen.term.text())
+        lines = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(lines) if "measurements" in line)
+        self.click(screen, row, lines[row].index("measurements") + 2)
+        self.assertTrue(screen.until(lambda: os.path.exists(opened)))
+        with open(opened) as file:
+            self.assertEqual(file.read().split(), [report])
+        lines = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(lines) if "a script" in line)
+        self.click(screen, row, lines[row].index("a script") + 1)
+        self.assertTrue(screen.until(lambda: "Not opened" in screen.term.text()))
+        with open(opened) as file:
+            self.assertEqual(file.read().split(), [report])
+
+    click = TranscriptTests.click
+
+
 class ActivityTests(unittest.TestCase):
     def test_the_task_in_hand_is_the_newest_with_older_ones_counted(self):
         from agentchat import ui
@@ -256,7 +289,7 @@ class FormattingTests(unittest.TestCase):
         self.assertTrue(styled["it"] & render.ITALIC and styled["also"] & render.ITALIC)
         self.assertTrue(styled["gone"] & self.curses.A_DIM)
         self.assertTrue(styled["docs"] & self.curses.A_UNDERLINE)
-        self.assertIn(" (https://x.org/a)", styled)
+        self.assertIn(" ↗ x.org", styled)
         self.assertTrue(styled["https://y.org"] & self.curses.A_UNDERLINE)
         plain = "".join(t for t, _ in c)
         self.assertIn("snake_case_name 2*3*4", plain)

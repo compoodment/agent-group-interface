@@ -5,6 +5,7 @@ import difflib
 import os
 import re
 import select
+import subprocess
 import sys
 import time
 import unicodedata
@@ -392,6 +393,22 @@ class Composer:
         self.draft = f"/reply {target['id']} "
         self.cursor = len(self.draft)
         self.note(f"#{target['id']} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}")
+
+    def open_link(self, target):
+        ""
+        from agentchat.ui.render import safe_target
+        path, refused = safe_target(target)
+        if refused:
+            self.note(f"Not opened: {refused}", "error")
+            return
+        try:
+            opener = os.environ.get("AGENTCHAT_OPEN", "xdg-open")
+            subprocess.Popen([opener, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as error:
+            self.note(f"Not opened: {error.strerror or error}", "error")
+            return
+        self.note(f"Opening {os.path.basename(path.rstrip('/')) or path}")
 
     def start_reply(self, message_id):
         ""
