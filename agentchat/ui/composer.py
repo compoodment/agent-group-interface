@@ -662,11 +662,12 @@ class Composer:
             self.set_guard(store.set_policy("paused"))
         elif command == "/resume" and not parts:
             self.set_guard(store.resume_policy())
-        elif command == "/custom" and len(parts) == 3 and all(part.isdigit() and int(part) > 0 for part in parts):
-            limit, minutes, lasting = (int(part) for part in parts)
-            self.set_guard(store.set_policy("custom", limit=limit, window_s=minutes * 60, duration_s=lasting * 60))
+        elif command == "/custom" and len(parts) in (2, 3) and all(part.isdigit() and int(part) > 0 for part in parts):
+            limit, minutes, *lasting = (int(part) for part in parts)
+            self.set_guard(store.set_policy("custom", limit=limit, window_s=minutes * 60,
+                                            duration_s=lasting[0] * 60 if lasting else None))
         else:
-            usage = {"/custom": "/custom 10 1 60 (10 messages per 1 min, for 60 min) · /custom off",
+            usage = {"/custom": "/custom 10 1 60 (10 messages per 1 min, for 60 min) · /custom 10 1 (no end) · /custom off",
                      "/mode": "/mode normal · /mode wait", "/pause": "/pause", "/resume": "/resume"}[command]
             self.note(f"Usage: {usage}", "error")
             return False

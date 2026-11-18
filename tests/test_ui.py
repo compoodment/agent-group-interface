@@ -857,11 +857,13 @@ class ModeTests(unittest.TestCase):
         policy = lambda mode, **kw: calls.append((mode, kw)) or {"mode": mode}
         with mock.patch.object(store, "set_policy", policy, create=True), \
                 mock.patch.object(store, "resume_policy", lambda: calls.append(("resume", {})) or {}, create=True):
-            for command, argument in [("/custom", "10 1 60"), ("/custom", "off"), ("/mode", "wait"),
-                                      ("/pause", ""), ("/resume", ""), ("/custom", "2h"), ("/custom", "0 1 5")]:
+            for command, argument in [("/custom", "10 1 60"), ("/custom", "4 1"), ("/custom", "off"), ("/mode", "wait"),
+                                      ("/pause", ""), ("/resume", ""), ("/custom", "2h"), ("/custom", "4"),
+                                      ("/custom", "0 1 5")]:
                 screen.set_mode(command, argument)
-        self.assertEqual(calls, [("custom", {"limit": 10, "window_s": 60, "duration_s": 3600}), ("normal", {}),
-                                 ("wait", {}), ("paused", {}), ("resume", {})])
+        self.assertEqual(calls, [("custom", {"limit": 10, "window_s": 60, "duration_s": 3600}),
+                                 ("custom", {"limit": 4, "window_s": 60, "duration_s": None}),
+                                 ("normal", {}), ("wait", {}), ("paused", {}), ("resume", {})])
         self.assertIn("Usage: /custom 10 1 60", screen.notes[-1][0])
 
     def test_footer_describes_each_mode(self):
@@ -872,6 +874,8 @@ class ModeTests(unittest.TestCase):
                           "expires_at": 1794837600, "blocked": True, "retry_after": 30})
         self.assertTrue(screen.footer()[0].startswith("custom · 3/10 per 2 min until "))
         self.assertRegex(screen.footer()[0], r"full, agents wait (29|30)s")
+        screen.set_guard({"mode": "custom", "used": 0, "message_limit": 4, "window_seconds": 60, "expires_at": None})
+        self.assertEqual(screen.footer()[0], "custom · 0/4 per min")
         screen.set_guard({"mode": "quiet"})
         self.assertEqual(screen.footer()[0], "paused · agents can't post · /resume")
 
