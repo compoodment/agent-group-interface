@@ -1354,6 +1354,9 @@ class ChatScreenTests(ScreenCase):
                                 ("/resume", "custom · "), ("/custom off", "normal · 0/10 per min")]:
             screen.type(command + "\r")
             self.assertTrue(screen.until(lambda: expect in footer(), 5), f"{command}: {footer()}")
+        screen.type("/custom 4 1\r")
+        self.assertTrue(screen.until(lambda: "custom · 0/4 per min" in footer(), 5), footer())
+        self.assertNotIn("until", footer())
 
     def test_export_writes_a_markdown_range_and_who_counts_unread(self):
         exports = os.path.join(self.folder.name, "exports")
