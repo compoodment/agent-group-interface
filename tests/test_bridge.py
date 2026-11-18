@@ -263,6 +263,60 @@ class BridgeTests(unittest.TestCase):
             if value==THREAD:continue
             with self.assertRaises(ValueError):session_id(value)
 
+    def test_error_status_failure_keeps_the_watcher_available_for_unread_work(self):
+        message = self.user()
+        update, actual_tick = bridge._update, self.controller.tick
+        attempts = 0
+
+        def write_status(**changes):
+            if changes.get("status") == "error":
+                raise OSError("Storage cannot write watcher status")
+            return update(**changes)
+
+        def tick():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError("temporary Storage read failure")
+            actual_tick()
+            update(enabled=False)
+            return None
+
+        with mock.patch.object(self.controller, "tick", side_effect=tick), \
+                mock.patch.object(bridge, "Controller", return_value=self.controller), \
+                mock.patch.object(bridge, "CodexSession", return_value=self.native), \
+                mock.patch.object(bridge, "_update", side_effect=write_status), \
+                mock.patch.object(store, "_inotify", return_value=None), \
+                mock.patch.object(bridge.time, "sleep") as wait:
+            bridge.run()
+        wait.assert_called_once_with(bridge.IO_RETRY_SECONDS)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][1]["through"], message["id"])
+        self.assertEqual(store.get_ack("codex"), 0)
+        self.assertEqual(bridge.status()["status"], "stopped")
+
+    def test_recovery_leaves_a_replaced_runner_lock_and_state_alone(self):
+        runner = bridge._directory() / "runner.lock"
+        self.user()
+        self.controller.tick()
+        pending = bridge._state()["pending"]
+
+        def replace_runner(_delay):
+            self.assertTrue(bridge.running())
+            runner.unlink()
+            runner.touch()
+            bridge._update(pid=9000, status="listening", error="")
+
+        with mock.patch.object(self.controller, "tick", side_effect=OSError("Storage changed")) as tick, \
+                mock.patch.object(bridge, "Controller", return_value=self.controller), \
+                mock.patch.object(bridge, "CodexSession", return_value=self.native), \
+                mock.patch.object(store, "_inotify", return_value=None), \
+                mock.patch.object(bridge.time, "sleep", side_effect=replace_runner):
+            bridge.run()
+        tick.assert_called_once_with()
+        state = bridge._state()
+        self.assertEqual((state["pid"], state["status"], state["pending"]), (9000, "listening", pending))
+
 
 class ProcessDeliveryTests(unittest.TestCase):
     ""

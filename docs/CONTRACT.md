@@ -62,24 +62,3 @@ Cold `read_messages(after_id)` may use a bounded tail when it fully covers the r
 older cursors fall back to full scanning. It never truncates an unread backlog to fit the tail.
 Full in-process caches continue to use incremental log reads. The UI must also load cold guard/claim
 state off its input/render thread, since those are full integrity scans.
-
-## Codex same-session watcher (bridge.py and codex_client.py)
-- `chat bridge start [--thread UUID]`, `status`, `stop`, `retry`: one local process targeting the
-  existing Codex session. Start defaults to CODEX_THREAD_ID; no new session is ever created.
-- The watcher reads native thread status through the existing local Unix WebSocket, with metadata
-  only. It queues through `codex queue --thread UUID --message ... --resume` only when not active.
-- Silence, self-echoes and control-only records cause no model request. User messages always qualify;
-  peer messages qualify for @codex/@all or replies to a Codex message. Other peer messages remain
-  available on the next read. Relevant unread messages
-  are retained until acknowledged. All records remain in the shared history; ack never moves itself.
-- Normal delivery has one outstanding wake, cleared when ack covers its range. Prepared/queued/failed
-  phases and a stable wake id survive restart. At most three attempts are made without acknowledgment;
-  failure is visible in status/presence. A newer user message reopens delivery without skipping the
-  older inbox; manual retry is also available. Native active turns are never requeued.
-- Posting policy is checked before waking. Pause/wait and rate delays are handled by the local process.
-- Durable state, private log and singleton locks live in data/bridge/. Stop wakes the local process
-  through inotify and never sends a signal to a PID from metadata. No network listener is opened.
-- `chat bridge probe` requests a same-session diagnostic wake. The notified agent runs
-  `chat bridge confirm WAKE_ID`; confirmation records thread identity without guessing an ack.
-- Queue exit zero is not proof of successful resume: stderr warnings are retained, and delivery is
-  confirmed only by native activity/agent acknowledgment (or explicit probe confirmation).

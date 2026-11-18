@@ -1,4 +1,5 @@
 ""
+from contextlib import suppress
 import json
 import math
 import os
@@ -17,6 +18,7 @@ RETRY_SECONDS = 30
 MAX_ATTEMPTS = 3
 ACTIVITY_REFRESH = 10
 ACTIVITY_TTL = 35
+IO_RETRY_SECONDS = 10
 
 
 WATCH_MASK = 0x00000FC6
@@ -217,8 +219,31 @@ class Controller:
             self.heartbeat, self.native_state = now, native
 
 
+def _lock_identity(stream):
+    fd = stream.fileno()
+    stat = os.fstat(fd)
+
+    try:
+        with open(f'/proc/self/fdinfo/{fd}') as info:
+            mount = next((line for line in info if line.startswith('mnt_id:')), None)
+    except FileNotFoundError:
+        mount = None
+    return stat.st_dev, stat.st_ino, mount
+
+
+def _current_runner(lease, path):
+    store._prepare()
+    try:
+        current = path.open('rb')
+    except FileNotFoundError:
+        return False
+    with current:
+        return _lock_identity(lease) == _lock_identity(current)
+
+
 def run():
-    with store._file_lock(_directory() / 'runner.lock', nonblocking=True):
+    runner = _directory() / 'runner.lock'
+    with store._file_lock(runner, nonblocking=True) as lease:
         state = _state()
         if not state['enabled']:
             return
@@ -227,38 +252,57 @@ def run():
         _update(pid=os.getpid(), status='listening')
         try:
             while True:
-                if watch is None:
-                    watch = store._inotify((store.CHAT_DIR, store.CURSOR_DIR, store.DATA_DIR, _directory()), event_mask=WATCH_MASK)
                 try:
+                    if watch is None:
+                        if not _current_runner(lease, runner):
+                            break
+                        watch = store._inotify((store.CHAT_DIR, store.CURSOR_DIR, store.DATA_DIR, _directory()),
+                                               event_mask=WATCH_MASK)
                     delay = controller.tick()
                     if delay is None:
                         break
+                    if watch is None:
+                        time.sleep(min(delay, 1))
+                    elif select.select([watch], [], [], delay)[0]:
+                        lost = False
+                        try:
+                            while True:
+                                events = os.read(watch, 65536)
+                                if not events:
+                                    lost = True
+                                    break
+                                lost |= store._watch_lost(events)
+                        except BlockingIOError:
+                            pass
+                        if lost:
+                            os.close(watch)
+                            watch = None
                 except (OSError, ValueError, KeyError) as error:
-                    _update(status='error', error=str(error)[:500])
                     session.close()
-                    delay = 10
-                if watch is None:
-                    time.sleep(min(delay, 1))
-                elif select.select([watch], [], [], delay)[0]:
-                    lost = False
-                    try:
-                        while True:
-                            events = os.read(watch, 65536)
-                            if not events:
-                                lost = True
-                                break
-                            lost |= store._watch_lost(events)
-                    except BlockingIOError:
-                        pass
-                    if lost:
-                        os.close(watch)
+                    if watch is not None:
+                        with suppress(OSError):
+                            os.close(watch)
                         watch = None
+
+
+                    try:
+                        if not _current_runner(lease, runner):
+                            break
+                        _update(status='error', error=str(error)[:500])
+                    except (OSError, ValueError, KeyError):
+                        pass
+                    time.sleep(IO_RETRY_SECONDS)
         finally:
             session.close()
             if watch is not None:
-                os.close(watch)
-            _update(pid=None, status='stopped')
-            store.clear_presence('codex')
+                with suppress(OSError):
+                    os.close(watch)
+            try:
+                if _current_runner(lease, runner):
+                    _update(pid=None, status='stopped')
+                    store.clear_presence('codex')
+            except (OSError, ValueError, KeyError):
+                pass
 
 
 def start(thread=None):
