@@ -20,11 +20,12 @@ from agentchat import store, bridge
 from agentchat.codex_client import CodexSession, MAX_MESSAGE, session_id
 
 THREAD = '11111111-1111-4111-8111-111111111111'
+SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
 
 
 class BridgeTests(unittest.TestCase):
     def setUp(self):
-        self.folder=tempfile.TemporaryDirectory(prefix='agentchat-bridge-',dir='/var/tmp')
+        self.folder=tempfile.TemporaryDirectory(prefix='agentchat-bridge-',dir=SCRATCH)
         self.env=mock.patch.dict(os.environ,AGENTCHAT_DATA=self.folder.name,CODEX_THREAD_ID=THREAD,AGENTCHAT_CODEX_SOCKET=str(Path(self.folder.name)/'absent.sock'));self.env.start();importlib.reload(store)
         bridge._update(enabled=True,thread=THREAD)
         self.now=1000.;self.calls=[];self.native=mock.Mock();self.native.status.return_value='idle'
@@ -327,7 +328,7 @@ class ProcessDeliveryTests(unittest.TestCase):
     ""
     def setUp(self):
         from bridge_native_fixture import NativeFixture
-        self.folder = tempfile.TemporaryDirectory(prefix='agentchat-delivery-', dir='/var/tmp')
+        self.folder = tempfile.TemporaryDirectory(prefix='agentchat-delivery-', dir=SCRATCH)
         self.native = NativeFixture(self.folder.name, THREAD)
         self.env = mock.patch.dict(os.environ, AGENTCHAT_DATA=self.folder.name,
             CODEX_THREAD_ID=THREAD, AGENTCHAT_CODEX_SOCKET=str(self.native.path),
@@ -430,7 +431,7 @@ class ProcessDeliveryTests(unittest.TestCase):
 
 class TransportTests(unittest.TestCase):
     def test_real_unix_websocket_handshake_ping_fragmentation_and_thread_identity(self):
-        with tempfile.TemporaryDirectory(prefix='agentchat-ws-',dir='/var/tmp') as directory:
+        with tempfile.TemporaryDirectory(prefix='agentchat-ws-',dir=SCRATCH) as directory:
             path=Path(directory)/'s';server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);server.bind(str(path));server.listen(1)
             failures=[]
             def serve():

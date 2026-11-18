@@ -17,11 +17,12 @@ import time
 
 
 STARTUP_TIMEOUT = 12
+SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
 
 
 class Probe:
     def __init__(self, launcher, data_directory=None):
-        self.directory=(tempfile.TemporaryDirectory(prefix='agentchat-pty-',dir='/var/tmp')
+        self.directory=(tempfile.TemporaryDirectory(prefix='agentchat-pty-',dir=SCRATCH)
                         if data_directory is None else None)
         self.root=Path(self.directory.name if self.directory else data_directory)
         self.master,slave=pty.openpty()

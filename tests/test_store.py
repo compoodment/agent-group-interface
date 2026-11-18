@@ -14,10 +14,12 @@ from unittest import mock
 
 from agentchat import store
 
+SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
+
 
 class StoreFixture(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix='agentchat-test-', dir='/var/tmp')
+        self.directory = tempfile.TemporaryDirectory(prefix='agentchat-test-', dir=SCRATCH)
         self.environment = mock.patch.dict(os.environ, AGENTCHAT_DATA=self.directory.name)
         self.environment.start()
         importlib.reload(store)

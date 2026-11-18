@@ -13,10 +13,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agentchat import store, ui_state
 
+SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
+
 
 class UIStateTests(unittest.TestCase):
     def setUp(self):
-        self.folder=tempfile.TemporaryDirectory(prefix='agentchat-state-',dir='/var/tmp')
+        self.folder=tempfile.TemporaryDirectory(prefix='agentchat-state-',dir=SCRATCH)
         self.environment=mock.patch.dict(os.environ,AGENTCHAT_DATA=self.folder.name)
         self.environment.start()
         importlib.reload(store)

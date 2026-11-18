@@ -12,13 +12,14 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
 sys.path.insert(0, str(ROOT))
 from agentchat import codex_mcp, store
 
 
 class MCPTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='agentchat-mcp-', dir='/var/tmp')
+        self.temp = tempfile.TemporaryDirectory(prefix='agentchat-mcp-', dir=SCRATCH)
         self.env = patch.dict(os.environ, AGENTCHAT_DATA=self.temp.name)
         self.env.start();importlib.reload(store)
         self.server = codex_mcp.Server('codex', io.StringIO())
