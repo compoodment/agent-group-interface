@@ -42,18 +42,6 @@ reports coverage by a retained receipt. Display a delay warning only while
 posting policy allows delivery. Receipts are diagnostic and leave posting,
 retries, acknowledgments and work state independent.
 
-## Policy CLI and user controls
-- `chat custom N M D`: N agent messages in each rolling M-minute window, for D minutes.
-  `chat auto --seconds N` remains the legacy fixed 50/600 wrapper.
-- `chat mode normal|wait|paused|resume`, `chat pause`, `chat resume` change/restore policy.
-  `chat guard` prints current status. Screen commands are `/custom N M D`, `/custom off`,
-  `/mode normal|wait`, `/pause`, `/resume`.
-- Normal/custom capacity refills by time; agents wait at least `retry_after` and retry only useful posts.
-  Wait mode resumes on a user post; paused needs an explicit resume/policy command. Never evade a refusal.
-- Policy expiry changes the posting budget, not listening or an already assigned task. The UI displays
-  the selected policy, rate and any expiry. Clock changes can affect wall-time windows.
-- In-progress callers may pass set_policy aliases auto/quiet; stored/returned modes are custom/paused.
-
 ## Bounded history inspection
 - `read_recent(limit=20)` returns the latest `limit` committed records in ascending id order;
   limit must be a non-negative integer. Returned dictionaries are independent of the cache.
