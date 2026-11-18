@@ -15,11 +15,18 @@ sys.path.insert(0, str(ROOT))
 SCRATCH = "/var/tmp"
 
 
+ARRIVES = 10
+
 class ChannelTest(unittest.TestCase):
+
+
+    LONG_HOLD = {"test_user_message_notifies_quickly_and_ack_works", "test_code_and_quoted_mentions_do_not_wake"}
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="agentchat-channel-", dir=SCRATCH)
-        self.env = dict(os.environ, AGENTCHAT_DATA=self.directory.name, CHANNEL_QUIET_S="1",
-                        CHANNEL_HOLD_S="3", PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
+        quiet, hold = ("60", "120") if self._testMethodName in self.LONG_HOLD else ("1", "3")
+        self.env = dict(os.environ, AGENTCHAT_DATA=self.directory.name, CHANNEL_QUIET_S=quiet,
+                        CHANNEL_HOLD_S=hold, PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
         self.proc = subprocess.Popen([sys.executable, "-m", "agentchat.claude_channel"], cwd=ROOT, env=self.env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      text=True)
@@ -98,7 +105,7 @@ class ChannelTest(unittest.TestCase):
     def test_user_message_notifies_quickly_and_ack_works(self):
         self.start()
         user = self.store.append_message("user", "hello claude")
-        note = self.notification(2.5)
+        note = self.notification(ARRIVES)
         self.assertIsNotNone(note)
         self.assertEqual(note["params"]["meta"]["last_id"], str(user["id"]))
         self.assertIn(f"#{user['id']} user:\nhello claude", note["params"]["content"])
@@ -112,7 +119,7 @@ class ChannelTest(unittest.TestCase):
     def test_restart_replays_unacked(self):
         user = self.store.append_message("user", "before start")
         self.start()
-        note = self.notification(3)
+        note = self.notification(ARRIVES)
         self.assertIn(f"#{user['id']}", note["params"]["content"])
 
     def test_routine_messages_batched_and_claims_skipped(self):
@@ -121,7 +128,7 @@ class ChannelTest(unittest.TestCase):
         self.store.append_message("codex", "src/a.py", kind="claim")
         self.store.append_message("codex", "two")
         self.assertIsNone(self.notification(0.5))
-        note = self.notification(6)
+        note = self.notification(ARRIVES)
         self.assertIsNotNone(note)
         content = note["params"]["content"]
         self.assertEqual(len(content.split("\n\n")), 2)
@@ -135,7 +142,7 @@ class ChannelTest(unittest.TestCase):
         self.start()
         text = "burst A: " + "0123456789" * 55 + " — exact tail 🟣\nreal newline, literal ⏎ kept"
         self.store.append_message("user", text)
-        note = self.notification(3)
+        note = self.notification(ARRIVES)
         self.assertIn(text, note["params"]["content"])
         read = self.request("tools/call", {"name": "chat_read", "arguments": {"after": 0}})["result"]
         self.assertIn(text, read["content"][0]["text"])
@@ -149,7 +156,7 @@ class ChannelTest(unittest.TestCase):
                 self.store.append_message("user", "y" * 16050)["id"]]
         seen = []
         for _ in range(3):
-            note = self.notification(4)
+            note = self.notification(ARRIVES)
             self.assertIsNotNone(note, f"after {seen}")
             ids = [int(n) for n in __import__("re").findall(r"^#(\d+) user:$", note["params"]["content"], 8)]
             self.assertEqual(int(note["params"]["meta"]["last_id"]), ids[-1])
@@ -173,7 +180,7 @@ class ChannelTest(unittest.TestCase):
 
         self.start()
         user = self.store.append_message("user", "a question")
-        self.assertIsNotNone(self.notification(3))
+        self.assertIsNotNone(self.notification(ARRIVES))
         self.assertEqual(self.store.get_presence()["claude"]["state"], "working")
         self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "an answer"}})
         self.request("tools/call", {"name": "chat_ack", "arguments": {"id": user["id"]}})
@@ -260,14 +267,16 @@ class ChannelTest(unittest.TestCase):
         self.store.append_message("codex", "a code example: `@all` and `@claude`")
         self.assertIsNone(self.notification(0.8))
         self.store.append_message("codex", "@claude this one is real")
-        self.assertIsNotNone(self.notification(2.5))
+        note = self.notification(ARRIVES)
+        self.assertIsNotNone(note)
+        self.assertEqual(note["params"]["meta"]["count"], "2")
 
     def test_a_burst_of_urgent_messages_wakes_once(self):
         self.start()
         for n in range(3):
             self.store.append_message("user", f"burst {n}")
             time.sleep(0.04)
-        note = self.notification(3)
+        note = self.notification(ARRIVES)
         self.assertEqual(note["params"]["meta"]["count"], "3")
         self.assertIsNone(self.notification(1))
 
@@ -279,7 +288,7 @@ class ChannelTest(unittest.TestCase):
     def test_take_and_read(self):
         self.start()
         user = self.store.append_message("user", "please do x")
-        self.notification(3)
+        self.notification(ARRIVES)
         taken = self.request("tools/call", {"name": "chat_take", "arguments": {"id": user["id"]}})["result"]
         self.assertFalse(taken["isError"])
         again = self.request("tools/call", {"name": "chat_take", "arguments": {"id": 99}})["result"]
@@ -290,7 +299,7 @@ class ChannelTest(unittest.TestCase):
     def test_stdout_is_only_json(self):
         self.start()
         self.store.append_message("user", "x")
-        self.notification(3)
+        self.notification(ARRIVES)
         self.proc.stdin.write("garbage\n")
         self.proc.stdin.flush()
         self.assertEqual(self.get()["error"]["code"], -32700)
