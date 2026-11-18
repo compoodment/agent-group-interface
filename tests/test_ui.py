@@ -444,6 +444,11 @@ class ChipTests(unittest.TestCase):
         self.assertEqual(screen.draft, "👍\u200d")
         from agentchat.ui.text import clusters
         self.assertEqual(clusters("👍\u200d\U00020000"), [0, 2, 3])
+        screen.draft, screen.cursor, screen.chips = "", 0, {}
+        screen.paste("y" * 1001)
+        screen.paste("\u0301")
+        screen.key(curses.KEY_BACKSPACE)
+        self.assertEqual(screen.expand(screen.draft), "y" * 1001)
         screen.draft, screen.cursor = "\u0301", 0
         screen.key("e")
         self.assertEqual(screen.cursor, 2)

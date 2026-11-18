@@ -31,14 +31,14 @@ def _pictographic(ch):
     return any(low <= code <= high for low, high in PICTOGRAPHS) or (code < 0x10000 and unicodedata.category(ch) == "So")
 
 
-def clusters(text):
+def clusters(text, alone=()):
     ""
     starts, index = [], 0
     while index < len(text):
         starts.append(index)
         base = text[index]
         index += 1
-        if unicodedata.category(base) == "Cc":
+        if unicodedata.category(base) == "Cc" or base in alone:
             if base == "\r" and text[index:index + 1] == "\n":
                 index += 1
             continue
@@ -46,6 +46,8 @@ def clusters(text):
             index += 1
         while index < len(text):
             ch = text[index]
+            if ch in alone:
+                break
             if _joins(ch):
                 index += 1
             elif ch == "\u200d":

@@ -275,14 +275,14 @@ class Composer:
         for start, end in self.chip_spans():
             if start < position < end:
                 return end if forward else start
-        bounds = clusters(self.draft)
+        bounds = clusters(self.draft, self.chips)
         if position in bounds:
             return position
         return next(b for b in bounds if b > position) if forward else max(b for b in bounds if b < position)
 
     def _step(self, position, forward):
         ""
-        bounds = clusters(self.draft)
+        bounds = clusters(self.draft, self.chips)
         if forward:
             return next((b for b in bounds if b > position), len(self.draft))
         return max((b for b in bounds if b < position), default=0)
