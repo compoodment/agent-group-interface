@@ -18,7 +18,6 @@ INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|(?<![\w*])\*[^*\s][
                     r"|(?<!\w)_[^_\s][^_\n]*?_(?!\w)|\[[^\[\]\n]+\]\((?:https?://|/|~/)[^)\s]+\)|https?://[^\s)>]+)")
 
 LINK = re.compile(r"\[([^\[\]\n]+)\]\(((?:https?://|/|~/)[^)\s]+)\)")
-URL = re.compile(r"https?://[^\s)>]+")
 ITALIC = getattr(curses, "A_ITALIC", curses.A_DIM)
 COMPOSER_ROWS = 5
 FRAME_START = b"\x1b[?2026h\x1b[?25l"
@@ -56,10 +55,11 @@ class Renderer:
                 self._inline(part[1:-1], attr | ITALIC, out)
             elif link:
                 site = re.match(r"https?://([^/]+)", link.group(2))
-                out += [(link.group(1), attr | curses.A_UNDERLINE),
-                        (f" ↗ {site.group(1)}" if site else " ↗", self.attr["dim"])]
+                target = link.group(2)
+                out += [(link.group(1), LinkAttr(attr | curses.A_UNDERLINE, target)),
+                        (f" ↗ {site.group(1)}" if site else " ↗", LinkAttr(self.attr["dim"], target))]
             elif part.startswith(("http://", "https://")):
-                out.append((part, attr | curses.A_UNDERLINE))
+                out.append((part, LinkAttr(attr | curses.A_UNDERLINE, part)))
             else:
                 for piece in MENTION.split(part):
                     if not piece:
@@ -319,19 +319,15 @@ class Renderer:
         if quoted:
             self.go_to(int(quoted.group(1)))
             return True
-        column, hit = 0, None
-        for number, (text, _) in enumerate(segments):
+        column = 0
+        for text, attr in segments:
             column += text_width(text)
             if x < column:
-                hit = number
+                target = getattr(attr, "target", None)
+                if target:
+                    self.open_link(target)
+                    return True
                 break
-        words = _link_words(segments, hit) if hit is not None else ""
-        if words:
-            message = self.by_id.get(self.row_owners[index])
-            target = message and link_target(message["text"], words)
-            if target:
-                self.open_link(target)
-                return True
         return False
 
     def go_to(self, message_id):
@@ -588,31 +584,13 @@ class Renderer:
         os.write(sys.stdout.fileno(), FRAME_END)
 
 
-def _link_words(segments, hit):
+class LinkAttr(int):
     ""
-    if segments[hit][0].strip() == "↗":
-        hit = next((n for n in range(hit - 1, max(-1, hit - 3), -1) if segments[n][1] & curses.A_UNDERLINE), None)
-        if hit is None:
-            return ""
-    if not segments[hit][1] & curses.A_UNDERLINE:
-        return ""
-    start = end = hit
-    while start > 0 and segments[start - 1][1] & curses.A_UNDERLINE:
-        start -= 1
-    while end + 1 < len(segments) and segments[end + 1][1] & curses.A_UNDERLINE:
-        end += 1
-    return "".join(text for text, _ in segments[start:end + 1]).strip()
 
-
-def link_target(text, clicked):
-    ""
-    piece = clicked.strip()
-    if not piece:
-        return None
-    for match in LINK.finditer(text):
-        if piece in match.group(1):
-            return match.group(2)
-    return next((match.group(0) for match in URL.finditer(text) if piece in match.group(0)), None)
+    def __new__(cls, attr, target):
+        value = super().__new__(cls, attr)
+        value.target = target
+        return value
 
 
 def safe_target(target):

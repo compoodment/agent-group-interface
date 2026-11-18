@@ -248,12 +248,21 @@ class LinkTests(ScreenCase):
         self.assertTrue(screen.until(lambda: os.path.exists(opened)))
         with open(opened) as file:
             self.assertEqual(file.read().split(), [report])
+        second = os.path.join(root, "second.md")
+        with open(second, "w") as file:
+            file.write("# second\n")
+        screen.chat("say", "--from", "codex", f"`[Audit]({report})` then [Audit]({report}) then [Audit]({second})")
+        self.assertTrue(screen.until(lambda: screen.term.text().count("Audit ↗") == 2))
+        lines = screen.term.text().splitlines()
+        row = [n for n, line in enumerate(lines) if "Audit ↗" in line][-1]
+        self.click(screen, row, lines[row].rindex("Audit") + 1)
+        self.assertTrue(screen.until(lambda: open(opened).read().split() == [report, second]))
         lines = screen.term.text().splitlines()
         row = next(n for n, line in enumerate(lines) if "a script" in line)
         self.click(screen, row, lines[row].index("a script") + 1)
         self.assertTrue(screen.until(lambda: "Not opened" in screen.term.text()))
         with open(opened) as file:
-            self.assertEqual(file.read().split(), [report])
+            self.assertEqual(file.read().split(), [report, second])
 
     click = TranscriptTests.click
 
