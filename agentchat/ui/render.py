@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 
 from agentchat import __version__, store
-from agentchat.ui.composer import COMMAND_HELP, MENU_ROWS, QUIT_WINDOW
+from agentchat.ui.composer import MENU_ROWS, QUIT_WINDOW
 from agentchat.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, text_width, wrap
 
 
@@ -530,9 +530,12 @@ class Renderer:
         if options:
             selected = min(self.menu_index, len(options) - 1)
             first = max(0, min(selected - want + 1, len(options) - want))
-            note_rows = [(fit(f"{name} {COMMAND_HELP[name][0]}".ljust(22) + COMMAND_HELP[name][1], width - 2),
-                          "menu_on" if number == selected else "dim")
-                         for number, name in enumerate(options) if first <= number < first + want]
+            note_rows = []
+            for number in range(first, first + want):
+                choice = options[number]
+                marker = "› " if number == selected else "  "
+                line = f"{marker}{choice.title} · {choice.description}"
+                note_rows.append((fit(line, width - 2), "menu_on" if number == selected else "dim"))
         elif self.help:
             note_rows = [(fit(line, width - 2), "dim") for line in (HELP + [f"AgentChat {__version__}"])[:want]]
         else:

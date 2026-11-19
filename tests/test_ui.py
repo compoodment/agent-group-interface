@@ -868,11 +868,12 @@ class ReplyCommandTests(unittest.TestCase):
             screen.submit("/reply 7 sure")
             screen.submit("  /reply 8   with spaces")
             screen.submit("/reply 9\nfrom a new line")
+            screen.submit("/REPLY\t#10 thanks")
             screen.submit("/reply")
             screen.submit("/reply 42")
             screen.submit("/reply7 nope")
             screen.submit("/replying")
-        self.assertEqual(sent, ["↪ #7 sure", "↪ #8 with spaces", "↪ #9 from a new line"])
+        self.assertEqual(sent, ["↪ #7 sure", "↪ #8 with spaces", "↪ #9 from a new line", "↪ #10 thanks"])
         self.assertIn("Unknown command", screen.notes[0][0])
 
 
@@ -1463,6 +1464,47 @@ class ChatScreenTests(ScreenCase):
                                      and "let agents post again" not in screen.term.text()))
         screen.type("\x15/wh\r")
         self.assertTrue(screen.until(lambda: "unread" in screen.term.text()))
+
+    def test_command_search_finds_an_action_in_the_smallest_terminal(self):
+        screen = self.open(rows=8, cols=30, AGENTCHAT_THEME="light")
+        screen.type("/search")
+        self.assertTrue(screen.until(lambda: "› /find words" in screen.term.text()))
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "❯ /find" in screen.term.text()
+                                     and "› /find words" not in screen.term.text()))
+        screen.type("\x15/stop\r")
+        self.assertTrue(screen.until(lambda: "❯ /pause" in screen.term.text()))
+        self.assertNotEqual(screen.chat("guard")["mode"], "paused")
+
+    def test_argument_picker_fills_before_changing_policy(self):
+        screen = self.open()
+        screen.type("/mode w")
+        self.assertTrue(screen.until(lambda: "› /mode wait" in screen.term.text()))
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "❯ /mode wait" in screen.term.text()))
+        self.assertEqual(screen.chat("guard")["mode"], "normal")
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "your turn" in screen.term.text()))
+        self.assertEqual(screen.chat("guard")["mode"], "wait")
+
+    def test_bare_export_uses_the_whole_chat_with_one_enter(self):
+        screen = self.open()
+        screen.chat("say", "--from", "user", "a line to export")
+        screen.type("/export\r")
+        self.assertTrue(screen.until(lambda: "Saved " in screen.term.text()))
+        (export,) = (Path(self.folder.name) / "exports").glob("*.md")
+        self.assertIn("a line to export", export.read_text(encoding="utf-8"))
+
+    def test_release_completion_keeps_spaces_and_unicode(self):
+        screen = self.open()
+        path = "work/長い notes.md"
+        screen.chat("say", "--from", "user", "--kind", "claim", path)
+        screen.type("/release work/長い")
+        self.assertTrue(screen.until(lambda: f"› /release {path}" in screen.term.text()))
+        screen.type("\t")
+        self.assertTrue(screen.until(lambda: f"❯ /release {path}" in screen.term.text()))
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: f"released {path}" in screen.term.text()))
 
     def test_find_highlights_the_words_until_esc(self):
         screen = self.open()

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime
 
 from agentchat import store
@@ -22,21 +23,25 @@ from agentchat.ui.text import REPLY, cell_width, clean, clusters, duration, fit,
 QUIT_WINDOW = 2
 MENU_ROWS = 6
 COMMAND_HELP = {
-    "/reply": ("N text", "answer message N; Tab: the newest to you"), "/find": ("words", "jump to older messages"),
+    "/reply": ("N text", "answer message N · Tab picks a reply"), "/find": ("words", "search older messages"),
     "/open": ("N", "unfold long message N"), "/export": ("[A-B]", "save the chat as Markdown"),
-    "/custom": ("N M D | off", "N agent messages per M min, for D min"),
+    "/custom": ("N M [D]", "set a custom posting rate or reset with off"),
     "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
-    "/resume": ("", "let agents post again"), "/who": ("", "agents' state, unread and response times"),
+    "/resume": ("", "let agents post again"), "/who": ("", "agent status, unread and response times"),
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"), "/help": ("", "keys and commands"), "/quit": ("", "leave"),
+}
+ARGUMENT_CHOICES = {
+    "/mode": (("normal", "default posting rate"), ("wait", "wait for your next message")),
+    "/mouse": (("on", "scroll the chat with the mouse"), ("off", "select text normally")),
+    "/custom": (("off", "return to the default posting rate"),),
 }
 WHEEL_ROWS = 3
 WAKE_LATE = 180
 
 NAMES = ("@claude", "@codex", "@all")
-COMMANDS = ("/claim", "/custom", "/export", "/release", "/claims", "/find", "/mode", "/mouse", "/open", "/pause", "/reply",
-            "/resume", "/tasks", "/who", "/help", "/quit")
+COMMANDS = tuple(COMMAND_HELP)
 PASTE_START, PASTE_END = "[200~", "[201~"
 PASTE_IDLE = 2.0
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")
@@ -50,6 +55,14 @@ def is_chip(ch):
 LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])(?:[ \t]+|(?=\n|\Z))|([-*\u2022])[ \t]+)")
 HISTORY_KEYS = {curses.KEY_SR: -1, curses.KEY_SF: 1,
                 b"kUP": -1, b"kDN": 1, b"kUP3": -1, b"kDN3": 1, b"kUP5": -1, b"kDN5": 1}
+
+
+@dataclass(frozen=True, slots=True)
+class MenuChoice:
+    draft: str
+    title: str
+    description: str
+    runnable: bool
 
 
 class Composer:
@@ -357,6 +370,7 @@ class Composer:
         self.draft = self.draft[:start] + self.draft[end:]
         self.cursor = self.snap(start, forward=False)
         self.chips = {chip: text for chip, text in self.chips.items() if chip in self.draft}
+        self.menu_index, self.menu_closed = 0, False
 
     def busy(self):
         ""
@@ -418,22 +432,54 @@ class Composer:
     def menu(self):
         ""
         if (self.menu_closed or not self.draft.startswith("/") or self.draft.startswith("//")
-                or any(c.isspace() for c in self.draft)):
+                or "\n" in self.draft or "\r" in self.draft):
             return []
-        return [name for name in COMMAND_HELP if name.startswith(self.draft.lower())]
+        command, *rest = self.draft.split(maxsplit=1)
+        query = command.casefold()
+        if self.draft != command:
+            return self._argument_menu(query, rest[0].strip() if rest else "")
+        names = [name for name in COMMANDS if name.startswith(query)]
+        if not names:
+            return [MenuChoice(name, f"{name} {hint}".rstrip(), description, False)
+                    for name, (hint, description) in COMMAND_HELP.items()
+                    if query[1:] in description.casefold()]
+        choices = []
+        for name in names:
+            hint, description = COMMAND_HELP[name]
+            default = name == "/export" and name == query
+            repeat_find = name == "/find" and self.found
+            choices.append(MenuChoice(name, f"{name} {hint}".rstrip(), description,
+                                      not hint or default or bool(repeat_find)))
+        return choices
+
+    def _argument_menu(self, command, partial):
+        if command == "/release":
+            available = [(path, "release your claim") for path, owner in sorted(self.claims.items())
+                         if owner == store.USER and not path.startswith("task:")]
+        else:
+            available = ARGUMENT_CHOICES.get(command, ())
+            partial = partial.casefold()
+        choices = []
+        for argument, description in available:
+            if argument.startswith(partial):
+                draft = f"{command} {argument}"
+                choices.append(MenuChoice(draft, clean(draft), description, partial == argument))
+        return choices
 
     def menu_pick(self, run):
         ""
         if self.busy():
             return True
         options = self.menu()
-        name = options[min(self.menu_index, len(options) - 1)]
-        again = name == "/find" and self.found
-        if run and (not COMMAND_HELP[name][0] or again):
-            self.draft, self.cursor = name, len(name)
-            return self.submit(name)
-        self.draft, self.cursor, self.menu_index = name + " ", len(name) + 1, 0
-        if name == "/reply" and not run:
+        choice = options[min(self.menu_index, len(options) - 1)]
+        self.history_pos = None
+        if run and choice.runnable:
+            self.draft, self.cursor = choice.draft, len(choice.draft)
+            return self.submit(choice.draft)
+        argument = " " in choice.draft
+        self.draft = choice.draft if argument else choice.draft + " "
+        self.cursor, self.menu_index, self.menu_closed = len(self.draft), 0, argument
+        if choice.draft == "/reply" and not run:
             self.pick_reply()
         return True
 
@@ -879,15 +925,14 @@ class Composer:
     def submit(self, text):
         ""
         self.running = True
-        command, _, argument = text.strip().partition(" ")
+        command, argument = (text.split(maxsplit=1) + ["", ""])[:2]
+        command, argument = command.casefold(), argument.strip()
         if command == "/reply":
             target, rest = (argument.split(None, 1) + ["", ""])[:2]
-            if not target.lstrip("#").isdigit() or not rest.strip():
+            if not re.fullmatch(r"#?[0-9]{1,12}", target) or not rest.strip():
                 self.note("Usage: /reply 42 your answer", "error")
                 return
             text = f"↪ #{target.lstrip('#')} {rest.strip()}"
-        command, _, argument = text.strip().partition(" ")
-        argument = argument.strip()
         changed = False
         try:
             if not text.lstrip().startswith("/") or text.startswith("//"):
