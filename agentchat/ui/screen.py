@@ -1,6 +1,7 @@
 ""
 
 import curses
+import functools
 import os
 import queue
 import re
@@ -111,8 +112,11 @@ class Screen(Renderer, Composer):
         self.paste_at = 0.0
         self.chips = {}
         self.chip_count = 0
-        self.saved_draft = ("", {})
+        self.saved_draft = ("", {}, [])
         self.stash_chips = {}
+        self.images = []
+        self.stash_images = []
+        self.attaching = 0
         self.chip_numbers = {}
         self.drawn_minute = 0
         self.running = True
@@ -262,8 +266,10 @@ class Screen(Renderer, Composer):
         if restored:
             self.draft, self.cursor = restored["draft"], restored["cursor"]
             self.chips, self.chip_count = dict(restored["chips"]), restored["chip_count"]
+            self.images = [dict(ref) for ref in restored.get("attachments", [])]
             if self._adopt_label_chips():
-                self.drafts.adopt_restored_representation(self.draft, self.cursor, self.chips, self.chip_count)
+                self.drafts.adopt_restored_representation(self.draft, self.cursor, self.chips, self.chip_count,
+                                                          attachments=self.images)
             self.note("Restored your unsent draft")
         self.saved_state = self._draft_state()
 
@@ -297,7 +303,7 @@ class Screen(Renderer, Composer):
         return self.expand(self.draft) == before
 
     def _draft_state(self):
-        return (self.draft, self.cursor, dict(self.chips), self.chip_count)
+        return (self.draft, self.cursor, dict(self.chips), self.chip_count, [dict(ref) for ref in self.images])
 
     def save_draft(self, now=False):
         ""
@@ -312,11 +318,11 @@ class Screen(Renderer, Composer):
         if not now and time.monotonic() - self.edited_at < 1:
             return
         if self.writer:
-            self.writer.submit("save", self.drafts.save, *state)
+            self.writer.submit("save", functools.partial(self.drafts.save, attachments=state[4]), *state[:4])
             self.saved_state, self.edited_at = state, None
             return
         try:
-            self.drafts.save(*state)
+            self.drafts.save(*state[:4], attachments=state[4])
             self.saved_state, self.edited_at = state, None
         except (ValueError, OSError) as error:
             self.note(f"Draft not saved: {error}", "error")
@@ -326,9 +332,12 @@ class Screen(Renderer, Composer):
         ""
         changed = False
         while self.writer and not self.writer.done.empty():
-            kind, _, error = self.writer.done.get()
+            kind, result, error = self.writer.done.get()
             changed = True
             if kind == "seen":
+                continue
+            if kind == "attach":
+                self.attached(result, error)
                 continue
             if kind == "save":
                 if error:
@@ -349,7 +358,7 @@ class Screen(Renderer, Composer):
                 self._keep_typed_ahead()
                 continue
             self.draft, self.cursor, self.history_pos, self.stash, self.chips = "", 0, None, "", {}
-            self.stash_chips = {}
+            self.stash_chips, self.images = {}, []
             self.saved_state = self._draft_state()
             self.scroll, self.unseen, self.view = 0, {}, None
             self.notes = [n for n in self.notes if n[1] != "error"]
@@ -417,12 +426,12 @@ class Screen(Renderer, Composer):
             finished = self.writer.drain(0 if self.force_quit else 15)
             self.apply_writes()
             self.writer = None
-            dirty = bool(self.draft) and self._draft_state() != self.saved_state
+            dirty = bool(self.draft or self.images) and self._draft_state() != self.saved_state
             if self.force_quit or not finished:
 
 
                 if self.sending or dirty or not finished:
-                    draft, _, chips, _ = self.sending or self._draft_state()
+                    draft, _, chips, *_ = self.sending or self._draft_state()
                     self.chips = chips
                     self.unsaved = self.expand(draft)
                 return

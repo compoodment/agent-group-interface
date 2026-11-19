@@ -2,6 +2,7 @@
 
 import curses
 import difflib
+import functools
 import os
 import re
 import select
@@ -13,6 +14,7 @@ from datetime import datetime
 
 from agentchat import store
 from agentchat.ui import keys as modified
+from agentchat.ui import pixbuf
 from agentchat.ui.shiftkey import shift_held
 from agentchat.ui.text import REPLY, cell_width, clean, clusters, duration, fit, parse_duration, text_width
 
@@ -52,6 +54,8 @@ HISTORY_KEYS = {curses.KEY_SR: -1, curses.KEY_SF: 1,
 
 class Composer:
     ""
+    images = stash_images = ()
+    attaching = 0
 
     def composer_lines(self, width):
         ""
@@ -245,6 +249,14 @@ class Composer:
         ""
         if self.busy():
             return
+        if not text:
+            self.paste_image()
+            return
+        files = image_files(text)
+        if files:
+            for path in files:
+                self.attach(functools.partial(_attach_file, path), os.path.basename(path))
+            return
         lines = text.count("\n") + 1
         if len(text) <= CHIP_CHARS and lines <= CHIP_LINES:
             self.insert("".join(ch for ch in text.replace("\t", "    ")
@@ -256,6 +268,44 @@ class Composer:
         at = self.snap(self.cursor)
         self.draft, self.cursor = self.draft[:at] + chip + self.draft[at:], at + 1
         self.menu_index, self.menu_closed, self.history_pos = 0, False, None
+
+    def paste_image(self):
+        ""
+        self.attach(_attach_clipboard, "the clipboard's image")
+
+    def attach(self, job, name):
+        ""
+        if self.busy():
+            return
+        if len(self.images) + self.attaching >= store.MAX_ATTACHMENTS:
+            self.note(f"A message holds up to {store.MAX_ATTACHMENTS} images", "error")
+            return
+        self.attaching += 1
+        if self.writer:
+            self.writer.submit("attach", job)
+            return
+        try:
+            self.attached(job(), None)
+        except (ValueError, OSError) as error:
+            self.attached(None, error)
+
+    def attached(self, ref, error):
+        self.attaching = max(0, self.attaching - 1)
+        if error:
+            self.note(f"Not attached: {error}", "error")
+        elif len(self.images) < store.MAX_ATTACHMENTS:
+            self.images = [*self.images, ref]
+            self.interacted = True
+
+    def image_row(self, width):
+        ""
+        if not self.images and not self.attaching:
+            return None
+        names = [f"▣ image {n} · {ref['width']}×{ref['height']}" for n, ref in enumerate(self.images, 1)]
+        if self.attaching:
+            names.append("▣ attaching…")
+        return fit("   ".join(names) + ("   · Backspace at the start removes the last" if self.images else ""),
+                   width - 2)
 
     def _fresh_chip(self, avoid=""):
         ""
@@ -448,8 +498,9 @@ class Composer:
             self.view, self.scroll, self.unseen = None, 0, {}
         elif self.scroll:
             self.scroll, self.unseen = 0, {}
-        elif self.draft and now - self.esc_at < QUIT_WINDOW and not self.busy():
+        elif (self.draft or self.images) and now - self.esc_at < QUIT_WINDOW and not self.busy():
             self.stash, self.stash_chips = self.draft, dict(self.chips)
+            self.stash_images, self.images = self.images, []
             self.draft, self.cursor, self.chips = "", 0, {}
             self.note("Draft cleared · ↑ brings it back")
             self.esc_at = 0
@@ -492,22 +543,22 @@ class Composer:
         if not self.history and not self.stash:
             return
 
-        entries = [(text, {}) for text in self.history]
-        if self.stash and self.stash not in self.history[-1:]:
-            entries.append((self.stash, self.stash_chips))
+        entries = [(text, {}, []) for text in self.history]
+        if (self.stash or self.stash_images) and self.stash not in self.history[-1:]:
+            entries.append((self.stash, self.stash_chips, self.stash_images))
         if self.history_pos is None:
             if step > 0:
                 return
-            self.saved_draft = (self.draft, dict(self.chips))
+            self.saved_draft = (self.draft, dict(self.chips), list(self.images))
             self.history_pos = len(entries)
         self.history_pos += step
         if self.history_pos >= len(entries):
             self.history_pos = None
-            self.draft, chips = self.saved_draft
+            self.draft, chips, images = self.saved_draft
         else:
             self.history_pos = max(0, self.history_pos)
-            self.draft, chips = entries[self.history_pos]
-        self.chips = dict(chips)
+            self.draft, chips, images = entries[self.history_pos]
+        self.chips, self.images = dict(chips), list(images)
         self.cursor = len(self.draft)
 
     def complete(self):
@@ -602,7 +653,7 @@ class Composer:
                 self.newline()
                 return True
             text = self.draft.strip("\n").rstrip()
-            if text.strip():
+            if text.strip() or self.images:
                 self.submit(text)
             return self.running
         if key == "\n":
@@ -610,6 +661,10 @@ class Composer:
         elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
             if self.cursor:
                 self.cut(self._step(self.cursor, False), self.cursor)
+            elif self.images and not self.busy():
+                self.images = list(self.images[:-1])
+        elif key == "\x16":
+            self.paste_image()
         elif key == curses.KEY_DC or key == "\x04":
             if self.cursor < len(self.draft):
                 self.cut(self.cursor, self._step(self.cursor, True))
@@ -838,24 +893,28 @@ class Composer:
             if not text.lstrip().startswith("/") or text.startswith("//"):
                 final = self.expand(text[1:] if text.startswith("//") else text)
                 final = final.strip("\n").rstrip()
-                if not final.strip():
+                images = [dict(ref) for ref in self.images]
+                extra = {"attachments": images} if images else {}
+                if not final.strip() and not images:
                     return
                 if self.writer:
                     self.sending = self._draft_state()
                     if self.drafts:
-                        self.writer.submit("send", self.drafts.send, final, self.draft, self.cursor,
-                                           self.chips, self.chip_count)
+                        self.writer.submit("send", functools.partial(self.drafts.send, **extra), final,
+                                           self.draft, self.cursor, self.chips, self.chip_count)
                     else:
-                        self.writer.submit("send", store.append_message, store.USER, final)
+                        self.writer.submit("send", functools.partial(store.append_message, **extra),
+                                           store.USER, final)
                     self.set_highlight(None)
                     self.notes = [n for n in self.notes if n[1] != "error"]
                     self.notes.append(("sending…", "sending", None))
                     return
                 if self.drafts:
-                    self.drafts.send(final, self.draft, self.cursor, self.chips, self.chip_count)
-                    self.saved_state = ("", 0, {}, self.chip_count)
+                    self.drafts.send(final, self.draft, self.cursor, self.chips, self.chip_count, **extra)
+                    self.saved_state = ("", 0, {}, self.chip_count, [])
                 else:
-                    store.append_message(store.USER, final)
+                    store.append_message(store.USER, final, **extra)
+                self.images = []
                 self.scroll, self.unseen, self.view = 0, {}, None
                 self.set_highlight(None)
                 changed = True
@@ -925,3 +984,35 @@ class Composer:
                 self.refresh_data()
             except (ValueError, OSError) as error:
                 self.note(f"Sent · the screen couldn't refresh yet: {error}", "error", sticky=True)
+
+
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".avif")
+
+
+def image_files(text):
+    ""
+    from urllib.parse import unquote, urlparse
+    paths = []
+    for line in text.strip().splitlines():
+        line = line.strip().strip("'\"")
+        if line.startswith("file://"):
+            line = unquote(urlparse(line).path)
+        path = os.path.expanduser(line)
+        if not line or not path.lower().endswith(IMAGE_SUFFIXES) or not os.path.isfile(path):
+            return []
+        paths.append(path)
+    return paths[:store.MAX_ATTACHMENTS]
+
+
+def _attach_clipboard():
+    data = pixbuf.clipboard_png()
+    if not data:
+        raise ValueError("there's no image on the clipboard")
+    return store.attach(data)
+
+
+def _attach_file(path):
+    data = pixbuf.file_png(path)
+    if not data:
+        raise ValueError(f"{os.path.basename(path)} couldn't be read as an image")
+    return store.attach(data)

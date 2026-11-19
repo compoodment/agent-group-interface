@@ -416,7 +416,7 @@ class ChipTests(unittest.TestCase):
         screen.writer, screen.sending = None, None
         screen.draft, screen.cursor, screen.history_pos = "", 0, None
         screen.chips, screen.chip_count, screen.chip_numbers = {}, 0, {}
-        screen.history, screen.stash, screen.stash_chips, screen.saved_draft = [], "", {}, ("", {})
+        screen.history, screen.stash, screen.stash_chips, screen.saved_draft = [], "", {}, ("", {}, [])
         screen.notes, screen.help, screen.ctrl_c_at, screen.running = [], False, 0, True
         screen.menu_index, screen.menu_closed, screen.asked = 0, False, False
         screen.win = type("Window", (), {"getmaxyx": lambda self: (24, 80)})()
@@ -437,6 +437,40 @@ class ChipTests(unittest.TestCase):
             screen.paste(" \n" * 12)
             screen.submit(screen.draft)
         self.assertEqual(sent, ["line 1\n" + "x\n" * 11 + "x"])
+
+    def test_an_image_pasted_or_dropped_joins_the_draft_and_sends_with_it(self):
+
+        import tempfile
+        from unittest import mock
+        from agentchat import store
+        from agentchat.ui import pixbuf
+        ref = {"path": "attachments/" + "a" * 64 + ".png", "width": 1200, "height": 800}
+        sent = []
+        screen = self.screen()
+        screen.drafts, screen.view, screen.scroll, screen.unseen = None, None, 0, {}
+        screen.images, screen.attaching, screen.interacted = [], 0, False
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(pixbuf, "clipboard_png", lambda: b"png"), \
+                mock.patch.object(pixbuf, "file_png", lambda path: b"png"), \
+                mock.patch.object(store, "attach", lambda data: dict(ref)), \
+                mock.patch.object(store, "append_message",
+                                  lambda sender, text, attachments=None: sent.append((text, attachments))), \
+                mock.patch.object(screen, "refresh_data", lambda *a, **k: None, create=True):
+            dropped = os.path.join(folder, "drop.png")
+            open(dropped, "wb").close()
+            screen.key("\x16")
+            screen.paste("")
+            screen.paste(f"file://{dropped}\n")
+            self.assertEqual((len(screen.images), screen.draft), (3, ""))
+            self.assertIn("image 3 · 1200×800", screen.image_row(120))
+            screen.key("\x7f")
+            self.assertEqual(len(screen.images), 2)
+            screen.paste(f"{dropped} is mine")
+            self.assertEqual(screen.draft, f"{dropped} is mine")
+            screen.draft, screen.cursor = "", 0
+            screen.submit("")
+        self.assertEqual(sent, [("", [ref, ref])])
+        self.assertEqual(screen.images, [])
 
     def test_pasted_text_that_looks_like_a_label_is_not_expanded_again(self):
         screen = self.screen()
@@ -968,6 +1002,26 @@ class ScreenCase(unittest.TestCase):
 
 class ChatScreenTests(ScreenCase):
     ""
+    def test_a_dropped_image_is_attached_sent_and_shown_as_a_link(self):
+
+        import struct
+        import zlib
+
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        picture = Path(self.data).parent / "drop.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 2, 8, 2, 0, 0, 0))
+                            + chunk(b"IDAT", zlib.compress(b"\0" + b"\xff\x80\x00" * 3 + b"\0" + b"\x00\x80\xff" * 3))
+                            + chunk(b"IEND", b""))
+        screen = self.open()
+        screen.type(f"\x1b[200~{picture}\x1b[201~")
+        self.assertTrue(screen.until(lambda: "image 1 · 3×2" in screen.term.text()))
+        screen.type("look\r")
+        self.assertTrue(screen.until(lambda: screen.messages()))
+        message = screen.messages()[0]
+        self.assertEqual((message["text"], message["attachments"][0]["width"]), ("look", 3))
+        self.assertTrue(screen.until(lambda: "▣ image · 3×2" in screen.term.text()))
+
     def test_paste_stays_in_the_draft_and_sends_once(self):
         screen = self.open()
         screen.type("\x1b[20", 0.25)

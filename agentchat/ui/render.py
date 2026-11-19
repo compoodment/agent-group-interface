@@ -25,6 +25,7 @@ FRAME_END = b"\x1b[?25h\x1b[?2026l"
 HELP = ["Enter send · Ctrl+J or Alt+Enter new line (continues 1. and - lists) · Tab completes names",
         "↑↓ move a row, at the top or bottom jump to the start or end · Shift+↑↓ sent messages",
         "Scroll/PgUp/PgDn · Shift+drag selects · Esc to latest · Ctrl+W word · Ctrl+C ×2",
+        "Ctrl+V or a dropped file attaches an image · Backspace at the start drops the last",
         "/reply N · /find · /custom 10 1 60 · /mode normal|wait · /pause · /export"]
 PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
@@ -153,6 +154,10 @@ class Renderer:
         sender, kind = message["sender"], message["kind"]
         task = TASK.match(message["text"]) if kind in ("claim", "release") else None
         text, quote = self._reply(message, width) if kind == "msg" else (message["text"], [])
+        if kind == "msg" and message.get("attachments"):
+            links = "\n".join(f"[▣ image · {ref['width']}×{ref['height']}]({store.attachment_path(ref)})"
+                              for ref in message["attachments"])
+            text = f"{text}\n{links}" if text.strip() else links
         if kind == "msg" and sender == store.USER:
             arrow = self.attr.get("user_band", self.attr["user"])
             hangs = []
@@ -532,6 +537,9 @@ class Renderer:
             note_rows = [(fit(line, width - 2), "dim") for line in (HELP + [f"AgentChat {__version__}"])[:want]]
         else:
             note_rows = [(fit(text, width - 2), kind) for text, kind, _ in self.notes[len(self.notes) - want:]]
+        images = self.image_row(width)
+        if images:
+            note_rows = note_rows + [(images, "user")]
 
 
         bottom = 1 + 1 + shown + 1 + 1 + len(note_rows) + bool(hint)
