@@ -146,9 +146,17 @@ class Renderer:
 
     def block(self, message, width):
         ""
-        rows = self.cache.get(message["id"])
-        if rows is not None:
-            return rows
+        return self._layout_message(message, width)[0]
+
+    def _layout_message(self, message, width):
+        ""
+        if width != self.cache_width:
+            self.cache.clear()
+            self.cache_width = width
+        cached = self.cache.get(message["id"])
+        if cached is not None:
+            return cached
+        folded = False
         meta = self._meta(message)
         room = width - text_width(meta) - 2
         sender, kind = message["sender"], message["kind"]
@@ -174,7 +182,8 @@ class Renderer:
 
             hangs = []
             body = wrap([("  ", 0)], "  ", self._spans(text, hangs=hangs), width, first_width=room, hangs=hangs)
-            if len(body) > FOLD_ROWS and message["id"] not in self.expanded:
+            folded = len(body) > FOLD_ROWS and message["id"] not in self.expanded
+            if folded:
                 hidden = len(body) - FOLD_SHOW
                 body = body[:FOLD_SHOW] + [[("  … ", self.attr["dim"]),
                                             (f"+{hidden} lines · /open {message['id']}", self.attr["dim"])]]
@@ -188,8 +197,19 @@ class Renderer:
             symbol = "⚑ " if kind in ("claim", "release") else "· "
             body = wrap([(symbol, self.attr["dim"])], "  ", [(text, self.attr[kind_name])], room)
             rows = _rows(body, meta)
-        self.cache[message["id"]] = rows
-        return rows
+        layout = rows, folded
+        self.cache[message["id"]] = layout
+        return layout
+
+    def folded_message_ids(self):
+        ""
+        width = self.win.getmaxyx()[1]
+        messages = self.view if self.view is not None else self.messages
+        for message in reversed(messages):
+            if message["kind"] == "msg" and message["sender"] in store.AGENTS:
+                _, folded = self._layout_message(message, width)
+                if folded:
+                    yield message["id"]
 
     def _reply(self, message, width):
         ""
@@ -246,9 +266,6 @@ class Renderer:
 
     def blocks_backward(self, width):
         ""
-        if width != self.cache_width:
-            self.cache.clear()
-            self.cache_width = width
         messages = self.view if self.view is not None else self.messages
         for index in range(len(messages) - 1, -1, -1):
             message = messages[index]

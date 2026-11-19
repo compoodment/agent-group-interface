@@ -24,7 +24,7 @@ QUIT_WINDOW = 2
 MENU_ROWS = 6
 COMMAND_HELP = {
     "/reply": ("N text", "answer message N · Tab picks a reply"), "/find": ("words", "search older messages"),
-    "/open": ("N", "unfold long message N"), "/export": ("[A-B]", "save the chat as Markdown"),
+    "/open": ("N", "unfold long message N · Tab picks a folded message"), "/export": ("[A-B]", "save the chat as Markdown"),
     "/custom": ("N M [D]", "set a custom posting rate or reset with off"),
     "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
     "/resume": ("", "let agents post again"), "/who": ("", "agent status, unread and response times"),
@@ -47,6 +47,7 @@ COMMANDS = tuple(COMMAND_HELP)
 PASTE_START, PASTE_END = "[200~", "[201~"
 PASTE_IDLE = 2.0
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")
+OPEN_DRAFT = re.compile(r"/open(?:[ \t]+#?([0-9]{1,12}))?[ \t]*", re.IGNORECASE)
 CHIP_CHARS, CHIP_LINES = 1000, 12
 CHIP_FIRST = 0xF0000
 
@@ -481,8 +482,11 @@ class Composer:
         argument = " " in choice.draft
         self.draft = choice.draft if argument else choice.draft + " "
         self.cursor, self.menu_index, self.menu_closed = len(self.draft), 0, argument
-        if choice.draft == "/reply" and not run:
-            self.pick_reply()
+        if not run:
+            if choice.draft == "/reply":
+                self.pick_reply()
+            elif choice.draft == "/open":
+                self.pick_open()
         return True
 
     def pick_reply(self):
@@ -499,6 +503,23 @@ class Composer:
         self.draft = f"/reply {target['id']} "
         self.cursor = len(self.draft)
         self.note(f"#{target['id']} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}")
+
+    def pick_open(self, current=None):
+        ""
+        targets = self.folded_message_ids()
+        target = next(targets, None)
+        if target is None:
+            self.note("No folded messages here")
+            return
+        if current is not None:
+            previous = target
+            for candidate in targets:
+                if previous == current:
+                    target = candidate
+                    break
+                previous = candidate
+        self.draft = f"/open {target} "
+        self.cursor, self.history_pos = len(self.draft), None
 
     def open_link(self, target):
         ""
@@ -612,9 +633,14 @@ class Composer:
     def complete(self):
         if self.busy():
             return
-        if self.cursor == len(self.draft) and REPLY_DRAFT.fullmatch(self.draft):
-            self.pick_reply()
-            return
+        if self.cursor == len(self.draft):
+            if REPLY_DRAFT.fullmatch(self.draft):
+                self.pick_reply()
+                return
+            opened = OPEN_DRAFT.fullmatch(self.draft)
+            if opened:
+                self.pick_open(int(opened[1]) if opened[1] else None)
+                return
         start = self.cursor
         while start and not self.draft[start - 1].isspace():
             start -= 1

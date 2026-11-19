@@ -1116,11 +1116,26 @@ class ChatScreenTests(ScreenCase):
 
     def test_long_agent_messages_fold_and_open(self):
         screen = self.open()
-        posted = screen.chat("say", "--from", "claude", "\n".join(f"row {n}" for n in range(40)))
-        fold = f"/open {posted['id']}"
-        self.assertTrue(screen.until(lambda: fold in screen.term.text()))
-        screen.type(fold + "\r")
-        self.assertTrue(screen.until(lambda: "row 39" in screen.term.text() and fold not in screen.term.text()))
+        screen.type("/open\t")
+        self.assertTrue(screen.until(lambda: "No folded messages here" in screen.term.text()))
+        screen.type("\x15")
+        earlier = screen.chat("say", "--from", "codex", "\n".join(f"older row {n}" for n in range(40)))
+        posted = screen.chat("say", "--from", "claude", "\n".join(f"newer row {n}" for n in range(40)))
+        screen.chat("say", "--from", "codex", "short message after both")
+        old, new = f"/open {earlier['id']}", f"/open {posted['id']}"
+        self.assertTrue(screen.until(lambda: "short message after both" in screen.term.text()
+                                     and f"· {new}" in screen.term.text()))
+        screen.type("/op\t")
+        self.assertTrue(screen.until(lambda: f"❯ {new}" in screen.term.text()))
+        screen.type("\t")
+        self.assertTrue(screen.until(lambda: f"❯ {old}" in screen.term.text()))
+        screen.type("\t")
+        self.assertTrue(screen.until(lambda: f"❯ {new}" in screen.term.text()))
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "newer row 39" in screen.term.text()
+                                     and f"· {new}" not in screen.term.text()))
+        screen.type("/open \t")
+        self.assertTrue(screen.until(lambda: f"❯ {old}" in screen.term.text()))
 
     def test_find_jumps_to_an_older_message(self):
         seed(self.data, 31)
