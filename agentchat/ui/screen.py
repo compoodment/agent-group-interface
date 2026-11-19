@@ -486,5 +486,7 @@ class Screen(Renderer, Composer):
         hint = time.time() - max(self.ctrl_c_at, self.esc_at) < QUIT_WINDOW + 1
         return working or self.retry_left() > 0 or hint
 
-    def note(self, text, kind="dim", sticky=False):
-        self.notes = [(text, kind, None if sticky else time.monotonic() + NOTE_SECONDS)]
+    def note(self, text, kind="dim", sticky=False, until_key=False):
+        ""
+        expires = None if sticky else composer.UNTIL_KEY if until_key else time.monotonic() + NOTE_SECONDS
+        self.notes = [(text, kind, expires)]

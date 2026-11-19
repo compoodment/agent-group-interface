@@ -38,6 +38,8 @@ ARGUMENT_CHOICES = {
     "/custom": (("off", "return to the default posting rate"),),
 }
 WHEEL_ROWS = 3
+UNTIL_KEY = float("inf")
+
 WAKE_LATE = 180
 
 NAMES = ("@claude", "@codex", "@all")
@@ -825,7 +827,7 @@ class Composer:
         return rows
 
     def show_board(self):
-        self.notes = self.board = [(text, kind, None) for text, kind in self.task_rows()]
+        self.notes = self.board = [(text, kind, UNTIL_KEY) for text, kind in self.task_rows()]
 
     def task_rows(self, ended_shown=3):
         ""
@@ -995,7 +997,7 @@ class Composer:
                 self.find(argument)
             elif command == "/claims":
                 self.note("; ".join(f"{path} → {who}" for path, who in sorted(self.claims.items()))
-                          or "No active claims.", sticky=True)
+                          or "No active claims.", until_key=True)
             elif command == "/export":
                 path = self.export(argument)
                 if path is None:
@@ -1005,7 +1007,7 @@ class Composer:
             elif command == "/tasks":
                 self.show_board()
             elif command == "/who":
-                self.notes = [(text, kind, None) for text, kind in self.who()]
+                self.notes = [(text, kind, UNTIL_KEY) for text, kind in self.who()]
             elif command == "/help":
                 self.help = True
             else:

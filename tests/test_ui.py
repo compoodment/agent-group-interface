@@ -1436,6 +1436,12 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "claude:" in screen.term.text() and "unread" in screen.term.text()))
         self.assertIn("claude: ", screen.term.text())
         self.assertIn("3 unread", screen.term.text())
+        screen.type("x")
+        self.assertTrue(screen.until(lambda: "unread" not in screen.term.text()))
+        screen.type("\x7f/claims\r")
+        self.assertTrue(screen.until(lambda: "No active claims" in screen.term.text()))
+        screen.type("x")
+        self.assertTrue(screen.until(lambda: "No active claims" not in screen.term.text()))
 
     def test_an_open_board_fills_in_and_follows_new_tasks(self):
 
