@@ -2,6 +2,8 @@
 
 The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it only by agreement in the chat. Who owns which module: `README.md#owner`.
 
+### Image attachments
+
 ### Claims
 - The text of a claim or release is a path. It's normalized relative to the project root, and traversal outside the project (`..`, absolute paths elsewhere) is rejected.
 - A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.
@@ -57,6 +59,21 @@ A message is committed once its complete record and chat directory have both bee
 success into a failed send. Return the committed record; the next writer takes max(seq, log id).
 Failures before that durability boundary still propagate. UI refresh errors after a returned append
 must not invite resending the already committed message.
+
+## Human UI state (ui_state.py, owned by Codex)
+- `get_read_marker() -> int` and `mark_read(id) -> int` store a versioned, monotonic human marker
+  in `data/ui/read.json`, separate from agent acks. Future ids are rejected. The UI marks interaction
+  at latest, never background arrivals; the session's displayed new-message divider remains fixed.
+- `DraftSession()` is a context manager/close handle with `restored` (None or a dict with draft,
+  cursor, chips, chip_count and optional attachments), `warnings` (preserved-but-unreadable drafts) and
+  `save(draft, cursor, chips=None, chip_count=0, *, attachments=None)`. Each window holds its own exclusive lock.
+- Startup recovers the most recently modified valid saved draft whose lock is free; a live window's
+  draft is never stolen. Other saved drafts remain preserved. New windows otherwise get a new id.
+- Versioned draft JSON under `data/ui/drafts/` is atomically saved with chip payloads and any attachment
+  references. An empty draft has no text or attachments. The UI debounces edits about one second, flushes on graceful exit, and
+  closes the handle. An abrupt power loss can lose the last unsaved debounce interval.
+- Malformed saved drafts are preserved and skipped with warnings. State does not append messages,
+  reset the guard or alter agent read positions. Session state and control files use mode 0600.
 
 Cold `read_messages(after_id)` may use a bounded tail when it fully covers the requested range;
 older cursors fall back to full scanning. It never truncates an unread backlog to fit the tail.

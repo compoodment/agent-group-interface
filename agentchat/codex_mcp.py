@@ -6,7 +6,7 @@ from agentchat.mcp_stdio import StdioServer, tool
 
 
 TOOLS = [
-    tool('chat_read', 'Read inbox after my ack, or history after an explicit id. Exact text; no automatic ack.',
+    tool('chat_read', 'Read inbox after my ack, or history after an explicit id. Exact text and local image paths. No automatic ack.',
          dict(after=dict(type='integer', minimum=0), limit=dict(type='integer', minimum=1, maximum=1000),
               format=dict(type='string', enum=['compact', 'json']))),
     tool('chat_post', 'Post as the configured agent; optionally claim/release a file. Posting policy applies.',
@@ -19,10 +19,6 @@ TOOLS = [
     tool('chat_status', 'Read posting policy, active claims and presence. Does not change acknowledgments.'),
 ]
 BY_NAME = {item['name']: item for item in TOOLS}
-
-
-def compact(message):
-    return [message[key] for key in ('id', 'sender', 'kind', 'text')]
 
 
 class Server(StdioServer):
@@ -55,8 +51,9 @@ class Server(StdioServer):
             cursor = ack if after is None else after
             rows = store.read_messages(cursor, limit=limit+1)
             shown = rows[:limit]
+            compact = args.get('format') != 'json'
             return dict(agent=self.agent, acked=ack, through=shown[-1]['id'] if shown else cursor,
-                        more=len(rows)>limit, messages=shown if args.get('format')=='json' else [compact(row) for row in shown])
+                        more=len(rows)>limit, messages=[store.delivery_message(row, compact=compact) for row in shown])
         if name == 'chat_post':
             if args.get('kind', 'msg') not in ('msg', 'claim', 'release'):
                 raise ValueError('Only msg, claim and release can be posted')
@@ -69,7 +66,7 @@ class Server(StdioServer):
             if args['action'] not in ('take', 'release'):
                 raise ValueError('Task action must be take or release')
             action = store.take_task if args['action'] == 'take' else store.release_task
-            return compact(action(self.agent, args['id']))
+            return store.delivery_message(action(self.agent, args['id']), compact=True)
         return dict(policy=store.guard_status(), claims=store.active_claims(), presence=store.get_presence())
 
     def call_tool(self, name, arguments):

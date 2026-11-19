@@ -3,11 +3,13 @@
 from bisect import bisect_right
 import ctypes
 import fcntl
+import hashlib
 import json
 import math
 import os
 import re
 import select
+import stat
 import struct
 import tempfile
 import threading
@@ -15,6 +17,8 @@ import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+
+from agentchat import png_attachment
 
 DATA_DIR = Path(os.environ.get(
     "AGENTCHAT_DATA", "/srv/workspace/Projects/AgentChat/data"
@@ -29,6 +33,8 @@ SENDERS = (USER, "system") + AGENTS
 KINDS = ("msg", "claim", "release", "system")
 GUARD_LIMIT = 4
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
+ATTACHMENT_PATH = re.compile(r"attachments/[0-9a-f]{64}\.png")
+MAX_ATTACHMENTS = 4
 TASK_KEY = re.compile(r"task:[1-9][0-9]*")
 _REPLY_PREFIX = re.compile(r"^↪ #([0-9]{1,12})\s+")
 _GUARD_NOTICE = "Agent loop guard: "
@@ -109,6 +115,80 @@ def _request_id(value):
     return value
 
 
+def _attachment_ref(ref):
+    if not isinstance(ref, dict) or set(ref) != {"path", "width", "height"}:
+        raise ValueError("Invalid image attachment reference")
+    path = ref["path"]
+    if not isinstance(path, str) or ATTACHMENT_PATH.fullmatch(path) is None:
+        raise ValueError("Invalid image attachment path")
+    png_attachment.check_size(ref["width"], ref["height"])
+    return dict(ref)
+
+
+def _attachments(refs):
+    if refs is None:
+        return []
+    if not isinstance(refs, (list, tuple)) or len(refs) > MAX_ATTACHMENTS:
+        raise ValueError(f"A message can have up to {MAX_ATTACHMENTS} image attachments")
+    return [_attachment_ref(ref) for ref in refs]
+
+
+def attachment_path(ref):
+    ""
+    return DATA_DIR.absolute() / _attachment_ref(ref)["path"]
+
+
+def attach(source):
+    ""
+    data = png_attachment.read(source)
+    width, height = png_attachment.dimensions(data)
+    digest = hashlib.sha256(data).hexdigest()
+    ref = {"path": f"attachments/{digest}.png", "width": width, "height": height}
+    path = attachment_path(ref)
+    with _locked(exclusive=True):
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        if path.parent.is_symlink() or path.is_symlink():
+            raise ValueError("Image attachment storage must use regular files")
+        if path.exists():
+            _check_attachment_file(ref)
+            _sync_directory(path.parent)
+        else:
+            _atomic_write(path, data)
+        _sync_directory(DATA_DIR)
+    return ref
+
+
+def _check_attachment_file(ref):
+    path = attachment_path(ref)
+    if path.parent.is_symlink():
+        raise ValueError("Image attachment storage must use a local directory")
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > png_attachment.MAX_BYTES:
+        raise ValueError("Invalid stored image attachment file")
+    with path.open("rb") as stream:
+        width, height = png_attachment.header(stream.read(33))
+    if (width, height) != (ref["width"], ref["height"]):
+        raise ValueError("Stored image dimensions differ from its attachment reference")
+
+
+def _copy_message(message):
+    copied = dict(message)
+    if "attachments" in copied:
+        copied["attachments"] = [dict(ref) for ref in message["attachments"]]
+    return copied
+
+
+def delivery_message(message, *, compact=False):
+    ""
+    images = [dict(ref, path=str(attachment_path(ref))) for ref in message.get("attachments", ())]
+    if compact:
+        row = [message[key] for key in ("id", "sender", "kind", "text")]
+        if images:
+            row.append(images)
+        return row
+    return dict(message, attachments=images) if images else message
+
+
 def _records():
     ""
     with _cache_lock:
@@ -181,6 +261,9 @@ def _parse_record(line, location):
             _request_id(message["request_id"])
             if message["kind"] != "msg" or message["sender"] == "system":
                 raise ValueError("request_id is only valid for participant messages")
+        if "attachments" in message:
+            if message["kind"] != "msg" or message["sender"] == "system" or not _attachments(message["attachments"]):
+                raise ValueError("Attachments require a participant message")
         if "done" in message:
             if (message.get("done") is not True or message["kind"] != "release"
                     or message["sender"] not in AGENTS or not TASK_KEY.fullmatch(message["text"])):
@@ -554,7 +637,7 @@ def _overlaps(first, second):
     return a[:len(b)] == b or b[:len(a)] == a
 
 
-def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None):
+def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, attachments=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -563,6 +646,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                "sender": sender, "kind": kind, "text": text}
     if request_id is not None:
         message["request_id"] = request_id
+    if attachments:
+        message["attachments"] = attachments
     if done:
         message["done"] = True
         if result is not None:
@@ -608,7 +693,7 @@ def find_request(request_id):
         message = next((m for m in _records() if m.get("request_id") == request_id), None)
         if message is not None:
             _sync_committed_logs()
-            return dict(message)
+            return _copy_message(message)
     return None
 
 
@@ -686,13 +771,16 @@ def addressed_to(message, recipient, *, lookup=None):
             and target["kind"] == "msg" and target["sender"] == recipient)
 
 
-def append_message(sender, text, kind="msg", *, request_id=None):
+def append_message(sender, text, kind="msg", *, request_id=None, attachments=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
         raise ValueError(f"Unknown message kind: {kind}")
-    if not isinstance(text, str) or not text.strip():
+    images = _attachments(attachments)
+    if not isinstance(text, str) or (not text.strip() and not images):
         raise ValueError("Message text must not be empty")
+    if images and (kind != "msg" or sender == "system"):
+        raise ValueError("Attachments require a participant message")
     if request_id is not None:
         _request_id(request_id)
         if kind != "msg" or sender == "system":
@@ -720,10 +808,11 @@ def append_message(sender, text, kind="msg", *, request_id=None):
         if request_id is not None:
             existing = next((m for m in messages if m.get("request_id") == request_id), None)
             if existing is not None:
-                if (existing["sender"], existing["kind"], existing["text"]) != (sender, kind, text):
+                if ((existing["sender"], existing["kind"], existing["text"]) != (sender, kind, text)
+                        or existing.get("attachments", []) != images):
                     raise ValueError("request_id was already used for different message content")
                 _sync_committed_logs()
-                return dict(existing)
+                return _copy_message(existing)
         if task_id is not None and kind == "claim":
             source = next((m for m in messages if m["id"] == task_id), None)
             if source is None or source["sender"] != USER or source["kind"] != "msg":
@@ -754,7 +843,9 @@ def append_message(sender, text, kind="msg", *, request_id=None):
                         raise ClaimConflict(f"{text} overlaps {held}, held by {holder}")
             else:
                 _require_claim(claims, text, sender)
-        return _write_record(sender, text, kind, messages, request_id)
+        for ref in images:
+            _check_attachment_file(ref)
+        return _write_record(sender, text, kind, messages, request_id, attachments=images)
 
 
 def take_task(agent, msg_id):
@@ -837,7 +928,7 @@ def read_messages(after_id=None, limit=None):
         records = _records()
         start = bisect_right(records, after_id, key=lambda message: message["id"])
         messages = records[start:] if limit is None else records[start:start + limit]
-    return [dict(message) for message in messages]
+    return [_copy_message(message) for message in messages]
 
 
 def last_id():
@@ -894,7 +985,7 @@ def search_messages(query, limit=50, before_id=None, *, kind=None):
             if (before_id is not None and message["id"] >= before_id) or (kind is not None and message["kind"] != kind):
                 continue
             if needle in message["text"].casefold():
-                matches.append(dict(message))
+                matches.append(_copy_message(message))
                 if len(matches) == limit:
                     break
         return matches[::-1]

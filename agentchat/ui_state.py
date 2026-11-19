@@ -48,7 +48,7 @@ def mark_read(message_id):
         return message_id
 
 
-def _payload(draft, cursor, chips, chip_count):
+def _payload(draft, cursor, chips, chip_count, *, attachments=None):
     if not isinstance(draft, str):
         raise ValueError('Draft must be text')
     store._integer(cursor, 'draft cursor')
@@ -59,7 +59,11 @@ def _payload(draft, cursor, chips, chip_count):
     if not isinstance(chips, dict) or any(not isinstance(k, str) or not isinstance(v, str)
                                           for k, v in chips.items()):
         raise ValueError('Draft chips must map keys to text')
-    return {'draft': draft, 'cursor': cursor, 'chips': dict(chips), 'chip_count': chip_count}
+    payload = {'draft': draft, 'cursor': cursor, 'chips': dict(chips), 'chip_count': chip_count}
+    images = store._attachments(attachments)
+    if images:
+        payload['attachments'] = images
+    return payload
 
 
 def _saved_payload(path):
@@ -69,10 +73,14 @@ def _saved_payload(path):
     updated = value.get('updated_at')
     if type(updated) not in (int, float) or not math.isfinite(updated):
         raise ValueError('invalid draft timestamp')
-    payload = _payload(value['draft'], value['cursor'], value['chips'], value['chip_count'])
+    payload = _payload(value['draft'], value['cursor'], value['chips'], value['chip_count'],
+                       attachments=value.get('attachments'))
     pending = value.get('pending_send')
     if pending is not None:
-        if not isinstance(pending, dict) or not isinstance(pending.get('text'), str) or not pending['text'].strip():
+        if not isinstance(pending, dict) or not isinstance(pending.get('text'), str):
+            raise ValueError('invalid pending send')
+        images = store._attachments(pending.get('attachments'))
+        if images != payload.get('attachments', []) or (not images and not pending['text'].strip()):
             raise ValueError('invalid pending send')
         store._request_id(pending.get('request_id'))
         pending = dict(pending)
@@ -80,7 +88,8 @@ def _saved_payload(path):
 
 
 def _same_content(first, second):
-    return first['draft'] == second['draft'] and first['chips'] == second['chips']
+    return (first['draft'] == second['draft'] and first['chips'] == second['chips']
+            and first.get('attachments', []) == second.get('attachments', []))
 
 
 class DraftSession:
@@ -115,7 +124,7 @@ class DraftSession:
                 continue
             try:
                 saved, pending = _saved_payload(path)
-                if not saved['draft']:
+                if not saved['draft'] and not saved.get('attachments'):
                     lock.close()
                     continue
             except FileNotFoundError:
@@ -129,7 +138,8 @@ class DraftSession:
                 try:
                     committed = store.find_request(pending['request_id'])
                     if committed is not None:
-                        if committed['sender'] != store.USER or committed['text'] != pending['text']:
+                        if (committed['sender'] != store.USER or committed['text'] != pending['text']
+                                or committed.get('attachments', []) != pending.get('attachments', [])):
                             raise ValueError('pending send does not match its committed record')
                         try:
                             path.unlink()
@@ -147,20 +157,19 @@ class DraftSession:
             self.path = self.directory / (uuid.uuid4().hex + '.json')
             self._lock = store._file_lock(self.path.with_suffix('.lock'), nonblocking=True)
         self.session_id = self.path.stem
-        self._last_payload = (dict(self.restored, chips=dict(self.restored['chips']))
-                              if self.restored else None)
+        self._last_payload = _payload(**self.restored) if self.restored else None
 
-    def adopt_restored_representation(self, draft, cursor, chips, chip_count):
+    def adopt_restored_representation(self, draft, cursor, chips, chip_count, *, attachments=None):
         ""
-        payload = _payload(draft, cursor, chips, chip_count)
+        payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)
         with self._mutex:
-            if self._lock is None or self.restored is None or not draft:
+            if self._lock is None or self.restored is None or not (draft or payload.get('attachments')):
                 raise ValueError('Draft representation can only be adopted after restoring a draft')
             self._last_payload = payload
             self.restored = None
 
-    def save(self, draft, cursor, chips=None, chip_count=0):
-        payload = _payload(draft, cursor, chips, chip_count)
+    def save(self, draft, cursor, chips=None, chip_count=0, *, attachments=None):
+        payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)
         with self._mutex:
             if self._lock is None:
                 raise ValueError('Draft session is closed')
@@ -168,7 +177,7 @@ class DraftSession:
             if payload == self._last_payload:
                 return
             pending = None
-            if not draft:
+            if not draft and not payload.get('attachments'):
                 try:
                     self.path.unlink()
                     store._sync_directory(self.directory)
@@ -183,24 +192,27 @@ class DraftSession:
             self._last_payload = payload
             self.restored = None
 
-    def send(self, text, draft, cursor, chips=None, chip_count=0):
+    def send(self, text, draft, cursor, chips=None, chip_count=0, *, attachments=None):
         ""
-        if not isinstance(text, str) or not text.strip():
+        payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)
+        images = payload.get('attachments', [])
+        if not isinstance(text, str) or (not text.strip() and not images):
             raise ValueError('Message text must not be empty')
-        payload = _payload(draft, cursor, chips, chip_count)
-        if not draft:
+        if not draft and not images:
             raise ValueError('Sending requires a nonempty saved draft')
         with self._mutex:
             if self._lock is None:
                 raise ValueError('Draft session is closed')
             store._prepare()
             pending = self._pending
-            if pending is None or pending['text'] != text:
+            if pending is None or pending['text'] != text or pending.get('attachments', []) != images:
                 pending = {'request_id': uuid.uuid4().hex, 'text': text}
+                if images:
+                    pending['attachments'] = images
             record = dict(payload, version=VERSION, updated_at=time.time(), pending_send=pending)
             store._atomic_json(self.path, record)
             self._pending, self._last_payload, self.restored = pending, payload, None
-            message = store.append_message(store.USER, text, request_id=pending['request_id'])
+            message = store.append_message(store.USER, text, request_id=pending['request_id'], attachments=images)
             try:
                 self.save('', 0)
             except OSError:

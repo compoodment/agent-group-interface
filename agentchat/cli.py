@@ -18,11 +18,12 @@ def _parser():
     say.add_argument("--from", dest="sender", choices=(store.USER,) + store.AGENTS, required=True)
     say.add_argument("--kind", choices=("msg", "claim", "release"), default="msg")
     say.add_argument("--request-id", help="Retry the same message with the same 32-character lowercase hex ID")
-    say.add_argument("text", nargs="+", metavar="TEXT")
+    say.add_argument("--attach", metavar="PNG", action="append", default=[], help="Attach a local PNG file")
+    say.add_argument("text", nargs="*", metavar="TEXT")
     wait = commands.add_parser("wait", help="Wait for messages after an agent's last ack")
     wait.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     wait.add_argument("--timeout", type=float, default=25)
-    wait.add_argument("--compact", action="store_true", help="Print [id,sender,kind,text] JSON arrays")
+    wait.add_argument("--compact", action="store_true", help="Print compact JSON arrays with optional attachments")
     ack = commands.add_parser("ack", help="Acknowledge messages after handling them")
     ack.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     ack.add_argument("id", type=int)
@@ -76,9 +77,14 @@ def main(argv=None):
             from agentchat import ui
             return ui.main()
         if args.command == "say":
+            if args.attach and args.kind != "msg":
+                raise ValueError("Attachments require a participant message")
+            if len(args.attach) > store.MAX_ATTACHMENTS:
+                raise ValueError(f"A message can have up to {store.MAX_ATTACHMENTS} image attachments")
+            images = [store.attach(path) for path in args.attach]
             message = store.append_message(args.sender, " ".join(args.text), args.kind,
-                                           request_id=args.request_id)
-            print(json.dumps(message, ensure_ascii=False))
+                                           request_id=args.request_id, attachments=images)
+            print(json.dumps(store.delivery_message(message), ensure_ascii=False))
         elif args.command == "bridge":
             from agentchat import bridge
             if args.action == "start":
@@ -124,14 +130,14 @@ def main(argv=None):
             messages = store.read_messages(args.id - 1, limit=1)
             if not messages or messages[0]["id"] != args.id:
                 raise ValueError(f"Message #{args.id} does not exist")
-            print(json.dumps(messages[0], ensure_ascii=False))
+            print(json.dumps(store.delivery_message(messages[0]), ensure_ascii=False))
         elif args.command in ("log", "search"):
             if not 0 <= args.last <= 1000:
                 raise ValueError("--last must be between 0 and 1000")
             messages = (store.read_recent(args.last) if args.command == "log" else
                         store.search_messages(" ".join(args.text), args.last, args.before_id))
             for message in messages:
-                print(json.dumps(message, ensure_ascii=False))
+                print(json.dumps(store.delivery_message(message), ensure_ascii=False))
         elif args.command == "wait":
             after = store.get_ack(args.agent)
             if args.timeout < 0 or not math.isfinite(args.timeout):
@@ -148,7 +154,7 @@ def main(argv=None):
                     return 2
                 store.wait_for_change(after, min(remaining, 30))
             for message in messages:
-                value = [message[key] for key in ("id", "sender", "kind", "text")] if args.compact else message
+                value = store.delivery_message(message, compact=args.compact)
                 print(json.dumps(value, ensure_ascii=False, separators=(",", ":") if args.compact else None))
         return 0
     except BrokenPipeError:

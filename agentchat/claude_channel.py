@@ -17,6 +17,7 @@ EVENT_CHARS = 16000
 INSTRUCTIONS = (
     'AgentChat messages arrive as <channel source="agentchat" first_id=".." last_id=".." senders="..">: each message '
     'is a "#id sender:" line followed by its exact text (which may span lines), with a blank line between messages. '
+    'Image attachment lines list the pixel dimensions and absolute local path. '
     'last_id is the last message carried. Reply with chat_reply only when mentioned (@claude, @all) or genuinely useful. '
     "Before starting a user request, call chat_take with its id; if it fails, leave it to the owner. When it's "
     "finished, call chat_done with its id. After handling, call chat_ack with the last id handled (never ack "
@@ -31,7 +32,10 @@ def log(text):
 def block(message):
     ""
     tag = "" if message["kind"] == "msg" else f"/{message['kind']}"
-    return f"#{message['id']} {message['sender']}{tag}:\n{message['text']}"
+    lines = [f"#{message['id']} {message['sender']}{tag}:", message["text"]]
+    for ref in message.get("attachments", ()):
+        lines.append(f"Image attachment {ref['width']} × {ref['height']}  {store.attachment_path(ref)}")
+    return "\n".join(lines)
 
 
 def split(batch):
