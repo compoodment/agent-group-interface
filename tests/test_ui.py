@@ -1114,28 +1114,15 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("│ x = 1", text)
         self.assertNotIn("```", text)
 
-    def test_long_agent_messages_fold_and_open(self):
+    def test_long_agent_messages_show_in_full(self):
         screen = self.open()
-        screen.type("/open\t")
-        self.assertTrue(screen.until(lambda: "No folded messages here" in screen.term.text()))
-        screen.type("\x15")
-        earlier = screen.chat("say", "--from", "codex", "\n".join(f"older row {n}" for n in range(40)))
-        posted = screen.chat("say", "--from", "claude", "\n".join(f"newer row {n}" for n in range(40)))
-        screen.chat("say", "--from", "codex", "short message after both")
-        old, new = f"/open {earlier['id']}", f"/open {posted['id']}"
-        self.assertTrue(screen.until(lambda: "short message after both" in screen.term.text()
-                                     and f"· {new}" in screen.term.text()))
-        screen.type("/op\t")
-        self.assertTrue(screen.until(lambda: f"❯ {new}" in screen.term.text()))
-        screen.type("\t")
-        self.assertTrue(screen.until(lambda: f"❯ {old}" in screen.term.text()))
-        screen.type("\t")
-        self.assertTrue(screen.until(lambda: f"❯ {new}" in screen.term.text()))
-        screen.type("\r")
-        self.assertTrue(screen.until(lambda: "newer row 39" in screen.term.text()
-                                     and f"· {new}" not in screen.term.text()))
-        screen.type("/open \t")
-        self.assertTrue(screen.until(lambda: f"❯ {old}" in screen.term.text()))
+        screen.chat("say", "--from", "claude", "\n".join(f"long message row {n:02d}" for n in range(40)))
+        self.assertTrue(screen.until(lambda: "long message row 39" in screen.term.text()))
+        screen.type("\x1b[5~" * 6)
+        self.assertTrue(screen.until(lambda: "long message row 00" in screen.term.text()))
+        screen.type("/find long message row 21\r")
+        self.assertTrue(screen.until(lambda: "Found #" in screen.term.text()
+                                     and "long message row 21" in screen.term.text()))
 
     def test_find_jumps_to_an_older_message(self):
         seed(self.data, 31)
@@ -1389,8 +1376,8 @@ class ChatScreenTests(ScreenCase):
 
     def test_oversized_reply_reference_is_plain_text(self):
         screen = self.open()
-        posted = screen.chat("say", "--from", "codex", "↪ #" + "9" * 5000 + " still readable")
-        self.assertTrue(screen.until(lambda: f"/open {posted['id']}" in screen.term.text()))
+        screen.chat("say", "--from", "codex", "↪ #" + "9" * 5000 + " still readable")
+        self.assertTrue(screen.until(lambda: "still readable" in screen.term.text()))
         self.assertIsNone(os.waitpid(screen.pid, os.WNOHANG)[0] or None)
 
     def test_touchpad_scrolls_the_chat_not_the_history(self):

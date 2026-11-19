@@ -61,7 +61,6 @@ class Screen(Renderer, Composer):
         self.tasks = {}
         self.task_list = None
         self.board = None
-        self.expanded = set()
         self.body_height = 20
         self.hint_shown = False
         self.pinned = None

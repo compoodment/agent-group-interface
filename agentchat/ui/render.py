@@ -13,7 +13,6 @@ from agentchat.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fi
 
 
 LINK_ROOT = os.path.realpath(os.path.expanduser(os.environ.get("AGENTCHAT_LINK_ROOT", "~")))
-FOLD_ROWS, FOLD_SHOW = 16, 12
 INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|(?<![\w*])\*[^*\s][^*\n]*?\*(?![\w*])"
                     r"|(?<!\w)_[^_\s][^_\n]*?_(?!\w)|\[[^\[\]\n]+\]\((?:https?://|/|~/)[^)\s]+\)|https?://[^\s)>]+)")
 
@@ -22,7 +21,7 @@ ITALIC = getattr(curses, "A_ITALIC", curses.A_DIM)
 COMPOSER_ROWS = 5
 FRAME_START = b"\x1b[?2026h\x1b[?25l"
 FRAME_END = b"\x1b[?25h\x1b[?2026l"
-HELP = ["Enter send · Ctrl+J or Alt+Enter new line (continues 1. and - lists) · Tab completes names",
+HELP = ["Enter send · Ctrl+J or Alt+Enter new line (continues 1. and - lists) · Tab completes names and commands",
         "↑↓ move a row, at the top or bottom jump to the start or end · Shift+↑↓ sent messages",
         "Scroll/PgUp/PgDn · Shift+drag selects · Esc to latest · Ctrl+W word · Ctrl+C ×2",
         "Ctrl+V or a dropped file attaches an image · Backspace at the start drops the last",
@@ -146,17 +145,9 @@ class Renderer:
 
     def block(self, message, width):
         ""
-        return self._layout_message(message, width)[0]
-
-    def _layout_message(self, message, width):
-        ""
-        if width != self.cache_width:
-            self.cache.clear()
-            self.cache_width = width
-        cached = self.cache.get(message["id"])
-        if cached is not None:
-            return cached
-        folded = False
+        rows = self.cache.get(message["id"])
+        if rows is not None:
+            return rows
         meta = self._meta(message)
         room = width - text_width(meta) - 2
         sender, kind = message["sender"], message["kind"]
@@ -182,11 +173,6 @@ class Renderer:
 
             hangs = []
             body = wrap([("  ", 0)], "  ", self._spans(text, hangs=hangs), width, first_width=room, hangs=hangs)
-            folded = len(body) > FOLD_ROWS and message["id"] not in self.expanded
-            if folded:
-                hidden = len(body) - FOLD_SHOW
-                body = body[:FOLD_SHOW] + [[("  … ", self.attr["dim"]),
-                                            (f"+{hidden} lines · /open {message['id']}", self.attr["dim"])]]
             if mine:
                 body = [[("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:] for row in body]
             rows += _rows(body)
@@ -197,19 +183,8 @@ class Renderer:
             symbol = "⚑ " if kind in ("claim", "release") else "· "
             body = wrap([(symbol, self.attr["dim"])], "  ", [(text, self.attr[kind_name])], room)
             rows = _rows(body, meta)
-        layout = rows, folded
-        self.cache[message["id"]] = layout
-        return layout
-
-    def folded_message_ids(self):
-        ""
-        width = self.win.getmaxyx()[1]
-        messages = self.view if self.view is not None else self.messages
-        for message in reversed(messages):
-            if message["kind"] == "msg" and message["sender"] in store.AGENTS:
-                _, folded = self._layout_message(message, width)
-                if folded:
-                    yield message["id"]
+        self.cache[message["id"]] = rows
+        return rows
 
     def _reply(self, message, width):
         ""
@@ -266,6 +241,9 @@ class Renderer:
 
     def blocks_backward(self, width):
         ""
+        if width != self.cache_width:
+            self.cache.clear()
+            self.cache_width = width
         messages = self.view if self.view is not None else self.messages
         for index in range(len(messages) - 1, -1, -1):
             message = messages[index]
