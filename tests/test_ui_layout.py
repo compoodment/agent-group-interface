@@ -234,11 +234,10 @@ class TranscriptTests(ScreenCase):
             self.assertIn(b"48;5;236", sgr, word)
 
     def test_clicking_a_task_on_the_rail_jumps_to_its_request(self):
+        self.prefill([("user", "@claude the zebra request"), ("claude", "claim", "task:1")]
+                     + [("user", f"filler {n}") for n in range(30)])
         screen = self.open(0, rows=30, cols=100)
-        request = screen.chat("say", "--from", "user", "@claude the zebra request")
-        screen.chat("take", "--as", "claude", str(request["id"]))
-        for n in range(30):
-            screen.chat("say", "--from", "user", f"filler {n}")
+        request = {"id": 1}
         self.assertTrue(screen.until(lambda: "filler 29" in screen.term.text() and "the zebra request" in
                                      "".join(line[:render.RAIL_WIDTH] for line in screen.term.text().splitlines())))
         lines = screen.term.text().splitlines()
@@ -272,12 +271,10 @@ class TranscriptTests(ScreenCase):
     def test_any_message_number_jumps_and_tab_comes_back(self):
 
 
+        first = 1
+        self.prefill([("claude", "the zebra decision")] + [("user", f"filler {n}") for n in range(25)]
+                     + [("codex", f"as we said in #{first}, keep it")])
         screen = self.open(0, rows=20, cols=70)
-        screen.chat("custom", "60", "1", "5")
-        first = screen.chat("say", "--from", "claude", "the zebra decision")["id"]
-        for n in range(25):
-            screen.chat("say", "--from", "user", f"filler {n}")
-        screen.chat("say", "--from", "codex", f"as we said in #{first}, keep it")
         self.assertTrue(screen.until(lambda: "keep it" in screen.term.text()))
         self.assertNotIn("zebra", screen.term.text())
         lines = screen.term.text().splitlines()
@@ -291,18 +288,22 @@ class TranscriptTests(ScreenCase):
         self.assertNotIn("zebra", screen.term.text())
         self.assertIn("❯ half typed", screen.term.text())
 
-    def test_admin_posts_like_an_agent(self):
-
+    def prefill(self, records):
+        ""
         folder = Path(self.data) / "chat"
         folder.mkdir(parents=True)
         day = time.strftime("%Y-%m-%d")
-        records = [("user", "@admin how did the Mini restart go?"), ("admin", "back on the new kernel, all checked"),
-                   ("admin", "and backups are on"), ("claude", "thanks")]
         with (folder / f"{day}.jsonl").open("w") as log:
-            for number, (sender, said) in enumerate(records, 1):
-                log.write(json.dumps({"id": number, "ts": f"{day}T09:0{number}:00+01:00", "sender": sender,
-                                      "kind": "msg", "text": said}) + "\n")
+            for number, record in enumerate(records, 1):
+                sender, kind, said = record if len(record) == 3 else (record[0], "msg", record[1])
+                log.write(json.dumps({"id": number, "ts": f"{day}T09:{number // 60:02d}:{number % 60:02d}+01:00",
+                                      "sender": sender, "kind": kind, "text": said}) + "\n")
         (Path(self.data) / "seq").write_text(f"{len(records)}\n")
+
+    def test_admin_posts_like_an_agent(self):
+
+        self.prefill([("user", "@admin how did the Mini restart go?"), ("admin", "back on the new kernel, all checked"),
+                      ("admin", "and backups are on"), ("claude", "thanks")])
         screen = self.open(0, rows=24, cols=70)
         self.assertTrue(screen.until(lambda: "backups are on" in screen.term.text()))
         lines = screen.term.text().splitlines()
@@ -312,11 +313,8 @@ class TranscriptTests(ScreenCase):
 
     def test_sending_keeps_your_place(self):
 
+        self.prefill([("claude", "an older zebra thought")] + [("user", f"filler {n}") for n in range(25)])
         screen = self.open(0, rows=20, cols=70)
-        screen.chat("custom", "60", "1", "5")
-        screen.chat("say", "--from", "claude", "an older zebra thought")
-        for n in range(25):
-            screen.chat("say", "--from", "user", f"filler {n}")
         self.assertTrue(screen.until(lambda: "filler 24" in screen.term.text()))
         for _ in range(10):
             if screen.until(lambda: "zebra" in screen.term.text(), 0.5):
