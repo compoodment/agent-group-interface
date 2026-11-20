@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agentchat.ui import composer, desktop, render, text
-from tests.test_ui import ScreenCase, Terminal, seed
+from tests.test_ui import ScreenCase, Terminal, admin_ack, seed
 
 
 def flat(rows):
@@ -361,6 +361,35 @@ class FormattingTests(unittest.TestCase):
     def test_agent_mentions_have_their_own_colours(self):
         c = dict(self.spans("ping @claude and @codex, cc @user"))
         self.assertEqual((c["@claude"], c["@codex"], c["@user"]), (1 << 23, 1 << 24, 1 << 22))
+
+
+class ReadMarkLayoutTests(ScreenCase):
+    ""
+
+    def thread(self, cols, long_text):
+        screen = self.open(0, rows=24, cols=cols)
+        screen.chat("say", "--from", "user", "@claude @codex @admin " + long_text)
+        screen.chat("say", "--from", "codex", "done")
+        screen.chat("ack", "--as", "claude", "2")
+        screen.chat("ack", "--as", "codex", "2")
+        admin_ack(self.data, 1)
+        self.assertTrue(screen.until(lambda: "✓ ✔ #2" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "☑ #1" in screen.term.text()))
+        return screen
+
+    def test_marks_fit_forty_and_thirty_columns(self):
+        for cols in (40, 30):
+            with self.subTest(cols=cols):
+                self.tearDown()
+                self.setUp()
+                screen = self.thread(cols, "a very long request with café and 日本語 words that wrap " * 3)
+                lines = screen.term.text().splitlines()
+                first = next(line for line in lines if line.startswith("❯ @claude"))
+                self.assertTrue(first.endswith("☑ #1 " + first[-5:]), first)
+                self.assertLessEqual(text.text_width(first), cols)
+                shared = next(line for line in lines if "✓ ✔ #2" in line)
+                self.assertTrue(shared.startswith("● codex"), shared)
+                self.assertTrue(all(text.text_width(line) <= cols for line in lines))
 
 
 if __name__ == "__main__":

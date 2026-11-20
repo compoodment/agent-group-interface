@@ -12,6 +12,7 @@ import signal
 import statistics
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -303,6 +304,14 @@ def seed(data, count):
             log.write(json.dumps({"id": number, "ts": f"{day}T09:{number % 60:02d}:00+01:00",
                                   "sender": sender, "kind": "msg", "text": text}) + "\n")
     (Path(data) / "seq").write_text(f"{count}\n")
+
+
+def admin_ack(data, message_id):
+    ""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from agentchat import admin_mentions as a; "
+            "a.acknowledge(int(sys.argv[2]))")
+    subprocess.run([sys.executable, "-c", code, str(ROOT), str(message_id)], env=dict(os.environ, AGENTCHAT_DATA=data),
+                   check=True)
 
 
 class SubmitTests(unittest.TestCase):
@@ -997,6 +1006,48 @@ class MentionTests(unittest.TestCase):
         self.assertFalse(mine("@user-name is someone else"))
         self.assertFalse(mine("@all-team"))
         self.assertFalse(mine("mail user@all.example"))
+
+
+class ReadMarkLogicTests(unittest.TestCase):
+    ""
+
+    def screen(self, messages, acks):
+        import sys
+        from collections import deque
+        sys.path.insert(0, str(ROOT))
+        from agentchat import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.messages, screen.by_id = deque(messages), {m["id"]: m for m in messages}
+        screen.cache, screen.marks, screen.acks = {}, {}, acks
+        screen.update_marks()
+        return screen
+
+    @staticmethod
+    def message(number, sender="user", text="hi", kind="msg"):
+        return {"id": number, "ts": "2026-11-20T09:00:00+01:00", "sender": sender, "kind": kind, "text": text}
+
+    def test_a_mark_sits_on_the_newest_shown_message_at_or_below_the_ack(self):
+        log = [self.message(1), self.message(2, "claude"),
+               self.message(3, "codex", "task:1", "claim"), self.message(4, "codex", "task:1", "release")]
+        screen = self.screen(log, {"claude": 4, "codex": 2, "admin": 1})
+
+        self.assertEqual(screen.marks, {2: ("claude", "codex"), 1: ("admin",)})
+        self.assertEqual(screen._meta(log[1]), "✓ ✔ #2 09:00")
+        self.assertEqual(screen._meta(log[0]), "☑ #1 09:00")
+
+    def test_nothing_acked_yet_means_no_marks_and_an_ack_below_the_log_shows_nothing(self):
+        log = [self.message(5), self.message(6)]
+        self.assertEqual(self.screen(log, {}).marks, {})
+        self.assertEqual(self.screen(log, {"claude": 0, "codex": 3}).marks, {})
+
+    def test_marks_move_and_drop_the_cached_rows(self):
+        log = [self.message(1), self.message(2, "claude")]
+        screen = self.screen(log, {"codex": 1})
+        screen.cache[1] = screen.cache[2] = "rows"
+        screen.acks = {"codex": 2}
+        screen.update_marks()
+        self.assertEqual(screen.marks, {2: ("codex",)})
+        self.assertEqual(screen.cache, {})
 
 
 class ScreenCase(unittest.TestCase):
@@ -1898,6 +1949,60 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("\x1b[?2004l", tail)
         self.assertIn("a message to keep", tail.split("AgentChat · last messages")[-1])
 
+
+
+
+
+
+    def admin_ack(self, message_id):
+        admin_ack(self.data, message_id)
+
+    @staticmethod
+    def row(screen, message_id):
+        return next((line for line in screen.term.text().splitlines() if re.search(rf"#{message_id} \d\d:\d\d$", line)), None)
+
+    def thread(self, **options):
+        screen = self.open(**options)
+        screen.chat("say", "--from", "user", "@codex and @admin look at this")
+        screen.chat("say", "--from", "claude", "on it")
+        screen.chat("say", "--from", "codex", "done")
+        self.assertTrue(screen.until(lambda: self.row(screen, 3)))
+        return screen
+
+    def test_marks_sit_left_of_the_id_of_the_newest_message_each_has_acked_and_move(self):
+        screen = self.thread()
+        screen.chat("ack", "--as", "claude", "2")
+        self.assertTrue(screen.until(lambda: self.row(screen, 2) and "✓ #2" in self.row(screen, 2)))
+        self.assertNotIn("✓", self.row(screen, 3))
+        screen.chat("ack", "--as", "codex", "2")
+        self.assertTrue(screen.until(lambda: "✓ ✔ #2" in (self.row(screen, 2) or "")))
+        screen.chat("ack", "--as", "claude", "3")
+        screen.chat("ack", "--as", "codex", "3")
+        self.assertTrue(screen.until(lambda: "✓ ✔ #3" in (self.row(screen, 3) or "")))
+        self.assertTrue(screen.until(lambda: "✓" not in (self.row(screen, 2) or "")))
+        self.admin_ack(1)
+        self.assertTrue(screen.until(lambda: "☑ #1" in (self.row(screen, 1) or "")))
+
+    def test_marks_are_coloured_per_participant_and_carry_no_names(self):
+        screen = self.thread()
+        screen.chat("ack", "--as", "codex", "3")
+        self.admin_ack(1)
+        self.assertTrue(screen.until(lambda: "☑ #1" in (self.row(screen, 1) or "")))
+        for name in ("✓claude", "✔codex", "☑admin", "✓ claude"):
+            self.assertNotIn(name, screen.term.text())
+        import re as regex
+        for glyph, colour in (("☑", b"38;5;178"), ("✔", b"38;5;140")):
+            before = screen.raw[:screen.raw.rindex(glyph.encode())]
+            recent = b" ".join(regex.findall(rb"\x1b\[([0-9;]*)m", before)[-3:])
+            self.assertIn(colour, recent, glyph)
+
+    def test_messages_nobody_acked_get_no_marks(self):
+        screen = self.open()
+        screen.chat("say", "--from", "claude", "@codex @admin your turn")
+        self.assertTrue(screen.until(lambda: self.row(screen, 1)))
+        screen.pump(2.5)
+        for glyph in "✓✔☑":
+            self.assertNotIn(glyph, screen.term.text())
 
 
 class LatencyTests(ScreenCase):
