@@ -29,6 +29,20 @@ HELP = ["Enter send · Ctrl+J or Alt+Enter new line (continues 1. and - lists) �
 PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
 
+PARTICIPANTS = ("claude", "codex", "admin")
+MARK_GLYPHS = {"claude": "✓", "codex": "✔", "admin": "☑"}
+
+
+class Meta(str):
+    ""
+
+    def __new__(cls, base, marks=()):
+        glyphs = "".join(MARK_GLYPHS[name] + " " for name in marks)
+        value = super().__new__(cls, glyphs + base)
+        value.marks, value.base = tuple(marks), base
+        return value
+
+
 def _rows(body, meta=None, band=False):
     ""
     return [(row, meta if number == 0 else None, band) for number, row in enumerate(body)]
@@ -127,7 +141,33 @@ class Renderer:
             stamp = datetime.fromisoformat(message["ts"]).strftime("%H:%M")
         except ValueError:
             stamp = "--:--"
-        return f"#{message['id']} {stamp}"
+        return Meta(f"#{message['id']} {stamp}", self.marks.get(message["id"], ()))
+
+    def faint(self, name):
+        ""
+        return (self.attr[name] & ~curses.A_BOLD) | curses.A_DIM
+
+    @staticmethod
+    def _folded(message, by_id):
+        ""
+        task = TASK.match(message["text"]) if message["kind"] in ("claim", "release") else None
+        return bool(task) and int(task.group(1)) in by_id
+
+    def update_marks(self):
+        ""
+        marks, pending = {}, {name: ack for name, ack in self.acks.items() if name in PARTICIPANTS and ack > 0}
+        for message in reversed(self.messages):
+            if not pending:
+                break
+            if self._folded(message, self.by_id):
+                continue
+            for name in [name for name, ack in pending.items() if message["id"] <= ack]:
+                marks.setdefault(message["id"], []).append(name)
+                del pending[name]
+        marks = {key: tuple(sorted(names, key=PARTICIPANTS.index)) for key, names in marks.items()}
+        if marks != self.marks:
+            self.cache.clear()
+        self.marks = marks
 
     def _proto_text(self, message):
         sender, kind, text = message["sender"], message["kind"], clean(message["text"])
@@ -152,7 +192,6 @@ class Renderer:
         meta = self._meta(message)
         room = width - text_width(meta) - 2
         sender, kind = message["sender"], message["kind"]
-        task = TASK.match(message["text"]) if kind in ("claim", "release") else None
         text, quote = self._reply(message, width) if kind == "msg" else (message["text"], [])
         if kind == "msg" and message.get("attachments"):
             links = "\n".join(f"[▣ image · {ref['width']}×{ref['height']}]({store.attachment_path(ref)})"
@@ -177,7 +216,7 @@ class Renderer:
             if mine:
                 body = [[("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:] for row in body]
             rows += _rows(body)
-        elif task and int(task.group(1)) in self.by_id:
+        elif self._folded(message, self.by_id):
             rows = []
         else:
             text, kind_name = self._proto_text(message)
@@ -395,23 +434,32 @@ class Renderer:
             except curses.error:
                 pass
 
+    def _band_attr(self, attr, band):
+        ""
+        if not (band and self.attr["band"]):
+            return attr
+        pair = curses.pair_number(attr & curses.A_COLOR)
+        if not pair:
+            return attr | self.attr["band"]
+        if pair in self.on_band:
+            return (attr & ~curses.A_COLOR) | curses.color_pair(self.on_band[pair])
+        return attr
+
     def _put_row(self, y, row, width):
         segments, right, band = row
         if band and self.attr["band"]:
             self._put(y, 0, " " * width, self.attr["band"])
         x = 0
         for text, attr in segments:
-            if band and self.attr["band"]:
-                pair = curses.pair_number(attr & curses.A_COLOR)
-                if not pair:
-                    attr |= self.attr["band"]
-                elif pair in self.on_band:
-                    attr = (attr & ~curses.A_COLOR) | curses.color_pair(self.on_band[pair])
-            self._put(y, x, text, attr)
+            self._put(y, x, text, self._band_attr(attr, band))
             x += text_width(text)
         if right:
-            self._put(y, width - text_width(right), right,
-                      self.attr["meta"] | (self.attr["band"] if band else 0))
+            x = width - text_width(right)
+            for name in getattr(right, "marks", ()):
+                self._put(y, x, MARK_GLYPHS[name], self._band_attr(self.faint(name), band))
+                x += 2
+            base = getattr(right, "base", right)
+            self._put(y, x, base, self.attr["meta"] | (self.attr["band"] if band else 0))
 
 
     def activity(self, width):

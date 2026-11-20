@@ -1,6 +1,7 @@
 ""
 
 import curses
+import functools
 import os
 import re
 import select
@@ -11,7 +12,7 @@ import threading
 import time
 import tty
 
-from agentchat import gates, reminders, store
+from agentchat import admin_mentions, gates, reminders, store
 from agentchat.ui import keys as modified
 from agentchat.ui.screen import STATUS_EVERY, Screen, Writer
 from agentchat.ui.text import clean, fit
@@ -52,6 +53,20 @@ class Watcher(threading.Thread):
 
 
 
+def read_acks():
+    ""
+    acks = {}
+    for name, read in (*((agent, functools.partial(store.get_ack, agent)) for agent in store.AGENTS),
+                       ("admin", admin_mentions.get_ack)):
+        try:
+            value = read()
+        except (OSError, ValueError, RecursionError):
+            continue
+        if value is not None:
+            acks[name] = value
+    return acks
+
+
 class StatusThread(threading.Thread):
     ""
 
@@ -75,7 +90,8 @@ class StatusThread(threading.Thread):
             try:
                 reminders.wait_limit(STATUS_EVERY)
                 self.result = (store.guard_status(), store.active_claims(), store.get_presence(), store.last_id(),
-                               store.list_tasks())
+                               store.list_tasks(),
+                               read_acks())
             except Exception as error:
                 self.result = error
             if self.gates_visible():

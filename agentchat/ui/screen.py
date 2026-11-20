@@ -95,6 +95,8 @@ class Screen(Renderer, Composer):
         self.refused = False
         self.claims = {}
         self.presence = {}
+        self.acks = {}
+        self.marks = {}
         self.status_wanted = threading.Event()
         self.draft, self.cursor = "", 0
         self.history, self.history_pos, self.stash = [], None, ""
@@ -125,7 +127,7 @@ class Screen(Renderer, Composer):
     def _colors(self):
         A = curses
         self.attr = {"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
-                     "error": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
+                     "error": A.A_BOLD, "admin": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
                      "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
                      "found": A.A_REVERSE, "sending": A.A_DIM}
         self.on_band = {}
@@ -137,7 +139,9 @@ class Screen(Renderer, Composer):
         palette = {"user": 28 if rich and light else curses.COLOR_GREEN,
                    "claude": (166 if light else 173) if rich else curses.COLOR_YELLOW,
                    "codex": (91 if light else 140) if rich else curses.COLOR_MAGENTA,
-                   "error": curses.COLOR_RED}
+                   "error": curses.COLOR_RED,
+
+                   "admin": (136 if light else 178) if rich else curses.COLOR_CYAN}
         for number, (name, color) in enumerate(palette.items(), 1):
             curses.init_pair(number, color, -1)
             self.attr[name] |= curses.color_pair(number)
@@ -154,12 +158,13 @@ class Screen(Renderer, Composer):
             self.attr["user_band"] = curses.color_pair(9) | curses.A_BOLD
 
         soft = {"claude": (137 if light else 180) if rich else curses.COLOR_YELLOW,
-                "codex": (97 if light else 146) if rich else curses.COLOR_MAGENTA}
+                "codex": (97 if light else 146) if rich else curses.COLOR_MAGENTA,
+                "admin": (94 if light else 143) if rich else curses.COLOR_CYAN}
         for number, (name, color) in enumerate(soft.items(), 12):
             curses.init_pair(number, color, -1)
             self.attr[f"{name}_mention"] = curses.color_pair(number)
-        if rich and curses.COLOR_PAIRS > 33:
-            for pair in (1, 2, 3, 4, 10, 12, 13):
+        if rich and curses.COLOR_PAIRS > 40:
+            for pair in (*range(1, 6), 10, *range(12, 15)):
                 curses.init_pair(20 + pair, curses.pair_content(pair)[0], band)
                 self.on_band[pair] = 20 + pair
 
@@ -188,6 +193,7 @@ class Screen(Renderer, Composer):
                     self.away += 1
         if new:
             self.last_id = new[-1]["id"]
+            self.update_marks()
         if anchor is not None:
             self._restore_anchor(anchor)
         if not initial:
@@ -458,11 +464,13 @@ class Screen(Renderer, Composer):
         if isinstance(result, Exception):
             self.note(f"Store error: {result}", "error")
             return True
-        guard, claims, presence, latest, tasks = result
-        before = (self.guard, self.claims, self.presence, self.task_list)
+        guard, claims, presence, latest, tasks, acks = result
+        before = (self.guard, self.claims, self.presence, self.task_list, self.acks)
         self.set_guard(guard)
-        self.claims, self.presence, self.task_list = claims, presence, tasks
-        changed = (guard, claims, presence, tasks) != before
+        self.claims, self.presence, self.task_list, self.acks = claims, presence, tasks, acks
+        changed = (guard, claims, presence, tasks, acks) != before
+        if acks != before[4]:
+            self.update_marks()
         if changed and self.board and self.notes == self.board:
             self.show_board()
         if latest > self.last_id:
