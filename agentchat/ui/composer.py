@@ -538,6 +538,7 @@ class Composer:
     def escape(self):
         now = time.time()
         self.set_highlight(None)
+        self.rail_open = None
         if self.help:
             self.help = False
             if self.asked and self.draft == "?":

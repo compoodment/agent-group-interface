@@ -220,6 +220,20 @@ class TranscriptTests(ScreenCase):
             sgr = re.findall(rb"\x1b\[([0-9;]*)m", before)[-1]
             self.assertIn(b"48;5;236", sgr, word)
 
+    def test_clicking_a_task_on_the_rail_jumps_to_its_request(self):
+        screen = self.open(0, rows=30, cols=100)
+        request = screen.chat("say", "--from", "user", "@claude the zebra request")
+        screen.chat("take", "--as", "claude", str(request["id"]))
+        for n in range(30):
+            screen.chat("say", "--from", "user", f"filler {n}")
+        self.assertTrue(screen.until(lambda: "filler 29" in screen.term.text() and "the zebra request" in
+                                     "".join(line[:render.RAIL_WIDTH] for line in screen.term.text().splitlines())))
+        lines = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(lines) if line.startswith(f"#{request['id']} claude"))
+        self.click(screen, row, 2)
+        self.assertTrue(screen.until(lambda: any("❯ @claude the zebra request" in line
+                                                 for line in screen.term.text().splitlines())))
+
     def test_clicking_an_id_starts_a_reply_and_a_quote_jumps(self):
         screen = self.scene()
         lines = screen.term.text().splitlines()
@@ -351,6 +365,31 @@ class RailTests(unittest.TestCase):
 
     def test_nothing_in_hand_says_so(self):
         self.assertIn("none in hand", self.rail([], 12))
+
+    def test_a_clicked_task_opens_all_its_words_and_jumps_to_it(self):
+
+        from agentchat import ui
+        long = "@claude fix the export dialog so it remembers the folder, the format and the size across restarts"
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.attr = {"claude": 1, "codex": 2, "dim": 3, "rule": 4, "menu_on": 5}
+        screen.presence, screen.claims, screen.acks, screen.gate_snapshot = {}, {}, {}, None
+        screen.task_list, screen.win, screen.rail_shown = [self.task(9, text=long), self.task(5)], self.Win(), True
+        jumped = []
+        screen.go_to = jumped.append
+        screen.draw_rail(30)
+        row = next(y for y, text in screen.win.cells.items() if text.startswith("#9 "))
+        self.assertTrue(screen.clicked(row + 1, 4))
+        self.assertEqual(jumped, [9])
+        screen.win = self.Win()
+        screen.draw_rail(30)
+        rail = [screen.win.cells.get(y, "")[:render.RAIL_WIDTH].strip() for y in range(30)]
+        start = rail.index(next(text for text in rail if text.startswith("#9 "))) + 1
+        words = " ".join(rail[start:rail.index(next(text for text in rail if text.startswith("#5 ")))])
+        self.assertEqual(" ".join(words.split()), long.removeprefix("@claude "))
+        screen.highlight, screen.help, screen.view, screen.scroll, screen.draft, screen.images = None, False, None, 0, "", []
+        screen.menu, screen.esc_at = lambda: [], 0
+        screen.escape()
+        self.assertIsNone(screen.rail_open)
 
 
 class FormattingTests(unittest.TestCase):

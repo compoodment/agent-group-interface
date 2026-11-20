@@ -5,11 +5,12 @@ import functools
 import os
 import re
 import sys
+import textwrap
 import time
 from datetime import datetime
 
 from agentchat import __version__, store
-from agentchat.ui.composer import MENU_ROWS, QUIT_WINDOW
+from agentchat.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
 from agentchat.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, text_width, wrap
 
 
@@ -82,6 +83,7 @@ class Renderer:
     left, rail_shown, gate_snapshot = 0, False, None
     drawn_rows = None
     rail_sorted = (None, [])
+    rail_actions, rail_open = {}, None
 
 
 
@@ -385,6 +387,8 @@ class Renderer:
 
     def clicked(self, y, x):
         ""
+        if self.rail_shown and x < RAIL_WIDTH:
+            return self.rail_clicked(self.rail_actions.get(y))
         index, x = y - self.rows_top, x - self.left
         if x < 0 or not 0 <= index < len(self.shown_rows):
             return False
@@ -407,6 +411,19 @@ class Renderer:
                     return True
                 break
         return False
+
+    def rail_clicked(self, action):
+        if not action:
+            return False
+        if action[0] == "task":
+            self.rail_open = action[1]
+            self.go_to(action[1])
+        elif action[0] == "person":
+            lines = textwrap.wrap(action[1], max(10, self.chat_width() - 3), subsequent_indent="  ")
+            self.notes = [(line, "dim", UNTIL_KEY) for line in lines]
+        else:
+            self.show_gates()
+        return True
 
     def go_to(self, message_id):
         ""
@@ -706,32 +723,39 @@ class Renderer:
         ""
         people, tasks, gates = self.rail_people(), self.rail_tasks(), self.rail_gates()
         room = height - len(people) - (len(gates) + 1 if gates else 0) - 2
-        if 2 * len(tasks) > room:
-            room -= 1
-        shown = max(0, min(len(tasks), room // 2))
-        kept = [row for task in tasks[:shown] for row in self.rail_task(*task)]
+        kept, shown = [], 0
+        for task in tasks:
+            rows = self.rail_task(*task)
+            left = len(tasks) - shown - 1
+            if len(kept) + len(rows) + (left > 0) > room:
+                break
+            kept += rows
+            shown += 1
         dim = self.attr["dim"]
-        more = [(f"+{len(tasks) - shown} more · /tasks", dim)] if shown < len(tasks) else []
+        more = [(f"+{len(tasks) - shown} more · /tasks", dim, None)] if shown < len(tasks) else []
         empty = "checking…" if self.task_list is None else "none in hand"
-        rows = people + [("", 0), ("tasks", dim)] + (kept or ([] if more else [(empty, dim)])) + more
+        rows = people + [("", 0, None), ("tasks", dim, None)] + (kept or ([] if more else [(empty, dim, None)])) + more
         if gates:
-            rows += [("", 0)] + gates
-        for y, (text, attr) in enumerate(rows[:height]):
+            rows += [("", 0, None)] + gates
+        self.rail_actions = {}
+        for y, (text, attr, action) in enumerate(rows[:height]):
             self._put(y, 0, fit(text, RAIL_WIDTH - 1), attr)
+            if action:
+                self.rail_actions[y] = action
         for y in range(height):
             self._put(y, RAIL_WIDTH, "│", self.attr["rule"])
 
     def rail_people(self):
         ""
         dim = self.attr["dim"]
-        rows = [("people", dim)]
+        rows = [("people", dim, None)]
         for text, attr in self.activity(RAIL_WIDTH):
             head, _, rest = text.partition(" · ")
-            rows.append((head, attr))
+            rows.append((head, attr, ("person", text)))
             if rest:
-                rows.append(("  " + rest, dim))
+                rows.append(("  " + rest, dim, ("person", text)))
         if "admin" in self.acks:
-            rows.append((f"{MARK_GLYPHS['admin']} admin read #{self.acks['admin']}", self.faint("admin")))
+            rows.append((f"{MARK_GLYPHS['admin']} admin read #{self.acks['admin']}", self.faint("admin"), None))
         return rows
 
     def rail_tasks(self):
@@ -755,20 +779,25 @@ class Renderer:
 
     def rail_task(self, task, who, attr):
         ""
-        return [(f"#{task['id']} {who} {self._since(task['event_ts'])}", attr), ("  " + rail_words(task["text"]), self.attr["dim"])]
+        action, words = ("task", task["id"]), rail_words(task["text"])
+        header = (f"#{task['id']} {who} {self._since(task['event_ts'])}", attr, action)
+        if task["id"] != self.rail_open:
+            return [header, ("  " + words, self.attr["dim"], action)]
+        wrapped = ["".join(text for text, _ in row) for row in wrap([("  ", 0)], "  ", [(words, 0)], RAIL_WIDTH - 1)]
+        return [(header[0], self.attr["menu_on"], action)] + [(line, self.attr["dim"], action) for line in wrapped[:6]]
 
     def rail_gates(self):
         ""
         if not self.gate_snapshot:
             return []
         dim = self.attr["dim"]
-        rows = [("gates", dim)]
+        rows = [("gates", dim, ("gates",))]
         for project, stage, detail, queued in self.gate_snapshot:
-            rows.append((f"{project} {stage.lower()}", 0 if stage != "Idle" else dim))
+            rows.append((f"{project} {stage.lower()}", 0 if stage != "Idle" else dim, ("gates",)))
             if any(detail):
-                rows.append(("  " + " ".join(filter(None, detail)), dim))
+                rows.append(("  " + " ".join(filter(None, detail)), dim, ("gates",)))
             if queued:
-                rows.append(("  queued " + ", ".join(queued), dim))
+                rows.append(("  queued " + ", ".join(queued), dim, ("gates",)))
         return rows
 
     def _show(self):
