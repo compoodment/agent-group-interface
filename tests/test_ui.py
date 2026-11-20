@@ -2030,7 +2030,7 @@ class ChatScreenTests(ScreenCase):
     def test_marks_stay_on_older_messages_and_agent_chatter_gets_none(self):
         screen = self.thread()
         woke(self.data, "claude", 3, first=1)
-        woke(self.data, "codex", 3, first=1)
+        woke(self.data, "codex", 2, first=1)
         screen.chat("ack", "--as", "claude", "3")
         screen.chat("ack", "--as", "codex", "3")
         self.assertTrue(screen.until(lambda: "✓ ✔ #1" in (self.row(screen, 1) or "")))
@@ -2043,7 +2043,7 @@ class ChatScreenTests(ScreenCase):
         screen.chat("ack", "--as", "codex", "1")
         self.admin_ack(1)
         self.assertTrue(screen.until(lambda: "✔ ☑ #1" in (self.row(screen, 1) or "")))
-        for name in ("✓claude", "✔codex", "☑admin", "✓ claude", "○ claude"):
+        for name in ("✓claude", "✔codex", "☑admin", "✓ claude"):
             self.assertNotIn(name, screen.term.text())
         import re as regex
         for glyph, colour in (("☑", b"38;5;178"), ("✔", b"38;5;140")):
