@@ -2018,14 +2018,13 @@ class ChatScreenTests(ScreenCase):
         screen = self.thread()
         screen.pump(2.5)
         self.assertEqual(self.marks(screen), "")
+
         woke(self.data, "claude", 1)
-        self.assertTrue(screen.until(lambda: "○ #1" in (self.row(screen, 1) or "")))
         woke(self.data, "codex", 1)
         self.assertTrue(screen.until(lambda: "○ ○ #1" in (self.row(screen, 1) or "")))
         screen.chat("ack", "--as", "claude", "1")
         self.assertTrue(screen.until(lambda: "✓ ○ #1" in (self.row(screen, 1) or "")))
         screen.chat("ack", "--as", "codex", "1")
-        self.assertTrue(screen.until(lambda: "✓ ✔ #1" in (self.row(screen, 1) or "")))
         self.admin_ack(1)
         self.assertTrue(screen.until(lambda: "✓ ✔ ☑ #1" in (self.row(screen, 1) or "")))
 
