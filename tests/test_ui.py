@@ -385,6 +385,8 @@ class MentionAndActivityTests(unittest.TestCase):
         self.assertIn("· #12", screen.activity(80)[0][0])
         screen.presence["codex"]["note"] = "reviewing\nthe batch"
         self.assertIn("reviewing the batch", screen.activity(80)[1][0])
+        screen.presence["claude"] = {"state": "unknown", "reachable": True}
+        self.assertEqual(screen.activity(80)[0][0], "○ claude connected · #12")
 
 
 class WrapAndShiftTests(unittest.TestCase):
@@ -953,8 +955,8 @@ class ModeTests(unittest.TestCase):
 
     def test_footer_describes_each_mode(self):
         screen = self.screen()
-        screen.set_guard({"mode": "normal", "used": 1, "message_limit": 10, "window_seconds": 60})
-        self.assertEqual(screen.footer()[0], "normal · 1/10 per min")
+        screen.set_guard({"mode": "normal", "used": 1, "message_limit": 5, "window_seconds": 60})
+        self.assertEqual(screen.footer()[0], "normal · 1/5 per min")
         screen.set_guard({"mode": "auto", "used": 3, "message_limit": 10, "window_seconds": 120,
                           "expires_at": 1794837600, "blocked": True, "retry_after": 30})
         self.assertTrue(screen.footer()[0].startswith("custom · 3/10 per 2 min until "))
@@ -1537,7 +1539,7 @@ class ChatScreenTests(ScreenCase):
         screen = self.open()
         footer = lambda: screen.term.text().splitlines()[-1]
         for command, expect in [("/custom 10 1 60", "custom · 0/10 per min until"), ("/pause", "paused ·"),
-                                ("/resume", "custom · "), ("/custom off", "normal · 0/10 per min")]:
+                                ("/resume", "custom · "), ("/custom off", "normal · 0/5 per min")]:
             screen.type(command + "\r")
             self.assertTrue(screen.until(lambda: expect in footer(), 5), f"{command}: {footer()}")
         screen.type("/custom 4 1\r")

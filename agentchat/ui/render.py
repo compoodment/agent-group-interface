@@ -471,6 +471,7 @@ class Renderer:
 
 
 
+
             info = self.presence.get(agent, {})
             state = info.get("state", "unknown")
             held = sorted(int(path[5:]) for path, who in self.claims.items()
@@ -483,6 +484,9 @@ class Renderer:
                 text = f"✻ {agent} working" + (f" · {task}" if task else "") + \
                     (f" · {duration(now - since)}" if since else "")
                 attr = self.attr[agent]
+            elif state == "unknown" and info.get("reachable"):
+                text = f"○ {agent} connected" + (f" · {task}" if task else "")
+                attr = self.attr["dim"]
             elif info.get("reachable", state in ("idle", "listening")):
                 text = f"○ {agent} waiting · {task}" if task else f"○ {agent} idle"
                 attr = self.attr[agent] if task else self.attr["dim"]

@@ -497,7 +497,7 @@ def _autonomy_expiry(now):
 
 
 def _policy(mode="normal", *, start_after_id=0, **values):
-    limit, window = {"normal": (10, 60), "wait": (GUARD_LIMIT, None),
+    limit, window = {"normal": (5, 60), "wait": (GUARD_LIMIT, None),
                      "paused": (0, None), "custom": (None, None)}[mode]
     return dict(version=1, mode=mode, limit=limit, window_s=window, expires_at=None,
                 start_after_id=start_after_id, **values)
@@ -529,7 +529,7 @@ def _validate_policy(value, *, nested=False):
     else:
         default = _policy(mode)
         parameters = (value['limit'], value.get('window_s'), value.get('expires_at'))
-        if mode == 'normal' and parameters == (4, 60, None):
+        if mode == 'normal' and parameters in ((4, 60, None), (10, 60, None)):
             policy['limit'] = default['limit']
         elif parameters != (default['limit'], default['window_s'], None):
             raise ValueError("Invalid fixed policy parameters")
@@ -1490,11 +1490,11 @@ def _lease(path):
     return value
 
 
-def _valid_activity(value, now):
+def _observed_activity(value, now):
     return (value is not None and value.get("state") in ("listening", "working", "idle")
             and isinstance(value.get("note"), str) and len(value["note"]) <= 200
             and type(value.get("since")) in (int, float) and math.isfinite(value["since"])
-            and value["since"] <= value["updated_at"] <= now < value["expires_at"])
+            and value["since"] <= value["updated_at"] <= now)
 
 
 def _live_contact(contact, now):
@@ -1543,7 +1543,8 @@ def set_presence(agent, state, note="", *, ttl=900):
         now = time.time()
         previous = _lease(path)
         since = now
-        if _valid_activity(previous, now) and previous.get("version") == 2 and previous["state"] == state:
+        if (_observed_activity(previous, now) and now < previous["expires_at"]
+                and previous.get("version") == 2 and previous["state"] == state):
             since = previous["since"]
         presence = {"state": state, "since": since, "updated_at": now,
                     "expires_at": now + ttl, "note": note}
@@ -1560,18 +1561,21 @@ def get_presence():
     directory = DATA_DIR / "presence"
     for agent in AGENTS:
         value = _lease(directory / f"{agent}.json")
-        valid = _valid_activity(value, now)
-        recorded = valid and value.get("version") == 2 and value["state"] != "listening"
+        observed = _observed_activity(value, now)
+        fresh = observed and now < value["expires_at"]
+        recorded = observed and value.get("version") == 2 and value["state"] != "listening"
         contact = _lease(directory / f"{agent}.reach.json")
         reachable = _live_contact(contact, now)
-        if recorded and (value["state"] == "working" or reachable):
+        if fresh and recorded and (value["state"] == "working" or reachable):
             result[agent] = {key: value[key] for key in ("state", "since", "updated_at", "expires_at", "note")}
             result[agent]["reachable"] = True
             continue
 
-        if contact is None and valid and not recorded:
+        if contact is None and fresh and not recorded:
             reachable = True
-        result[agent] = {"state": "idle" if reachable else "unknown", "since": None, "updated_at": None,
+        expired_work = recorded and not fresh and value["state"] == "working"
+        result[agent] = {"state": "idle" if reachable and not expired_work else "unknown",
+                         "since": None, "updated_at": None,
                          "expires_at": None, "note": "", "reachable": reachable}
     return result
 
