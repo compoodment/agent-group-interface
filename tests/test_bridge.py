@@ -17,7 +17,7 @@ import unittest
 from unittest import mock
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentchat import store, bridge
+from agentchat import bridge, reminders, store
 from agentchat.codex_client import CodexSession, MAX_MESSAGE, session_id
 
 THREAD = '11111111-1111-4111-8111-111111111111'
@@ -47,6 +47,23 @@ class BridgeTests(unittest.TestCase):
         for _ in range(5):self.controller.tick()
         self.assertEqual(self.calls,[]);self.assertEqual(self.native.status.call_count,1)
         self.assertEqual(store.get_ack('codex'),0)
+
+    def test_due_reminder_uses_the_existing_codex_wake_and_ack(self):
+        for owner in ('claude', 'codex'):
+            task = self.user('check the build')
+            store.take_task(owner, task['id'])
+            store.schedule_reminder(owner, task['id'], time.time())
+        store.set_ack('codex', store.last_id())
+        self.assertEqual(reminders.wait_limit(20), 20)
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+        through = self.calls[0][1]['through']
+        message = store.read_messages(through - 1, limit=1)[0]
+        self.assertTrue(message['text'].startswith('@codex Reminder'))
+        store.set_ack('codex', through)
+        reminders.wait_limit(20)
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
 
     def test_active_turn_prevents_queue_and_ack_clears_one_wake(self):
         message=self.user();self.native.status.return_value='active';self.controller.tick()

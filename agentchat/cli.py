@@ -125,7 +125,8 @@ def main(argv=None):
             if not math.isfinite(args.after_seconds) or args.after_seconds < 0:
                 raise ValueError("--in must be a finite non-negative number of seconds")
             value = store.schedule_reminder(args.agent, args.id, time.time() + args.after_seconds,
-                                            note=args.note, reminder_id=args.request_id)
+                                            note=args.note, reminder_id=args.request_id,
+                                            preserve_deadline=args.request_id is not None)
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "cancel-reminder":
             value = store.cancel_reminder(args.agent, args.id, reminder_id=args.request_id)

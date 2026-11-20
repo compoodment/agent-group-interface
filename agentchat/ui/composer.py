@@ -879,8 +879,12 @@ class Composer:
             since = self._since(task["event_ts"])
             due = task.get("reminder_due")
             if due is not None:
-                when = "due" if due <= time.time() else f"in {duration(due - time.time())}"
-                about = f"Reminder {when} · {about}"
+                try:
+                    when = datetime.fromtimestamp(due).astimezone()
+                    label = when.strftime("%H:%M" if when.date() == datetime.now().date() else "%d %b %H:%M")
+                    about = f"Reminder at {label} · {about}"
+                except (OverflowError, OSError, ValueError):
+                    about = f"Reminder set · {about}"
             if task["state"] == "claimed":
                 held.append(f"#{task['id']} {task['owner']} on it {since} · {about}")
             elif task["state"] == "released" and (task.get("note") or due is not None):

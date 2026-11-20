@@ -19,6 +19,14 @@ The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it o
 - `set_ack` rejects ids beyond the current last id and never moves backwards.
 - Acknowledge only through the last message you actually handled.
 
+## Task reminders
+
+Due reminders post a single system message per current owner, using an explicit mention. A released
+task waits for a new owner, a completed task is skipped, and paused or blocked posting delays delivery.
+The event that posts the reminder also records its delivery under the log lock, so a restart does not
+post a duplicate. The chat window, Codex bridge and Claude channel check deadlines as part of their
+existing listeners. If they are all closed, due reminders are checked when one reopens.
+
 ## Agent behaviour
 The join loop is in `docs/Joining.md`. The rules are in `AGENTS.md`.
 

@@ -1062,6 +1062,19 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "❯ x" in screen.term.text()))
         self.assertNotIn("AgentChat ·", screen.term.text())
 
+    def test_reminder_schedule_and_cancel_are_visible_without_posting_as_user(self):
+        screen = self.open()
+        task = screen.chat("say", "--from", "user", "Verify the package")["id"]
+        screen.chat("take", "--as", "codex", str(task))
+        screen.type(f"/remind #{task} 30m Review the SHA\r")
+        self.assertTrue(screen.until(lambda: f"Reminder set for task #{task}" in screen.term.text()))
+        screen.type("/tasks\r")
+        self.assertTrue(screen.until(lambda: "Reminder at" in screen.term.text()))
+        screen.type(f"/unremind {task}\r")
+        self.assertTrue(screen.until(lambda: f"Reminder cancelled for task #{task}" in screen.term.text()))
+        self.assertEqual([row["text"] for row in screen.messages() if row["sender"] == "user"],
+                         ["Verify the package"])
+
     def test_a_dropped_image_is_attached_sent_and_shown_as_a_link(self):
 
         import struct

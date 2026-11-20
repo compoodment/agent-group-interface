@@ -417,6 +417,8 @@ class StoreTests(StoreFixture):
         self.assertEqual(value["state"], "scheduled")
         self.assertEqual(value["note"], "Check the installed build.")
         self.assertGreaterEqual(value["due_at"], before + 3600)
+        replay = subprocess.run(scheduled.args, check=True, capture_output=True, text=True, env=os.environ.copy())
+        self.assertEqual(json.loads(replay.stdout), value)
 
         cancelled = subprocess.run(
             [str(cli), "cancel-reminder", "--as", "codex", str(task_id), "--request-id", stable_id],

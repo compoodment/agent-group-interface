@@ -1041,7 +1041,7 @@ def _reminder_result(reminder_id, event):
                 event_id=event.get("event_id"), event_ts=event.get("event_ts"))
 
 
-def schedule_reminder(actor, task_id, due_at, note=None, *, reminder_id=None):
+def schedule_reminder(actor, task_id, due_at, note=None, *, reminder_id=None, preserve_deadline=False):
     ""
     _reminder_actor(actor)
     _integer(task_id, "task id")
@@ -1069,6 +1069,10 @@ def schedule_reminder(actor, task_id, due_at, note=None, *, reminder_id=None):
             active_id, _ = _active_task_reminder(summary, task_id)
             if prior is None and active_id is not None:
                 raise ClaimConflict(f"Task {task_id} already has reminder {active_id}; reschedule that id")
+            if prior is not None and preserve_deadline:
+                if note != prior.get("note"):
+                    raise ClaimConflict(f"Reminder {reminder_id} was already used with a different note")
+                due_at = prior["due_at"]
             if prior is not None and (prior.get("due_at"), prior.get("note")) == (due_at, note):
                 if reminder_id in summary["reminded"]:
                     prior = dict(prior, state="delivered")
