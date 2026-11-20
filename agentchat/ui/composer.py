@@ -754,6 +754,8 @@ class Composer:
             self.cursor = min(cursor, self.cursor)
         elif key == "\x17":
             self.delete_word()
+        elif key == "\t" and not self.draft and self.jumped_from and not self.menu():
+            self.go_back()
         elif key == "\t":
             self.complete()
         elif key == curses.KEY_PPAGE:
@@ -1030,7 +1032,6 @@ class Composer:
                 else:
                     store.append_message(store.USER, final, **extra)
                 self.images = []
-                self.scroll, self.unseen, self.view = 0, {}, None
                 self.set_highlight(None)
                 changed = True
             elif command == "/quit":

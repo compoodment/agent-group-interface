@@ -35,6 +35,7 @@ PARTICIPANTS = ("claude", "codex", "admin")
 MARK_GLYPHS = {"claude": "✓", "codex": "✔", "admin": "☑"}
 RAIL_WIDTH, RAIL_FROM = 26, 80
 
+MESSAGE_REF = re.compile(r"(?<![\w#&/])#(\d{1,9})\b")
 LEADING_NAMES = re.compile(r"^(?:@[\w-]+[\s,:]*)+")
 DELIVERED = "○"
 
@@ -84,6 +85,7 @@ class Renderer:
     drawn_rows, drawn_body = None, None
     rail_sorted = (None, [])
     rail_actions, rail_open = {}, None
+    jumped_from = []
 
 
 
@@ -117,6 +119,12 @@ class Renderer:
                         name = piece.lower()[1:]
                         out.append((piece, self.attr["me"] if piece.lower() in ME else
                                     self.attr.get(f"{name}_mention", attr | curses.A_BOLD)))
+                    elif MESSAGE_REF.search(piece):
+                        for bit in MESSAGE_REF.split(piece):
+                            if bit.isdigit():
+                                out.append((f"#{bit}", LinkAttr(attr | curses.A_UNDERLINE, ("message", int(bit)))))
+                            elif bit:
+                                out.append((bit, attr))
                     elif self.highlight:
                         for bit in re.split(f"({re.escape(self.highlight)})", piece, flags=re.IGNORECASE):
                             if bit:
@@ -406,6 +414,9 @@ class Renderer:
             column += text_width(text)
             if x < column:
                 target = getattr(attr, "target", None)
+                if isinstance(target, tuple):
+                    self.go_to(target[1])
+                    return True
                 if target:
                     self.open_link(target)
                     return True
@@ -427,13 +438,24 @@ class Renderer:
 
     def go_to(self, message_id):
         ""
+        here = (self.view, self.row_owners[0] if self.scroll and self.row_owners else None)
+        if not self.jumped_from or self.jumped_from[-1] != here:
+            self.jumped_from = (self.jumped_from + [here])[-20:]
         if not self.jump_to(message_id):
             self.view = store.read_messages(max(0, message_id - 15), limit=40)
             if not self.jump_to(message_id):
                 self.view = None
                 self.note(f"#{message_id} isn't in the chat log")
                 return
-        self.note(f"#{message_id} · Esc returns to latest")
+        self.note(f"#{message_id} · Tab goes back · Esc to latest")
+
+    def go_back(self):
+        ""
+        view, top = self.jumped_from.pop()
+        self.view = view
+        if top is None or not self.jump_to(top):
+            self.scroll = 0
+        self.note("Back where you were" + (" · Tab again" if self.jumped_from else ""))
 
     def jump_to(self, message_id, needle=None):
         ""

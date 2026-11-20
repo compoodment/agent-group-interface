@@ -374,7 +374,6 @@ class Screen(Renderer, Composer):
             self.draft, self.cursor, self.history_pos, self.stash, self.chips = "", 0, None, "", {}
             self.stash_chips, self.images = {}, []
             self.saved_state = self._draft_state()
-            self.scroll, self.unseen, self.view = 0, {}, None
             self.notes = [n for n in self.notes if n[1] != "error"]
             try:
                 self.refresh_data()

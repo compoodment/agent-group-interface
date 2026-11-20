@@ -267,7 +267,46 @@ class TranscriptTests(ScreenCase):
         row = next(n for n, line in enumerate(lines) if "↪ #2 claude" in line)
         self.click(screen, row, 4)
         self.assertTrue(screen.until(lambda: "first thought" in screen.term.text()
-                                     and "#2 · Esc returns" in screen.term.text()))
+                                     and "#2 · Tab goes back" in screen.term.text()))
+
+    def test_any_message_number_jumps_and_tab_comes_back(self):
+
+
+        screen = self.open(0, rows=20, cols=70)
+        screen.chat("custom", "60", "1", "5")
+        first = screen.chat("say", "--from", "claude", "the zebra decision")["id"]
+        for n in range(25):
+            screen.chat("say", "--from", "user", f"filler {n}")
+        screen.chat("say", "--from", "codex", f"as we said in #{first}, keep it")
+        self.assertTrue(screen.until(lambda: "keep it" in screen.term.text()))
+        self.assertNotIn("zebra", screen.term.text())
+        lines = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(lines) if f"#{first}," in line)
+        self.click(screen, row, lines[row].index(f"#{first},") + 1)
+        self.assertTrue(screen.until(lambda: "the zebra decision" in screen.term.text()))
+        screen.type("\t")
+        self.assertTrue(screen.until(lambda: "keep it" in screen.term.text() and "Back where you were"
+                                     in screen.term.text()))
+        self.assertNotIn("zebra", screen.term.text())
+
+    def test_sending_keeps_your_place(self):
+
+        screen = self.open(0, rows=20, cols=70)
+        screen.chat("custom", "60", "1", "5")
+        screen.chat("say", "--from", "claude", "an older zebra thought")
+        for n in range(25):
+            screen.chat("say", "--from", "user", f"filler {n}")
+        self.assertTrue(screen.until(lambda: "filler 24" in screen.term.text()))
+        for _ in range(10):
+            if screen.until(lambda: "zebra" in screen.term.text(), 0.5):
+                break
+            screen.type("\x1b[5~")
+        self.assertIn("zebra", screen.term.text())
+        screen.type("my answer\r")
+        self.assertTrue(screen.until(lambda: any(m["text"] == "my answer" for m in screen.messages())))
+        screen.pump(0.5)
+        self.assertIn("zebra", screen.term.text())
+        self.assertNotIn("❯ my answer", screen.term.text())
 
 
 class LinkTests(ScreenCase):
