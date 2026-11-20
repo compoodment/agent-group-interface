@@ -191,6 +191,7 @@ class StoreTests(StoreFixture):
         release = store.release_task("codex", task)
         self.assertEqual(store.list_tasks()[0]["state"], "released")
         self.assertIsNone(store.list_tasks()[0]["owner"])
+        self.assertNotIn("note", store.list_tasks()[0])
         self.assertNotIn("done", release)
         store.take_task("claude", task)
         with self.assertRaises(store.ClaimConflict):
@@ -218,6 +219,44 @@ class StoreTests(StoreFixture):
                         dict(text="task:0"), dict(done=False), dict(result=" ")):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Invalid log record"):
                 store._parse_record(json.dumps(dict(completion, **invalid)), "fixture")
+
+    def test_handoff_note_round_trips_and_stays_distinct_from_completion(self):
+        request = self.user("finish the verification")
+        task = request["id"]
+        store.take_task("codex", task)
+        cli = Path(__file__).resolve().parents[1] / "bin" / "chat"
+        result = subprocess.run(
+            [str(cli), "release-task", "--as", "codex", str(task), "--note",
+             "Windows rehearsal remains; run the installed candidate next."],
+            check=True, capture_output=True, text=True, env=os.environ.copy())
+        release = json.loads(result.stdout)
+        self.assertEqual(release["note"], "Windows rehearsal remains; run the installed candidate next.")
+        row = store.list_tasks()[0]
+        self.assertEqual(row["state"], "released")
+        self.assertEqual(row["note"], release["note"])
+        self.assertNotIn("result", release)
+
+        store.take_task("claude", task)
+        completion = store.release_task("claude", task, done=True, result="verified on candidate")
+        row = store.list_tasks()[0]
+        self.assertEqual(row["state"], "done")
+        self.assertEqual(row["result"], "verified on candidate")
+        self.assertNotIn("note", row)
+        self.assertNotIn("note", completion)
+
+    def test_handoff_note_requires_the_owner_and_valid_release_record(self):
+        request = self.user("handoff")
+        task = request["id"]
+        store.take_task("codex", task)
+        with self.assertRaises(store.ClaimConflict):
+            store.release_task("claude", task, note="continue")
+        with self.assertRaisesRegex(ValueError, "cannot accompany completion"):
+            store.release_task("codex", task, done=True, result="finished", note="continue")
+        release = dict(self.user(), sender="codex", text=f"task:{task}", kind="release", note="continue")
+        self.assertEqual(store._parse_record(json.dumps(release), "fixture"), release)
+        for invalid in (dict(sender="user"), dict(text="README.md"), dict(note=" "), dict(done=True)):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Invalid log record"):
+                store._parse_record(json.dumps(dict(release, **invalid)), "fixture")
 
     def test_claim_overlap_release_and_escape(self):
         store.append_message('codex','agentchat','claim')

@@ -61,7 +61,9 @@ def _parser():
         task = commands.add_parser(command, help=help_text)
         task.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
         task.add_argument("id", type=int, help="User message id")
-        if command == "done":
+        if command == "release-task":
+            task.add_argument("--note", help="Optional handoff note for the next owner")
+        elif command == "done":
             task.add_argument("--result", help="Optional completion summary or reference")
     bridge = commands.add_parser("bridge", help="Manage the same-session Codex watcher")
     bridge.add_argument("action", choices=("start", "status", "stop", "retry", "probe", "confirm"))
@@ -102,7 +104,11 @@ def main(argv=None):
             print(json.dumps(value, ensure_ascii=False))
         elif args.command in ("take", "release-task"):
             action = store.take_task if args.command == "take" else store.release_task
-            print(json.dumps(action(args.agent, args.id), ensure_ascii=False))
+            if args.command == "release-task":
+                value = action(args.agent, args.id, note=args.note)
+            else:
+                value = action(args.agent, args.id)
+            print(json.dumps(value, ensure_ascii=False))
         elif args.command == "done":
             value = store.release_task(args.agent, args.id, done=True, result=args.result)
             print(json.dumps(value, ensure_ascii=False))

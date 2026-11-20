@@ -270,6 +270,11 @@ def _parse_record(line, location):
                 raise ValueError("Completion requires an agent task release")
             if "result" in message and (not isinstance(message["result"], str) or not message["result"].strip()):
                 raise ValueError("Task result must contain text")
+        if "note" in message:
+            if (message["kind"] != "release" or message["sender"] not in AGENTS
+                    or not TASK_KEY.fullmatch(message["text"]) or "done" in message
+                    or not isinstance(message["note"], str) or not message["note"].strip()):
+                raise ValueError("Handoff note requires an agent task release and must contain text")
         return message
     except (ValueError, UnicodeError) as error:
         raise ValueError(f"Invalid log record at {location}: {error}") from error
@@ -637,7 +642,8 @@ def _overlaps(first, second):
     return a[:len(b)] == b or b[:len(a)] == a
 
 
-def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, attachments=None):
+def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
+                  attachments=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -652,6 +658,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["done"] = True
         if result is not None:
             message["result"] = result
+    if note is not None:
+        message["note"] = note
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
@@ -863,7 +871,7 @@ def _require_claim(claims, text, sender):
         raise ClaimConflict(f"{text} is held by {holder}" if holder else f"No active claim for {text}")
 
 
-def release_task(agent, msg_id, *, done=False, result=None):
+def release_task(agent, msg_id, *, done=False, result=None, note=None):
     ""
     _agent(agent)
     _integer(msg_id, "task id")
@@ -873,21 +881,23 @@ def release_task(agent, msg_id, *, done=False, result=None):
         raise ValueError("Task completion must be a boolean")
     if result is not None and (not done or not isinstance(result, str) or not result.strip()):
         raise ValueError("A completion result must contain text")
+    if note is not None and (done or not isinstance(note, str) or not note.strip()):
+        raise ValueError("A handoff note must contain text and cannot accompany completion")
+    if note is not None:
+        note = note.strip()
     key = f"task:{msg_id}"
-    if not done:
-        return append_message(agent, key, kind="release")
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
         summary = _summary(messages)
         prior = summary["tasks"].get(key, {})
-        if prior.get("done"):
+        if done and prior.get("done"):
             if prior["sender"] == agent and prior.get("result") == result:
                 _sync_committed_logs()
                 return dict(prior)
             raise ClaimConflict(f"Task {msg_id} was completed by {prior['sender']}")
         _require_claim(summary["claims"], key, agent)
-        return _write_record(agent, key, "release", messages, done=True, result=result)
+        return _write_record(agent, key, "release", messages, done=done, result=result, note=note)
 
 
 def list_tasks():
@@ -903,10 +913,13 @@ def list_tasks():
             if source is None or source["id"] != msg_id or source["sender"] != USER or source["kind"] != "msg":
                 continue
             state = "done" if event.get("done") else {"claim": "claimed", "release": "released"}[event["kind"]]
-            rows.append(dict(id=msg_id, text=source["text"], ts=source["ts"], state=state,
-                             owner=event["sender"] if state != "released" else None,
-                             result=event.get("result") if state == "done" else None, event_id=event["id"],
-                             event_ts=event["ts"]))
+            row = dict(id=msg_id, text=source["text"], ts=source["ts"], state=state,
+                       owner=event["sender"] if state != "released" else None,
+                       result=event.get("result") if state == "done" else None, event_id=event["id"],
+                       event_ts=event["ts"])
+            if state == "released" and event.get("note"):
+                row["note"] = event["note"]
+            rows.append(row)
     return sorted(rows, key=lambda row: row["event_id"], reverse=True)
 
 
