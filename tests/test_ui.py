@@ -314,6 +314,14 @@ def admin_ack(data, message_id):
                    check=True)
 
 
+def woke(data, agent, last, first=None):
+    ""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from agentchat import store; "
+            "store.woke(sys.argv[2], int(sys.argv[3]), first_id=int(sys.argv[4]))")
+    subprocess.run([sys.executable, "-c", code, str(ROOT), agent, str(last), str(first or last)],
+                   env=dict(os.environ, AGENTCHAT_DATA=data), check=True)
+
+
 class SubmitTests(unittest.TestCase):
     ""
 
@@ -1013,14 +1021,14 @@ class MentionTests(unittest.TestCase):
 class ReadMarkLogicTests(unittest.TestCase):
     ""
 
-    def screen(self, messages, acks):
+    def screen(self, messages, acks=None, wakes=None):
         import sys
         from collections import deque
         sys.path.insert(0, str(ROOT))
         from agentchat import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.messages, screen.by_id = deque(messages), {m["id"]: m for m in messages}
-        screen.cache, screen.marks, screen.acks = {}, {}, acks
+        screen.cache, screen.marks, screen.acks, screen.wakes = {}, {}, acks or {}, wakes or {}
         screen.update_marks()
         return screen
 
@@ -1028,27 +1036,54 @@ class ReadMarkLogicTests(unittest.TestCase):
     def message(number, sender="user", text="hi", kind="msg"):
         return {"id": number, "ts": "2026-11-20T09:00:00+01:00", "sender": sender, "kind": kind, "text": text}
 
-    def test_a_mark_sits_on_the_newest_shown_message_at_or_below_the_ack(self):
-        log = [self.message(1), self.message(2, "claude"),
-               self.message(3, "codex", "task:1", "claim"), self.message(4, "codex", "task:1", "release")]
-        screen = self.screen(log, {"claude": 4, "codex": 2, "admin": 1})
+    def test_a_user_message_gets_a_dot_per_agent_once_delivered_then_their_check_once_acked(self):
+        log = [self.message(1)]
+        self.assertEqual(self.screen(log).marks, {})
+        screen = self.screen(log, wakes={"claude": ((1, 1),)})
+        self.assertEqual(screen.marks, {1: (("claude", False),)})
+        self.assertEqual(screen._meta(log[0]), "○ #1 09:00")
+        screen = self.screen(log, {"claude": 1}, {"claude": ((1, 1),), "codex": ((1, 1),)})
+        self.assertEqual(screen.marks, {1: (("claude", True), ("codex", False))})
+        self.assertEqual(screen._meta(log[0]), "✓ ○ #1 09:00")
+        screen = self.screen(log, {"claude": 1, "codex": 1})
+        self.assertEqual(screen._meta(log[0]), "✓ ✔ #1 09:00")
 
-        self.assertEqual(screen.marks, {2: ("claude", "codex"), 1: ("admin",)})
-        self.assertEqual(screen._meta(log[1]), "✓ ✔ #2 09:00")
-        self.assertEqual(screen._meta(log[0]), "☑ #1 09:00")
+    def test_marks_stay_on_older_messages_and_a_batch_receipt_covers_its_whole_range(self):
+        log = [self.message(1), self.message(2, "claude", "chatter"), self.message(3)]
+        screen = self.screen(log, {"codex": 1}, {"codex": ((1, 3),)})
+        self.assertEqual(screen.marks, {1: (("codex", True),), 3: (("codex", False),)})
+        screen = self.screen(log, {"codex": 3})
+        self.assertEqual(screen.marks, {1: (("codex", True),), 3: (("codex", True),)})
 
-    def test_nothing_acked_yet_means_no_marks_and_an_ack_below_the_log_shows_nothing(self):
-        log = [self.message(5), self.message(6)]
-        self.assertEqual(self.screen(log, {}).marks, {})
-        self.assertEqual(self.screen(log, {"claude": 0, "codex": 3}).marks, {})
+    def test_an_agent_message_marks_only_the_agents_it_mentions_and_chatter_none(self):
+        log = [self.message(1, "codex", "@claude can you check"), self.message(2, "claude", "done, thanks"),
+               self.message(3, "claude", "@all heads up"), self.message(4, "codex", "see `@claude` in code")]
+        screen = self.screen(log, {"claude": 4, "codex": 4})
+        self.assertEqual(screen.marks, {1: (("claude", True),), 3: (("codex", True),)})
+
+    def test_the_admin_is_marked_only_for_at_admin_and_only_once_acked(self):
+        log = [self.message(1, text="hello"), self.message(2, text="@admin please"), self.message(3, "claude", "@admin you too")]
+        screen = self.screen(log, {"admin": 2}, {"claude": ((1, 3),), "codex": ((1, 3),)})
+        self.assertEqual(screen.marks[2], (("claude", False), ("codex", False), ("admin", True)))
+        self.assertEqual(screen.marks[1], (("claude", False), ("codex", False)))
+        self.assertEqual(screen.marks.get(3), None)
+        self.assertEqual(self.screen(log, {"admin": 3}).marks[3], (("admin", True),))
+
+    def test_system_lines_and_task_events_get_nothing(self):
+        log = [self.message(1, "system", "@claude @codex rate limit"), self.message(2, "user", "ask"),
+               self.message(3, "claude", "task:2", "claim"), self.message(4, "claude", "task:2", "release")]
+        screen = self.screen(log, {"claude": 4, "codex": 4, "admin": 4})
+        self.assertEqual(set(screen.marks), {2})
 
     def test_marks_move_and_drop_the_cached_rows(self):
-        log = [self.message(1), self.message(2, "claude")]
+        log = [self.message(1), self.message(2, "claude", "@codex")]
         screen = self.screen(log, {"codex": 1})
         screen.cache[1] = screen.cache[2] = "rows"
+        screen.update_marks()
+        self.assertEqual(screen.cache, {1: "rows", 2: "rows"})
         screen.acks = {"codex": 2}
         screen.update_marks()
-        self.assertEqual(screen.marks, {2: ("codex",)})
+        self.assertEqual(screen.marks, {1: (("codex", True),), 2: (("codex", True),)})
         self.assertEqual(screen.cache, {})
 
 
@@ -1963,34 +1998,52 @@ class ChatScreenTests(ScreenCase):
     def row(screen, message_id):
         return next((line for line in screen.term.text().splitlines() if re.search(rf"#{message_id} \d\d:\d\d$", line)), None)
 
+    @staticmethod
+    def marks(screen):
+        ""
+        return "".join(re.findall("[○✓✔☑]", "".join(line for line in screen.term.text().splitlines()
+                                                    if re.search(r"#\d+ \d\d:\d\d$", line))))
+
     def thread(self, **options):
         screen = self.open(**options)
         screen.chat("say", "--from", "user", "@codex and @admin look at this")
         screen.chat("say", "--from", "claude", "on it")
-        screen.chat("say", "--from", "codex", "done")
+        screen.chat("say", "--from", "codex", "@claude review this")
         self.assertTrue(screen.until(lambda: self.row(screen, 3)))
         return screen
 
-    def test_marks_sit_left_of_the_id_of_the_newest_message_each_has_acked_and_move(self):
+    def test_a_user_message_gets_a_dot_per_agent_when_delivered_then_checks_when_acked(self):
         screen = self.thread()
-        screen.chat("ack", "--as", "claude", "2")
-        self.assertTrue(screen.until(lambda: self.row(screen, 2) and "✓ #2" in self.row(screen, 2)))
-        self.assertNotIn("✓", self.row(screen, 3))
-        screen.chat("ack", "--as", "codex", "2")
-        self.assertTrue(screen.until(lambda: "✓ ✔ #2" in (self.row(screen, 2) or "")))
+        screen.pump(2.5)
+        self.assertEqual(self.marks(screen), "")
+        woke(self.data, "claude", 1)
+        self.assertTrue(screen.until(lambda: "○ #1" in (self.row(screen, 1) or "")))
+        woke(self.data, "codex", 1)
+        self.assertTrue(screen.until(lambda: "○ ○ #1" in (self.row(screen, 1) or "")))
+        screen.chat("ack", "--as", "claude", "1")
+        self.assertTrue(screen.until(lambda: "✓ ○ #1" in (self.row(screen, 1) or "")))
+        screen.chat("ack", "--as", "codex", "1")
+        self.assertTrue(screen.until(lambda: "✓ ✔ #1" in (self.row(screen, 1) or "")))
+        self.admin_ack(1)
+        self.assertTrue(screen.until(lambda: "✓ ✔ ☑ #1" in (self.row(screen, 1) or "")))
+
+    def test_marks_stay_on_older_messages_and_agent_chatter_gets_none(self):
+        screen = self.thread()
+        woke(self.data, "claude", 3, first=1)
+        woke(self.data, "codex", 3, first=1)
         screen.chat("ack", "--as", "claude", "3")
         screen.chat("ack", "--as", "codex", "3")
-        self.assertTrue(screen.until(lambda: "✓ ✔ #3" in (self.row(screen, 3) or "")))
-        self.assertTrue(screen.until(lambda: "✓" not in (self.row(screen, 2) or "")))
-        self.admin_ack(1)
-        self.assertTrue(screen.until(lambda: "☑ #1" in (self.row(screen, 1) or "")))
+        self.assertTrue(screen.until(lambda: "✓ ✔ #1" in (self.row(screen, 1) or "")))
+        self.assertTrue(screen.until(lambda: "✓ #3" in (self.row(screen, 3) or "")))
+        self.assertNotIn("✔", self.row(screen, 3))
+        self.assertTrue(re.search(r"#2 \d\d:\d\d$", self.row(screen, 2)) and not re.search("[○✓✔☑]", self.row(screen, 2)))
 
     def test_marks_are_coloured_per_participant_and_carry_no_names(self):
         screen = self.thread()
-        screen.chat("ack", "--as", "codex", "3")
+        screen.chat("ack", "--as", "codex", "1")
         self.admin_ack(1)
-        self.assertTrue(screen.until(lambda: "☑ #1" in (self.row(screen, 1) or "")))
-        for name in ("✓claude", "✔codex", "☑admin", "✓ claude"):
+        self.assertTrue(screen.until(lambda: "✔ ☑ #1" in (self.row(screen, 1) or "")))
+        for name in ("✓claude", "✔codex", "☑admin", "✓ claude", "○ claude"):
             self.assertNotIn(name, screen.term.text())
         import re as regex
         for glyph, colour in (("☑", b"38;5;178"), ("✔", b"38;5;140")):
@@ -1998,13 +2051,12 @@ class ChatScreenTests(ScreenCase):
             recent = b" ".join(regex.findall(rb"\x1b\[([0-9;]*)m", before)[-3:])
             self.assertIn(colour, recent, glyph)
 
-    def test_messages_nobody_acked_get_no_marks(self):
+    def test_messages_not_delivered_get_no_marks(self):
         screen = self.open()
         screen.chat("say", "--from", "claude", "@codex @admin your turn")
         self.assertTrue(screen.until(lambda: self.row(screen, 1)))
         screen.pump(2.5)
-        for glyph in "✓✔☑":
-            self.assertNotIn(glyph, screen.term.text())
+        self.assertEqual(self.marks(screen), "")
 
 
 class LatencyTests(ScreenCase):
