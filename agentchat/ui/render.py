@@ -38,6 +38,12 @@ LEADING_NAMES = re.compile(r"^(?:@[\w-]+[\s,:]*)+")
 DELIVERED = "○"
 
 
+@functools.lru_cache(maxsize=1024)
+def rail_words(text):
+    ""
+    return LEADING_NAMES.sub("", REPLY.sub("", " ".join(clean(text).split()))) or "…"
+
+
 def glyph(name, acked):
     return MARK_GLYPHS[name] if acked else DELIVERED
 
@@ -75,6 +81,7 @@ class Renderer:
 
     left, rail_shown, gate_snapshot = 0, False, None
     drawn_rows = None
+    rail_sorted = (None, [])
 
 
 
@@ -699,17 +706,14 @@ class Renderer:
         ""
         people, tasks, gates = self.rail_people(), self.rail_tasks(), self.rail_gates()
         room = height - len(people) - (len(gates) + 1 if gates else 0) - 2
-        kept, shown = [], 0
-        if sum(map(len, tasks)) > room:
+        if 2 * len(tasks) > room:
             room -= 1
-        for item in tasks:
-            if len(kept) + len(item) > room:
-                break
-            kept += item
-            shown += 1
+        shown = max(0, min(len(tasks), room // 2))
+        kept = [row for task in tasks[:shown] for row in self.rail_task(*task)]
         dim = self.attr["dim"]
         more = [(f"+{len(tasks) - shown} more · /tasks", dim)] if shown < len(tasks) else []
-        rows = people + [("", 0), ("tasks", dim)] + (kept or ([] if more else [("none in hand", dim)])) + more
+        empty = "checking…" if self.task_list is None else "none in hand"
+        rows = people + [("", 0), ("tasks", dim)] + (kept or ([] if more else [(empty, dim)])) + more
         if gates:
             rows += [("", 0)] + gates
         for y, (text, attr) in enumerate(rows[:height]):
@@ -733,21 +737,25 @@ class Renderer:
     def rail_tasks(self):
         ""
         if self.task_list is None:
-            return [[("checking…", self.attr["dim"])]]
+            return []
+        if self.rail_sorted[0] is self.task_list:
+            return self.rail_sorted[1]
         held, handoffs, ended = [], [], []
+        dim = self.attr["dim"]
         for task in self.task_list:
-            words = LEADING_NAMES.sub("", REPLY.sub("", " ".join(clean(task["text"]).split())))
-            about = ("  " + (words or "…"), self.attr["dim"])
-            since = self._since(task["event_ts"])
             if task["state"] == "claimed":
-                owner = task["owner"]
-                held.append([(f"#{task['id']} {owner} {since}", self.attr.get(owner, 0)), about])
+                held.append((task, task["owner"], self.attr.get(task["owner"], 0)))
             elif task["state"] == "released" and (task.get("note") or task.get("reminder_gate") is not None
                                                   or task.get("reminder_due") is not None):
-                handoffs.append([(f"#{task['id']} no owner {since}", self.attr["dim"]), about])
+                handoffs.append((task, "no owner", dim))
             elif task["state"] == "done" and len(ended) < 3:
-                ended.append([(f"#{task['id']} ✓ {task['owner']} {since}", self.attr["dim"]), about])
-        return held + handoffs + ended
+                ended.append((task, f"✓ {task['owner']}", dim))
+        self.rail_sorted = (self.task_list, held + handoffs + ended)
+        return self.rail_sorted[1]
+
+    def rail_task(self, task, who, attr):
+        ""
+        return [(f"#{task['id']} {who} {self._since(task['event_ts'])}", attr), ("  " + rail_words(task["text"]), self.attr["dim"])]
 
     def rail_gates(self):
         ""
