@@ -547,8 +547,24 @@ class Composer:
             self.highlight = words
             self.cache.clear()
 
+    def enter_rail(self):
+        ""
+        self.show_board()
+        tasks = self.rail_tasks()
+        if tasks:
+            self.rail_focus = tasks[0][0]["id"]
+            self.notes = self.notes + [("↑ ↓ choose a task in the rail · Enter opens it · Esc back to typing", "dim",
+                                        UNTIL_KEY)]
+
+    def leave_rail(self):
+        self.rail_focus = None
+        self.notes = []
+
     def escape(self):
         now = time.time()
+        if self.rail_focus is not None:
+            self.leave_rail()
+            return
         self.set_highlight(None)
         self.rail_open = None
         if self.help:
@@ -685,6 +701,16 @@ class Composer:
         if key == curses.KEY_MOUSE:
             self.wheel()
             return True
+        if self.rail_focus is not None:
+            if key in (curses.KEY_UP, curses.KEY_DOWN):
+                ids = [task["id"] for task, _, _ in self.rail_tasks()]
+                here = ids.index(self.rail_focus) if self.rail_focus in ids else 0
+                self.rail_focus = ids[(here + (1 if key == curses.KEY_DOWN else -1)) % len(ids)] if ids else None
+                return True
+            if key in ("\r", curses.KEY_ENTER):
+                self.rail_clicked(("task", self.rail_focus))
+                return True
+            self.leave_rail()
         if key not in ("\x03",) and self.notes and self.notes[0][2] is not None:
             self.notes = []
         if key == "\x03":
@@ -1066,7 +1092,7 @@ class Composer:
                 folder = os.path.dirname(path).replace(os.path.expanduser("~"), "~", 1)
                 self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)
             elif command == "/tasks":
-                self.show_board()
+                self.enter_rail() if self.rail_shown else self.show_board()
             elif command == "/gates":
                 self.show_gates()
             elif command in ("/remind", "/unremind"):

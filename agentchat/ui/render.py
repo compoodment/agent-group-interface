@@ -88,6 +88,7 @@ class Renderer:
     rail_sorted = (None, [])
     rail_actions, rail_open = {}, None
     jumped_from = []
+    rail_focus = None
 
 
 
@@ -809,6 +810,8 @@ class Renderer:
         ""
         action, words = ("task", task["id"]), rail_words(task["text"])
         header = (f"#{task['id']} {who} {self._since(task['event_ts'])}", attr, action)
+        if task["id"] == self.rail_focus:
+            header = (header[0], self.attr["menu_on"], action)
         if task["id"] != self.rail_open:
             return [header, ("  " + words, self.attr["dim"], action)]
         wrapped = ["".join(text for text, _ in row) for row in wrap([("  ", 0)], "  ", [(words, 0)], RAIL_WIDTH - 1)]

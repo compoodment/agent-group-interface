@@ -332,6 +332,24 @@ class TranscriptTests(ScreenCase):
     def row_of(screen, message_id):
         return next((line for line in screen.term.text().splitlines() if re.search(rf"#{message_id} \d\d:\d\d$", line)), None)
 
+    def test_tasks_moves_the_keyboard_into_the_rail(self):
+
+        self.prefill([("user", "@claude the zebra request"), ("claude", "claim", "task:1"),
+                      ("user", "@codex the yak request"), ("codex", "claim", "task:3")]
+                     + [("user", f"filler {n}") for n in range(30)])
+        screen = self.open(0, rows=30, cols=100)
+        self.assertTrue(screen.until(lambda: "filler 29" in screen.term.text() and "yak request" in screen.term.text()))
+        screen.type("/tasks\r")
+        self.assertTrue(screen.until(lambda: "Enter opens it" in screen.term.text()))
+        screen.type("\x1b[B")
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: any("❯ @claude the zebra request" in line
+                                                 for line in screen.term.text().splitlines())))
+        screen.type("\x1b")
+        self.assertTrue(screen.until(lambda: "Enter opens it" not in screen.term.text()))
+        screen.type("hello")
+        self.assertTrue(screen.until(lambda: "❯ hello" in screen.term.text()))
+
     def test_sending_keeps_your_place(self):
 
         self.prefill([("claude", "an older zebra thought")] + [("user", f"filler {n}") for n in range(25)])
