@@ -32,6 +32,7 @@ AGENTS = ("claude", "codex")
 SENDERS = (USER, "system") + AGENTS
 KINDS = ("msg", "claim", "release", "system")
 GUARD_LIMIT = 4
+MAX_HANDOFF_NOTE_CHARS = 500
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 ATTACHMENT_PATH = re.compile(r"attachments/[0-9a-f]{64}\.png")
 MAX_ATTACHMENTS = 4
@@ -273,7 +274,8 @@ def _parse_record(line, location):
         if "note" in message:
             if (message["kind"] != "release" or message["sender"] not in AGENTS
                     or not TASK_KEY.fullmatch(message["text"]) or "done" in message
-                    or not isinstance(message["note"], str) or not message["note"].strip()):
+                    or not isinstance(message["note"], str) or not message["note"].strip()
+                    or len(message["note"]) > MAX_HANDOFF_NOTE_CHARS):
                 raise ValueError("Handoff note requires an agent task release and must contain text")
         return message
     except (ValueError, UnicodeError) as error:
@@ -885,7 +887,11 @@ def release_task(agent, msg_id, *, done=False, result=None, note=None):
         raise ValueError("A handoff note must contain text and cannot accompany completion")
     if note is not None:
         note = note.strip()
+        if len(note) > MAX_HANDOFF_NOTE_CHARS:
+            raise ValueError(f"Handoff note can contain at most {MAX_HANDOFF_NOTE_CHARS} characters")
     key = f"task:{msg_id}"
+    if not done and note is None:
+        return append_message(agent, key, kind="release")
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()

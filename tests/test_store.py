@@ -253,11 +253,24 @@ class StoreTests(StoreFixture):
             store.release_task("claude", task, note="continue")
         with self.assertRaisesRegex(ValueError, "cannot accompany completion"):
             store.release_task("codex", task, done=True, result="finished", note="continue")
+        with self.assertRaisesRegex(ValueError, "at most"):
+            store.release_task("codex", task, note="あ" * (store.MAX_HANDOFF_NOTE_CHARS + 1))
         release = dict(self.user(), sender="codex", text=f"task:{task}", kind="release", note="continue")
         self.assertEqual(store._parse_record(json.dumps(release), "fixture"), release)
         for invalid in (dict(sender="user"), dict(text="README.md"), dict(note=" "), dict(done=True)):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Invalid log record"):
                 store._parse_record(json.dumps(dict(release, **invalid)), "fixture")
+
+    def test_task_releases_allow_handoffs_while_agent_messages_are_paused(self):
+        first = self.user("one task")["id"]
+        second = self.user("another task")["id"]
+        store.take_task("codex", first)
+        store.take_task("claude", second)
+        store.set_policy("paused")
+        self.assertEqual(store.release_task("codex", first)["kind"], "release")
+        self.assertEqual(store.release_task("claude", second, note="Try later")["note"], "Try later")
+        self.assertTrue(store.guard_status()["blocked"])
+        self.assertEqual(store.active_claims(), {})
 
     def test_claim_overlap_release_and_escape(self):
         store.append_message('codex','agentchat','claim')
