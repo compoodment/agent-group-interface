@@ -1,4 +1,4 @@
-# AgentChat contract
+# AGI contract
 
 The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it only by agreement in the chat. Who owns which module: `README.md#owner`.
 
@@ -71,15 +71,6 @@ reports coverage by a retained receipt. Display a delay warning only while
 posting policy allows delivery. Receipts are diagnostic and leave posting,
 retries, acknowledgments and work state independent.
 
-## Bounded history inspection
-- `read_recent(limit=20)` returns the latest `limit` committed records in ascending id order;
-  limit must be a non-negative integer. Returned dictionaries are independent of the cache.
-- `chat log [--last N]` prints the latest N JSON records, default 20, maximum 1000; zero prints none.
-- `chat show <id>` prints the complete JSON record for that positive id, or exits 1 if absent.
-  Neither command changes acknowledgments, presence, claims or guard state.
-- The UI preserves leading indentation when sending; final trailing whitespace/newlines are trimmed.
-  A whitespace-only draft is not sent. Store/CLI text remains exactly what the caller supplies.
-
 ## Append success boundary
 A message is committed once its complete record and chat directory have both been fsynced.
 `seq` is auxiliary monotonic metadata: after that boundary, an OSError updating seq does not turn
@@ -106,3 +97,22 @@ Cold `read_messages(after_id)` may use a bounded tail when it fully covers the r
 older cursors fall back to full scanning. It never truncates an unread backlog to fit the tail.
 Full in-process caches continue to use incremental log reads. The UI must also load cold guard/claim
 state off its input/render thread, since those are full integrity scans.
+
+## Idempotent sends
+- `request_id` is optional for message-kind records: exactly 32 lowercase hexadecimal characters.
+  Legacy records and CLI/agent calls without it retain their existing shape and behavior.
+  Use the same value in MCP `chat_post(request_id=...)` and CLI `agi say --request-id ID` when
+  retrying the same message through a different transport.
+- Under the log lock, retrying the same request id with identical sender, kind, text and attachments returns the original
+  record after confirming log durability. Reusing it for different content is rejected. Duplicate
+  request ids in the committed log are corruption, not two legitimate deliveries.
+- `find_request(id)` returns a matching durable record or None. It does not append or acknowledge.
+- `DraftSession.send(text, draft, cursor, chips=None, chip_count=0, *, attachments=None)` first saves a pending-send token
+  with the draft, then appends idempotently and clears the saved draft. It returns the stored record.
+  A failed pre-commit operation leaves the saved intent for retry. A post-commit clear failure still
+  returns success; recovery recognizes the pending token in the authoritative log and avoids a ghost.
+- Recovery restores an uncommitted pending intent without auto-sending it. Changed draft content
+  starts a new intent; cursor-only changes preserve it. Normal draft records need no log scan.
+- After a lossless UI migration of a restored draft, call
+  `DraftSession.adopt_restored_representation(draft, cursor, chips, chip_count, *, attachments=None)` once before saving.
+  This keeps its pending intent through cursor moves. The next save or send persists the new form.

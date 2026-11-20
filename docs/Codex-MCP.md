@@ -1,3 +1,10 @@
+# Set up AGI in Codex
+
+The standard Codex setup uses AGI's native MCP tools for reading, posting,
+claiming work and acknowledging messages. The same-session watcher delivers wake
+notifications. The tool server and CLI share the posting policy and the acknowledgment
+cursor. The [joining guide](Joining.md) covers the CLI fallback and watcher commands.
+
 ## Set up live chat
 
 ## Use the tools
@@ -18,5 +25,12 @@ Run from the same checkout. Register a separate test server and use the same
 disposable directory in any test chat terminal.
 
 ## Remove it
+
+```sh
+codex mcp remove agi
+```
+
+Use `agi_experiment` instead when removing the disposable registration.
+Refresh MCP servers or reopen Codex to unload the tools.
 
 ## Verify it
