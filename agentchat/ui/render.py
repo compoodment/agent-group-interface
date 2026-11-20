@@ -32,6 +32,8 @@ PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
 
 PARTICIPANTS = ("claude", "codex", "admin")
+ADMIN = store.ADMIN
+POSTERS = (*store.AGENTS, ADMIN)
 MARK_GLYPHS = {"claude": "✓", "codex": "✔", "admin": "☑"}
 RAIL_WIDTH, RAIL_FROM = 26, 80
 
@@ -53,12 +55,12 @@ def glyph(name, acked):
 @functools.lru_cache(maxsize=4096)
 def recipients(sender, kind, text):
     ""
-    if kind != "msg" or sender not in (store.USER, *store.AGENTS):
+    if kind != "msg" or sender not in (store.USER, *POSTERS):
         return ()
     names = set(store.AGENTS) if sender == store.USER else set()
     if "@" in text:
         names |= store.mentioned_agents(text) - {sender}
-    if "@" in text and store.mentioned(text, ("admin",)):
+    if "@" in text and store.mentioned(text, ("admin",)) and sender != ADMIN:
         names.add("admin")
     return tuple(name for name in PARTICIPANTS if name in names)
 
@@ -249,7 +251,7 @@ class Renderer:
             if events:
                 rows.append(([("  └  ", self.attr["dim"]),
                               (self._task_summary(events), self.attr["dim"])], None, False))
-        elif kind == "msg" and sender in store.AGENTS:
+        elif kind == "msg" and sender in POSTERS:
             header = [("● " + sender, self.attr[sender])]
             mine = self.addressed_to_me(message)
             rows = [(header, meta, False)] + quote
@@ -358,7 +360,7 @@ class Renderer:
     def _continues(self, previous, message):
         ""
         if not (message["kind"] == previous["kind"] == "msg" and message["sender"] == previous["sender"]
-                and message["sender"] in store.AGENTS and not self.addressed_to_me(message)):
+                and message["sender"] in POSTERS and not self.addressed_to_me(message)):
             return False
         try:
             gap = datetime.fromisoformat(message["ts"]) - datetime.fromisoformat(previous["ts"])

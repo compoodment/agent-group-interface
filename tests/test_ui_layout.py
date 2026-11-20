@@ -291,6 +291,25 @@ class TranscriptTests(ScreenCase):
         self.assertNotIn("zebra", screen.term.text())
         self.assertIn("❯ half typed", screen.term.text())
 
+    def test_admin_posts_like_an_agent(self):
+
+        folder = Path(self.data) / "chat"
+        folder.mkdir(parents=True)
+        day = time.strftime("%Y-%m-%d")
+        records = [("user", "@admin how did the Mini restart go?"), ("admin", "back on the new kernel, all checked"),
+                   ("admin", "and backups are on"), ("claude", "thanks")]
+        with (folder / f"{day}.jsonl").open("w") as log:
+            for number, (sender, said) in enumerate(records, 1):
+                log.write(json.dumps({"id": number, "ts": f"{day}T09:0{number}:00+01:00", "sender": sender,
+                                      "kind": "msg", "text": said}) + "\n")
+        (Path(self.data) / "seq").write_text(f"{len(records)}\n")
+        screen = self.open(0, rows=24, cols=70)
+        self.assertTrue(screen.until(lambda: "backups are on" in screen.term.text()))
+        lines = screen.term.text().splitlines()
+        self.assertTrue(any(line.startswith("● admin") for line in lines), lines)
+        self.assertEqual(sum(line.startswith("● admin") for line in lines), 1)
+        self.assertFalse(any("· back on the new kernel" in line for line in lines))
+
     def test_sending_keeps_your_place(self):
 
         screen = self.open(0, rows=20, cols=70)
