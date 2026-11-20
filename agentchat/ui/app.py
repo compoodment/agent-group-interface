@@ -82,6 +82,7 @@ class StatusThread(threading.Thread):
     ""
 
     QUIET = 1.5
+    QUIET_AT_MOST = 4.0
 
     def __init__(self, wanted, wake_fd, last_key_at, gates_visible):
         super().__init__(daemon=True)
@@ -95,7 +96,8 @@ class StatusThread(threading.Thread):
     def run(self):
 
 
-        while time.monotonic() - self.last_key_at() < self.QUIET:
+        started = time.monotonic()
+        while time.monotonic() - self.last_key_at() < self.QUIET and time.monotonic() - started < self.QUIET_AT_MOST:
             time.sleep(0.25)
         while True:
             try:

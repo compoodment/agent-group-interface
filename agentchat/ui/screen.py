@@ -109,6 +109,7 @@ class Screen(Renderer, Composer):
         self.esc_at = self.ctrl_c_at = 0
         self.pending = []
         self.pending_tail = []
+        self.mouse_events = deque()
         self.menu_index = 0
         self.menu_closed = False
         self.pasting = None

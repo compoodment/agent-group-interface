@@ -1,6 +1,7 @@
 ""
 
 import json
+import re
 import os
 from pathlib import Path
 import stat
@@ -109,20 +110,32 @@ class NarrowScreenTests(ScreenCase):
     def test_the_rail_stays_still_while_the_chat_scrolls(self):
 
 
+
         screen = self.open(200, rows=24, cols=100)
-        self.assertTrue(screen.until(lambda: "people" in screen.term.text() and "tasks" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "people" in screen.term.text() and "checking" not in screen.term.text()))
         screen.pump(0.5)
-        wheel_up = "\x1b[<64;60;5M"
-        start = len(screen.raw)
-        screen.type(wheel_up)
-        screen.pump(0.4)
-        replay = Terminal(len(screen.term.grid), len(screen.term.grid[0]))
-        replay.feed(screen.raw[:start].decode(errors="replace"))
-        rail = [line[:render.RAIL_WIDTH + 1] for line in replay.text().splitlines()]
-        for ch in screen.raw[start:].decode(errors="replace"):
-            replay.feed(ch)
-            now = [line[:render.RAIL_WIDTH + 1] for line in replay.text().splitlines()]
-            self.assertEqual(now, rail, "the rail moved while the chat scrolled (flicker)")
+        for keys in ("\x1b[<64;60;5M", "abc", "\n", "x" * 80, "\x15\x15/", "\x1b?"):
+            start = len(screen.raw)
+            screen.type(keys)
+            screen.pump(0.4)
+            replay = Terminal(len(screen.term.grid), len(screen.term.grid[0]))
+            replay.feed(screen.raw[:start].decode(errors="replace"))
+            rail = [line[:render.RAIL_WIDTH + 1] for line in replay.text().splitlines()]
+            for ch in screen.raw[start:].decode(errors="replace"):
+                replay.feed(ch)
+                now = [line[:render.RAIL_WIDTH + 1] for line in replay.text().splitlines()]
+                self.assertEqual(now, rail, f"the rail moved after {keys!r} (flicker)")
+
+    def test_a_fast_flick_keeps_every_wheel_step(self):
+
+
+        screen = self.open(400, rows=24, cols=60)
+        self.assertTrue(screen.until(lambda: "#400" in screen.term.text()))
+        screen.type("\x1b[<64;30;5M" * 40)
+        self.assertTrue(screen.until(lambda: "Esc" in screen.term.text()))
+        screen.pump(0.5)
+        shown = [int(n) for n in re.findall(r"#(\d+) \d\d:\d\d", screen.term.text())]
+        self.assertLess(max(shown), 400 - 15, shown)
 
     def test_scrolled_hint_with_new_arrivals_is_cut_not_dropped(self):
         screen = self.open(60, cols=30)
@@ -289,12 +302,18 @@ class LinkTests(ScreenCase):
         row = [n for n, line in enumerate(lines) if "Audit ↗" in line][-1]
         self.click(screen, row, lines[row].rindex("Audit") + 1)
         self.assertTrue(screen.until(lambda: Path(opened).read_text().split() == [report, second]))
+        screen.chat("say", "--from", "codex", "the [page](https://example.com/a/very/long/path/4) itself")
+        self.assertTrue(screen.until(lambda: "page ↗" in screen.term.text()))
+        lines = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(lines) if "page ↗" in line)
+        self.click(screen, row, lines[row].index("page ↗") + 1)
+        self.assertTrue(screen.until(lambda: "Opening example.com" in screen.term.text()))
         lines = screen.term.text().splitlines()
         row = next(n for n, line in enumerate(lines) if "script ↗" in line)
         self.click(screen, row, lines[row].index("script ↗") + 1)
         self.assertTrue(screen.until(lambda: "Not opened" in screen.term.text()))
         with open(opened) as file:
-            self.assertEqual(file.read().split(), [report, second])
+            self.assertEqual(file.read().split(), [report, second, "https://example.com/a/very/long/path/4"])
 
     click = TranscriptTests.click
 

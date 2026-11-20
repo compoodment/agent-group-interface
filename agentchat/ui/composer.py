@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -124,9 +125,19 @@ class Composer:
     def read_keys(self):
         while True:
             try:
-                self.pending.append(self.win.get_wch())
+                self.pending.append(self.read_key())
             except curses.error:
                 break
+
+    def read_key(self):
+        ""
+        key = self.win.get_wch()
+        if key == curses.KEY_MOUSE:
+            try:
+                self.mouse_events.append(curses.getmouse())
+            except curses.error:
+                self.mouse_events.append(None)
+        return key
 
     def handle_pending(self):
         ""
@@ -231,16 +242,16 @@ class Composer:
             return False
         while True:
             try:
-                self.pending_tail.append(self.win.get_wch())
+                self.pending_tail.append(self.read_key())
             except curses.error:
                 break
         return bool(self.pending_tail)
 
     def wheel(self):
-        try:
-            _, x, y, _, buttons = curses.getmouse()
-        except curses.error:
+        event = self.mouse_events.popleft() if self.mouse_events else None
+        if event is None:
             return
+        _, x, y, _, buttons = event
         if buttons & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED):
             self.clicked(y, x)
         elif buttons & curses.BUTTON4_PRESSED:
@@ -517,7 +528,8 @@ class Composer:
         except OSError as error:
             self.note(f"Not opened: {error.strerror or error}", "error")
             return
-        self.note(f"Opening {os.path.basename(path.rstrip('/')) or path}")
+        site = urllib.parse.urlsplit(path).hostname if re.match(r"https?://", path) else None
+        self.note(f"Opening {site or os.path.basename(path.rstrip('/')) or path}")
 
     def start_reply(self, message_id):
         ""
