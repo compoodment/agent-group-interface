@@ -786,6 +786,8 @@ class StoreTests(StoreFixture):
         store.woke("codex", last["id"], first_id=first["id"], queued_at=posted + 3)
         store.woke("codex", last["id"], queued_at=posted + 9)
         self.assertEqual(store.get_ack("codex"), 0)
+        self.assertEqual(store.wake_ranges("codex"), ((first["id"], last["id"]),))
+        self.assertEqual(store.wake_ranges("claude"), ())
         with mock.patch.object(store.time, "time", return_value=posted + 12):
             waiting = store.wake_timing("codex")["oldest_unacked"]
             self.assertEqual(waiting["id"], first["id"])
@@ -812,6 +814,7 @@ class StoreTests(StoreFixture):
         timing = store.wake_timing("codex")
         self.assertEqual([row["id"] for row in timing["recent"]], list(range(2, 22)))
         self.assertEqual(timing["last"], {"id": 21, "wake_s": 2.0, "ack_s": 4.0})
+        self.assertEqual(store.wake_ranges("codex"), tuple((id_, id_) for id_ in range(2, 22)))
 
     def test_human_task_claim_has_clear_error(self):
         task=self.user()['id']

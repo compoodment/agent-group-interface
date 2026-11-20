@@ -1698,6 +1698,14 @@ def _elapsed(start, end):
     return None
 
 
+def wake_ranges(agent):
+    ""
+    _agent(agent)
+    with _locked():
+        samples = _wake_samples(_cursor(agent))
+    return tuple((sample["first_id"], sample["id"]) for sample in samples)
+
+
 def wake_timing(agent):
     ""
     _agent(agent)

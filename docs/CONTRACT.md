@@ -48,6 +48,9 @@ the same range end keeps the earliest recorded queue time. Advancing the
 ack stamps newly covered sample ranges in the same atomic write. Legacy
 cursors keep their IDs and start with an empty sample history.
 
+`wake_ranges(agent)` returns the retained inclusive `(first_id, last_id)`
+ranges for read receipts. An agent with no retained samples returns an empty tuple.
+
 `wake_timing(agent)` returns `last` and `recent` with samples
 `{id, wake_s, ack_s}`. Both durations start at the log time of the sampled
 message. An unknown or backwards-clock duration is null. `oldest_unacked`
