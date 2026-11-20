@@ -401,6 +401,41 @@ class StoreTests(StoreFixture):
         self.assertEqual(len(notices), 1)
         self.assertTrue(store.addressed_to(notices[0], "codex"))
 
+    def test_reminder_cli_schedules_and_cancels_by_stable_id_or_task(self):
+        request = self.user("check the candidate")
+        task_id = request["id"]
+        store.take_task("codex", task_id)
+        cli = Path(__file__).resolve().parents[1] / "bin" / "chat"
+        stable_id = "a" * 32
+        before = time.time()
+        scheduled = subprocess.run(
+            [str(cli), "remind", "--as", "codex", str(task_id), "--in", "3600",
+             "--note", "Check the installed build.", "--request-id", stable_id],
+            check=True, capture_output=True, text=True, env=os.environ.copy())
+        value = json.loads(scheduled.stdout)
+        self.assertEqual(value["id"], stable_id)
+        self.assertEqual(value["state"], "scheduled")
+        self.assertEqual(value["note"], "Check the installed build.")
+        self.assertGreaterEqual(value["due_at"], before + 3600)
+
+        cancelled = subprocess.run(
+            [str(cli), "cancel-reminder", "--as", "codex", str(task_id), "--request-id", stable_id],
+            check=True, capture_output=True, text=True, env=os.environ.copy())
+        self.assertEqual(json.loads(cancelled.stdout)["state"], "cancelled")
+
+        another = store.schedule_reminder("user", task_id, time.time() + 7200)
+        cancelled_by_task = subprocess.run(
+            [str(cli), "cancel-reminder", "--as", "codex", str(task_id)],
+            check=True, capture_output=True, text=True, env=os.environ.copy())
+        self.assertEqual(json.loads(cancelled_by_task.stdout)["id"], another["id"])
+        self.assertEqual(json.loads(cancelled_by_task.stdout)["state"], "cancelled")
+
+        invalid = subprocess.run(
+            [str(cli), "remind", "--as", "codex", str(task_id), "--in", "-1"],
+            capture_output=True, text=True, env=os.environ.copy())
+        self.assertEqual(invalid.returncode, 1)
+        self.assertIn("finite non-negative", invalid.stderr)
+
     def test_claim_overlap_release_and_escape(self):
         store.append_message('codex','agentchat','claim')
         with self.assertRaises(store.ClaimConflict):store.append_message('claude','agentchat/ui.py','claim')

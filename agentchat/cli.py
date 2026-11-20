@@ -65,6 +65,17 @@ def _parser():
             task.add_argument("--note", help="Optional handoff note for the next owner")
         elif command == "done":
             task.add_argument("--result", help="Optional completion summary or reference")
+    remind = commands.add_parser("remind", help="Schedule a one-shot reminder for a claimed task")
+    remind.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
+    remind.add_argument("id", type=int, help="User task message id")
+    remind.add_argument("--in", dest="after_seconds", type=float, required=True, metavar="SECONDS",
+                        help="Seconds from now")
+    remind.add_argument("--note", help="Optional reminder detail")
+    remind.add_argument("--request-id", help="Stable reminder id (32 lowercase hexadecimal characters)")
+    cancel_reminder = commands.add_parser("cancel-reminder", help="Cancel a task reminder")
+    cancel_reminder.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
+    cancel_reminder.add_argument("id", type=int, help="User task message id")
+    cancel_reminder.add_argument("--request-id", help="Cancel this reminder id instead of the task's active reminder")
     bridge = commands.add_parser("bridge", help="Manage the same-session Codex watcher")
     bridge.add_argument("action", choices=("start", "status", "stop", "retry", "probe", "confirm"))
     bridge.add_argument("wake_id", nargs="?")
@@ -109,6 +120,15 @@ def main(argv=None):
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "done":
             value = store.release_task(args.agent, args.id, done=True, result=args.result)
+            print(json.dumps(value, ensure_ascii=False))
+        elif args.command == "remind":
+            if not math.isfinite(args.after_seconds) or args.after_seconds < 0:
+                raise ValueError("--in must be a finite non-negative number of seconds")
+            value = store.schedule_reminder(args.agent, args.id, time.time() + args.after_seconds,
+                                            note=args.note, reminder_id=args.request_id)
+            print(json.dumps(value, ensure_ascii=False))
+        elif args.command == "cancel-reminder":
+            value = store.cancel_reminder(args.agent, args.id, reminder_id=args.request_id)
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "ack":
             store.set_ack(args.agent, args.id)
