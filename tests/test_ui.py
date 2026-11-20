@@ -1158,7 +1158,8 @@ class ChatScreenTests(ScreenCase):
         self.assertNotIn("AGI ·", screen.term.text())
 
     def test_reminder_schedule_and_cancel_are_visible_without_posting_as_user(self):
-        screen = self.open()
+
+        screen = self.open(cols=72)
         task = screen.chat("say", "--from", "user", "Verify the package")["id"]
         screen.chat("take", "--as", "codex", str(task))
         screen.type(f"/remind #{task} 30m Review the SHA\r")
