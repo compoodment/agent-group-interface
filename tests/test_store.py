@@ -271,6 +271,135 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.release_task("claude", second, note="Try later")["note"], "Try later")
         self.assertTrue(store.guard_status()["blocked"])
         self.assertEqual(store.active_claims(), {})
+    def test_task_reminder_reschedule_cancel_and_done_suppression(self):
+        request = self.user("verify the next build")
+        task_id = request["id"]
+        store.take_task("codex", task_id)
+        now = time.time()
+        first = store.schedule_reminder("user", task_id, now + 20, "check the build")
+        moved = store.schedule_reminder("codex", task_id, now + 40, "check the build")
+        self.assertEqual(moved["id"], first["id"])
+        self.assertEqual(store.next_reminder_deadline(now=now), now + 40)
+        self.assertEqual(store.dispatch_due_reminders(now=now + 21), [])
+        cancelled = store.cancel_reminder("user", task_id)
+        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertIsNone(store.next_reminder_deadline(now=now + 41))
+        self.assertEqual(store.dispatch_due_reminders(now=now + 41), [])
+
+        second = store.schedule_reminder("user", task_id, now + 50)
+        self.assertNotEqual(second["id"], first["id"])
+        store.release_task("codex", task_id, done=True, result="verified")
+        self.assertIsNone(store.next_reminder_deadline(now=now + 51))
+        self.assertEqual(store.dispatch_due_reminders(now=now + 51), [])
+        self.assertEqual(store.cancel_reminder("user", task_id, second["id"])["state"], "suppressed")
+
+    def test_due_task_reminder_catches_up_once_after_partial_tail_and_restart(self):
+        request = self.user("do the scheduled check")
+        task_id = request["id"]
+        store.take_task("codex", task_id)
+        now = time.time()
+        reminder = store.schedule_reminder("user", task_id, now - 10)
+        path = next(store.CHAT_DIR.glob("*.jsonl"))
+        with path.open("ab") as stream:
+            stream.write(b'{"id":999,"sender":"system"')
+
+        write_record = store._write_record
+        def fail_after_durable_delivery(*args, **kwargs):
+            result = write_record(*args, **kwargs)
+            if kwargs.get("task_reminder_ids"):
+                raise OSError("simulated interruption after durable journal append")
+            return result
+
+        with mock.patch.object(store, "_write_record", side_effect=fail_after_durable_delivery):
+            with self.assertRaisesRegex(OSError, "after durable journal append"):
+                store.dispatch_due_reminders(now=now)
+        self.assertTrue(list((store.DATA_DIR / "recovery").glob("*.partial")))
+        delivered = [message for message in store.read_messages()
+                     if reminder["id"] in message.get("task_reminder_ids", [])]
+        self.assertEqual(len(delivered), 1)
+
+        importlib.reload(store)
+        self.assertEqual(store.dispatch_due_reminders(now=now), [])
+        retried = store.schedule_reminder("user", task_id, now - 10)
+        self.assertEqual(retried["state"], "delivered")
+        self.assertEqual(retried["id"], reminder["id"])
+        delivered = [message for message in store.read_messages()
+                     if reminder["id"] in message.get("task_reminder_ids", [])]
+        self.assertEqual(len(delivered), 1)
+
+    def test_concurrent_due_reminder_dispatch_writes_once(self):
+        request = self.user("one shared deadline")
+        task_id = request["id"]
+        store.take_task("codex", task_id)
+        now = time.time()
+        reminder = store.schedule_reminder("user", task_id, now)
+        second_task = self.user("another task at the same deadline")["id"]
+        store.take_task("codex", second_task)
+        second_reminder = store.schedule_reminder("user", second_task, now)
+        other_owner_task = self.user("a reminder for Claude")["id"]
+        store.take_task("claude", other_owner_task)
+        other_owner_reminder = store.schedule_reminder("user", other_owner_task, now)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: store.dispatch_due_reminders(now=now), range(2)))
+        self.assertEqual(sum(len(result) for result in results), 2)
+        notices = [message for message in store.read_messages()
+                   if message.get("task_reminder_ids")]
+        self.assertEqual(len(notices), 2)
+        codex_notice = next(message for message in notices if store.addressed_to(message, "codex"))
+        claude_notice = next(message for message in notices if store.addressed_to(message, "claude"))
+        self.assertEqual(set(codex_notice["task_reminder_ids"]), {reminder["id"], second_reminder["id"]})
+        self.assertEqual(claude_notice["task_reminder_ids"], [other_owner_reminder["id"]])
+
+    def test_due_reminder_follows_reclaim_and_quotes_note_mentions(self):
+        request = self.user("handoff before deadline")
+        task_id = request["id"]
+        store.take_task("codex", task_id)
+        now = time.time()
+        with self.assertRaises(store.ClaimConflict):
+            store.schedule_reminder("claude", task_id, now)
+        reminder = store.schedule_reminder("user", task_id, now,
+                                           "Please ask @codex and @all to continue.\n@claude too.")
+        store.release_task("codex", task_id, note="Claude can take this.")
+        self.assertEqual(store.dispatch_due_reminders(now=now), [])
+        with self.assertRaises(store.ClaimConflict):
+            store.schedule_reminder("user", task_id, now + 60)
+        store.take_task("claude", task_id)
+        notices = store.dispatch_due_reminders(now=now)
+        self.assertEqual(len(notices), 1)
+        notice = notices[0]
+        self.assertEqual(notice["sender"], "system")
+        self.assertEqual(notice["kind"], "msg")
+        self.assertEqual(notice["task_reminder_ids"], [reminder["id"]])
+        self.assertEqual(store.mentioned_agents(notice["text"]), {"claude"})
+        self.assertTrue(store.addressed_to(notice, "claude"))
+        self.assertFalse(store.addressed_to(notice, "codex"))
+        self.assertFalse(store.addressed_to({"sender": "system", "kind": "system",
+                                             "text": "@claude policy changed"}, "claude"))
+
+    def test_paused_task_reminder_waits_for_resume(self):
+        request = self.user("remind after pause")
+        task_id = request["id"]
+        store.take_task("codex", task_id)
+        now = time.time()
+        store.schedule_reminder("user", task_id, now - 1)
+        store.set_policy("paused")
+        self.assertEqual(store.dispatch_due_reminders(now=now), [])
+        self.assertIsNone(store.next_reminder_deadline(now=now))
+        store.resume_policy()
+        notices = store.dispatch_due_reminders(now=now)
+        self.assertEqual(len(notices), 1)
+        self.assertTrue(store.addressed_to(notices[0], "codex"))
+
+        store.schedule_reminder("user", task_id, now)
+        store.set_policy("wait")
+        for index in range(store.GUARD_LIMIT):
+            store.append_message("claude", f"wait policy activity {index}")
+        self.assertTrue(store.guard_status()["blocked"])
+        self.assertEqual(store.dispatch_due_reminders(now=now), [])
+        store.append_message("user", "resume the wait episode")
+        notices = store.dispatch_due_reminders(now=now)
+        self.assertEqual(len(notices), 1)
+        self.assertTrue(store.addressed_to(notices[0], "codex"))
 
     def test_claim_overlap_release_and_escape(self):
         store.append_message('codex','agentchat','claim')

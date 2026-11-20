@@ -14,6 +14,7 @@ import struct
 import tempfile
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +38,8 @@ REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 ATTACHMENT_PATH = re.compile(r"attachments/[0-9a-f]{64}\.png")
 MAX_ATTACHMENTS = 4
 TASK_KEY = re.compile(r"task:[1-9][0-9]*")
+REMINDER_ID = re.compile(r"[0-9a-f]{32}")
+MAX_REMINDER_NOTE = 500
 _REPLY_PREFIX = re.compile(r"^↪ #([0-9]{1,12})\s+")
 _GUARD_NOTICE = "Agent loop guard: "
 _RATE_NOTICE = "Agent rate guard: "
@@ -249,6 +252,13 @@ def _read_file(path, messages, offset, line_number):
     return messages, offset, line_number
 
 
+def _finite_nonnegative_number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
 def _parse_record(line, location):
     try:
         message = json.loads(line)
@@ -277,6 +287,38 @@ def _parse_record(line, location):
                     or not isinstance(message["note"], str) or not message["note"].strip()
                     or len(message["note"]) > MAX_HANDOFF_NOTE_CHARS):
                 raise ValueError("Handoff note requires an agent task release and must contain text")
+        if "task_reminder" in message:
+            event = message["task_reminder"]
+            if (message["sender"] != "system" or message["kind"] != "system"
+                    or not isinstance(event, dict)
+                    or not isinstance(event.get("id"), str)
+                    or REMINDER_ID.fullmatch(event["id"]) is None
+                    or type(event.get("task_id")) is not int or event["task_id"] < 1
+                    or event.get("state") not in ("scheduled", "cancelled")):
+                raise ValueError("Invalid task reminder event")
+            if event["state"] == "scheduled":
+                due_at = event.get("due_at")
+                if (not _finite_nonnegative_number(due_at)
+                        or set(event) - {"id", "task_id", "state", "due_at", "note"}):
+                    raise ValueError("Invalid scheduled task reminder")
+                if "note" in event and (not isinstance(event["note"], str) or not event["note"].strip()
+                                         or len(event["note"]) > MAX_REMINDER_NOTE):
+                    raise ValueError("Invalid task reminder note")
+            else:
+                if set(event) - {"id", "task_id", "state", "due_at", "note"}:
+                    raise ValueError("Invalid cancelled task reminder")
+                if "due_at" in event and not _finite_nonnegative_number(event["due_at"]):
+                    raise ValueError("Invalid cancelled task reminder time")
+                if "note" in event and (not isinstance(event["note"], str) or not event["note"].strip()
+                                         or len(event["note"]) > MAX_REMINDER_NOTE):
+                    raise ValueError("Invalid cancelled task reminder note")
+        if "task_reminder_ids" in message:
+            ids = message["task_reminder_ids"]
+            if (message["sender"] != "system" or message["kind"] != "msg"
+                    or not isinstance(ids, list) or not ids
+                    or any(not isinstance(value, str) or REMINDER_ID.fullmatch(value) is None for value in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError("Invalid task reminder delivery")
         return message
     except (ValueError, UnicodeError) as error:
         raise ValueError(f"Invalid log record at {location}: {error}") from error
@@ -374,15 +416,21 @@ def _summary(messages):
         if incremental:
             old = previous[1]
             result = dict(old, claims=dict(old["claims"]), tasks=dict(old["tasks"]), times=list(old["times"]),
-                          rate_notices=list(old["rate_notices"]))
+                          rate_notices=list(old["rate_notices"]), reminders=dict(old["reminders"]),
+                          reminded=set(old["reminded"]))
             tail = messages[len(previous[0]):]
         else:
             result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
-                      "times": [], "rate_notices": []}
+                      "times": [], "rate_notices": [], "reminders": {}, "reminded": set()}
             tail = messages
         now = time.time()
         for message in tail:
             sender, kind, text = message["sender"], message["kind"], message["text"]
+            reminder = message.get("task_reminder")
+            if reminder is not None:
+                result["reminders"][reminder["id"]] = dict(reminder, event_id=message["id"],
+                                                              event_ts=message["ts"])
+            result["reminded"].update(message.get("task_reminder_ids", ()))
             if kind == "msg" and sender == USER:
                 result["streak"], result["noticed"] = 0, False
             elif kind == "msg" and sender in AGENTS:
@@ -488,8 +536,8 @@ def _current_policy(now):
     return value
 
 
-def _guard_state(messages):
-    now = time.time()
+def _guard_state(messages, now=None):
+    now = time.time() if now is None else now
     summary = _summary(messages)
     policy = _current_policy(now)
     if policy['start_after_id'] > (messages[-1]['id'] if messages else 0):
@@ -645,7 +693,7 @@ def _overlaps(first, second):
 
 
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
-                  attachments=None):
+                  task_reminder=None, task_reminder_ids=None, attachments=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -662,6 +710,10 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
             message["result"] = result
     if note is not None:
         message["note"] = note
+    if task_reminder is not None:
+        message["task_reminder"] = dict(task_reminder)
+    if task_reminder_ids:
+        message["task_reminder_ids"] = list(task_reminder_ids)
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
@@ -930,6 +982,229 @@ def list_tasks():
                 row["note"] = event["note"]
             rows.append(row)
     return sorted(rows, key=lambda row: row["event_id"], reverse=True)
+
+
+def _reminder_time(value):
+    if not _finite_nonnegative_number(value):
+        raise ValueError("Reminder time must be a finite non-negative Unix timestamp")
+    return float(value)
+
+
+def _reminder_actor(actor):
+    if actor not in (USER,) + AGENTS:
+        raise ValueError(f"Unknown reminder actor: {actor}")
+
+
+def _reminder_owner(summary, task_id):
+    key = f"task:{task_id}"
+    task = summary["tasks"].get(key)
+    owner = summary["claims"].get(key)
+    if task is None:
+        raise ValueError(f"Task {task_id} has no claim history")
+    if task.get("done"):
+        raise ClaimConflict(f"Task {task_id} is already complete")
+    if owner is None:
+        raise ClaimConflict(f"Task {task_id} has no current owner")
+    return owner
+
+
+def _authorize_reminder_actor(actor, owner):
+    if actor != USER and actor != owner:
+        raise ClaimConflict(f"Only the task owner or user can change its reminder; current owner is {owner}")
+
+
+def _active_task_reminder(summary, task_id):
+    matches = [(reminder_id, event) for reminder_id, event in summary["reminders"].items()
+               if event["task_id"] == task_id and event["state"] == "scheduled"
+               and reminder_id not in summary["reminded"]]
+    return matches[-1] if matches else (None, None)
+
+
+def _latest_task_reminder(summary, task_id):
+    matches = [(reminder_id, event) for reminder_id, event in summary["reminders"].items()
+               if event["task_id"] == task_id]
+    return max(matches, key=lambda pair: pair[1]["event_id"]) if matches else (None, None)
+
+
+def _reminder_result(reminder_id, event):
+    return dict(id=reminder_id, task_id=event["task_id"], state=event["state"],
+                due_at=event.get("due_at"), note=event.get("note"),
+                event_id=event.get("event_id"), event_ts=event.get("event_ts"))
+
+
+def schedule_reminder(actor, task_id, due_at, note=None, *, reminder_id=None):
+    ""
+    _reminder_actor(actor)
+    _integer(task_id, "task id")
+    if task_id == 0:
+        raise ValueError("Task id must be positive")
+    due_at = _reminder_time(due_at)
+    if reminder_id is not None and (not isinstance(reminder_id, str)
+                                    or REMINDER_ID.fullmatch(reminder_id) is None):
+        raise ValueError("Invalid reminder id")
+    if note is not None:
+        if not isinstance(note, str) or not note.strip() or len(note.strip()) > MAX_REMINDER_NOTE:
+            raise ValueError(f"Reminder note must contain at most {MAX_REMINDER_NOTE} characters")
+        note = note.strip()
+    key = f"task:{task_id}"
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        summary = _summary(messages)
+        owner = _reminder_owner(summary, task_id)
+        _authorize_reminder_actor(actor, owner)
+        if reminder_id is not None:
+            prior = summary["reminders"].get(reminder_id)
+            if prior is not None and prior["task_id"] != task_id:
+                raise ClaimConflict(f"Reminder {reminder_id} belongs to a different task")
+            active_id, _ = _active_task_reminder(summary, task_id)
+            if prior is None and active_id is not None:
+                raise ClaimConflict(f"Task {task_id} already has reminder {active_id}; reschedule that id")
+            if prior is not None and (prior.get("due_at"), prior.get("note")) == (due_at, note):
+                if reminder_id in summary["reminded"]:
+                    prior = dict(prior, state="delivered")
+                _sync_committed_logs()
+                return _reminder_result(reminder_id, prior)
+            if prior is not None and (prior["state"] == "cancelled" or reminder_id in summary["reminded"]):
+                raise ClaimConflict(f"Reminder {reminder_id} has already ended; schedule a new reminder")
+        else:
+            reminder_id, prior = _active_task_reminder(summary, task_id)
+            if reminder_id is None:
+                delivered = [(candidate_id, event) for candidate_id, event in summary["reminders"].items()
+                             if event["task_id"] == task_id and event["state"] == "scheduled"
+                             and candidate_id in summary["reminded"]]
+                if delivered:
+                    candidate_id, event = max(delivered, key=lambda pair: pair[1]["event_id"])
+                    if (event.get("due_at"), event.get("note")) == (due_at, note):
+                        _sync_committed_logs()
+                        return _reminder_result(candidate_id, dict(event, state="delivered"))
+                reminder_id = uuid.uuid4().hex
+        if prior is not None and (prior["due_at"] == due_at and prior.get("note") == note):
+            _sync_committed_logs()
+            return _reminder_result(reminder_id, prior)
+        event = {"id": reminder_id, "task_id": task_id, "state": "scheduled", "due_at": due_at}
+        if note is not None:
+            event["note"] = note
+        record = _write_record("system", f"Task reminder {reminder_id} scheduled.", "system", messages,
+                               task_reminder=event)
+        event.update(event_id=record["id"], event_ts=record["ts"])
+        messages.append(record)
+        summary["reminders"][reminder_id] = event
+        return _reminder_result(reminder_id, event)
+
+
+def cancel_reminder(actor, task_id, reminder_id=None):
+    ""
+    _reminder_actor(actor)
+    _integer(task_id, "task id")
+    if task_id == 0:
+        raise ValueError("Task id must be positive")
+    if reminder_id is not None and (not isinstance(reminder_id, str)
+                                    or REMINDER_ID.fullmatch(reminder_id) is None):
+        raise ValueError("Invalid reminder id")
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        summary = _summary(messages)
+        if reminder_id is None:
+            reminder_id, current = _active_task_reminder(summary, task_id)
+            if current is None:
+                reminder_id, current = _latest_task_reminder(summary, task_id)
+        else:
+            current = summary["reminders"].get(reminder_id)
+        if current is None:
+            raise ValueError(f"Task {task_id} has no reminder")
+        if current["task_id"] != task_id:
+            raise ClaimConflict(f"Reminder {reminder_id} belongs to a different task")
+        task_key = f"task:{current['task_id']}"
+        task = summary["tasks"].get(task_key)
+        if task is None:
+            raise ValueError(f"Task {current['task_id']} has no claim history")
+        owner = summary["claims"].get(task_key)
+        if actor != USER and actor != owner:
+            raise ClaimConflict("Only the task owner or user can change its reminder")
+        if reminder_id in summary["reminded"]:
+            return _reminder_result(reminder_id, dict(current, state="delivered"))
+        if current["state"] == "cancelled":
+            return _reminder_result(reminder_id, current)
+        if task.get("done"):
+            return _reminder_result(reminder_id, dict(current, state="suppressed"))
+        event = {"id": reminder_id, "task_id": current["task_id"], "state": "cancelled",
+                 "due_at": current["due_at"]}
+        if current.get("note") is not None:
+            event["note"] = current["note"]
+        record = _write_record("system", f"Task reminder {reminder_id} cancelled.", "system", messages,
+                               task_reminder=event)
+        event.update(event_id=record["id"], event_ts=record["ts"])
+        messages.append(record)
+        summary["reminders"][reminder_id] = event
+        return _reminder_result(reminder_id, event)
+
+
+def next_reminder_deadline(now=None):
+    ""
+    now = time.time() if now is None else _reminder_time(now)
+    with _locked():
+        messages = _records()
+        summary = _summary(messages)
+        state, _ = _guard_state(messages, now)
+        due = []
+        for reminder_id, event in summary["reminders"].items():
+            task = summary["tasks"].get(f"task:{event['task_id']}")
+            if (event["state"] != "scheduled" or reminder_id in summary["reminded"]
+                    or task is None or task.get("done")):
+                continue
+            if summary["claims"].get(f"task:{event['task_id']}") is not None:
+                due.append(event["due_at"])
+        if not due:
+            return None
+        deadline = min(due)
+        if state["blocked"]:
+            if state["retry_after"] is None:
+                return None
+            deadline = max(deadline, now + state["retry_after"])
+        return deadline
+
+
+def dispatch_due_reminders(now=None):
+    ""
+    now = time.time() if now is None else _reminder_time(now)
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        summary = _summary(messages)
+        policy, _ = _guard_state(messages, now)
+        if policy["blocked"]:
+            return []
+        due_by_owner = {agent: [] for agent in AGENTS}
+        for reminder_id, event in summary["reminders"].items():
+            if (event["state"] != "scheduled" or reminder_id in summary["reminded"]
+                    or event["due_at"] > now):
+                continue
+            task_id = event["task_id"]
+            task = summary["tasks"].get(f"task:{task_id}")
+            if task is None or task.get("done"):
+                continue
+            owner = summary["claims"].get(f"task:{task_id}")
+            if owner in due_by_owner:
+                due_by_owner[owner].append((reminder_id, event))
+        delivered = []
+        for owner in AGENTS:
+            reminders = due_by_owner[owner]
+            if not reminders:
+                continue
+            reminders.sort(key=lambda pair: (pair[1]["due_at"], pair[1]["task_id"], pair[0]))
+            lines = [f"@{owner} Reminder: {len(reminders)} task reminder(s) are due."]
+            for reminder_id, event in reminders:
+                lines.append(f"Task #{event['task_id']} is due.")
+                if event.get("note"):
+                    lines.extend("> " + line for line in event["note"].splitlines())
+            record = _write_record("system", "\n".join(lines), "msg", messages,
+                                   task_reminder_ids=[reminder_id for reminder_id, _ in reminders])
+            messages.append(record)
+            summary["reminded"].update(record["task_reminder_ids"])
+            delivered.append(record)
+        return delivered
 
 
 def read_messages(after_id=None, limit=None):
