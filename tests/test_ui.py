@@ -240,8 +240,14 @@ class ChatScreen:
         self.pump(0.1)
 
     def chat(self, *args):
-        result = subprocess.run([LAUNCHER, *args], env=self.env, capture_output=True, text=True)
-        return json.loads(result.stdout) if result.stdout.strip().startswith("{") else result
+        ""
+        process = subprocess.Popen([LAUNCHER, *args], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True)
+        while process.poll() is None:
+            self.pump(0.02)
+        stdout, stderr = process.communicate()
+        result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+        return json.loads(stdout) if stdout.strip().startswith("{") else result
 
     def messages(self):
         folder = Path(self.data) / "chat"
