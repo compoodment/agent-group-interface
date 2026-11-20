@@ -224,7 +224,7 @@ class StoreTests(StoreFixture):
         request = self.user("finish the verification")
         task = request["id"]
         store.take_task("codex", task)
-        cli = Path(__file__).resolve().parents[1] / "bin" / "chat"
+        cli = Path(__file__).resolve().parents[1] / "bin" / "agi"
         result = subprocess.run(
             [str(cli), "release-task", "--as", "codex", str(task), "--note",
              "Windows rehearsal remains; run the installed candidate next."],
@@ -499,7 +499,7 @@ class StoreTests(StoreFixture):
         request = self.user("check the candidate")
         task_id = request["id"]
         store.take_task("codex", task_id)
-        cli = Path(__file__).resolve().parents[1] / "bin" / "chat"
+        cli = Path(__file__).resolve().parents[1] / "bin" / "agi"
         stable_id = "a" * 32
         before = time.time()
         scheduled = subprocess.run(

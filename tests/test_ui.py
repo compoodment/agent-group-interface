@@ -20,7 +20,7 @@ import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-LAUNCHER = str(ROOT / "bin" / "chat")
+LAUNCHER = str(ROOT / "bin" / "agi")
 SCRATCH = os.environ.get("AGI_SCRATCH") or "/var/tmp"
 
 

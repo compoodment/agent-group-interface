@@ -100,7 +100,7 @@ class AttachmentTests(unittest.TestCase):
     def test_cli_and_both_providers_deliver_local_paths(self):
         source = self.root / 'source.png'
         source.write_bytes(png())
-        launcher = Path(__file__).resolve().parents[1] / 'bin' / 'chat'
+        launcher = Path(__file__).resolve().parents[1] / 'bin' / 'agi'
         output = subprocess.check_output([launcher, 'say', '--from', 'user', '--attach', source],
                                          text=True, timeout=10)
         posted = json.loads(output)
