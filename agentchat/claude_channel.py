@@ -4,7 +4,7 @@ import sys
 import threading
 import time
 
-from agentchat import store
+from agentchat import reminders, store
 from agentchat.mcp_stdio import StdioServer, tool
 
 REACH_EVERY = 30
@@ -103,7 +103,7 @@ class Channel(StdioServer):
                 except Exception as error:
                     log(f"reachability not renewed: {error}")
             try:
-                store.wait_for_change(delivered, timeout=min(wait, 25.0))
+                store.wait_for_change(delivered, timeout=reminders.wait_limit(min(wait, 25.0)))
                 rows = store.read_messages(delivered)
             except Exception as error:
                 log(f"store error: {error}")
@@ -112,7 +112,8 @@ class Channel(StdioServer):
             fresh = []
             for message in rows:
                 delivered = max(delivered, message["id"])
-                if message["sender"] != AGENT and message["kind"] == "msg":
+                if (message["sender"] != AGENT and message["kind"] == "msg"
+                        and ("task_reminder_ids" not in message or urgent(message))):
                     fresh.append(message)
             now = time.monotonic()
             if fresh:

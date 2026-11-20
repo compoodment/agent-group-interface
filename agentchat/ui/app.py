@@ -11,7 +11,7 @@ import threading
 import time
 import tty
 
-from agentchat import gates, store
+from agentchat import gates, reminders, store
 from agentchat.ui import keys as modified
 from agentchat.ui.screen import STATUS_EVERY, Screen, Writer
 from agentchat.ui.text import clean, fit
@@ -73,6 +73,7 @@ class StatusThread(threading.Thread):
             time.sleep(0.25)
         while True:
             try:
+                reminders.wait_limit(STATUS_EVERY)
                 self.result = (store.guard_status(), store.active_claims(), store.get_presence(), store.last_id(),
                                store.list_tasks())
             except Exception as error:

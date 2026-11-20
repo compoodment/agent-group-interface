@@ -10,7 +10,7 @@ import sys
 import time
 import uuid
 
-from agentchat import store
+from agentchat import reminders, store
 from agentchat.codex_client import CodexSession, session_id
 
 RETRY_SECONDS = 30
@@ -261,6 +261,7 @@ def run():
                     delay = controller.tick()
                     if delay is None:
                         break
+                    delay = reminders.wait_limit(delay)
                     if watch is None:
                         time.sleep(min(delay, 1))
                     elif select.select([watch], [], [], delay)[0]:

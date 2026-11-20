@@ -32,6 +32,7 @@ COMMAND_HELP = {
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
     "/gates": ("", "integration locks and waiting branches"),
+    "/remind": ("N 30m [note]", "remind the task owner"), "/unremind": ("N", "cancel a task reminder"),
     "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
 ARGUMENT_CHOICES = {
@@ -831,6 +832,43 @@ class Composer:
     def show_board(self):
         self.notes = self.board = [(text, kind, UNTIL_KEY) for text, kind in self.task_rows()]
 
+    def set_reminder(self, command, argument):
+        parts = argument.split(maxsplit=2)
+        target = parts[0].removeprefix("#") if parts else ""
+        if not target.isascii() or not target.isdigit():
+            raise ValueError(f"Usage: {command} N" + (" 30m [note]" if command == "/remind" else ""))
+        task = int(target)
+        if command == "/remind":
+            delay = parse_duration(parts[1]) if len(parts) > 1 else None
+            if not delay:
+                raise ValueError("Usage: /remind N 30m [note]")
+            try:
+                due_at = time.time() + delay
+            except OverflowError as error:
+                raise ValueError("Reminder duration is too large") from error
+            update = store.schedule_reminder
+            args = (store.USER, task, due_at, parts[2] if len(parts) > 2 else None)
+        else:
+            if len(parts) != 1:
+                raise ValueError("Usage: /unremind N")
+            update, args = store.cancel_reminder, (store.USER, task)
+        if self.writer:
+            self.writer.submit("reminder", update, *args)
+            self.note("Saving reminder…")
+        else:
+            self.show_reminder_result(update(*args))
+
+    def show_reminder_result(self, reminder):
+        task, state = reminder["task_id"], reminder["state"]
+        text = {
+            "scheduled": f"Reminder set for task #{task}",
+            "cancelled": f"Reminder cancelled for task #{task}",
+            "delivered": f"Reminder for task #{task} was already sent",
+            "suppressed": f"Task #{task} is already complete",
+        }[state]
+        self.note(text)
+        self.request_status()
+
     def task_rows(self, ended_shown=3):
         ""
         if self.task_list is None:
@@ -839,10 +877,14 @@ class Composer:
         for task in self.task_list:
             about = fit(" ".join(clean(task["text"]).split()), 48)
             since = self._since(task["event_ts"])
+            due = task.get("reminder_due")
+            if due is not None:
+                when = "due" if due <= time.time() else f"in {duration(due - time.time())}"
+                about = f"Reminder {when} · {about}"
             if task["state"] == "claimed":
                 held.append(f"#{task['id']} {task['owner']} on it {since} · {about}")
-            elif task["state"] == "released" and task.get("note"):
-                note = fit(" ".join(clean(task["note"]).split()), 60)
+            elif task["state"] == "released" and (task.get("note") or due is not None):
+                note = fit(" ".join(clean(task.get("note") or "Waiting for an owner").split()), 60)
                 handoffs.append(f"#{task['id']} handoff · {note} · {about}")
             elif len(ended) < ended_shown:
                 who = f"{task['owner']} done ✓" if task["state"] == "done" else "released"
@@ -998,6 +1040,8 @@ class Composer:
                 self.show_board()
             elif command == "/gates":
                 self.show_gates()
+            elif command in ("/remind", "/unremind"):
+                self.set_reminder(command, argument)
             elif command == "/who":
                 self.notes = [(text, kind, UNTIL_KEY) for text, kind in self.who()]
             elif command == "/help":

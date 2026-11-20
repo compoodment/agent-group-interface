@@ -179,6 +179,10 @@ def _copy_message(message):
     copied = dict(message)
     if "attachments" in copied:
         copied["attachments"] = [dict(ref) for ref in message["attachments"]]
+    if "task_reminder" in copied:
+        copied["task_reminder"] = dict(message["task_reminder"])
+    if "task_reminder_ids" in copied:
+        copied["task_reminder_ids"] = list(message["task_reminder_ids"])
     return copied
 
 
@@ -965,9 +969,12 @@ def list_tasks():
     ""
     with _locked():
         messages = _records()
-        events = _summary(messages)["tasks"]
+        summary = _summary(messages)
+        reminders = {event["task_id"]: event["due_at"]
+                     for reminder_id, event in summary["reminders"].items()
+                     if event["state"] == "scheduled" and reminder_id not in summary["reminded"]}
         rows = []
-        for key, event in events.items():
+        for key, event in summary["tasks"].items():
             msg_id = int(key[5:])
             end = bisect_right(messages, msg_id, key=lambda message: message["id"])
             source = messages[end-1] if end else None
@@ -980,6 +987,8 @@ def list_tasks():
                        event_ts=event["ts"])
             if state == "released" and event.get("note"):
                 row["note"] = event["note"]
+            if state != "done" and msg_id in reminders:
+                row["reminder_due"] = reminders[msg_id]
             rows.append(row)
     return sorted(rows, key=lambda row: row["event_id"], reverse=True)
 
@@ -1124,8 +1133,10 @@ def cancel_reminder(actor, task_id, reminder_id=None):
         if actor != USER and actor != owner:
             raise ClaimConflict("Only the task owner or user can change its reminder")
         if reminder_id in summary["reminded"]:
+            _sync_committed_logs()
             return _reminder_result(reminder_id, dict(current, state="delivered"))
         if current["state"] == "cancelled":
+            _sync_committed_logs()
             return _reminder_result(reminder_id, current)
         if task.get("done"):
             return _reminder_result(reminder_id, dict(current, state="suppressed"))
@@ -1147,7 +1158,6 @@ def next_reminder_deadline(now=None):
     with _locked():
         messages = _records()
         summary = _summary(messages)
-        state, _ = _guard_state(messages, now)
         due = []
         for reminder_id, event in summary["reminders"].items():
             task = summary["tasks"].get(f"task:{event['task_id']}")
@@ -1159,6 +1169,7 @@ def next_reminder_deadline(now=None):
         if not due:
             return None
         deadline = min(due)
+        state, _ = _guard_state(messages, now)
         if state["blocked"]:
             if state["retry_after"] is None:
                 return None
@@ -1203,7 +1214,7 @@ def dispatch_due_reminders(now=None):
                                    task_reminder_ids=[reminder_id for reminder_id, _ in reminders])
             messages.append(record)
             summary["reminded"].update(record["task_reminder_ids"])
-            delivered.append(record)
+            delivered.append(_copy_message(record))
         return delivered
 
 
