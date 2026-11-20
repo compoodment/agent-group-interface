@@ -56,8 +56,9 @@ class Renderer:
             elif link:
                 site = re.match(r"https?://([^/]+)", link.group(2))
                 target = link.group(2)
+                hint = site.group(1) if site else link_hint(target)
                 out += [(link.group(1), LinkAttr(attr | curses.A_UNDERLINE, target)),
-                        (f" ↗ {site.group(1)}" if site else " ↗", LinkAttr(self.attr["dim"], target))]
+                        (f" ↗ {hint}" if hint else " ↗", LinkAttr(self.attr["dim"], target))]
             elif part.startswith(("http://", "https://")):
                 out.append((part, LinkAttr(attr | curses.A_UNDERLINE, part)))
             else:
@@ -604,6 +605,39 @@ class LinkAttr(int):
         value = super().__new__(cls, attr)
         value.target = target
         return value
+
+
+IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+_hints = {}
+
+
+def link_hint(target):
+    ""
+    path = os.path.realpath(os.path.expanduser(target))
+    try:
+        modified = os.stat(path).st_mtime_ns
+    except OSError:
+        return "missing"
+    cached = _hints.get(path)
+    if cached and cached[0] == modified:
+        return cached[1]
+    hint = ""
+    try:
+        with open(path, "rb") as file:
+            head = file.read(4096)
+        lower = path.lower()
+        if lower.endswith(".png") and head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
+            hint = f"▣ {int.from_bytes(head[16:20], 'big')}×{int.from_bytes(head[20:24], 'big')}"
+        elif lower.endswith(IMAGES):
+            hint = "▣ image"
+        elif lower.endswith(".md"):
+            title = next((line[2:].strip() for line in head.decode("utf-8", "replace").splitlines()
+                          if line.startswith("# ")), "")
+            hint = title[:48] + ("…" if len(title) > 48 else "")
+    except (OSError, IsADirectoryError):
+        hint = ""
+    _hints[path] = (modified, hint)
+    return hint
 
 
 def safe_target(target):

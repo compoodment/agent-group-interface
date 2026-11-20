@@ -329,6 +329,28 @@ class SubmitTests(unittest.TestCase):
         self.assertIn("Sent", screen.notes[0][0])
 
 
+class LinkHintTests(unittest.TestCase):
+    ""
+
+    def test_an_image_shows_its_size_a_report_its_title_and_a_gone_file_says_so(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agentchat.ui import render
+        with tempfile.TemporaryDirectory() as folder:
+            picture = Path(folder) / "shot.png"
+            picture.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 1100, 680)
+                                + b"\x08\x02\x00\x00\x00")
+            report = Path(folder) / "report.md"
+            report.write_text("Notes before it\n# Editor Rust window fixes: evidence\n\nmore\n")
+            self.assertEqual(render.link_hint(str(picture)), "▣ 1100×680")
+            self.assertEqual(render.link_hint(str(report)), "Editor Rust window fixes: evidence")
+            self.assertEqual(render.link_hint(str(Path(folder) / "gone.md")), "missing")
+            report.write_text("# Renamed\n")
+            os.utime(report, ns=(1, 1))
+            self.assertEqual(render.link_hint(str(report)), "Renamed")
+            self.assertEqual(render.link_hint(folder), "")
+
+
 class MentionAndActivityTests(unittest.TestCase):
     ""
 

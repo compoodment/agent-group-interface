@@ -258,8 +258,8 @@ class LinkTests(ScreenCase):
         self.click(screen, row, lines[row].rindex("Audit") + 1)
         self.assertTrue(screen.until(lambda: Path(opened).read_text().split() == [report, second]))
         lines = screen.term.text().splitlines()
-        row = next(n for n, line in enumerate(lines) if "a script" in line)
-        self.click(screen, row, lines[row].index("a script") + 1)
+        row = next(n for n, line in enumerate(lines) if "script ↗" in line)
+        self.click(screen, row, lines[row].index("script ↗") + 1)
         self.assertTrue(screen.until(lambda: "Not opened" in screen.term.text()))
         with open(opened) as file:
             self.assertEqual(file.read().split(), [report, second])
