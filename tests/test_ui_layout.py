@@ -95,7 +95,7 @@ class NarrowScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "Esc" in screen.term.text()))
         lines = screen.term.text().splitlines()
         row = next(n for n, line in enumerate(lines) if "Esc" in line)
-        self.assertEqual(lines[row].split("▼")[0].strip(), "")
+        self.assertEqual(lines[row].split("▼")[0].split("│")[-1].strip(), "")
         start = len(screen.raw)
         screen.type(wheel_up)
         screen.pump(0.4)

@@ -162,7 +162,8 @@ def _loop(win, screen):
     writes_read, writes_write = _pipe()
     screen.writer = Writer(writes_write)
     screen.writer.start()
-    status = StatusThread(screen.status_wanted, status_write, lambda: screen.last_key_at, screen.gates_visible)
+    status = StatusThread(screen.status_wanted, status_write, lambda: screen.last_key_at,
+                          lambda: screen.gates_visible() or screen.rail_shown)
     status.start()
     screen.draw()
     stdin = sys.stdin.fileno()

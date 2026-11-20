@@ -490,8 +490,10 @@ class Screen(Renderer, Composer):
         self.request_status()
 
     def apply_gates(self, snapshot):
+        rail = self.rail_shown and snapshot != self.gate_snapshot
+        self.gate_snapshot = snapshot
         if not self.gates_visible():
-            return False
+            return rail
         rows = []
         for project, stage, owner, queued in snapshot or ():
             line = " · ".join((project, stage, *filter(None, owner)))

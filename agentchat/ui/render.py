@@ -32,6 +32,8 @@ PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
 PARTICIPANTS = ("claude", "codex", "admin")
 MARK_GLYPHS = {"claude": "✓", "codex": "✔", "admin": "☑"}
+RAIL_WIDTH, RAIL_FROM = 26, 80
+
 DELIVERED = "○"
 
 
@@ -69,6 +71,8 @@ def _rows(body, meta=None, band=False):
 
 class Renderer:
     ""
+
+    left, rail_shown, gate_snapshot = 0, False, None
 
 
 
@@ -372,11 +376,11 @@ class Renderer:
 
     def clicked(self, y, x):
         ""
-        index = y - self.rows_top
-        if not 0 <= index < len(self.shown_rows):
+        index, x = y - self.rows_top, x - self.left
+        if x < 0 or not 0 <= index < len(self.shown_rows):
             return False
         segments, right, _ = self.shown_rows[index]
-        width = self.win.getmaxyx()[1]
+        width = self.chat_width()
         if right and x >= width - text_width(right) - 1:
             self.start_reply(self.row_owners[index])
             return True
@@ -446,7 +450,13 @@ class Renderer:
 
 
 
+    def chat_width(self):
+        ""
+        return self.win.getmaxyx()[1] - self.left
+
     def _put(self, y, x, text, attr=0):
+        ""
+        x += self.left
         height, width = self.win.getmaxyx()
         if 0 <= y < height and 0 <= x < width:
             try:
@@ -571,12 +581,20 @@ class Renderer:
             return
         now = time.monotonic()
         self.notes = [n for n in self.notes if n[2] is None or n[2] > now]
+        full = width
+        self.rail_shown = width >= RAIL_FROM
+        self.left = 0
+        if self.rail_shown:
+            self.draw_rail(height - 1)
+            self.left = RAIL_WIDTH + 1
+            width -= self.left
         lines, (cursor_row, cursor_col) = self.composer_lines(width)
         options = self.menu()
         if options:
             want = min(len(options), MENU_ROWS)
         else:
             want = len(HELP) + 1 if self.help else len(self.notes)
+
 
 
         if self.view is not None:
@@ -591,7 +609,8 @@ class Renderer:
             hint = self._hint(width, " ▼ Esc to jump to latest ", " ▼ Esc ")
         else:
             hint = ""
-        room = height - 5 - bool(hint)
+        activity = not self.rail_shown
+        room = height - 4 - activity - bool(hint)
         shown = max(1, min(len(lines), COMPOSER_ROWS, room - want))
         want = min(want, room - shown)
         top = max(0, min(cursor_row - shown + 1, len(lines) - shown))
@@ -616,7 +635,7 @@ class Renderer:
             note_rows = note_rows + [(images, "user")]
 
 
-        bottom = 1 + 1 + shown + 1 + 1 + len(note_rows) + bool(hint)
+        bottom = 1 + 1 + shown + 1 + activity + len(note_rows) + bool(hint)
         body = max(1, height - bottom)
         self.body_height, self.hint_shown = body, bool(hint)
         if self.pinned is not None:
@@ -635,11 +654,12 @@ class Renderer:
         for text, kind in note_rows:
             self._put(y, 2, text, self.attr[kind])
             y += 1
-        x = 0
-        for text, attr in self._share(self.activity(width), width):
-            self._put(y, x, text, attr)
-            x += text_width(text) + 3
-        y += 1
+        if activity:
+            x = 0
+            for text, attr in self._share(self.activity(width), width):
+                self._put(y, x, text, attr)
+                x += text_width(text) + 3
+            y += 1
         self._put(y, 0, "─" * width, self.attr["rule"])
         y += 1
         composer_top = y
@@ -653,6 +673,7 @@ class Renderer:
             self._put(composer_top, 2, fit(PLACEHOLDER, width - 3), self.attr["dim"])
         self._put(y, 0, "─" * width, self.attr["rule"])
         y += 1
+        chat_left, self.left, width = self.left, 0, full
         left, left_attr = self.footer()
         hints = "? for shortcuts · ctrl+j newline"
         if time.time() - self.ctrl_c_at < QUIT_WINDOW:
@@ -662,8 +683,72 @@ class Renderer:
         self._put(y, 2, left, left_attr)
         if text_width(left) + text_width(hints) + 6 <= width:
             self._put(y, width - text_width(hints) - 1, hints, self.attr["dim"])
-        self.win.move(composer_top + cursor_row - top, min(width - 1, 2 + cursor_col))
+        self.left = chat_left
+        self.win.move(composer_top + cursor_row - top, min(full - 1, chat_left + 2 + cursor_col))
         self._show()
+
+    def draw_rail(self, height):
+        ""
+        people, tasks, gates = self.rail_people(), self.rail_tasks(), self.rail_gates()
+        room = height - len(people) - (len(gates) + 1 if gates else 0) - 2
+        kept = []
+        for item in tasks:
+            if len(kept) + len(item) > room:
+                break
+            kept += item
+        dim = self.attr["dim"]
+        rows = people + [("", 0), ("tasks", dim)] + (kept or [("none in hand", dim)])
+        if gates:
+            rows += [("", 0)] + gates
+        for y, (text, attr) in enumerate(rows[:height]):
+            self._put(y, 0, fit(text, RAIL_WIDTH - 1), attr)
+        for y in range(height):
+            self._put(y, RAIL_WIDTH, "│", self.attr["rule"])
+
+    def rail_people(self):
+        ""
+        dim = self.attr["dim"]
+        rows = [("people", dim)]
+        for text, attr in self.activity(RAIL_WIDTH):
+            head, _, rest = text.partition(" · ")
+            rows.append((head, attr))
+            if rest:
+                rows.append(("  " + rest, dim))
+        if "admin" in self.acks:
+            rows.append((f"{MARK_GLYPHS['admin']} admin read #{self.acks['admin']}", self.faint("admin")))
+        return rows
+
+    def rail_tasks(self):
+        ""
+        if self.task_list is None:
+            return [[("checking…", self.attr["dim"])]]
+        held, handoffs, ended = [], [], []
+        for task in self.task_list:
+            about = ("  " + " ".join(clean(task["text"]).split()), self.attr["dim"])
+            since = self._since(task["event_ts"])
+            if task["state"] == "claimed":
+                owner = task["owner"]
+                held.append([(f"#{task['id']} {owner} {since}", self.attr.get(owner, 0)), about])
+            elif task["state"] == "released" and (task.get("note") or task.get("reminder_gate") is not None
+                                                  or task.get("reminder_due") is not None):
+                handoffs.append([(f"#{task['id']} no owner {since}", self.attr["dim"]), about])
+            elif task["state"] == "done" and len(ended) < 3:
+                ended.append([(f"#{task['id']} ✓ {task['owner']} {since}", self.attr["dim"]), about])
+        return held[::-1] + handoffs[::-1] + ended
+
+    def rail_gates(self):
+        ""
+        if not self.gate_snapshot:
+            return []
+        dim = self.attr["dim"]
+        rows = [("gates", dim)]
+        for project, stage, detail, queued in self.gate_snapshot:
+            rows.append((f"{project} {stage.lower()}", 0 if stage != "Idle" else dim))
+            if any(detail):
+                rows.append(("  " + " ".join(filter(None, detail)), dim))
+            if queued:
+                rows.append(("  queued " + ", ".join(queued), dim))
+        return rows
 
     def _show(self):
         ""

@@ -566,7 +566,7 @@ class Composer:
 
     def vertical(self, step):
         ""
-        width = self.win.getmaxyx()[1]
+        width = self.chat_width()
         rows, starts, (row, column) = self._composer_layout(width)
         target = row + step
         if not 0 <= target < len(rows):

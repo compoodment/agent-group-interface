@@ -158,8 +158,9 @@ class Terminal:
             for _ in range(n):
                 self._put(self.last)
         elif final == "r":
-            self.top = (values[0] or 1) - 1 if values else 0
-            self.bottom = (values[1] or self.rows) - 1 if len(values) > 1 else self.rows - 1
+
+            self.top = min((values[0] or 1) - 1 if values else 0, self.rows - 1)
+            self.bottom = min((values[1] or self.rows) - 1 if len(values) > 1 else self.rows - 1, self.rows - 1)
             self.cur = (0, 0)
         elif final in "LM":
             for _ in range(n):
@@ -1808,7 +1809,7 @@ class ChatScreenTests(ScreenCase):
         screen.until(lambda: "more 7" in screen.term.text())
         screen.type("/find zebra\r")
         self.assertTrue(screen.until(lambda: "Found #" in screen.term.text()))
-        rows = screen.term.text().splitlines()
+        rows = [row.split("│", 1)[-1] for row in screen.term.text().splitlines()]
         top = next(n for n, row in enumerate(rows) if row.strip())
         self.assertIn("codex", rows[top])
 
@@ -1946,7 +1947,8 @@ class ChatScreenTests(ScreenCase):
         def seconds(pattern):
             found = re.search(pattern, screen.term.text())
             return int(found.group(1)) if found else None
-        first_work, first_wait = seconds(r"working · (\d+)s"), seconds(r"agents wait (\d+)s")
+        working = r"working[^\n]*\n\s*(?:#\d+ · )?(\d+)s"
+        first_work, first_wait = seconds(working), seconds(r"agents wait (\d+)s")
         start = len(screen.raw)
         screen.pump(3.2)
         ticks = screen.raw[start:]
@@ -1957,7 +1959,7 @@ class ChatScreenTests(ScreenCase):
         self.assertEqual(whole.count(begin), whole.count(end))
         self.assertTrue(not ticks[:first] or ticks[:first].endswith(end))
         self.assertTrue(not ticks[last + len(end):] or ticks[last + len(end):].startswith(begin[:1]))
-        self.assertGreaterEqual(seconds(r"working · (\d+)s"), first_work + 2)
+        self.assertGreaterEqual(seconds(working), first_work + 2)
         self.assertLessEqual(seconds(r"agents wait (\d+)s"), first_wait - 2)
 
     def test_paused_and_wait_modes_stay_idle(self):
