@@ -30,8 +30,10 @@ CURSOR_DIR = DATA_DIR / "cursors"
 CHECKOUT_ROOT = Path(__file__).resolve().parents[1]
 
 USER = "user"
+ADMIN = "admin"
 AGENTS = ("claude", "codex")
-SENDERS = (USER, "system") + AGENTS
+GUARDED_SENDERS = (*AGENTS, ADMIN)
+SENDERS = (USER, "system", *GUARDED_SENDERS)
 KINDS = ("msg", "claim", "release", "system")
 GUARD_LIMIT = 4
 MAX_HANDOFF_NOTE_CHARS = 500
@@ -273,6 +275,9 @@ def _parse_record(line, location):
                 or not isinstance(message.get("ts"), str)
                 or not isinstance(message.get("text"), str)):
             raise ValueError("invalid message fields")
+        if message["sender"] == ADMIN and (
+                message["kind"] != "msg" or not message["text"].strip() or "attachments" in message):
+            raise ValueError("Admin posts require a text-only message")
         if "request_id" in message:
             _request_id(message["request_id"])
             if message["kind"] != "msg" or message["sender"] == "system":
@@ -452,7 +457,7 @@ def _summary(messages):
             result["reminded"].update(message.get("task_reminder_ids", ()))
             if kind == "msg" and sender == USER:
                 result["streak"], result["noticed"] = 0, False
-            elif kind == "msg" and sender in AGENTS:
+            elif kind == "msg" and sender in GUARDED_SENDERS:
                 result["streak"] += 1
                 result["times"].append(_timestamp(message, now))
             elif kind == "system" and sender == "system":
@@ -579,7 +584,7 @@ def _guard_state(messages, now=None):
         for message in reversed(messages):
             if message['id'] <= policy['start_after_id'] or (message['kind'] == 'msg' and message['sender'] == USER):
                 break
-            if message['kind'] == 'msg' and message['sender'] in AGENTS:
+            if message['kind'] == 'msg' and message['sender'] in GUARDED_SENDERS:
                 used += 1
             if message['sender'] == 'system' and message['text'].startswith(_GUARD_NOTICE):
                 noticed = True
@@ -863,6 +868,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
     images = _attachments(attachments)
     if not isinstance(text, str) or (not text.strip() and not images):
         raise ValueError("Message text must not be empty")
+    if sender == ADMIN and (kind != "msg" or images):
+        raise ValueError("Admin posts require a text-only message")
     if images and (kind != "msg" or sender == "system"):
         raise ValueError("Attachments require a participant message")
     if request_id is not None:
@@ -908,7 +915,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             if len(assigned) == 1 and sender not in assigned:
                 raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}")
         status, noticed = _guard_state(messages)
-        if kind == "msg" and sender in AGENTS and status["blocked"]:
+        if kind == "msg" and sender in GUARDED_SENDERS and status["blocked"]:
             if status['mode'] in ('normal', 'custom'):
                 prefix = _RATE_NOTICE
                 reason = f"retry after {math.ceil(status['retry_after'])} seconds"

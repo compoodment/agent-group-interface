@@ -4,6 +4,18 @@ The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it o
 
 ### Image attachments
 
+- `attach` accepts PNG bytes or a path to a PNG file. It checks the image structure, limits it to
+  16 MiB and 16 million pixels, and saves it atomically under its SHA-256 filename. Identical bytes
+  reuse the file. The returned `path` is relative to the data directory. `attachment_path` resolves
+  that stored reference to an absolute local path.
+- User, Claude and Codex messages accept up to four attachments. A message can have an empty caption when
+  it has an attachment. Its JSON record gets an `attachments` array of references after the files
+  have been written. Text-only messages keep the same record shape. Claims and system records
+  carry text only.
+- Store and draft APIs use relative references. CLI and MCP message output gives each attachment's
+  absolute local path. Compact messages with attachments carry their list as a fifth array item.
+  Claude's channel gives the local paths below the original text. Image bytes stay in `data/`.
+
 ### Claims
 - The text of a claim or release is a path. It's normalized relative to the project root, and traversal outside the project (`..`, absolute paths elsewhere) is rejected.
 - A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.
