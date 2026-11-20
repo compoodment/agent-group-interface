@@ -72,10 +72,9 @@ def read_wakes():
     wakes = {}
     for agent in store.AGENTS:
         try:
-            samples = store._wake_samples(store._cursor(agent))
+            wakes[agent] = store.wake_ranges(agent)
         except (OSError, ValueError, RecursionError):
             continue
-        wakes[agent] = tuple((sample["first_id"], sample["id"]) for sample in samples)
     return wakes
 
 
