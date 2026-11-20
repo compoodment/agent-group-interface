@@ -311,6 +311,27 @@ class TranscriptTests(ScreenCase):
         self.assertEqual(sum(line.startswith("● admin") for line in lines), 1)
         self.assertFalse(any("· back on the new kernel" in line for line in lines))
 
+    def test_a_reply_to_admin_reaches_admin_and_carries_its_mark(self):
+
+        self.prefill([("user", "@admin all good there?"), ("admin", "yes, the restart went fine")])
+        screen = self.open(0, rows=20, cols=70)
+        self.assertTrue(screen.until(lambda: "restart went fine" in screen.term.text()))
+        lines = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(lines) if line.startswith("● admin"))
+        self.click(screen, row, len(lines[row]) - 2)
+        self.assertTrue(screen.until(lambda: "❯ /reply #2" in screen.term.text()))
+        self.assertFalse(any("@admin" in line for line in screen.term.text().splitlines()[-4:]))
+        screen.type("thanks!\r")
+        self.assertTrue(screen.until(lambda: any(m["text"] == "↪ #2 thanks!" for m in screen.messages())))
+        sent = next(m for m in screen.messages() if m["text"] == "↪ #2 thanks!")
+        self.assertEqual(sent.get("reply_to"), 2)
+        admin_ack(self.data, sent["id"])
+        self.assertTrue(screen.until(lambda: "☑" in (TranscriptTests.row_of(screen, sent["id"]) or "")))
+
+    @staticmethod
+    def row_of(screen, message_id):
+        return next((line for line in screen.term.text().splitlines() if re.search(rf"#{message_id} \d\d:\d\d$", line)), None)
+
     def test_sending_keeps_your_place(self):
 
         self.prefill([("claude", "an older zebra thought")] + [("user", f"filler {n}") for n in range(25)])

@@ -9,7 +9,7 @@ import textwrap
 import time
 from datetime import datetime
 
-from agentchat import __version__, store
+from agentchat import __version__, admin_mentions, store
 from agentchat.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
 from agentchat.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, text_width, wrap
 
@@ -203,7 +203,10 @@ class Renderer:
         for message in self.messages:
             number = message["id"]
             row = []
-            for name in recipients(message["sender"], message["kind"], message["text"]):
+            names = recipients(message["sender"], message["kind"], message["text"])
+            if ADMIN not in names and "reply_to" in message and admin_mentions.addressed_to_admin(message, lookup=self.by_id.get):
+                names += (ADMIN,)
+            for name in names:
                 if self.acks.get(name, 0) >= number:
                     row.append((name, True))
                 elif name != "admin" and any(first <= number <= last for first, last in self.wakes.get(name, ())):
