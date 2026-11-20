@@ -1,6 +1,6 @@
 ""
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 import ctypes
 import fcntl
 import hashlib
@@ -278,6 +278,12 @@ def _parse_record(line, location):
         if message["sender"] == ADMIN and (
                 message["kind"] != "msg" or not message["text"].strip() or "attachments" in message):
             raise ValueError("Admin posts require a text-only message")
+        if "reply_to" in message:
+            target_id = message["reply_to"]
+            if (message["kind"] != "msg" or message["sender"] == "system"
+                    or type(target_id) is not int or not 0 < target_id < message["id"]
+                    or target_id != _reply_id(message["text"])):
+                raise ValueError("Invalid reply target")
         if "request_id" in message:
             _request_id(message["request_id"])
             if message["kind"] != "msg" or message["sender"] == "system":
@@ -724,6 +730,10 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
     now = datetime.now().astimezone()
     message = {"id": max(seq, last) + 1, "ts": now.isoformat(),
                "sender": sender, "kind": kind, "text": text}
+    if kind == "msg" and sender != "system":
+        target = reply_target(message, lookup=lambda msg_id: _record_at(messages, msg_id))
+        if target is not None:
+            message["reply_to"] = target["id"]
     if request_id is not None:
         message["request_id"] = request_id
     if attachments:
@@ -838,6 +848,35 @@ def mentioned(text, names):
     return {name.lower() for name in re.findall(pattern, '\n'.join(_prose_lines(text)), re.I)}
 
 
+def _reply_id(text):
+    reply = _REPLY_PREFIX.match(text)
+    return int(reply[1]) if reply else None
+
+
+def _record_at(records, msg_id):
+    index = bisect_left(records, msg_id, key=lambda message: message["id"])
+    if index < len(records) and records[index]["id"] == msg_id:
+        return records[index]
+    return None
+
+
+def reply_target(message, *, lookup=None):
+    ""
+    if message["kind"] != "msg":
+        return None
+    target_id = message.get("reply_to") or _reply_id(message["text"])
+    if not target_id or ("id" in message and target_id >= message["id"]):
+        return None
+    if lookup is None:
+        rows = read_messages(target_id - 1, limit=1)
+        target = rows[0] if rows else None
+    else:
+        target = lookup(target_id)
+    if target is not None and target["id"] == target_id and target["kind"] == "msg":
+        return target
+    return None
+
+
 def addressed_to(message, recipient, *, lookup=None):
     ""
     if message["kind"] != "msg" or message["sender"] == recipient:
@@ -845,19 +884,8 @@ def addressed_to(message, recipient, *, lookup=None):
     names = ("user", "you", "all", "exampleuser") if recipient == USER else (recipient, "all")
     if mentioned(message["text"], names):
         return True
-    reply = _REPLY_PREFIX.match(message["text"])
-    if reply is None:
-        return False
-    target_id = int(reply[1])
-    if not target_id:
-        return False
-    if lookup is None:
-        rows = read_messages(target_id - 1, limit=1)
-        target = rows[0] if rows else None
-    else:
-        target = lookup(target_id)
-    return (target is not None and target["id"] == target_id
-            and target["kind"] == "msg" and target["sender"] == recipient)
+    target = reply_target(message, lookup=lookup)
+    return target is not None and target["sender"] == recipient
 
 
 def append_message(sender, text, kind="msg", *, request_id=None, attachments=None):
