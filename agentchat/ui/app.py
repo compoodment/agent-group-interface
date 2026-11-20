@@ -11,7 +11,7 @@ import threading
 import time
 import tty
 
-from agentchat import store
+from agentchat import gates, store
 from agentchat.ui import keys as modified
 from agentchat.ui.screen import STATUS_EVERY, Screen, Writer
 from agentchat.ui.text import clean, fit
@@ -57,12 +57,14 @@ class StatusThread(threading.Thread):
 
     QUIET = 1.5
 
-    def __init__(self, wanted, wake_fd, last_key_at):
+    def __init__(self, wanted, wake_fd, last_key_at, gates_visible):
         super().__init__(daemon=True)
         self.wanted = wanted
         self.wake_fd = wake_fd
         self.last_key_at = last_key_at
         self.result = None
+        self.gates_visible = gates_visible
+        self.gate_result = None
 
     def run(self):
 
@@ -75,6 +77,11 @@ class StatusThread(threading.Thread):
                                store.list_tasks())
             except Exception as error:
                 self.result = error
+            if self.gates_visible():
+                try:
+                    self.gate_result = gates.snapshot(store._main_root())
+                except (OSError, ValueError):
+                    self.gate_result = None
             os.write(self.wake_fd, b"s")
             self.wanted.wait(STATUS_EVERY)
             self.wanted.clear()
@@ -127,7 +134,7 @@ def _loop(win, screen):
     writes_read, writes_write = _pipe()
     screen.writer = Writer(writes_write)
     screen.writer.start()
-    status = StatusThread(screen.status_wanted, status_write, lambda: screen.last_key_at)
+    status = StatusThread(screen.status_wanted, status_write, lambda: screen.last_key_at, screen.gates_visible)
     status.start()
     screen.draw()
     stdin = sys.stdin.fileno()
@@ -192,8 +199,8 @@ def _loop(win, screen):
                 dirty = True
         if status_read in ready:
             _drain(status_read)
-            if screen.apply_status(status.result):
-                dirty = True
+            dirty |= screen.apply_status(status.result)
+            dirty |= screen.apply_gates(status.gate_result)
         if screen.notes and any(expiry and expiry <= time.monotonic() for _, _, expiry in screen.notes):
             dirty = True
         title = f"AgentChat ({screen.away})" if screen.away else "AgentChat"

@@ -1052,6 +1052,16 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: f"#{request} handoff · Review café" in screen.term.text()))
         self.assertIn("❯", screen.term.text())
 
+    def test_gates_is_read_only_and_dismisses_on_the_next_key(self):
+        screen = self.open(rows=8, cols=30)
+        screen.type("/gates\r")
+        self.assertTrue(screen.until(lambda: "AgentChat ·" in screen.term.text()))
+        self.assertIn("❯", screen.term.text())
+        self.assertEqual(screen.messages(), [])
+        screen.type("x")
+        self.assertTrue(screen.until(lambda: "❯ x" in screen.term.text()))
+        self.assertNotIn("AgentChat ·", screen.term.text())
+
     def test_a_dropped_image_is_attached_sent_and_shown_as_a_link(self):
 
         import struct

@@ -30,7 +30,9 @@ COMMAND_HELP = {
     "/resume": ("", "let agents post again"), "/who": ("", "agent status, unread and response times"),
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
-    "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"), "/help": ("", "keys and commands"), "/quit": ("", "leave"),
+    "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
+    "/gates": ("", "integration locks and waiting branches"),
+    "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
 ARGUMENT_CHOICES = {
     "/mode": (("normal", "default posting rate"), ("wait", "wait for your next message")),
@@ -994,6 +996,8 @@ class Composer:
                 self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)
             elif command == "/tasks":
                 self.show_board()
+            elif command == "/gates":
+                self.show_gates()
             elif command == "/who":
                 self.notes = [(text, kind, UNTIL_KEY) for text, kind in self.who()]
             elif command == "/help":

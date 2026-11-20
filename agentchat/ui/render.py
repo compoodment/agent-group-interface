@@ -536,7 +536,8 @@ class Renderer:
             note_rows = [(fit(line, width - 2), "dim") for line in (HELP + [f"AgentChat {__version__}"])[:want]]
         else:
 
-            visible = self.notes[:want] if self.notes == self.board else self.notes[len(self.notes) - want:]
+            board_visible = self.notes == self.board or self.gates_visible()
+            visible = self.notes[:want] if board_visible else self.notes[len(self.notes) - want:]
             note_rows = [(fit(text, width - 2), kind) for text, kind, _ in visible]
         images = self.image_row(width)
         if images:

@@ -61,6 +61,7 @@ class Screen(Renderer, Composer):
         self.tasks = {}
         self.task_list = None
         self.board = None
+        self.gate_board = None
         self.body_height = 20
         self.hint_shown = False
         self.pinned = None
@@ -464,6 +465,30 @@ class Screen(Renderer, Composer):
             except (ValueError, OSError) as error:
                 self.note(f"Store error: {error}", "error")
             changed = True
+        return changed
+
+    def gates_visible(self):
+        return self.notes == getattr(self, "gate_board", None)
+
+    def show_gates(self):
+        self.notes = self.gate_board = [("Checking integration gates…", "dim", composer.UNTIL_KEY)]
+        self.request_status()
+
+    def apply_gates(self, snapshot):
+        if not self.gates_visible():
+            return False
+        rows = []
+        for project, stage, owner, queued in snapshot or ():
+            line = " · ".join((project, stage, *filter(None, owner)))
+            if queued:
+                names = ", ".join(queued[:2])
+                extra = f" +{len(queued) - 2}" if len(queued) > 2 else ""
+                line += f" · waiting {names}{extra}"
+            rows.append((line, "dim", composer.UNTIL_KEY))
+        if not rows:
+            rows.append(("Integration status unavailable", "dim", composer.UNTIL_KEY))
+        changed = rows != self.gate_board
+        self.notes = self.gate_board = rows
         return changed
 
     def set_guard(self, guard):
