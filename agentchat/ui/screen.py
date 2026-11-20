@@ -96,6 +96,7 @@ class Screen(Renderer, Composer):
         self.claims = {}
         self.presence = {}
         self.acks = {}
+        self.wakes = {}
         self.marks = {}
         self.status_wanted = threading.Event()
         self.draft, self.cursor = "", 0
@@ -464,12 +465,12 @@ class Screen(Renderer, Composer):
         if isinstance(result, Exception):
             self.note(f"Store error: {result}", "error")
             return True
-        guard, claims, presence, latest, tasks, acks = result
-        before = (self.guard, self.claims, self.presence, self.task_list, self.acks)
+        guard, claims, presence, latest, tasks, acks, wakes = result
+        before = (self.guard, self.claims, self.presence, self.task_list, self.acks, self.wakes)
         self.set_guard(guard)
-        self.claims, self.presence, self.task_list, self.acks = claims, presence, tasks, acks
-        changed = (guard, claims, presence, tasks, acks) != before
-        if acks != before[4]:
+        self.claims, self.presence, self.task_list, self.acks, self.wakes = claims, presence, tasks, acks, wakes
+        changed = (guard, claims, presence, tasks, acks, wakes) != before
+        if (acks, wakes) != before[4:]:
             self.update_marks()
         if changed and self.board and self.notes == self.board:
             self.show_board()

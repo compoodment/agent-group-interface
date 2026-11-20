@@ -67,6 +67,18 @@ def read_acks():
     return acks
 
 
+def read_wakes():
+    ""
+    wakes = {}
+    for agent in store.AGENTS:
+        try:
+            samples = store._wake_samples(store._cursor(agent))
+        except (OSError, ValueError, RecursionError):
+            continue
+        wakes[agent] = tuple((sample["first_id"], sample["id"]) for sample in samples)
+    return wakes
+
+
 class StatusThread(threading.Thread):
     ""
 
@@ -91,7 +103,7 @@ class StatusThread(threading.Thread):
                 reminders.wait_limit(STATUS_EVERY)
                 self.result = (store.guard_status(), store.active_claims(), store.get_presence(), store.last_id(),
                                store.list_tasks(),
-                               read_acks())
+                               read_acks(), read_wakes())
             except Exception as error:
                 self.result = error
             if self.gates_visible():

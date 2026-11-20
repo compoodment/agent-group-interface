@@ -1,6 +1,7 @@
 ""
 
 import curses
+import functools
 import os
 import re
 import sys
@@ -31,13 +32,31 @@ PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
 PARTICIPANTS = ("claude", "codex", "admin")
 MARK_GLYPHS = {"claude": "✓", "codex": "✔", "admin": "☑"}
+DELIVERED = "○"
+
+
+def glyph(name, acked):
+    return MARK_GLYPHS[name] if acked else DELIVERED
+
+
+@functools.lru_cache(maxsize=4096)
+def recipients(sender, kind, text):
+    ""
+    if kind != "msg" or sender not in (store.USER, *store.AGENTS):
+        return ()
+    names = set(store.AGENTS) if sender == store.USER else set()
+    if "@" in text:
+        names |= store.mentioned_agents(text) - {sender}
+    if "@" in text and store.mentioned(text, ("admin",)):
+        names.add("admin")
+    return tuple(name for name in PARTICIPANTS if name in names)
 
 
 class Meta(str):
     ""
 
     def __new__(cls, base, marks=()):
-        glyphs = "".join(MARK_GLYPHS[name] + " " for name in marks)
+        glyphs = "".join(glyph(name, acked) + " " for name, acked in marks)
         value = super().__new__(cls, glyphs + base)
         value.marks, value.base = tuple(marks), base
         return value
@@ -155,16 +174,17 @@ class Renderer:
 
     def update_marks(self):
         ""
-        marks, pending = {}, {name: ack for name, ack in self.acks.items() if name in PARTICIPANTS and ack > 0}
-        for message in reversed(self.messages):
-            if not pending:
-                break
-            if self._folded(message, self.by_id):
-                continue
-            for name in [name for name, ack in pending.items() if message["id"] <= ack]:
-                marks.setdefault(message["id"], []).append(name)
-                del pending[name]
-        marks = {key: tuple(sorted(names, key=PARTICIPANTS.index)) for key, names in marks.items()}
+        marks = {}
+        for message in self.messages:
+            number = message["id"]
+            row = []
+            for name in recipients(message["sender"], message["kind"], message["text"]):
+                if self.acks.get(name, 0) >= number:
+                    row.append((name, True))
+                elif name != "admin" and any(first <= number <= last for first, last in self.wakes.get(name, ())):
+                    row.append((name, False))
+            if row:
+                marks[number] = tuple(row)
         if marks != self.marks:
             self.cache.clear()
         self.marks = marks
@@ -455,8 +475,8 @@ class Renderer:
             x += text_width(text)
         if right:
             x = width - text_width(right)
-            for name in getattr(right, "marks", ()):
-                self._put(y, x, MARK_GLYPHS[name], self._band_attr(self.faint(name), band))
+            for name, acked in getattr(right, "marks", ()):
+                self._put(y, x, glyph(name, acked), self._band_attr(self.faint(name), band))
                 x += 2
             base = getattr(right, "base", right)
             self._put(y, x, base, self.attr["meta"] | (self.attr["band"] if band else 0))
