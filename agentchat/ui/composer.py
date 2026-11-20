@@ -626,11 +626,12 @@ class Composer:
         self.cursor = len(self.draft)
 
     def complete(self):
+        ""
         if self.busy():
-            return
+            return True
         if self.cursor == len(self.draft) and REPLY_DRAFT.fullmatch(self.draft):
             self.pick_reply()
-            return
+            return True
         start = self.cursor
         while start and not self.draft[start - 1].isspace():
             start -= 1
@@ -640,7 +641,7 @@ class Composer:
         elif token.startswith("/") and start == 0:
             pool = COMMANDS
         else:
-            return
+            return False
         matches = [option for option in pool if option.startswith(token.lower())]
         if len(matches) == 1:
             self.draft = self.draft[:start] + matches[0] + " " + self.draft[self.cursor:]
@@ -652,6 +653,7 @@ class Composer:
             self.cursor = start + len(common)
             self.history_pos = None
             self.note("  ".join(matches))
+        return True
 
     def key(self, key):
         ""
@@ -754,10 +756,9 @@ class Composer:
             self.cursor = min(cursor, self.cursor)
         elif key == "\x17":
             self.delete_word()
-        elif key == "\t" and not self.draft and self.jumped_from and not self.menu():
-            self.go_back()
         elif key == "\t":
-            self.complete()
+            if not self.complete() and self.jumped_from:
+                self.go_back()
         elif key == curses.KEY_PPAGE:
             self.scroll += max(1, (height - 8) // 2)
         elif key == curses.KEY_NPAGE:

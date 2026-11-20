@@ -284,10 +284,12 @@ class TranscriptTests(ScreenCase):
         row = next(n for n, line in enumerate(lines) if f"#{first}," in line)
         self.click(screen, row, lines[row].index(f"#{first},") + 1)
         self.assertTrue(screen.until(lambda: "the zebra decision" in screen.term.text()))
+        screen.type("half typed")
         screen.type("\t")
         self.assertTrue(screen.until(lambda: "keep it" in screen.term.text() and "Back where you were"
                                      in screen.term.text()))
         self.assertNotIn("zebra", screen.term.text())
+        self.assertIn("❯ half typed", screen.term.text())
 
     def test_sending_keeps_your_place(self):
 
