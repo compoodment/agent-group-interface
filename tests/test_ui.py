@@ -1447,7 +1447,7 @@ class ChatScreenTests(ScreenCase):
         answer = screen.chat("say", "--from", "claude", f"↪ #{mine} the answer")["id"]
         self.assertTrue(screen.until(lambda: "the answer" in screen.term.text()))
         def drafted(number):
-            return re.search(rf"/reply {number}(?!\d)", screen.term.text()) is not None
+            return re.search(rf"/reply #{number}(?!\d)", screen.term.text()) is not None
 
         screen.type("/rep")
         screen.type("\t")

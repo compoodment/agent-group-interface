@@ -207,7 +207,7 @@ class TranscriptTests(ScreenCase):
         lines = screen.term.text().splitlines()
         row = next(n for n, line in enumerate(lines) if "#6 " in line)
         self.click(screen, row, len(lines[row]) - 2)
-        self.assertTrue(screen.until(lambda: "❯ /reply 6" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "❯ /reply #6" in screen.term.text()))
         screen.chat("custom", "60", "1", "5")
         for n in range(25):
             screen.chat("say", "--from", "user", f"filler {n}")

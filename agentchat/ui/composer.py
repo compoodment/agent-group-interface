@@ -499,7 +499,7 @@ class Composer:
         current = int(shown.group(1)) if shown and shown.group(1) else None
         numbers = [message["id"] for message in targets]
         target = targets[(numbers.index(current) + 1) % len(targets)] if current in numbers else targets[0]
-        self.draft = f"/reply {target['id']} "
+        self.draft = f"/reply #{target['id']}\n"
         self.cursor = len(self.draft)
         self.note(f"#{target['id']} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}")
 
@@ -524,7 +524,7 @@ class Composer:
         if self.busy():
             return
         typed = REPLY_DRAFT.sub("", self.draft, count=1) if self.draft.startswith("/reply") else self.draft
-        self.draft = f"/reply {message_id} " + typed
+        self.draft = f"/reply #{message_id}\n" + typed.lstrip()
         self.cursor, self.history_pos = len(self.draft), None
         target = self.by_id.get(message_id)
         if target:
