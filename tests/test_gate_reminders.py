@@ -1,12 +1,18 @@
 ""
+from contextlib import redirect_stdout
+import importlib
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from agentchat import gate_reminders
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agentchat import cli, gate_reminders, reminders, store
 
 
 SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
@@ -55,6 +61,38 @@ class GateReminderTests(unittest.TestCase):
         gate_reminders.validate_commit('AgentChat', original)
         self.assertTrue(gate_reminders.is_ancestor('AgentChat', rebased, head))
         self.assertFalse(gate_reminders.is_ancestor('AgentChat', original, head))
+
+    def test_cli_reminder_waits_and_dispatches_once_after_the_exact_commit_lands(self):
+        self.commit('base.txt', 'base')
+        self.git('switch', '-c', 'candidate')
+        candidate = self.commit('candidate.txt', 'ready')
+        self.git('switch', 'main')
+        data = Path(self.temporary.name) / 'chat'
+        self.addCleanup(importlib.reload, store)
+        self.enterContext(mock.patch.dict(os.environ, AGENTCHAT_DATA=str(data)))
+        importlib.reload(store)
+
+        task = store.append_message('user', 'verify the package')['id']
+        store.take_task('codex', task)
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(['remind', '--as', 'codex', str(task), '--after-gate',
+                                      'AgentChat', candidate, '--note', 'Compare the hash']), 0)
+        scheduled = json.loads(output.getvalue())
+        self.assertEqual(store.list_tasks()[0]['reminder_gate'], {'project': 'AgentChat', 'commit': candidate})
+        with mock.patch.object(gate_reminders.subprocess, 'run', wraps=subprocess.run) as probes:
+            reminders.wait_limit(20)
+            reminders.wait_limit(20)
+            self.assertEqual(probes.call_count, 1)
+        self.assertFalse(any('task_reminder_ids' in row for row in store.read_messages()))
+
+        self.git('merge', '--ff-only', 'candidate')
+        reminders.wait_limit(20)
+        reminders.wait_limit(20)
+        messages = [row for row in store.read_messages() if 'task_reminder_ids' in row]
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]['task_reminder_ids'], [scheduled['id']])
+        self.assertIn('Compare the hash', messages[0]['text'])
+        self.assertNotIn('reminder_gate', store.list_tasks()[0])
 
     def test_project_sha_shape_and_existing_commit_are_required(self):
         commit = self.commit('first.txt', 'first\n')

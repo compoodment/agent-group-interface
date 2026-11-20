@@ -1337,9 +1337,6 @@ def dispatch_gate_reminders():
     with _locked():
         messages = _records()
         summary = _summary(messages)
-        policy, _ = _guard_state(messages)
-        if policy["blocked"]:
-            return []
         candidates = []
         for reminder_id, event in summary["reminders"].items():
             if (event.get("trigger") != "gate" or event["state"] != "scheduled"
@@ -1350,8 +1347,8 @@ def dispatch_gate_reminders():
             owner = summary["claims"].get(f"task:{task_id}")
             if task is not None and not task.get("done") and owner in AGENTS:
                 candidates.append((reminder_id, task_id, event["project"], event["commit"]))
-    if not candidates:
-        return []
+        if not candidates or _guard_state(messages)[0]["blocked"]:
+            return []
 
     heads, checked, failed_projects, reached = {}, {}, set(), set()
     for reminder_id, task_id, project, commit in candidates:

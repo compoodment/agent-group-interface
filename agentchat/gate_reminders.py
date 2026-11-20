@@ -1,5 +1,6 @@
 ""
 
+from functools import lru_cache
 import re
 import subprocess
 from pathlib import Path
@@ -53,6 +54,13 @@ def main_head(project):
     ""
     repo = _repository(project)
     try:
+        with (repo / ".git/refs/heads/main").open("rb") as ref:
+            direct = ref.read(64).strip().decode("ascii")
+    except (OSError, UnicodeError):
+        direct = ""
+    if FULL_COMMIT.fullmatch(direct):
+        return direct
+    try:
         result = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "refs/heads/main^{commit}"],
                                 capture_output=True, text=True, timeout=5, check=True)
     except (OSError, subprocess.SubprocessError) as error:
@@ -68,11 +76,16 @@ def is_ancestor(project, commit, head):
     repo = _repository(project)
     if FULL_COMMIT.fullmatch(commit) is None or FULL_COMMIT.fullmatch(head) is None:
         raise ValueError("Commit and main head must be full SHA-1 revisions")
+    return _is_ancestor(repo, commit, head)
+
+
+@lru_cache(maxsize=128)
+def _is_ancestor(repo, commit, head):
     try:
         result = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", commit, head],
                                 capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as error:
-        raise OSError(f"Could not compare the requested commit with {project} main") from error
+        raise OSError(f"Could not check main history in {repo.name}") from error
     if result.returncode in (0, 1):
         return result.returncode == 0
-    raise OSError(f"Could not compare the requested commit with {project} main")
+    raise OSError(f"Could not check main history in {repo.name}")
