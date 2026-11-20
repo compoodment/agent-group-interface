@@ -311,6 +311,48 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(codex, "○ codex away · #7")
 
 
+class RailTests(unittest.TestCase):
+    ""
+
+    class Win:
+        def __init__(self):
+            self.cells = {}
+
+        def getmaxyx(self):
+            return 40, 100
+
+        def addstr(self, y, x, text, attr=0):
+            self.cells[y] = self.cells.get(y, "").ljust(x)[:x] + text
+
+    def rail(self, tasks, height):
+        from agentchat import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.attr = {"claude": 1, "codex": 2, "dim": 3, "rule": 4}
+        screen.presence, screen.claims, screen.acks, screen.gate_snapshot = {}, {}, {}, None
+        screen.task_list = tasks
+        screen.win = self.Win()
+        screen.draw_rail(height)
+        return [screen.win.cells.get(y, "")[:render.RAIL_WIDTH].rstrip() for y in range(height)]
+
+    @staticmethod
+    def task(number, state="claimed", owner="claude", text="@claude @codex: fix the export dialog"):
+        return {"id": number, "state": state, "owner": owner, "text": text, "event_ts": "2026-11-20T12:00:00+01:00"}
+
+    def test_newest_first_without_the_names_in_front(self):
+        rows = self.rail([self.task(9, owner="codex"), self.task(5), self.task(3, "done")], 20)
+        start = rows.index("tasks") + 1
+        self.assertEqual([row.split(" ")[0] for row in rows[start:start + 6:2]], ["#9", "#5", "#3"])
+        self.assertEqual(rows[start + 1], "  fix the export dialog")
+
+    def test_a_full_rail_says_how_many_more(self):
+        rows = self.rail([self.task(n) for n in range(20, 10, -1)], 12)
+        self.assertIn("#20 claude", rows[rows.index("tasks") + 1])
+        self.assertTrue(any(row.startswith("+") and row.endswith("more · /tasks") for row in rows), rows)
+
+    def test_nothing_in_hand_says_so(self):
+        self.assertIn("none in hand", self.rail([], 12))
+
+
 class FormattingTests(unittest.TestCase):
     ""
 

@@ -34,6 +34,7 @@ PARTICIPANTS = ("claude", "codex", "admin")
 MARK_GLYPHS = {"claude": "✓", "codex": "✔", "admin": "☑"}
 RAIL_WIDTH, RAIL_FROM = 26, 80
 
+LEADING_NAMES = re.compile(r"^(?:@[\w-]+[\s,:]*)+")
 DELIVERED = "○"
 
 
@@ -698,13 +699,17 @@ class Renderer:
         ""
         people, tasks, gates = self.rail_people(), self.rail_tasks(), self.rail_gates()
         room = height - len(people) - (len(gates) + 1 if gates else 0) - 2
-        kept = []
+        kept, shown = [], 0
+        if sum(map(len, tasks)) > room:
+            room -= 1
         for item in tasks:
             if len(kept) + len(item) > room:
                 break
             kept += item
+            shown += 1
         dim = self.attr["dim"]
-        rows = people + [("", 0), ("tasks", dim)] + (kept or [("none in hand", dim)])
+        more = [(f"+{len(tasks) - shown} more · /tasks", dim)] if shown < len(tasks) else []
+        rows = people + [("", 0), ("tasks", dim)] + (kept or ([] if more else [("none in hand", dim)])) + more
         if gates:
             rows += [("", 0)] + gates
         for y, (text, attr) in enumerate(rows[:height]):
@@ -731,7 +736,8 @@ class Renderer:
             return [[("checking…", self.attr["dim"])]]
         held, handoffs, ended = [], [], []
         for task in self.task_list:
-            about = ("  " + " ".join(clean(task["text"]).split()), self.attr["dim"])
+            words = LEADING_NAMES.sub("", REPLY.sub("", " ".join(clean(task["text"]).split())))
+            about = ("  " + (words or "…"), self.attr["dim"])
             since = self._since(task["event_ts"])
             if task["state"] == "claimed":
                 owner = task["owner"]
@@ -741,7 +747,7 @@ class Renderer:
                 handoffs.append([(f"#{task['id']} no owner {since}", self.attr["dim"]), about])
             elif task["state"] == "done" and len(ended) < 3:
                 ended.append([(f"#{task['id']} ✓ {task['owner']} {since}", self.attr["dim"]), about])
-        return held[::-1] + handoffs[::-1] + ended
+        return held + handoffs + ended
 
     def rail_gates(self):
         ""
