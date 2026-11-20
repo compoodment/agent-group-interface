@@ -32,7 +32,7 @@ COMMAND_HELP = {
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
     "/gates": ("", "integration locks and waiting branches"),
-    "/remind": ("N 30m [note]", "remind the task owner"), "/unremind": ("N", "cancel a task reminder"),
+    "/remind": ("N 30m [note]", "set a deadline or a gate reminder"), "/unremind": ("N", "cancel a task reminder"),
     "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
 ARGUMENT_CHOICES = {
@@ -838,10 +838,17 @@ class Composer:
         if not target.isascii() or not target.isdigit():
             raise ValueError(f"Usage: {command} N" + (" 30m [note]" if command == "/remind" else ""))
         task = int(target)
-        if command == "/remind":
+        if command == "/remind" and len(parts) > 1 and parts[1].lower() == "gate":
+            gate = parts[2].split(maxsplit=2) if len(parts) == 3 else []
+            if len(gate) < 2:
+                raise ValueError("Usage: /remind N gate PROJECT SHA [note]")
+            project, commit = gate[:2]
+            update = store.schedule_gate_reminder
+            args = (store.USER, task, project, commit, gate[2] if len(gate) == 3 else None)
+        elif command == "/remind":
             delay = parse_duration(parts[1]) if len(parts) > 1 else None
             if not delay:
-                raise ValueError("Usage: /remind N 30m [note]")
+                raise ValueError("Use /remind N 30m [note] or /remind N gate PROJECT SHA [note]")
             try:
                 due_at = time.time() + delay
             except OverflowError as error:
@@ -878,7 +885,10 @@ class Composer:
             about = fit(" ".join(clean(task["text"]).split()), 48)
             since = self._since(task["event_ts"])
             due = task.get("reminder_due")
-            if due is not None:
+            gate = task.get("reminder_gate")
+            if gate is not None:
+                about = f"Waiting for {gate['project']} {gate['commit'][:7]} · {about}"
+            elif due is not None:
                 try:
                     when = datetime.fromtimestamp(due).astimezone()
                     label = when.strftime("%H:%M" if when.date() == datetime.now().date() else "%d %b %H:%M")
@@ -887,7 +897,7 @@ class Composer:
                     about = f"Reminder set · {about}"
             if task["state"] == "claimed":
                 held.append(f"#{task['id']} {task['owner']} on it {since} · {about}")
-            elif task["state"] == "released" and (task.get("note") or due is not None):
+            elif task["state"] == "released" and (task.get("note") or gate is not None or due is not None):
                 note = fit(" ".join(clean(task.get("note") or "Waiting for an owner").split()), 60)
                 handoffs.append(f"#{task['id']} handoff · {note} · {about}")
             elif len(ended) < ended_shown:

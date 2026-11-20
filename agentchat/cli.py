@@ -68,8 +68,10 @@ def _parser():
     remind = commands.add_parser("remind", help="Schedule a one-shot reminder for a claimed task")
     remind.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     remind.add_argument("id", type=int, help="User task message id")
-    remind.add_argument("--in", dest="after_seconds", type=float, required=True, metavar="SECONDS",
-                        help="Seconds from now")
+    trigger = remind.add_mutually_exclusive_group(required=True)
+    trigger.add_argument("--in", dest="after_seconds", type=float, metavar="SECONDS", help="Seconds from now")
+    trigger.add_argument("--after-gate", nargs=2, metavar=("PROJECT", "SHA"),
+                         help="When the exact AgentChat or Editor commit reaches main")
     remind.add_argument("--note", help="Optional reminder detail")
     remind.add_argument("--request-id", help="Stable reminder id (32 lowercase hexadecimal characters)")
     cancel_reminder = commands.add_parser("cancel-reminder", help="Cancel a task reminder")
@@ -122,11 +124,16 @@ def main(argv=None):
             value = store.release_task(args.agent, args.id, done=True, result=args.result)
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "remind":
-            if not math.isfinite(args.after_seconds) or args.after_seconds < 0:
-                raise ValueError("--in must be a finite non-negative number of seconds")
-            value = store.schedule_reminder(args.agent, args.id, time.time() + args.after_seconds,
-                                            note=args.note, reminder_id=args.request_id,
-                                            preserve_deadline=args.request_id is not None)
+            if args.after_gate is not None:
+                project, commit = args.after_gate
+                value = store.schedule_gate_reminder(args.agent, args.id, project, commit,
+                                                     note=args.note, reminder_id=args.request_id)
+            else:
+                if not math.isfinite(args.after_seconds) or args.after_seconds < 0:
+                    raise ValueError("--in must be a finite non-negative number of seconds")
+                value = store.schedule_reminder(args.agent, args.id, time.time() + args.after_seconds,
+                                                note=args.note, reminder_id=args.request_id,
+                                                preserve_deadline=args.request_id is not None)
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "cancel-reminder":
             value = store.cancel_reminder(args.agent, args.id, reminder_id=args.request_id)

@@ -21,6 +21,10 @@ The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it o
 
 ## Task reminders
 
+A human or the current claim owner can set one reminder per owned task. Set it again to move its
+deadline. A CLI retry with the same request ID keeps the original deadline. The optional note is
+limited to 500 characters. `/tasks` shows pending deadlines and exact revisions, including after a handoff.
+
 Due reminders post a single system message per current owner, using an explicit mention. A released
 task waits for a new owner, a completed task is skipped, and paused or blocked posting delays delivery.
 The event that posts the reminder also records its delivery under the log lock, so a restart does not
