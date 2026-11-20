@@ -401,6 +401,100 @@ class StoreTests(StoreFixture):
         self.assertEqual(len(notices), 1)
         self.assertTrue(store.addressed_to(notices[0], "codex"))
 
+    def test_gate_reminder_catches_up_on_current_main_and_routes_after_reclaim_once(self):
+        task_id = self.user("wait for the exact integration revision")["id"]
+        store.take_task("codex", task_id)
+        commit = "a" * 40
+        with mock.patch.object(store.gate_reminders, "validate_commit"):
+            reminder = store.schedule_gate_reminder("user", task_id, "AgentChat", commit,
+                                                   "Check the rebased build.\nKeep @codex informed.")
+        self.assertEqual((reminder["trigger"], reminder["project"], reminder["commit"]), ("gate", "AgentChat", commit))
+        listed = next(row for row in store.list_tasks() if row["id"] == task_id)
+        self.assertEqual(listed["reminder_gate"], {"project": "AgentChat", "commit": commit})
+        self.assertNotIn("reminder_due", listed)
+        with mock.patch.object(store.gate_reminders, "main_head", return_value="b" * 40) as head, \
+             mock.patch.object(store.gate_reminders, "is_ancestor", return_value=False) as ancestor:
+            self.assertEqual(store.dispatch_gate_reminders(), [])
+            head.assert_called_once_with("AgentChat")
+            ancestor.assert_called_once_with("AgentChat", commit, "b" * 40)
+
+        store.release_task("codex", task_id, note="Gate finished while this was unclaimed.")
+        store.take_task("claude", task_id)
+        with mock.patch.object(store.gate_reminders, "main_head", return_value="c" * 40) as head, \
+             mock.patch.object(store.gate_reminders, "is_ancestor", return_value=True) as ancestor:
+            notices = store.dispatch_gate_reminders()
+            self.assertEqual(len(notices), 1)
+            head.assert_called_once_with("AgentChat")
+            ancestor.assert_called_once_with("AgentChat", commit, "c" * 40)
+        notice = notices[0]
+        self.assertEqual(notice["task_reminder_ids"], [reminder["id"]])
+        self.assertTrue(store.addressed_to(notice, "claude"))
+        self.assertFalse(store.addressed_to(notice, "codex"))
+        self.assertIn(commit, notice["text"])
+        self.assertIn("> Keep @codex informed.", notice["text"])
+        with mock.patch.object(store.gate_reminders, "main_head") as head:
+            self.assertEqual(store.dispatch_gate_reminders(), [])
+            head.assert_not_called()
+
+    def test_gate_reminders_skip_git_without_eligible_event_or_while_paused(self):
+        task_id = self.user("pause a commit wait")["id"]
+        store.take_task("codex", task_id)
+        with mock.patch.object(store.gate_reminders, "main_head") as head:
+            self.assertEqual(store.dispatch_gate_reminders(), [])
+            head.assert_not_called()
+            with mock.patch.object(store.gate_reminders, "validate_commit"):
+                reminder = store.schedule_gate_reminder("user", task_id, "Editor", "d" * 40)
+            store.set_policy("paused")
+            self.assertEqual(store.dispatch_gate_reminders(), [])
+            head.assert_not_called()
+            store.resume_policy()
+            with mock.patch.object(store.gate_reminders, "is_ancestor", return_value=True):
+                self.assertEqual(len(store.dispatch_gate_reminders()), 1)
+        self.assertEqual(reminder["project"], "Editor")
+
+    def test_gate_reminder_cancel_done_and_timed_reminder_conflicts(self):
+        task_id = self.user("cancel the gate wait")["id"]
+        store.take_task("codex", task_id)
+        due_at = time.time() + 60
+        timed = store.schedule_reminder("user", task_id, due_at)
+        with mock.patch.object(store.gate_reminders, "validate_commit"):
+            with self.assertRaises(store.ClaimConflict):
+                store.schedule_gate_reminder("user", task_id, "AgentChat", "e" * 40)
+        store.cancel_reminder("user", task_id, timed["id"])
+        with mock.patch.object(store.gate_reminders, "validate_commit"):
+            gate = store.schedule_gate_reminder("user", task_id, "AgentChat", "e" * 40)
+            with self.assertRaises(store.ClaimConflict):
+                store.schedule_reminder("user", task_id, due_at + 60)
+        cancelled = store.cancel_reminder("user", task_id, gate["id"])
+        self.assertEqual(cancelled["state"], "cancelled")
+        with mock.patch.object(store.gate_reminders, "main_head") as head:
+            self.assertEqual(store.dispatch_gate_reminders(), [])
+            head.assert_not_called()
+
+        other_task = self.user("complete before gate delivery")["id"]
+        store.take_task("codex", other_task)
+        with mock.patch.object(store.gate_reminders, "validate_commit"):
+            store.schedule_gate_reminder("user", other_task, "Editor", "f" * 40)
+        store.release_task("codex", other_task, done=True, result="finished")
+        with mock.patch.object(store.gate_reminders, "main_head") as head:
+            self.assertEqual(store.dispatch_gate_reminders(), [])
+            head.assert_not_called()
+
+    def test_gate_dispatch_rechecks_cancellation_after_git_check(self):
+        task_id = self.user("cancel during the main-ref check")["id"]
+        store.take_task("codex", task_id)
+        with mock.patch.object(store.gate_reminders, "validate_commit"):
+            reminder = store.schedule_gate_reminder("user", task_id, "AgentChat", "1" * 40)
+
+        def reaches_main(project, commit, head):
+            store.cancel_reminder("user", task_id, reminder["id"])
+            return True
+
+        with mock.patch.object(store.gate_reminders, "main_head", return_value="2" * 40), \
+             mock.patch.object(store.gate_reminders, "is_ancestor", side_effect=reaches_main):
+            self.assertEqual(store.dispatch_gate_reminders(), [])
+        self.assertFalse(any(message.get("task_reminder_ids") for message in store.read_messages()))
+
     def test_reminder_cli_schedules_and_cancels_by_stable_id_or_task(self):
         request = self.user("check the candidate")
         task_id = request["id"]
