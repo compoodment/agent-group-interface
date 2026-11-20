@@ -833,17 +833,20 @@ class Composer:
         ""
         if self.task_list is None:
             return [("Checking tasks…", "dim")]
-        held, ended = [], []
+        held, handoffs, ended = [], [], []
         for task in self.task_list:
             about = fit(" ".join(clean(task["text"]).split()), 48)
             since = self._since(task["event_ts"])
             if task["state"] == "claimed":
                 held.append(f"#{task['id']} {task['owner']} on it {since} · {about}")
+            elif task["state"] == "released" and task.get("note"):
+                note = fit(" ".join(clean(task["note"]).split()), 60)
+                handoffs.append(f"#{task['id']} handoff · {note} · {about}")
             elif len(ended) < ended_shown:
                 who = f"{task['owner']} done ✓" if task["state"] == "done" else "released"
                 result = f" · {fit(task['result'], 40)}" if task.get("result") else ""
                 ended.append(f"#{task['id']} {who} {since} ago{result} · {about}")
-        rows = held[::-1] + ended
+        rows = held[::-1] + handoffs[::-1] + ended
         return [(text, "dim") for text in rows] or [("No requests taken yet: agents take one with chat take", "dim")]
 
     @staticmethod

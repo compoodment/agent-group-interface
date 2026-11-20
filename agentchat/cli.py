@@ -102,12 +102,10 @@ def main(argv=None):
                     raise ValueError("Only start accepts --thread; only confirm accepts a wake id")
                 value = getattr(bridge, args.action)()
             print(json.dumps(value, ensure_ascii=False))
-        elif args.command in ("take", "release-task"):
-            action = store.take_task if args.command == "take" else store.release_task
-            if args.command == "release-task":
-                value = action(args.agent, args.id, note=args.note)
-            else:
-                value = action(args.agent, args.id)
+        elif args.command == "take":
+            print(json.dumps(store.take_task(args.agent, args.id), ensure_ascii=False))
+        elif args.command == "release-task":
+            value = store.release_task(args.agent, args.id, note=args.note)
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "done":
             value = store.release_task(args.agent, args.id, done=True, result=args.result)

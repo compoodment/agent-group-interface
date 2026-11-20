@@ -891,6 +891,9 @@ def release_task(agent, msg_id, *, done=False, result=None, note=None):
         messages = _records()
         summary = _summary(messages)
         prior = summary["tasks"].get(key, {})
+        if note is not None and prior.get("note") == note and prior["sender"] == agent:
+            _sync_committed_logs()
+            return dict(prior)
         if done and prior.get("done"):
             if prior["sender"] == agent and prior.get("result") == result:
                 _sync_committed_logs()

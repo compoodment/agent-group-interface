@@ -870,6 +870,19 @@ class TaskTests(unittest.TestCase):
             "#7 codex done ✓ 5m ago · in f4974b8 · fix the water",
             "#1 released 1h 00m ago · make it"])
 
+    def test_handoff_keeps_its_next_step_above_recent_completions(self):
+        from datetime import datetime
+        screen = self.screen()
+        now = datetime.now().astimezone().isoformat()
+        screen.task_list = [
+            {"id": number, "text": "Finished", "owner": "codex", "state": "done", "event_ts": now}
+            for number in range(9, 5, -1)
+        ] + [{"id": 1, "text": "Check the release", "owner": None, "state": "released", "event_ts": now,
+              "note": "Run Win11\n and check the hash"}]
+        rows = [text for text, _ in screen.task_rows()]
+        self.assertEqual(rows[0], "#1 handoff · Run Win11 and check the hash · Check the release")
+        self.assertEqual(len(rows), 4)
+
 
 class ReplyCommandTests(unittest.TestCase):
     def test_only_the_exact_reply_command_is_rewritten(self):
@@ -1025,6 +1038,20 @@ class ScreenCase(unittest.TestCase):
 
 class ChatScreenTests(ScreenCase):
     ""
+    def test_short_task_board_keeps_the_handoff_and_composer_visible(self):
+        screen = self.open()
+        request = screen.chat("say", "--from", "user", "Verify the new build")["id"]
+        screen.chat("take", "--as", "codex", str(request))
+        screen.chat("release-task", "--as", "codex", str(request), "--note", "Review café hash 検証 " * 6)
+        for number in range(3):
+            task = screen.chat("say", "--from", "user", f"Later request {number}")["id"]
+            screen.chat("take", "--as", "claude", str(task))
+            screen.chat("done", "--as", "claude", str(task))
+        screen.resize(8, 30)
+        screen.type("/tasks\r")
+        self.assertTrue(screen.until(lambda: f"#{request} handoff · Review café" in screen.term.text()))
+        self.assertIn("❯", screen.term.text())
+
     def test_a_dropped_image_is_attached_sent_and_shown_as_a_link(self):
 
         import struct

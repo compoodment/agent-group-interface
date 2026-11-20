@@ -235,6 +235,7 @@ class StoreTests(StoreFixture):
         self.assertEqual(row["state"], "released")
         self.assertEqual(row["note"], release["note"])
         self.assertNotIn("result", release)
+        self.assertEqual(store.release_task("codex", task, note=release["note"]), release)
 
         store.take_task("claude", task)
         completion = store.release_task("claude", task, done=True, result="verified on candidate")
