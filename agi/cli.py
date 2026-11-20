@@ -6,12 +6,12 @@ import math
 import sys
 import time
 
-from agentchat import store, __version__
+from agi import store, __version__
 
 
 def _parser():
-    parser = argparse.ArgumentParser(prog="chat", description="A tiny local agent group chat")
-    parser.add_argument("--version", action="version", version=f"AgentChat {__version__}")
+    parser = argparse.ArgumentParser(prog="agi", description="A tiny local agent group chat")
+    parser.add_argument("--version", action="version", version=f"AGI {__version__}")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("ui", help="Open the user's chat screen")
     say = commands.add_parser("say", help="Append a message")
@@ -71,7 +71,7 @@ def _parser():
     trigger = remind.add_mutually_exclusive_group(required=True)
     trigger.add_argument("--in", dest="after_seconds", type=float, metavar="SECONDS", help="Seconds from now")
     trigger.add_argument("--after-gate", nargs=2, metavar=("PROJECT", "SHA"),
-                         help="When the exact AgentChat or Editor commit reaches main")
+                         help="When the exact AGI or Editor commit reaches main")
     remind.add_argument("--note", help="Optional reminder detail")
     remind.add_argument("--request-id", help="Stable reminder id (32 lowercase hexadecimal characters)")
     cancel_reminder = commands.add_parser("cancel-reminder", help="Cancel a task reminder")
@@ -89,7 +89,7 @@ def main(argv=None):
     args = _parser().parse_args(argv)
     try:
         if args.command in (None, "ui"):
-            from agentchat import ui
+            from agi import ui
             return ui.main()
         if args.command == "say":
             if args.attach and args.kind != "msg":
@@ -101,7 +101,7 @@ def main(argv=None):
                                            request_id=args.request_id, attachments=images)
             print(json.dumps(store.delivery_message(message), ensure_ascii=False))
         elif args.command == "bridge":
-            from agentchat import bridge
+            from agi import bridge
             if args.action == "start":
                 if args.wake_id is not None:
                     raise ValueError("Start requires --thread, not a wake id")

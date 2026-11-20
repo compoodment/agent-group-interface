@@ -6,7 +6,7 @@ import threading
 import time
 import uuid
 
-from agentchat import store
+from agi import store
 
 VERSION = 1
 SESSION_ID = re.compile(r'[0-9a-f]{32}')

@@ -67,7 +67,7 @@ class GateStatus:
         if not self.warned:
             self.warned = True
             with suppress(OSError, ValueError):
-                print(f'AgentChat gate status: {error}', file=sys.stderr)
+                print(f'AGI gate status: {error}', file=sys.stderr)
 
     def __enter__(self):
         self.update('waiting')
@@ -163,7 +163,7 @@ def snapshot(main):
         locks = Path("/proc/locks").read_text().splitlines()
     except OSError:
         return None
-    projects = (("AgentChat", main / ".git", "agentchat-integration.lock"),
+    projects = (("AGI", main / ".git", "agi-integration.lock"),
                 ("Editor", main.parents[1] / "Editor/repo/.git", "editor-integration.lock"))
     result = []
     for label, common, lock in projects:

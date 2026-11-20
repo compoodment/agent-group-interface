@@ -19,11 +19,11 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from agentchat import png_attachment
-from agentchat import gate_reminders
+from agi import png_attachment
+from agi import gate_reminders
 
 DATA_DIR = Path(os.environ.get(
-    "AGENTCHAT_DATA", "/srv/workspace/Projects/AgentChat/data"
+    "AGI_DATA", "/srv/workspace/Projects/AGI/data"
 )).expanduser()
 CHAT_DIR = DATA_DIR / "chat"
 CURSOR_DIR = DATA_DIR / "cursors"
@@ -382,7 +382,7 @@ def _sync_directory(path):
 
 
 def _atomic_write(path, data):
-    fd, name = tempfile.mkstemp(prefix=".agentchat-", dir=path.parent)
+    fd, name = tempfile.mkstemp(prefix=".agi-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)

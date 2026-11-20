@@ -10,7 +10,7 @@ from terminal_probe import Probe
 INJECTOR = '''#!/usr/bin/python3
 import os, sys
 sys.path.insert(0, ROOT)
-from agentchat import store
+from agi import store
 stage = STAGE
 original_write, original_sync = os.write, os.fsync
 original_directory, original_atomic = store._sync_directory, store._atomic_write
@@ -59,7 +59,7 @@ def atomic(path, data):
 
 os.write, os.fsync = write, sync
 store._sync_directory, store._atomic_write = directory, atomic
-from agentchat.cli import main
+from agi.cli import main
 main()
 '''
 
@@ -73,7 +73,7 @@ def main():
     stages = ('before_write', 'partial_write', 'before_fsync', 'after_fsync',
               'after_directory', 'before_sequence', 'after_sequence')
     for stage in stages:
-        with tempfile.TemporaryDirectory(prefix='agentchat-durability-',
+        with tempfile.TemporaryDirectory(prefix='agi-durability-',
                 dir='/var/tmp') as directory:
             root = Path(directory)
             data = root / 'data'

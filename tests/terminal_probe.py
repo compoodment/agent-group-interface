@@ -17,18 +17,18 @@ import time
 
 
 STARTUP_TIMEOUT = 12
-SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
+SCRATCH = os.environ.get('AGI_SCRATCH', '/var/tmp')
 
 
 class Probe:
     def __init__(self, launcher, data_directory=None):
-        self.directory=(tempfile.TemporaryDirectory(prefix='agentchat-pty-',dir=SCRATCH)
+        self.directory=(tempfile.TemporaryDirectory(prefix='agi-pty-',dir=SCRATCH)
                         if data_directory is None else None)
         self.root=Path(self.directory.name if self.directory else data_directory)
         self.master,slave=pty.openpty()
         self.original_lflag=termios.tcgetattr(slave)[3]
         fcntl.ioctl(slave,0x5414,struct.pack('HHHH',24,80,0,0))
-        env=dict(os.environ,TERM='xterm-256color',AGENTCHAT_DATA=str(self.root),AGENTCHAT_NOTIFY='0')
+        env=dict(os.environ,TERM='xterm-256color',AGI_DATA=str(self.root),AGI_NOTIFY='0')
         self.process=subprocess.Popen([str(launcher)],stdin=slave,stdout=slave,stderr=slave,env=env,start_new_session=True)
         os.close(slave)
         self.output=bytearray()

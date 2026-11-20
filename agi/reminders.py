@@ -2,7 +2,7 @@
 
 import time
 
-from agentchat import store
+from agi import store
 
 
 def wait_limit(default):

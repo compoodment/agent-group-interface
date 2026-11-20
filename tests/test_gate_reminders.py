@@ -12,26 +12,26 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentchat import cli, gate_reminders, reminders, store
+from agi import cli, gate_reminders, reminders, store
 
 
-SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
+SCRATCH = os.environ.get('AGI_SCRATCH', '/var/tmp')
 
 
 class GateReminderTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='agentchat-gate-', dir=SCRATCH)
+        self.temporary = tempfile.TemporaryDirectory(prefix='agi-gate-', dir=SCRATCH)
         self.repo = Path(self.temporary.name) / 'repo'
         self.repo.mkdir()
         subprocess.run(['git', '-C', str(self.repo), 'init', '-b', 'main'], check=True,
                        capture_output=True, text=True)
-        subprocess.run(['git', '-C', str(self.repo), 'config', 'user.name', 'AgentChat test'], check=True)
-        subprocess.run(['git', '-C', str(self.repo), 'config', 'user.email', 'agentchat-test@example.invalid'], check=True)
-        self.previous = gate_reminders.REPOSITORIES['AgentChat']
-        gate_reminders.REPOSITORIES['AgentChat'] = self.repo
+        subprocess.run(['git', '-C', str(self.repo), 'config', 'user.name', 'AGI test'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'config', 'user.email', 'agi-test@example.invalid'], check=True)
+        self.previous = gate_reminders.REPOSITORIES['AGI']
+        gate_reminders.REPOSITORIES['AGI'] = self.repo
 
     def tearDown(self):
-        gate_reminders.REPOSITORIES['AgentChat'] = self.previous
+        gate_reminders.REPOSITORIES['AGI'] = self.previous
         self.temporary.cleanup()
 
     def git(self, *arguments):
@@ -56,11 +56,11 @@ class GateReminderTests(unittest.TestCase):
         self.git('switch', 'main')
         self.git('merge', '--ff-only', 'rebased-candidate')
         self.commit('later-gate.txt', 'later\n')
-        head = gate_reminders.main_head('AgentChat')
+        head = gate_reminders.main_head('AGI')
 
-        gate_reminders.validate_commit('AgentChat', original)
-        self.assertTrue(gate_reminders.is_ancestor('AgentChat', rebased, head))
-        self.assertFalse(gate_reminders.is_ancestor('AgentChat', original, head))
+        gate_reminders.validate_commit('AGI', original)
+        self.assertTrue(gate_reminders.is_ancestor('AGI', rebased, head))
+        self.assertFalse(gate_reminders.is_ancestor('AGI', original, head))
 
     def test_cli_reminder_waits_and_dispatches_once_after_the_exact_commit_lands(self):
         self.commit('base.txt', 'base')
@@ -69,16 +69,16 @@ class GateReminderTests(unittest.TestCase):
         self.git('switch', 'main')
         data = Path(self.temporary.name) / 'chat'
         self.addCleanup(importlib.reload, store)
-        self.enterContext(mock.patch.dict(os.environ, AGENTCHAT_DATA=str(data)))
+        self.enterContext(mock.patch.dict(os.environ, AGI_DATA=str(data)))
         importlib.reload(store)
 
         task = store.append_message('user', 'verify the package')['id']
         store.take_task('codex', task)
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(['remind', '--as', 'codex', str(task), '--after-gate',
-                                      'AgentChat', candidate, '--note', 'Compare the hash']), 0)
+                                      'AGI', candidate, '--note', 'Compare the hash']), 0)
         scheduled = json.loads(output.getvalue())
-        self.assertEqual(store.list_tasks()[0]['reminder_gate'], {'project': 'AgentChat', 'commit': candidate})
+        self.assertEqual(store.list_tasks()[0]['reminder_gate'], {'project': 'AGI', 'commit': candidate})
         with mock.patch.object(gate_reminders.subprocess, 'run', wraps=subprocess.run) as probes:
             reminders.wait_limit(20)
             reminders.wait_limit(20)
@@ -96,8 +96,8 @@ class GateReminderTests(unittest.TestCase):
 
     def test_project_sha_shape_and_existing_commit_are_required(self):
         commit = self.commit('first.txt', 'first\n')
-        self.assertEqual(gate_reminders.validate_commit('AgentChat', commit), commit)
-        for project, revision in [('unknown', commit), ('AgentChat', commit[:39]), ('AgentChat', 'f' * 40)]:
+        self.assertEqual(gate_reminders.validate_commit('AGI', commit), commit)
+        for project, revision in [('unknown', commit), ('AGI', commit[:39]), ('AGI', 'f' * 40)]:
             with self.subTest(project=project, revision=revision), self.assertRaises(ValueError):
                 gate_reminders.validate_commit(project, revision)
 

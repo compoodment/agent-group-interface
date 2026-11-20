@@ -9,12 +9,12 @@ import threading
 import time
 from collections import deque
 
-from agentchat import store, ui_state
-from agentchat.ui import composer
-from agentchat.ui.composer import QUIT_WINDOW, Composer
-from agentchat.ui.desktop import Desktop
-from agentchat.ui.render import Renderer
-from agentchat.ui.text import ME, TASK, clean, fit
+from agi import store, ui_state
+from agi.ui import composer
+from agi.ui.composer import QUIT_WINDOW, Composer
+from agi.ui.desktop import Desktop
+from agi.ui.render import Renderer
+from agi.ui.text import ME, TASK, clean, fit
 
 
 HISTORY = 1000
@@ -79,7 +79,7 @@ class Screen(Renderer, Composer):
         self.focused = True
         self.away = 0
         self.desktop = Desktop()
-        self.title = "AgentChat"
+        self.title = "AGI"
         self.saved_state, self.edited_at = None, None
         self.writer = None
         self.sending = None
@@ -137,7 +137,7 @@ class Screen(Renderer, Composer):
             return
         curses.use_default_colors()
         rich = curses.COLORS >= 256
-        light = os.environ.get("AGENTCHAT_THEME") == "light"
+        light = os.environ.get("AGI_THEME") == "light"
         palette = {"user": 28 if rich and light else curses.COLOR_GREEN,
                    "claude": (166 if light else 173) if rich else curses.COLOR_YELLOW,
                    "codex": (91 if light else 140) if rich else curses.COLOR_MAGENTA,

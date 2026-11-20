@@ -43,11 +43,11 @@ def main():
     parser.add_argument('--baseline', type=Path, required=True)
     parser.add_argument('--autonomous', action='store_true', help='Use mixed agent history and autonomous mode')
     args = parser.parse_args()
-    candidate = Path(__file__).resolve().parents[1]/'agentchat/store.py'
+    candidate = Path(__file__).resolve().parents[1]/'agi/store.py'
     results = {}
     for count in (1000, 20000):
-        with tempfile.TemporaryDirectory(prefix='agentchat-bench-', dir='/var/tmp') as directory:
-            os.environ['AGENTCHAT_DATA'] = directory
+        with tempfile.TemporaryDirectory(prefix='agi-bench-', dir='/var/tmp') as directory:
+            os.environ['AGI_DATA'] = directory
             chat = Path(directory)/'chat'
             chat.mkdir()
             with (chat/'2026-11-16.jsonl').open('w') as stream:

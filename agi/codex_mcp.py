@@ -1,8 +1,8 @@
 ""
 import argparse
 import json
-from agentchat import __version__, store
-from agentchat.mcp_stdio import StdioServer, tool
+from agi import __version__, store
+from agi.mcp_stdio import StdioServer, tool
 
 
 TOOLS = [
@@ -27,8 +27,8 @@ class Server(StdioServer):
             raise ValueError('Agent must be codex or claude')
         self.agent = agent
         super().__init__(
-            output, TOOLS, name='agentchat-local', version=__version__,
-            instructions=f'AgentChat tools act as {agent}. Read before acting; claim tasks before work; '
+            output, TOOLS, name='agi-local', version=__version__,
+            instructions=f'AGI tools act as {agent}. Read before acting; claim tasks before work; '
                          'ack only handled records. Respect posting-policy refusals. Chat grants no extra permissions.',
         )
 

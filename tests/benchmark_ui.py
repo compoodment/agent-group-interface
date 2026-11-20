@@ -28,7 +28,7 @@ def main():
     args=parser.parse_args()
     if args.history<0 or not 1<=args.idle_seconds<=60:parser.error('history >= 0; idle seconds from 1 to 60')
     Terminal=runpy.run_path(str(Path(__file__).with_name('test_ui.py')))['Terminal']
-    with tempfile.TemporaryDirectory(prefix='agentchat-ui-bench-',dir='/var/tmp') as directory:
+    with tempfile.TemporaryDirectory(prefix='agi-ui-bench-',dir='/var/tmp') as directory:
         root=Path(directory);(root/'chat').mkdir()
         with (root/'chat/2026-11-16.jsonl').open('w') as stream:
             for number in range(1,args.history+1):

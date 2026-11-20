@@ -9,14 +9,14 @@ from pathlib import Path
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 PROJECTS_ROOT = Path("/srv/workspace/Projects")
 REPOSITORIES = {
-    "AgentChat": PROJECTS_ROOT / "AgentChat" / "repo",
+    "AGI": PROJECTS_ROOT / "AGI" / "repo",
     "Editor": PROJECTS_ROOT / "Editor" / "repo",
 }
 
 
 def _project_name(project):
     if not isinstance(project, str) or project not in REPOSITORIES:
-        raise ValueError("Project must be AgentChat or Editor")
+        raise ValueError("Project must be AGI or Editor")
     return project
 
 

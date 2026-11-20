@@ -11,15 +11,15 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentchat import store, ui_state
+from agi import store, ui_state
 
-SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
+SCRATCH = os.environ.get('AGI_SCRATCH', '/var/tmp')
 
 
 class UIStateTests(unittest.TestCase):
     def setUp(self):
-        self.folder=tempfile.TemporaryDirectory(prefix='agentchat-state-',dir=SCRATCH)
-        self.environment=mock.patch.dict(os.environ,AGENTCHAT_DATA=self.folder.name)
+        self.folder=tempfile.TemporaryDirectory(prefix='agi-state-',dir=SCRATCH)
+        self.environment=mock.patch.dict(os.environ,AGI_DATA=self.folder.name)
         self.environment.start()
         importlib.reload(store)
 
@@ -55,7 +55,7 @@ class UIStateTests(unittest.TestCase):
             if third:third.close()
 
     def test_process_exit_releases_lock_and_preserves_saved_draft(self):
-        code='from agentchat.ui_state import DraftSession; import os; s=DraftSession(); s.save("before abrupt exit",6); os._exit(0)'
+        code='from agi.ui_state import DraftSession; import os; s=DraftSession(); s.save("before abrupt exit",6); os._exit(0)'
         env=dict(os.environ,PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
         subprocess.run([sys.executable,'-c',code],env=env,check=True,timeout=10)
         with ui_state.DraftSession() as recovered:

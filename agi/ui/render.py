@@ -9,12 +9,12 @@ import textwrap
 import time
 from datetime import datetime
 
-from agentchat import __version__, admin_mentions, store
-from agentchat.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
-from agentchat.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, text_width, wrap
+from agi import __version__, admin_mentions, store
+from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
+from agi.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, text_width, wrap
 
 
-LINK_ROOT = os.path.realpath(os.path.expanduser(os.environ.get("AGENTCHAT_LINK_ROOT", "~")))
+LINK_ROOT = os.path.realpath(os.path.expanduser(os.environ.get("AGI_LINK_ROOT", "~")))
 INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|(?<![\w*])\*[^*\s][^*\n]*?\*(?![\w*])"
                     r"|(?<!\w)_[^_\s][^_\n]*?_(?!\w)|\[[^\[\]\n]+\]\((?:https?://|/|~/)[^)\s]+\)|https?://[^\s)>]+)")
 
@@ -678,7 +678,7 @@ class Renderer:
                 line = f"{marker}{choice.title} · {choice.description}"
                 note_rows.append((fit(line, width - 2), "menu_on" if number == selected else "dim"))
         elif self.help:
-            note_rows = [(fit(line, width - 2), "dim") for line in (HELP + [f"AgentChat {__version__}"])[:want]]
+            note_rows = [(fit(line, width - 2), "dim") for line in (HELP + [f"AGI {__version__}"])[:want]]
         else:
 
             board_visible = self.notes == self.board or self.gates_visible()

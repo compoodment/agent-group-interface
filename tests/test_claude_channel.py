@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-SCRATCH = os.environ.get("AGENTCHAT_SCRATCH") or "/var/tmp"
+SCRATCH = os.environ.get("AGI_SCRATCH") or "/var/tmp"
 
 
 
@@ -25,18 +25,18 @@ class ChannelTest(unittest.TestCase):
                  "test_an_answer_to_claude_wakes_it_like_a_mention"}
 
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="agentchat-channel-", dir=SCRATCH)
+        self.directory = tempfile.TemporaryDirectory(prefix="agi-channel-", dir=SCRATCH)
         quiet, hold = ("60", "120") if self._testMethodName in self.LONG_HOLD else ("1", "3")
-        self.env = dict(os.environ, AGENTCHAT_DATA=self.directory.name, CHANNEL_QUIET_S=quiet,
+        self.env = dict(os.environ, AGI_DATA=self.directory.name, CHANNEL_QUIET_S=quiet,
                         CHANNEL_HOLD_S=hold, PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
-        self.proc = subprocess.Popen([sys.executable, "-m", "agentchat.claude_channel"], cwd=ROOT, env=self.env,
+        self.proc = subprocess.Popen([sys.executable, "-m", "agi.claude_channel"], cwd=ROOT, env=self.env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      text=True)
         self.lines, self.raw, self.next_id = queue.Queue(), [], 1
         threading.Thread(target=self.pump, daemon=True).start()
 
-        os.environ["AGENTCHAT_DATA"] = self.directory.name
-        from agentchat import store
+        os.environ["AGI_DATA"] = self.directory.name
+        from agi import store
         import importlib
         self.store = importlib.reload(store)
 
@@ -47,7 +47,7 @@ class ChannelTest(unittest.TestCase):
         except subprocess.TimeoutExpired:
             self.proc.kill()
         self.proc.stdout.close()
-        os.environ.pop("AGENTCHAT_DATA", None)
+        os.environ.pop("AGI_DATA", None)
         self.directory.cleanup()
 
     def pump(self):
@@ -205,7 +205,7 @@ class ChannelTest(unittest.TestCase):
 
         import io
         from unittest import mock
-        from agentchat import claude_channel
+        from agi import claude_channel
         out = io.StringIO()
         channel = claude_channel.Channel(out=out)
         wait = claude_channel.store.wait_for_change
@@ -231,7 +231,7 @@ class ChannelTest(unittest.TestCase):
 
         import io
         from unittest import mock
-        from agentchat import claude_channel
+        from agi import claude_channel
         channel = claude_channel.Channel(out=io.StringIO())
         request = self.store.append_message("user", "a question")
         with mock.patch.object(claude_channel.store, "set_presence", side_effect=OSError("drive busy")), \

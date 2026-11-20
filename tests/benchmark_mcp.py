@@ -19,15 +19,15 @@ def main():
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args()
     if not args.output.resolve().is_relative_to(STORAGE):raise ValueError('Report must stay under Storage')
-    with tempfile.TemporaryDirectory(prefix='agentchat-mcp-comparison-',dir=STORAGE/'scratch') as temp:
+    with tempfile.TemporaryDirectory(prefix='agi-mcp-comparison-',dir=STORAGE/'scratch') as temp:
         root=Path(temp);cli_data=root/'cli';mcp_data=root/'mcp'
         rows=[dict(id=i,ts='2026-11-17T00:00:00+01:00',sender='user',kind='msg',
                    text=f'message {i}: unicode 🟣\n'+('sample '*20)) for i in range(1,21)]
         for data in [cli_data,mcp_data]:
             (data/'chat').mkdir(parents=True)
             (data/'chat/2026-11-17.jsonl').write_text(''.join(json.dumps(r,ensure_ascii=False)+'\n' for r in rows))
-        env=dict(os.environ,AGENTCHAT_DATA=str(mcp_data),PYTHONDONTWRITEBYTECODE='1')
-        start=time.perf_counter();proc=subprocess.Popen([str(ROOT/'bin/chat-mcp'),'--as','codex'],
+        env=dict(os.environ,AGI_DATA=str(mcp_data),PYTHONDONTWRITEBYTECODE='1')
+        start=time.perf_counter();proc=subprocess.Popen([str(ROOT/'bin/agi-mcp'),'--as','codex'],
               cwd=root,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         sequence=0
         def rpc(method,params):
@@ -44,8 +44,8 @@ def main():
             if result.get('isError'):raise RuntimeError(result)
             text=result['content'][0]['text'];return json.loads(text),len(text.encode()),wire_bytes
         def cli(*words):
-            result=subprocess.run([str(ROOT/'bin/chat'),*words],cwd=root,
-                   env=dict(os.environ,AGENTCHAT_DATA=str(cli_data),PYTHONDONTWRITEBYTECODE='1'),
+            result=subprocess.run([str(ROOT/'bin/agi'),*words],cwd=root,
+                   env=dict(os.environ,AGI_DATA=str(cli_data),PYTHONDONTWRITEBYTECODE='1'),
                    capture_output=True,text=True,timeout=10)
             if result.returncode not in (0,2):raise RuntimeError(result.stderr)
             return result.stdout

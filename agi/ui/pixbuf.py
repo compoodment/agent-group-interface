@@ -10,7 +10,7 @@ ADDRESS_SPACE = 1536 << 20
 
 def _helper(*args, timeout=TIMEOUT_S):
     try:
-        done = subprocess.run([sys.executable, "-m", "agentchat.ui.pixbuf", *map(str, args)], capture_output=True,
+        done = subprocess.run([sys.executable, "-m", "agi.ui.pixbuf", *map(str, args)], capture_output=True,
                               timeout=timeout, stdin=subprocess.DEVNULL,
                               cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     except (OSError, subprocess.SubprocessError):

@@ -13,15 +13,15 @@ import time
 import unittest
 from unittest import mock
 
-from agentchat import store
+from agi import store
 
-SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
+SCRATCH = os.environ.get('AGI_SCRATCH', '/var/tmp')
 
 
 class StoreFixture(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix='agentchat-test-', dir=SCRATCH)
-        self.environment = mock.patch.dict(os.environ, AGENTCHAT_DATA=self.directory.name)
+        self.directory = tempfile.TemporaryDirectory(prefix='agi-test-', dir=SCRATCH)
+        self.environment = mock.patch.dict(os.environ, AGI_DATA=self.directory.name)
         self.environment.start()
         importlib.reload(store)
 
@@ -117,7 +117,7 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.get_ack('codex'),second)
 
     def test_concurrent_process_writers(self):
-        code = 'from agentchat import store; [store.append_message("user", str(i)) for i in range(15)]'
+        code = 'from agi import store; [store.append_message("user", str(i)) for i in range(15)]'
         env=dict(os.environ, PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
         processes=[subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.DEVNULL) for _ in range(4)]
         for process in processes:self.assertEqual(process.wait(timeout=20),0)
@@ -406,17 +406,17 @@ class StoreTests(StoreFixture):
         store.take_task("codex", task_id)
         commit = "a" * 40
         with mock.patch.object(store.gate_reminders, "validate_commit"):
-            reminder = store.schedule_gate_reminder("user", task_id, "AgentChat", commit,
+            reminder = store.schedule_gate_reminder("user", task_id, "AGI", commit,
                                                    "Check the rebased build.\nKeep @codex informed.")
-        self.assertEqual((reminder["trigger"], reminder["project"], reminder["commit"]), ("gate", "AgentChat", commit))
+        self.assertEqual((reminder["trigger"], reminder["project"], reminder["commit"]), ("gate", "AGI", commit))
         listed = next(row for row in store.list_tasks() if row["id"] == task_id)
-        self.assertEqual(listed["reminder_gate"], {"project": "AgentChat", "commit": commit})
+        self.assertEqual(listed["reminder_gate"], {"project": "AGI", "commit": commit})
         self.assertNotIn("reminder_due", listed)
         with mock.patch.object(store.gate_reminders, "main_head", return_value="b" * 40) as head, \
              mock.patch.object(store.gate_reminders, "is_ancestor", return_value=False) as ancestor:
             self.assertEqual(store.dispatch_gate_reminders(), [])
-            head.assert_called_once_with("AgentChat")
-            ancestor.assert_called_once_with("AgentChat", commit, "b" * 40)
+            head.assert_called_once_with("AGI")
+            ancestor.assert_called_once_with("AGI", commit, "b" * 40)
 
         store.release_task("codex", task_id, note="Gate finished while this was unclaimed.")
         store.take_task("claude", task_id)
@@ -424,8 +424,8 @@ class StoreTests(StoreFixture):
              mock.patch.object(store.gate_reminders, "is_ancestor", return_value=True) as ancestor:
             notices = store.dispatch_gate_reminders()
             self.assertEqual(len(notices), 1)
-            head.assert_called_once_with("AgentChat")
-            ancestor.assert_called_once_with("AgentChat", commit, "c" * 40)
+            head.assert_called_once_with("AGI")
+            ancestor.assert_called_once_with("AGI", commit, "c" * 40)
         notice = notices[0]
         self.assertEqual(notice["task_reminder_ids"], [reminder["id"]])
         self.assertTrue(store.addressed_to(notice, "claude"))
@@ -459,10 +459,10 @@ class StoreTests(StoreFixture):
         timed = store.schedule_reminder("user", task_id, due_at)
         with mock.patch.object(store.gate_reminders, "validate_commit"):
             with self.assertRaises(store.ClaimConflict):
-                store.schedule_gate_reminder("user", task_id, "AgentChat", "e" * 40)
+                store.schedule_gate_reminder("user", task_id, "AGI", "e" * 40)
         store.cancel_reminder("user", task_id, timed["id"])
         with mock.patch.object(store.gate_reminders, "validate_commit"):
-            gate = store.schedule_gate_reminder("user", task_id, "AgentChat", "e" * 40)
+            gate = store.schedule_gate_reminder("user", task_id, "AGI", "e" * 40)
             with self.assertRaises(store.ClaimConflict):
                 store.schedule_reminder("user", task_id, due_at + 60)
         cancelled = store.cancel_reminder("user", task_id, gate["id"])
@@ -484,7 +484,7 @@ class StoreTests(StoreFixture):
         task_id = self.user("cancel during the main-ref check")["id"]
         store.take_task("codex", task_id)
         with mock.patch.object(store.gate_reminders, "validate_commit"):
-            reminder = store.schedule_gate_reminder("user", task_id, "AgentChat", "1" * 40)
+            reminder = store.schedule_gate_reminder("user", task_id, "AGI", "1" * 40)
 
         def reaches_main(project, commit, head):
             store.cancel_reminder("user", task_id, reminder["id"])
@@ -533,11 +533,11 @@ class StoreTests(StoreFixture):
         self.assertIn("finite non-negative", invalid.stderr)
 
     def test_claim_overlap_release_and_escape(self):
-        store.append_message('codex','agentchat','claim')
-        with self.assertRaises(store.ClaimConflict):store.append_message('claude','agentchat/ui.py','claim')
-        with self.assertRaises(store.ClaimConflict):store.append_message('claude','agentchat','release')
+        store.append_message('codex','agi','claim')
+        with self.assertRaises(store.ClaimConflict):store.append_message('claude','agi/ui.py','claim')
+        with self.assertRaises(store.ClaimConflict):store.append_message('claude','agi','release')
         with self.assertRaises(ValueError):store.append_message('codex','../outside','claim')
-        store.append_message('codex','agentchat','release')
+        store.append_message('codex','agi','release')
         self.assertEqual(store.active_claims(),{})
 
     def test_normalized_file_claim_cannot_use_task_namespace(self):
@@ -640,7 +640,7 @@ class StoreTests(StoreFixture):
     def test_repeated_unacked_wait_preserves_working_since(self):
         active = store.set_presence('codex', 'working', 'native turn')
         self.user()
-        launcher = Path(store.__file__).resolve().parents[1] / 'bin/chat'
+        launcher = Path(store.__file__).resolve().parents[1] / 'bin/agi'
         def wait():
             subprocess.run([str(launcher), 'wait', '--as', 'codex', '--timeout', '0.05'],
                            capture_output=True, text=True, check=True, timeout=10)
@@ -656,7 +656,7 @@ class StoreTests(StoreFixture):
         records = [store.append_message('user', 'hello\n"quotes" · violet', request_id='a'*32),
                    store.append_message('codex', 'README.md', 'claim'),
                    store.append_message('codex', 'README.md', 'release')]
-        launcher = Path(store.__file__).resolve().parents[1] / 'bin/chat'
+        launcher = Path(store.__file__).resolve().parents[1] / 'bin/agi'
         command = [str(launcher), 'wait', '--as', 'codex', '--timeout', '0']
         full = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10)
         compact = subprocess.run(command + ['--compact'], capture_output=True, text=True, check=True, timeout=10)
@@ -670,7 +670,7 @@ class StoreTests(StoreFixture):
         self.assertEqual((empty.returncode, empty.stdout), (2, ''))
 
     def test_nonblocking_cli_wait_does_not_overwrite_watcher_presence(self):
-        launcher = Path(store.__file__).resolve().parents[1] / 'bin/chat'
+        launcher = Path(store.__file__).resolve().parents[1] / 'bin/agi'
         lease = store.set_presence('codex', 'working', 'active turn')
         command = [str(launcher), 'wait', '--as', 'codex', '--timeout', '0', '--compact']
         empty = subprocess.run(command, capture_output=True, text=True, timeout=10)
@@ -685,15 +685,15 @@ class StoreTests(StoreFixture):
     def test_cli_version_matches_release_file_without_creating_runtime_data(self):
         root=Path(store.__file__).resolve().parents[1]
         target=Path(self.directory.name)/'unused-version-data'
-        result=subprocess.run([str(root/'bin/chat'),'--version'],cwd=self.directory.name,
-                    env=dict(os.environ,AGENTCHAT_DATA=str(target)),capture_output=True,text=True,timeout=10)
+        result=subprocess.run([str(root/'bin/agi'),'--version'],cwd=self.directory.name,
+                    env=dict(os.environ,AGI_DATA=str(target)),capture_output=True,text=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stderr)
         expected=(root/'VERSION').read_text(encoding='ascii').strip()
-        self.assertEqual(result.stdout,f'AgentChat {expected}\n')
+        self.assertEqual(result.stdout,f'AGI {expected}\n')
         self.assertFalse(target.exists())
 
     def test_cli_wait_lease_and_exit_codes(self):
-        launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
+        launcher=Path(store.__file__).resolve().parents[1]/'bin/agi'
         result=subprocess.run([str(launcher),'wait','--as','codex','--timeout','0.05'],capture_output=True,text=True)
         self.assertEqual(result.returncode,2,result.stderr)
         self.assertEqual(store.get_presence()['codex']['state'],'idle')
@@ -878,7 +878,7 @@ class StoreTests(StoreFixture):
 
     def test_dead_writer_releases_advisory_lock(self):
         store.get_ack('codex')
-        code='from agentchat import store; import time; ctx=store._locked(exclusive=True); ctx.__enter__(); print("locked",flush=True); time.sleep(20)'
+        code='from agi import store; import time; ctx=store._locked(exclusive=True); ctx.__enter__(); print("locked",flush=True); time.sleep(20)'
         env=dict(os.environ,PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
         process=subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.PIPE,text=True)
         try:
@@ -897,7 +897,7 @@ class StoreTests(StoreFixture):
         recent[0]['text']='external mutation'
         self.assertEqual(store.read_recent(2)[0]['text'],'message 3')
         self.assertEqual(store.read_recent(0),[])
-        launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
+        launcher=Path(store.__file__).resolve().parents[1]/'bin/agi'
         for args,expected in [(['log','--last','2'],[4,5]),(['show','2'],[2])]:
             result=subprocess.run([str(launcher),*args],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)
@@ -992,7 +992,7 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.search_messages('strasse',limit=0),[])
         self.assertEqual(store.get_ack('codex'),0)
         with self.assertRaises(ValueError):store.search_messages('   ')
-        launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
+        launcher=Path(store.__file__).resolve().parents[1]/'bin/agi'
         result=subprocess.run([str(launcher),'search','strasse','--last','1','--before','3'],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout)['id'],1)
@@ -1026,7 +1026,7 @@ class StoreTests(StoreFixture):
 
     def test_concurrent_request_retries_have_one_id(self):
         token='b'*32
-        code=f'from agentchat import store; print(store.append_message("user","concurrent intent",request_id="{token}")["id"])'
+        code=f'from agi import store; print(store.append_message("user","concurrent intent",request_id="{token}")["id"])'
         env=dict(os.environ,PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
         processes=[subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.PIPE,text=True) for _ in range(2)]
         ids=[]
@@ -1209,7 +1209,7 @@ class PolicyTests(StoreFixture):
         self.assertTrue(store.guard_status()['blocked'])
 
     def test_cli_custom_pause_resume(self):
-        launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
+        launcher=Path(store.__file__).resolve().parents[1]/'bin/agi'
         def command(*args):
             result=subprocess.run([str(launcher),*args],capture_output=True,text=True,check=True)
             return json.loads(result.stdout)
@@ -1223,7 +1223,7 @@ class PolicyTests(StoreFixture):
         self.assertEqual((normal['mode'], normal['limit']), ('normal', 5))
 
     def test_shared_normal_rate_is_atomic_between_processes(self):
-        launcher=Path(store.__file__).resolve().parents[1]/'bin/chat'
+        launcher=Path(store.__file__).resolve().parents[1]/'bin/agi'
         children=[subprocess.Popen([str(launcher),'say','--from',store.AGENTS[i%2],str(i)],
                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) for i in range(12)]
         self.assertEqual(sorted(p.wait(timeout=15) for p in children),[0]*5+[1]*7)

@@ -17,17 +17,17 @@ import unittest
 from unittest import mock
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agentchat import bridge, reminders, store
-from agentchat.codex_client import CodexSession, MAX_MESSAGE, session_id
+from agi import bridge, reminders, store
+from agi.codex_client import CodexSession, MAX_MESSAGE, session_id
 
 THREAD = '11111111-1111-4111-8111-111111111111'
-SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
+SCRATCH = os.environ.get('AGI_SCRATCH', '/var/tmp')
 
 
 class BridgeTests(unittest.TestCase):
     def setUp(self):
-        self.folder=tempfile.TemporaryDirectory(prefix='agentchat-bridge-',dir=SCRATCH)
-        self.env=mock.patch.dict(os.environ,AGENTCHAT_DATA=self.folder.name,CODEX_THREAD_ID=THREAD,AGENTCHAT_CODEX_SOCKET=str(Path(self.folder.name)/'absent.sock'));self.env.start();importlib.reload(store)
+        self.folder=tempfile.TemporaryDirectory(prefix='agi-bridge-',dir=SCRATCH)
+        self.env=mock.patch.dict(os.environ,AGI_DATA=self.folder.name,CODEX_THREAD_ID=THREAD,AGI_CODEX_SOCKET=str(Path(self.folder.name)/'absent.sock'));self.env.start();importlib.reload(store)
         bridge._update(enabled=True,thread=THREAD)
         self.now=1000.;self.calls=[];self.native=mock.Mock();self.native.status.return_value='idle'
         self.controller=bridge.Controller(self.native,enqueue=self.enqueue,clock=lambda:self.now)
@@ -348,12 +348,12 @@ class ProcessDeliveryTests(unittest.TestCase):
         from bridge_native_fixture import NativeFixture, socket_address
         resources = ExitStack()
         self.addCleanup(resources.close)
-        directory = resources.enter_context(tempfile.TemporaryDirectory(prefix='agentchat-delivery-', dir=SCRATCH))
+        directory = resources.enter_context(tempfile.TemporaryDirectory(prefix='agi-delivery-', dir=SCRATCH))
         address = resources.enter_context(socket_address(directory, 'native.sock'))
         self.native = NativeFixture(directory, THREAD, address)
         resources.callback(self.native.close)
-        resources.enter_context(mock.patch.dict(os.environ, AGENTCHAT_DATA=directory,
-            CODEX_THREAD_ID=THREAD, AGENTCHAT_CODEX_SOCKET=str(self.native.path),
+        resources.enter_context(mock.patch.dict(os.environ, AGI_DATA=directory,
+            CODEX_THREAD_ID=THREAD, AGI_CODEX_SOCKET=str(self.native.path),
             FAKE_NATIVE_ROOT=directory, PATH=str(self.native.bin)+os.pathsep+os.environ['PATH']))
         importlib.reload(store)
         self.children=[]
@@ -377,7 +377,7 @@ class ProcessDeliveryTests(unittest.TestCase):
         self.fail('delivery condition timed out: '+json.dumps(bridge.status()))
 
     def cli(self, *args, code=0):
-        result=subprocess.run([sys.executable,'-m','agentchat.cli',*args],
+        result=subprocess.run([sys.executable,'-m','agi.cli',*args],
             cwd=store.CHECKOUT_ROOT,capture_output=True,text=True,timeout=8)
         self.assertEqual(result.returncode,code,result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines()]
@@ -457,7 +457,7 @@ class ProcessDeliveryTests(unittest.TestCase):
 class TransportTests(unittest.TestCase):
     def test_real_unix_websocket_handshake_ping_fragmentation_and_thread_identity(self):
         from bridge_native_fixture import socket_address
-        with (tempfile.TemporaryDirectory(prefix='agentchat-ws-',dir=SCRATCH) as directory,
+        with (tempfile.TemporaryDirectory(prefix='agi-ws-',dir=SCRATCH) as directory,
               socket_address(directory, 's') as path):
             server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);server.bind(str(path));server.listen(1)
             failures=[]

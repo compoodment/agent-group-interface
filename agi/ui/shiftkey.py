@@ -10,7 +10,7 @@ _x = None
 
 
 def shift_held():
-    stand_in = os.environ.get("AGENTCHAT_SHIFT_FILE")
+    stand_in = os.environ.get("AGI_SHIFT_FILE")
     if stand_in:
         return os.path.exists(stand_in)
     global _x
@@ -42,7 +42,7 @@ def _alive(display, library):
 
 
 def _open():
-    if os.environ.get("AGENTCHAT_SHIFT_ENTER") == "0" or not os.environ.get("DISPLAY"):
+    if os.environ.get("AGI_SHIFT_ENTER") == "0" or not os.environ.get("DISPLAY"):
         return False
     name = ctypes.util.find_library("X11")
     if not name:

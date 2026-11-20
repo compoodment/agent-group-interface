@@ -27,7 +27,7 @@ class CodexSession:
     def __init__(self, thread, *, socket_path=None, timeout=3):
         self.thread = session_id(thread)
         codex_home = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex')))
-        self.path = socket_path or os.environ.get('AGENTCHAT_CODEX_SOCKET') or codex_home.joinpath('app-server-control', 'app-server-control.sock')
+        self.path = socket_path or os.environ.get('AGI_CODEX_SOCKET') or codex_home.joinpath('app-server-control', 'app-server-control.sock')
         self.timeout, self.sock, self.buffer, self.counter = timeout, None, b'', 0
 
     def close(self):
@@ -127,7 +127,7 @@ class CodexSession:
         expected = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
         if lines[0] != 'HTTP/1.1 101 Switching Protocols' or fields.get('sec-websocket-accept') != expected:
             raise OSError('Codex local WebSocket handshake was rejected')
-        self._request('initialize', dict(clientInfo=dict(name='agentchat_bridge', version='1')))
+        self._request('initialize', dict(clientInfo=dict(name='agi_bridge', version='1')))
         self._send(json.dumps(dict(method='initialized')).encode())
 
     def status(self):

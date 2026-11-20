@@ -21,7 +21,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = str(ROOT / "bin" / "chat")
-SCRATCH = os.environ.get("AGENTCHAT_SCRATCH") or "/var/tmp"
+SCRATCH = os.environ.get("AGI_SCRATCH") or "/var/tmp"
 
 
 
@@ -180,11 +180,11 @@ class ChatScreen:
 
     def __init__(self, data, rows=24, cols=80, background=None, **env):
         self.data = data
-        self.env = dict(os.environ, AGENTCHAT_DATA=data, TERM="xterm-256color", **env)
+        self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **env)
         if background is None:
-            self.env.setdefault("AGENTCHAT_THEME", "dark")
+            self.env.setdefault("AGI_THEME", "dark")
         else:
-            self.env.pop("AGENTCHAT_THEME", None)
+            self.env.pop("AGI_THEME", None)
         self.env.pop("NO_COLOR", None)
         self.term = Terminal(rows, cols)
         self.raw = b""
@@ -279,18 +279,18 @@ class ChatScreen:
 
 JOURNAL_SHIM = """
 import os, time
-from agentchat import store
+from agi import store
 _atomic_json = store._atomic_json
 
 def _journal(path, value):
     # Only the pending-send journal write, where the real stall happened.
     if isinstance(value, dict) and "pending_send" in value:
-        while os.path.exists(os.environ["AGENTCHAT_TEST_GATE"]):
+        while os.path.exists(os.environ["AGI_TEST_GATE"]):
             time.sleep(0.05)
-        if os.path.exists(os.environ["AGENTCHAT_TEST_FAIL"]):
+        if os.path.exists(os.environ["AGI_TEST_FAIL"]):
             raise OSError(5, "injected journal failure")
     elif isinstance(value, dict) and "draft" in value:      # an ordinary draft save
-        if os.path.exists(os.environ["AGENTCHAT_TEST_FAIL"] + "-saves"):
+        if os.path.exists(os.environ["AGI_TEST_FAIL"] + "-saves"):
             raise OSError(5, "injected save failure")
     return _atomic_json(path, value)
 
@@ -315,18 +315,18 @@ def seed(data, count):
 
 def admin_ack(data, message_id):
     ""
-    code = ("import sys; sys.path.insert(0, sys.argv[1]); from agentchat import admin_mentions as a; "
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from agi import admin_mentions as a; "
             "a.acknowledge(int(sys.argv[2]))")
-    subprocess.run([sys.executable, "-c", code, str(ROOT), str(message_id)], env=dict(os.environ, AGENTCHAT_DATA=data),
+    subprocess.run([sys.executable, "-c", code, str(ROOT), str(message_id)], env=dict(os.environ, AGI_DATA=data),
                    check=True)
 
 
 def woke(data, agent, last, first=None):
     ""
-    code = ("import sys; sys.path.insert(0, sys.argv[1]); from agentchat import store; "
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from agi import store; "
             "store.woke(sys.argv[2], int(sys.argv[3]), first_id=int(sys.argv[4]))")
     subprocess.run([sys.executable, "-c", code, str(ROOT), agent, str(last), str(first or last)],
-                   env=dict(os.environ, AGENTCHAT_DATA=data), check=True)
+                   env=dict(os.environ, AGI_DATA=data), check=True)
 
 
 class SubmitTests(unittest.TestCase):
@@ -336,7 +336,7 @@ class SubmitTests(unittest.TestCase):
         import sys
         from unittest import mock
         sys.path.insert(0, str(ROOT))
-        from agentchat import store, ui
+        from agi import store, ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight, screen.cache = None, {}
         screen.writer, screen.sending = None, None
@@ -359,7 +359,7 @@ class LinkHintTests(unittest.TestCase):
     def test_an_image_shows_its_size_a_report_its_title_and_a_gone_file_says_so(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat.ui import render
+        from agi.ui import render
         with tempfile.TemporaryDirectory() as folder:
             picture = Path(folder) / "shot.png"
             picture.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 1100, 680)
@@ -381,7 +381,7 @@ class MentionAndActivityTests(unittest.TestCase):
     def test_the_users_highlight_follows_the_stores_mention_rule(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat import ui
+        from agi import ui
         mentions = lambda text: ui.Screen.mentions_me({"text": text})
         self.assertTrue(mentions("@user please look"))
         self.assertTrue(mentions("and @exampleuser too"))
@@ -392,7 +392,7 @@ class MentionAndActivityTests(unittest.TestCase):
     def test_a_file_claim_that_looks_like_a_task_does_not_break_the_status_row(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat import ui
+        from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.presence = {"claude": {"state": "working"}, "codex": {"state": "listening"}}
         screen.claims = {"task:abc": "claude", "task:²": "claude", "task:12": "claude"}
@@ -408,7 +408,7 @@ class WrapAndShiftTests(unittest.TestCase):
     def test_punctuation_stays_with_a_styled_word(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat.ui.text import wrap
+        from agi.ui.text import wrap
         for width in range(12, 30):
             rows = wrap([], "", [("aaaa bbbb ", 0), ("bold", 1), (". Next (", 0), ("@user", 2), (") ok", 0)], width)
             for row in rows[1:]:
@@ -418,7 +418,7 @@ class WrapAndShiftTests(unittest.TestCase):
 
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat.ui.text import clusters
+        from agi.ui.text import clusters
         self.assertEqual(clusters("e\u0301x"), [0, 2, 3])
         self.assertEqual(clusters("👍🏽!"), [0, 2, 3])
         self.assertEqual(clusters("👨\u200d👩\u200d👧x"), [0, 5, 6])
@@ -429,7 +429,7 @@ class WrapAndShiftTests(unittest.TestCase):
 
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat import ui
+        from agi import ui
         block = [([("● claude", 0)], None, False), ([("  line one", 0)], None, False),
                  ([("  the quick brown", 0)], None, False), ([("  fox jumps", 0)], None, False)]
         self.assertEqual(ui.Screen._match_row(block, "brown fox"), 2)
@@ -442,7 +442,7 @@ class WrapAndShiftTests(unittest.TestCase):
         import sys
         from unittest import mock
         sys.path.insert(0, str(ROOT))
-        from agentchat.ui import shiftkey
+        from agi.ui import shiftkey
         ours, theirs = socket.socketpair()
         library = mock.Mock()
         library.XConnectionNumber.return_value = ours.fileno()
@@ -458,7 +458,7 @@ class ChipTests(unittest.TestCase):
     def screen(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat import ui
+        from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight, screen.cache = None, {}
         screen.writer, screen.sending = None, None
@@ -473,7 +473,7 @@ class ChipTests(unittest.TestCase):
     def test_a_chip_sends_without_its_edge_newlines_and_whitespace_alone_is_not_sent(self):
 
         from unittest import mock
-        from agentchat import store
+        from agi import store
         sent = []
         screen = self.screen()
         screen.drafts, screen.view, screen.scroll, screen.unseen = None, None, 0, {}
@@ -490,8 +490,8 @@ class ChipTests(unittest.TestCase):
 
         import tempfile
         from unittest import mock
-        from agentchat import store
-        from agentchat.ui import pixbuf
+        from agi import store
+        from agi.ui import pixbuf
         ref = {"path": "attachments/" + "a" * 64 + ".png", "width": 1200, "height": 800}
         sent = []
         screen = self.screen()
@@ -541,7 +541,7 @@ class ChipTests(unittest.TestCase):
         screen.paste("x" * 1001)
         screen.key(curses.KEY_BACKSPACE)
         self.assertEqual(screen.draft, "👍\u200d")
-        from agentchat.ui.text import clusters
+        from agi.ui.text import clusters
         self.assertEqual(clusters("👍\u200d\U00020000"), [0, 2, 3])
         screen.draft, screen.cursor, screen.chips = "", 0, {}
         screen.paste("y" * 1001)
@@ -641,7 +641,7 @@ class GroupingTests(unittest.TestCase):
     def test_mixed_timestamp_kinds_never_group_or_crash(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat import ui
+        from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight, screen.cache, screen.by_id = None, {}, {}
         screen.writer, screen.sending = None, None
@@ -657,7 +657,7 @@ class DraftEditingTests(unittest.TestCase):
     def screen(self, width=20):
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat import ui
+        from agi import ui
         screen = ChipTests.screen(self)
         screen.history, screen.stash, screen.saved_draft = ["old message"], "", ("", {})
         screen.win = type("Window", (), {"getmaxyx": lambda self: (24, width)})()
@@ -795,7 +795,7 @@ class DraftEditingTests(unittest.TestCase):
 
     def test_find_asks_the_store_for_older_messages_only(self):
         from unittest import mock
-        from agentchat import store
+        from agi import store
         screen = self.screen(width=80)
         screen.messages, screen.view, screen.found = [{"id": 900, "kind": "msg", "text": "recent"}], None, None
         asked = []
@@ -816,7 +816,7 @@ class WhoTests(unittest.TestCase):
 
     def rows(self, timings, mode=None, state="idle"):
         from unittest import mock
-        from agentchat import store
+        from agi import store
         screen = ChipTests.screen(self)
         screen.presence, screen.messages = {"claude": {"state": state}}, []
         screen.guard = {"mode": mode, "blocked": mode in ("paused", "wait")}
@@ -882,7 +882,7 @@ class TaskTests(unittest.TestCase):
         screen = self.screen()
         self.assertEqual(screen.task_rows(), [("Checking tasks…", "dim")])
         screen.task_list = []
-        self.assertIn("chat take", screen.task_rows()[0][0])
+        self.assertIn("agi take", screen.task_rows()[0][0])
         screen.task_list = [
             {"id": 9, "text": "and the docs", "state": "claimed", "owner": "claude", "result": None, "event_ts": ago(2)},
             {"id": 7, "text": "fix the water", "state": "done", "owner": "codex", "result": "in f4974b8",
@@ -915,7 +915,7 @@ class ReplyCommandTests(unittest.TestCase):
         import sys
         from unittest import mock
         sys.path.insert(0, str(ROOT))
-        from agentchat import store, ui
+        from agi import store, ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight, screen.cache = None, {}
         screen.writer, screen.sending = None, None
@@ -944,7 +944,7 @@ class ModeTests(unittest.TestCase):
     def screen(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat import ui
+        from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight, screen.cache = None, {}
         screen.writer, screen.sending = None, None
@@ -954,7 +954,7 @@ class ModeTests(unittest.TestCase):
 
     def test_mode_commands_call_the_policy(self):
         from unittest import mock
-        from agentchat import store
+        from agi import store
         screen, calls = self.screen(), []
         policy = lambda mode, **kw: calls.append((mode, kw)) or {"mode": mode}
         with mock.patch.object(store, "set_policy", policy, create=True), \
@@ -988,7 +988,7 @@ class ModifiedKeyTests(unittest.TestCase):
     def test_reports_decode_to_familiar_keys(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat.ui.keys import decode
+        from agi.ui.keys import decode
         cases = {
             "[13;2u": ("newline",), "[27;2;13~": ("newline",), "[13;3u": ("newline",), "[13;5u": ("newline",),
             "[13u": ("key", "\r"), "[57414;2u": ("newline",), "[27u": ("escape",), "[99;5u": ("key", "\x03"),
@@ -1015,7 +1015,7 @@ class MentionTests(unittest.TestCase):
     def test_only_exact_mentions_of_the_user_count(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from agentchat import ui
+        from agi import ui
         def mine(text):
             return ui.Screen.mentions_me({"text": text})
         self.assertTrue(mine("@user look"))
@@ -1032,7 +1032,7 @@ class ReadMarkLogicTests(unittest.TestCase):
         import sys
         from collections import deque
         sys.path.insert(0, str(ROOT))
-        from agentchat import ui
+        from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.messages, screen.by_id = deque(messages), {m["id"]: m for m in messages}
         screen.cache, screen.marks, screen.acks, screen.wakes = {}, {}, acks or {}, wakes or {}
@@ -1097,7 +1097,7 @@ class ReadMarkLogicTests(unittest.TestCase):
 class ScreenCase(unittest.TestCase):
     ""
     def setUp(self):
-        self.folder = tempfile.TemporaryDirectory(prefix="agentchat-ui-", dir=SCRATCH)
+        self.folder = tempfile.TemporaryDirectory(prefix="agi-ui-", dir=SCRATCH)
         self.data = os.path.join(self.folder.name, "data")
         self.screen = None
         self.others = []
@@ -1150,12 +1150,12 @@ class ChatScreenTests(ScreenCase):
     def test_gates_is_read_only_and_dismisses_on_the_next_key(self):
         screen = self.open(rows=8, cols=30)
         screen.type("/gates\r")
-        self.assertTrue(screen.until(lambda: "AgentChat ·" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "AGI ·" in screen.term.text()))
         self.assertIn("❯", screen.term.text())
         self.assertEqual(screen.messages(), [])
         screen.type("x")
         self.assertTrue(screen.until(lambda: "❯ x" in screen.term.text()))
-        self.assertNotIn("AgentChat ·", screen.term.text())
+        self.assertNotIn("AGI ·", screen.term.text())
 
     def test_reminder_schedule_and_cancel_are_visible_without_posting_as_user(self):
         screen = self.open()
@@ -1274,10 +1274,10 @@ class ChatScreenTests(ScreenCase):
 
     def test_light_markdown_is_rendered(self):
         screen = self.open()
-        screen.chat("say", "--from", "codex", "Run `chat show 5` **now**\n- first item\n```py\nx = 1\n```")
+        screen.chat("say", "--from", "codex", "Run `agi show 5` **now**\n- first item\n```py\nx = 1\n```")
         self.assertTrue(screen.until(lambda: "• first item" in screen.term.text()))
         text = screen.term.text()
-        self.assertIn("Run chat show 5 now", text)
+        self.assertIn("Run agi show 5 now", text)
         self.assertIn("│ x = 1", text)
         self.assertNotIn("```", text)
 
@@ -1310,14 +1310,14 @@ class ChatScreenTests(ScreenCase):
         import importlib
         import sys
         sys.path.insert(0, str(ROOT))
-        os.environ["AGENTCHAT_DATA"] = self.data
+        os.environ["AGI_DATA"] = self.data
         try:
-            from agentchat import store, ui_state
+            from agi import store, ui_state
             importlib.reload(store)
             with ui_state.DraftSession() as drafts:
                 drafts.save(f"see {label} done", 0, {label: paste}, 1)
         finally:
-            os.environ.pop("AGENTCHAT_DATA", None)
+            os.environ.pop("AGI_DATA", None)
             importlib.reload(store)
         screen = self.open()
         self.assertTrue(screen.until(lambda: f"see {label} done" in screen.term.text()))
@@ -1396,7 +1396,7 @@ class ChatScreenTests(ScreenCase):
         fake = os.path.join(self.folder.name, "fake-notify")
         Path(fake).write_text(f"#!/bin/sh\nprintf '%s|' \"$@\" >> {record}\necho >> {record}\n")
         os.chmod(fake, 0o755)
-        screen = self.open(AGENTCHAT_NOTIFY_CMD=fake)
+        screen = self.open(AGI_NOTIFY_CMD=fake)
         screen.type("\x1b[O")
         screen.chat("say", "--from", "codex", "@user are you there?")
         self.assertTrue(screen.until(lambda: os.path.exists(record) and "are you there" in Path(record).read_text()))
@@ -1469,7 +1469,7 @@ class ChatScreenTests(ScreenCase):
 
     def test_shift_enter_starts_a_new_line_and_enter_alone_sends(self):
         shift = os.path.join(self.folder.name, "shift-held")
-        screen = self.open(AGENTCHAT_SHIFT_FILE=shift)
+        screen = self.open(AGI_SHIFT_FILE=shift)
         screen.type("first line")
         Path(shift).touch()
         screen.type("\r")
@@ -1488,8 +1488,8 @@ class ChatScreenTests(ScreenCase):
         fake = os.path.join(self.folder.name, "fake-notify")
         Path(fake).write_text(f"#!/bin/sh\nprintf '%s|' \"$@\" >> {record}\necho >> {record}\n")
         os.chmod(fake, 0o755)
-        first = self.open(AGENTCHAT_NOTIFY_CMD=fake)
-        second = ChatScreen(self.data, AGENTCHAT_NOTIFY_CMD=fake)
+        first = self.open(AGI_NOTIFY_CMD=fake)
+        second = ChatScreen(self.data, AGI_NOTIFY_CMD=fake)
         self.others.append(second)
         for screen in (first, second):
             self.assertTrue(screen.until(lambda: screen.term.text().strip()))
@@ -1512,10 +1512,10 @@ class ChatScreenTests(ScreenCase):
         screen.type("\x1b[O")
         screen.chat("say", "--from", "codex", "one")
         screen.chat("say", "--from", "claude", "two")
-        self.assertTrue(screen.until(lambda: b"\x1b]0;AgentChat (2)\x07" in screen.raw))
+        self.assertTrue(screen.until(lambda: b"\x1b]0;AGI (2)\x07" in screen.raw))
         screen.type("\x1b[I")
-        self.assertTrue(screen.until(lambda: screen.raw.rfind(b"\x1b]0;AgentChat\x07")
-                                     > screen.raw.rfind(b"AgentChat (2)")))
+        self.assertTrue(screen.until(lambda: screen.raw.rfind(b"\x1b]0;AGI\x07")
+                                     > screen.raw.rfind(b"AGI (2)")))
 
     def test_close_messages_from_one_agent_share_a_header(self):
         screen = self.open()
@@ -1590,7 +1590,7 @@ class ChatScreenTests(ScreenCase):
 
     def test_export_writes_a_markdown_range_and_who_counts_unread(self):
         exports = os.path.join(self.folder.name, "exports")
-        screen = self.open(AGENTCHAT_EXPORTS=exports)
+        screen = self.open(AGI_EXPORTS=exports)
         for text in ("first", "second", "third"):
             screen.chat("say", "--from", "codex", text)
         screen.until(lambda: "third" in screen.term.text())
@@ -1641,7 +1641,7 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "unread" in screen.term.text()))
 
     def test_command_search_finds_an_action_in_the_smallest_terminal(self):
-        screen = self.open(rows=8, cols=30, AGENTCHAT_THEME="light")
+        screen = self.open(rows=8, cols=30, AGI_THEME="light")
         screen.type("/search")
         self.assertTrue(screen.until(lambda: "› /find words" in screen.term.text()))
         screen.type("\r")
@@ -1707,7 +1707,7 @@ class ChatScreenTests(ScreenCase):
         os.makedirs(shim)
         Path(shim, "sitecustomize.py").write_text(JOURNAL_SHIM)
         gate, fail = os.path.join(shim, "gate"), os.path.join(shim, "fail")
-        return dict(PYTHONPATH=shim, AGENTCHAT_TEST_GATE=gate, AGENTCHAT_TEST_FAIL=fail), gate, fail
+        return dict(PYTHONPATH=shim, AGI_TEST_GATE=gate, AGI_TEST_FAIL=fail), gate, fail
 
     def test_a_stalled_send_keeps_the_screen_responsive(self):
         env, gate, _ = self.journal_shim()
@@ -1992,7 +1992,7 @@ class ChatScreenTests(ScreenCase):
         self.assertEqual(screen.quit(), 0)
         tail = screen.raw.decode("utf-8", "replace")
         self.assertIn("\x1b[?2004l", tail)
-        self.assertIn("a message to keep", tail.split("AgentChat · last messages")[-1])
+        self.assertIn("a message to keep", tail.split("AGI · last messages")[-1])
 
 
 

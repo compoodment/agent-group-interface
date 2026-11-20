@@ -25,7 +25,7 @@ def marker(root):
 
 
 def chat(launcher,root,*args):
-    result=subprocess.run([str(launcher),*args],env=dict(os.environ,AGENTCHAT_DATA=str(root)),
+    result=subprocess.run([str(launcher),*args],env=dict(os.environ,AGI_DATA=str(root)),
                           capture_output=True,text=True,check=True,timeout=10)
     return json.loads(result.stdout)
 
@@ -33,7 +33,7 @@ def chat(launcher,root,*args):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('launcher',type=Path);args=parser.parse_args()
     launcher=args.launcher.resolve();results={}
-    with tempfile.TemporaryDirectory(prefix='agentchat-recovery-',dir='/var/tmp') as directory:
+    with tempfile.TemporaryDirectory(prefix='agi-recovery-',dir='/var/tmp') as directory:
         root=Path(directory);first=second=third=None
         try:
             first=Probe(launcher,root)
@@ -65,10 +65,10 @@ def main():
                 if probe:probe.close()
 
     for committed in (False, True):
-        with tempfile.TemporaryDirectory(prefix='agentchat-send-boundary-',dir='/var/tmp') as directory:
+        with tempfile.TemporaryDirectory(prefix='agi-send-boundary-',dir='/var/tmp') as directory:
             root=Path(directory);data=root/'data';data.mkdir()
             wrapper=root/'crash-chat'
-            wrapper.write_text("#!/usr/bin/python3\nimport sys, os\nsys.path.insert(0, "+repr(str(launcher.parent.parent))+")\nfrom agentchat import store\noriginal=store.append_message\ndef crash(*args, **kwargs):\n    "+("original(*args, **kwargs)" if committed else "pass")+"\n    os._exit(0)\nstore.append_message=crash\nfrom agentchat.cli import main\nmain()\n")
+            wrapper.write_text("#!/usr/bin/python3\nimport sys, os\nsys.path.insert(0, "+repr(str(launcher.parent.parent))+")\nfrom agi import store\noriginal=store.append_message\ndef crash(*args, **kwargs):\n    "+("original(*args, **kwargs)" if committed else "pass")+"\n    os._exit(0)\nstore.append_message=crash\nfrom agi.cli import main\nmain()\n")
             wrapper.chmod(0o700)
             probe=Probe(wrapper,data)
             try:
@@ -86,7 +86,7 @@ def main():
                 expected=['boundary intent','fresh after commit'] if committed else ['boundary intent']
                 results[f'boundary_{committed}_exactly_once']=[m['text'] for m in records]==expected
             finally:probe.close()
-    with tempfile.TemporaryDirectory(prefix='agentchat-read-marker-',dir='/var/tmp') as directory:
+    with tempfile.TemporaryDirectory(prefix='agi-read-marker-',dir='/var/tmp') as directory:
         root=Path(directory);probe=Probe(launcher,root)
         try:
             one=chat(launcher,root,'say','--from','codex','@user first background message')
@@ -105,7 +105,7 @@ def main():
         terminal=Terminal(24,80)
         terminal.feed(bytes(probe.output).decode('utf-8','replace'))
         return terminal.text()
-    with tempfile.TemporaryDirectory(prefix='agentchat-history-review-',dir='/var/tmp') as directory:
+    with tempfile.TemporaryDirectory(prefix='agi-history-review-',dir='/var/tmp') as directory:
         root=Path(directory);(root/'chat').mkdir()
         with (root/'chat/2026-11-16.jsonl').open('w') as stream:
             for number in range(1,2001):

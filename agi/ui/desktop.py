@@ -7,13 +7,13 @@ import socket
 import subprocess
 import threading
 
-from agentchat import store
+from agi import store
 
 
 class Desktop:
     def __init__(self):
         chat = hashlib.sha256(str(store.DATA_DIR.absolute()).encode()).hexdigest()[:12]
-        self.prefix = f"agentchat-{os.getuid()}-{chat}-"
+        self.prefix = f"agi-{os.getuid()}-{chat}-"
         self.notifier = None
         self.focus = None
 
@@ -27,8 +27,8 @@ class Desktop:
 
     def notify(self, title, body):
         ""
-        command = os.environ.get("AGENTCHAT_NOTIFY_CMD", "notify-send")
-        if os.environ.get("AGENTCHAT_NOTIFY") == "0" or not shutil.which(command):
+        command = os.environ.get("AGI_NOTIFY_CMD", "notify-send")
+        if os.environ.get("AGI_NOTIFY") == "0" or not shutil.which(command):
             return False
         if self.focus is not None or self._someone_focused():
             return False
@@ -36,7 +36,7 @@ class Desktop:
             self.notifier = _claim(f"{self.prefix}notifier")
             if self.notifier is None:
                 return False
-        threading.Thread(target=subprocess.run, args=([command, "-a", "AgentChat", "--", title, body],), daemon=True,
+        threading.Thread(target=subprocess.run, args=([command, "-a", "AGI", "--", title, body],), daemon=True,
                          kwargs={"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}).start()
         return True
 

@@ -12,10 +12,10 @@ import unittest
 from unittest import mock
 import zlib
 
-from agentchat import claude_channel, codex_mcp, png_attachment, store, ui_state
+from agi import claude_channel, codex_mcp, png_attachment, store, ui_state
 
 
-SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
+SCRATCH = os.environ.get('AGI_SCRATCH', '/var/tmp')
 
 
 def chunk(kind, data):
@@ -32,11 +32,11 @@ def png(red=255, width=1, height=1):
 
 class AttachmentTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix='agentchat-attachments-', dir=SCRATCH)
+        folder = tempfile.TemporaryDirectory(prefix='agi-attachments-', dir=SCRATCH)
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.data = self.root / 'chat data'
-        self.enterContext(mock.patch.dict(os.environ, AGENTCHAT_DATA=str(self.data)))
+        self.enterContext(mock.patch.dict(os.environ, AGI_DATA=str(self.data)))
         importlib.reload(store)
 
     def test_png_validation_and_deduplication(self):

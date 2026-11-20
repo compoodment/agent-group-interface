@@ -14,11 +14,11 @@ import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 
-from agentchat import store
-from agentchat.ui import keys as modified
-from agentchat.ui import pixbuf
-from agentchat.ui.shiftkey import shift_held
-from agentchat.ui.text import REPLY, cell_width, clean, clusters, duration, fit, parse_duration, text_width
+from agi import store
+from agi.ui import keys as modified
+from agi.ui import pixbuf
+from agi.ui.shiftkey import shift_held
+from agi.ui.text import REPLY, cell_width, clean, clusters, duration, fit, parse_duration, text_width
 
 
 QUIT_WINDOW = 2
@@ -516,13 +516,13 @@ class Composer:
 
     def open_link(self, target):
         ""
-        from agentchat.ui.render import safe_target
+        from agi.ui.render import safe_target
         path, refused = safe_target(target)
         if refused:
             self.note(f"Not opened: {refused}", "error")
             return
         try:
-            opener = os.environ.get("AGENTCHAT_OPEN", "xdg-open")
+            opener = os.environ.get("AGI_OPEN", "xdg-open")
             subprocess.Popen([opener, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError as error:
@@ -827,7 +827,7 @@ class Composer:
     @staticmethod
     def exports_folder():
         ""
-        return os.environ.get("AGENTCHAT_EXPORTS") or os.path.join(os.path.dirname(os.path.abspath(store.DATA_DIR)),
+        return os.environ.get("AGI_EXPORTS") or os.path.join(os.path.dirname(os.path.abspath(store.DATA_DIR)),
                                                                    "exports")
 
     def export(self, argument):
@@ -843,7 +843,7 @@ class Composer:
         if not messages:
             self.note("Nothing to export in that range", "error")
             return None
-        lines = [f"# AgentChat #{messages[0]['id']}–#{messages[-1]['id']}", ""]
+        lines = [f"# AGI #{messages[0]['id']}–#{messages[-1]['id']}", ""]
         for message in messages:
             name = "you" if message["sender"] == store.USER else message["sender"]
             when = message["ts"][:16].replace("T", " ")
@@ -947,7 +947,7 @@ class Composer:
                 result = f" · {fit(task['result'], 40)}" if task.get("result") else ""
                 ended.append(f"#{task['id']} {who} {since} ago{result} · {about}")
         rows = held[::-1] + handoffs[::-1] + ended
-        return [(text, "dim") for text in rows] or [("No requests taken yet: agents take one with chat take", "dim")]
+        return [(text, "dim") for text in rows] or [("No requests taken yet: agents take one with agi take", "dim")]
 
     @staticmethod
     def _since(ts):

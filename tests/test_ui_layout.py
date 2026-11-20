@@ -12,7 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from agentchat.ui import composer, desktop, render, text
+from agi.ui import composer, desktop, render, text
 from tests.test_ui import ScreenCase, Terminal, admin_ack, seed, woke
 
 
@@ -65,9 +65,9 @@ class NotifyTests(ScreenCase):
         with open(tool, "w") as script:
             script.write(f"#!/usr/bin/env python3\nimport json, sys\njson.dump(sys.argv[1:], open({record!r}, 'w'))\n")
         os.chmod(tool, os.stat(tool).st_mode | stat.S_IXUSR)
-        old = {key: os.environ.get(key) for key in ("AGENTCHAT_NOTIFY_CMD", "AGENTCHAT_NOTIFY")}
-        os.environ["AGENTCHAT_NOTIFY_CMD"] = tool
-        os.environ.pop("AGENTCHAT_NOTIFY", None)
+        old = {key: os.environ.get(key) for key in ("AGI_NOTIFY_CMD", "AGI_NOTIFY")}
+        os.environ["AGI_NOTIFY_CMD"] = tool
+        os.environ.pop("AGI_NOTIFY", None)
         from unittest import mock
         try:
             with mock.patch.object(desktop.store, "DATA_DIR", Path(self.data)):
@@ -204,7 +204,7 @@ class TranscriptTests(ScreenCase):
         request = screen.chat("say", "--from", "user", "@claude please look")
         screen.chat("say", "--from", "claude", "first thought")
         screen.chat("say", "--from", "claude", "second thought")
-        screen.chat("say", "--from", "codex", "--kind", "claim", "agentchat/store.py")
+        screen.chat("say", "--from", "codex", "--kind", "claim", "agi/store.py")
         screen.chat("take", "--as", "claude", str(request["id"]))
         screen.chat("say", "--from", "codex", "↪ #2 agreed with that")
         self.assertTrue(screen.until(lambda: "agreed with that" in screen.term.text()))
@@ -215,7 +215,7 @@ class TranscriptTests(ScreenCase):
 
     def test_activity_rows_and_breaks(self):
         lines = self.scene().term.text().splitlines()
-        self.assertIn("⚑ codex claimed agentchat/store.py", "\n".join(lines))
+        self.assertIn("⚑ codex claimed agi/store.py", "\n".join(lines))
         self.assertIn("└  claude is on it", "\n".join(lines))
         second = next(n for n, line in enumerate(lines) if "second thought" in line)
         self.assertEqual(lines[second - 1].strip(), "")
@@ -380,7 +380,7 @@ class LinkTests(ScreenCase):
         with open(opener, "w") as file:
             file.write(f"#!/bin/sh\necho \"$1\" >> {opened}\n")
         os.chmod(opener, stat.S_IRWXU)
-        screen = self.open(0, rows=20, cols=60, AGENTCHAT_OPEN=opener, AGENTCHAT_LINK_ROOT=root)
+        screen = self.open(0, rows=20, cols=60, AGI_OPEN=opener, AGI_LINK_ROOT=root)
         screen.chat("say", "--from", "codex", f"See the [Audit and measurements]({report}) and [a script]({opener}).")
         self.assertTrue(screen.until(lambda: "Audit and measurements ↗" in screen.term.text()))
         self.assertNotIn(report, screen.term.text())
@@ -417,7 +417,7 @@ class LinkTests(ScreenCase):
 
 class ActivityTests(unittest.TestCase):
     def test_the_task_in_hand_is_the_newest_with_older_ones_counted(self):
-        from agentchat import ui
+        from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.attr = {"claude": 1, "codex": 2, "dim": 3}
         screen.presence = {"claude": {"state": "working", "since": time.time(), "reachable": True},
@@ -430,7 +430,7 @@ class ActivityTests(unittest.TestCase):
 
     def test_each_status_word_says_what_is_true(self):
 
-        from agentchat import ui
+        from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.attr = {"claude": 1, "codex": 2, "dim": 3}
         screen.claims = {"task:7": "codex"}
@@ -455,7 +455,7 @@ class RailTests(unittest.TestCase):
             self.cells[y] = self.cells.get(y, "").ljust(x)[:x] + text
 
     def rail(self, tasks, height):
-        from agentchat import ui
+        from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.attr = {"claude": 1, "codex": 2, "dim": 3, "rule": 4}
         screen.presence, screen.claims, screen.acks, screen.gate_snapshot = {}, {}, {}, None
@@ -484,7 +484,7 @@ class RailTests(unittest.TestCase):
 
     def test_a_clicked_task_opens_all_its_words_and_jumps_to_it(self):
 
-        from agentchat import ui
+        from agi import ui
         long = "@claude fix the export dialog so it remembers the folder, the format and the size across restarts"
         screen = ui.Screen.__new__(ui.Screen)
         screen.attr = {"claude": 1, "codex": 2, "dim": 3, "rule": 4, "menu_on": 5}
@@ -513,7 +513,7 @@ class FormattingTests(unittest.TestCase):
 
     def spans(self, text):
         import curses
-        from agentchat import ui
+        from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight = None
         screen.attr = {"code": 1 << 20, "dim": 1 << 21, "me": 1 << 22, "claude_mention": 1 << 23, "codex_mention": 1 << 24}
@@ -534,7 +534,7 @@ class FormattingTests(unittest.TestCase):
     def test_wrapped_rows_keep_their_line_s_bar_gutter_or_hanging_indent(self):
 
         self.spans("")
-        from agentchat import ui
+        from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight = None
         screen.attr = {"code": 0, "dim": 0, "me": 0}

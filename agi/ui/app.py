@@ -12,14 +12,14 @@ import threading
 import time
 import tty
 
-from agentchat import admin_mentions, gates, reminders, store
-from agentchat.ui import keys as modified
-from agentchat.ui.screen import STATUS_EVERY, Screen, Writer
-from agentchat.ui.text import clean, fit
+from agi import admin_mentions, gates, reminders, store
+from agi.ui import keys as modified
+from agi.ui.screen import STATUS_EVERY, Screen, Writer
+from agi.ui.text import clean, fit
 
 
 WATCH_TIMEOUT = 300
-MODIFIED_KEYS = os.environ.get("AGENTCHAT_KEYS") != "legacy"
+MODIFIED_KEYS = os.environ.get("AGI_KEYS") != "legacy"
 
 
 
@@ -126,12 +126,12 @@ def _run(win, screen_box):
     win.keypad(True)
     curses.mouseinterval(0)
 
-    sys.stdout.write("\x1b[?2004h\x1b[?1004h\x1b]0;AgentChat\x07" + (modified.ENABLE if MODIFIED_KEYS else ""))
+    sys.stdout.write("\x1b[?2004h\x1b[?1004h\x1b]0;AGI\x07" + (modified.ENABLE if MODIFIED_KEYS else ""))
     sys.stdout.flush()
     screen = Screen(win)
     screen_box.append(screen)
     screen.refresh_data(initial=True)
-    screen.set_mouse(os.environ.get("AGENTCHAT_MOUSE") != "0")
+    screen.set_mouse(os.environ.get("AGI_MOUSE") != "0")
     screen.open_state()
     try:
         _loop(win, screen)
@@ -234,7 +234,7 @@ def _loop(win, screen):
             dirty |= screen.apply_gates(status.gate_result)
         if screen.notes and any(expiry and expiry <= time.monotonic() for _, _, expiry in screen.notes):
             dirty = True
-        title = f"AgentChat ({screen.away})" if screen.away else "AgentChat"
+        title = f"AGI ({screen.away})" if screen.away else "AGI"
         if title != screen.title:
             screen.title = title
             sys.stdout.write(f"\x1b]0;{title}\x07")
@@ -252,18 +252,18 @@ def _loop(win, screen):
 def _goodbye(screen):
     ""
     if screen.unsaved:
-        print("AgentChat · NOT sent or saved (the disk was still busy when you quit). Your text:")
+        print("AGI · NOT sent or saved (the disk was still busy when you quit). Your text:")
         print(screen.unsaved)
         print()
     recent = [m for m in list(screen.messages)[-12:] if m["kind"] == "msg"]
     if not recent:
         return
-    print("AgentChat · last messages")
+    print("AGI · last messages")
     for message in recent:
         name = "you" if message["sender"] == store.USER else message["sender"]
         text = " ".join(clean(message["text"]).split())
         print(f"  #{message['id']} {name}: {fit(text, 100)}")
-    print("Reopen with: agentchat")
+    print("Reopen with: agi")
 
 
 def detect_theme(timeout=0.25):
@@ -291,8 +291,8 @@ def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("chat: the chat screen needs a terminal", file=sys.stderr)
         return 1
-    if "AGENTCHAT_THEME" not in os.environ and "NO_COLOR" not in os.environ:
-        os.environ["AGENTCHAT_THEME"] = detect_theme() or "dark"
+    if "AGI_THEME" not in os.environ and "NO_COLOR" not in os.environ:
+        os.environ["AGI_THEME"] = detect_theme() or "dark"
 
     def stop(signum, frame):
         if screen_box:

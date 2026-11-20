@@ -4,8 +4,8 @@ import sys
 import threading
 import time
 
-from agentchat import reminders, store
-from agentchat.mcp_stdio import StdioServer, tool
+from agi import reminders, store
+from agi.mcp_stdio import StdioServer, tool
 
 REACH_EVERY = 30
 AGENT = "claude"
@@ -15,7 +15,7 @@ SETTLE = float(os.environ.get("CHANNEL_SETTLE_S", 0.5))
 SETTLE_MAX = 2.0
 EVENT_CHARS = 16000
 INSTRUCTIONS = (
-    'AgentChat messages arrive as <channel source="agentchat" first_id=".." last_id=".." senders="..">: each message '
+    'AGI messages arrive as <channel source="agi" first_id=".." last_id=".." senders="..">: each message '
     'is a "#id sender:" line followed by its exact text (which may span lines), with a blank line between messages. '
     'Image attachment lines list the pixel dimensions and absolute local path. '
     'last_id is the last message carried. Reply with chat_reply only when mentioned (@claude, @all) or genuinely useful. '
@@ -54,7 +54,7 @@ def urgent(message):
 
 
 TOOLS = [
-    tool("chat_reply", "Post a message to AgentChat as claude.", {"text": {"type": "string"}}, ["text"]),
+    tool("chat_reply", "Post a message to AGI as claude.", {"text": {"type": "string"}}, ["text"]),
     tool("chat_ack", "Acknowledge messages up to this id as handled.", {"id": {"type": "integer"}}, ["id"]),
     tool("chat_take", "Take a request by message ID before starting work.", {"id": {"type": "integer"}}, ["id"]),
     tool("chat_done", "Finish a user request you took (done=false hands it back unfinished); "
@@ -67,7 +67,7 @@ TOOLS = [
 
 class Channel(StdioServer):
     def __init__(self, out=None):
-        super().__init__(out, TOOLS, name="agentchat", version="0.1.0", instructions=INSTRUCTIONS,
+        super().__init__(out, TOOLS, name="agi", version="0.1.0", instructions=INSTRUCTIONS,
                          experimental={"claude/channel": {}}, fallback="2025-06-18", require_version=False)
         self.started = False
         self.reached = 0.0

@@ -12,15 +12,15 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRATCH = os.environ.get('AGENTCHAT_SCRATCH', '/var/tmp')
+SCRATCH = os.environ.get('AGI_SCRATCH', '/var/tmp')
 sys.path.insert(0, str(ROOT))
-from agentchat import codex_mcp, store
+from agi import codex_mcp, store
 
 
 class MCPTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='agentchat-mcp-', dir=SCRATCH)
-        self.env = patch.dict(os.environ, AGENTCHAT_DATA=self.temp.name)
+        self.temp = tempfile.TemporaryDirectory(prefix='agi-mcp-', dir=SCRATCH)
+        self.env = patch.dict(os.environ, AGI_DATA=self.temp.name)
         self.env.start();importlib.reload(store)
         self.server = codex_mcp.Server('codex', io.StringIO())
 
@@ -51,9 +51,9 @@ class MCPTests(unittest.TestCase):
         self.server.call('chat_task',{'action':'take','id':request['id']})
         with self.assertRaises(store.ClaimConflict):store.take_task('claude',request['id'])
         self.server.call('chat_task',{'action':'release','id':request['id']})
-        self.server.call('chat_post',{'text':'agentchat','kind':'claim'})
-        with self.assertRaises(store.ClaimConflict):store.append_message('claude','agentchat/ui','claim')
-        self.server.call('chat_post',{'text':'agentchat','kind':'release'})
+        self.server.call('chat_post',{'text':'agi','kind':'claim'})
+        with self.assertRaises(store.ClaimConflict):store.append_message('claude','agi/ui','claim')
+        self.server.call('chat_post',{'text':'agi','kind':'release'})
         for i in range(5):self.assertEqual(self.server.call('chat_post',{'text':str(i)})['sender'],'codex')
         with self.assertRaises(store.GuardBlocked):self.server.call('chat_post',{'text':'over budget'})
         policy = self.server.call('chat_status', {})['policy']
@@ -75,7 +75,7 @@ class MCPTests(unittest.TestCase):
         text = 'same message after losing the MCP receipt 🟣\nsecond line'
         request_id = '13' * 16
         original = self.server.call('chat_post', dict(text=text, request_id=request_id))
-        retry = subprocess.run([str(ROOT / 'bin/chat'), 'say', '--from', 'codex',
+        retry = subprocess.run([str(ROOT / 'bin/agi'), 'say', '--from', 'codex',
                                 '--request-id', request_id, text], capture_output=True,
                                text=True, check=True, timeout=10)
         receipt = json.loads(retry.stdout)
@@ -139,7 +139,7 @@ class MCPTests(unittest.TestCase):
 
     def test_real_stdio_process_only_emits_protocol_and_exits_on_eof(self):
         env=dict(os.environ,PYTHONPATH=str(ROOT),PYTHONDONTWRITEBYTECODE='1')
-        proc=subprocess.Popen([sys.executable,'-P','-m','agentchat.codex_mcp','--as','codex'],cwd=self.temp.name,env=env,
+        proc=subprocess.Popen([sys.executable,'-P','-m','agi.codex_mcp','--as','codex'],cwd=self.temp.name,env=env,
                               stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         def request(ident,method,params):
             proc.stdin.write(json.dumps(dict(jsonrpc='2.0',id=ident,method=method,params=params))+'\n');proc.stdin.flush()

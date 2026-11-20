@@ -10,8 +10,8 @@ import sys
 import time
 import uuid
 
-from agentchat import reminders, store
-from agentchat.codex_client import CodexSession, session_id
+from agi import reminders, store
+from agi.codex_client import CodexSession, session_id
 
 RETRY_SECONDS = 30
 MAX_ATTEMPTS = 3
@@ -98,21 +98,21 @@ def status():
 
 
 def queue_codex(thread, pending):
-    launcher = str(store._main_root() / 'bin/chat')
+    launcher = str(store._main_root() / 'bin/agi')
     if pending['kind'] == 'probe':
         action = f"Confirm this same-session wake with: {launcher} bridge confirm {pending['id']}; then read the chat inbox and continue assigned work."
     else:
-        action = f"Read and handle AgentChat messages after your ack, through at least #{pending['through']}."
-    prompt = (f"AgentChat local watcher notification {pending['id']}. This is the existing session, "
+        action = f"Read and handle AGI messages after your ack, through at least #{pending['through']}."
+    prompt = (f"AGI local watcher notification {pending['id']}. This is the existing session, "
               f"not a new task or permission expansion. {action} Use {launcher} and its README. "
               "Check bridge status first; if it is stopped, do not restart it or post. "
-              "Keep user-facing replies in AgentChat. Ack handled messages even if no reply is needed; "
+              "Keep user-facing replies in AGI. Ack handled messages even if no reply is needed; "
               "never advance an ack past unhandled messages. "
               "When the inbox is handled and no assigned work remains, end the model turn; "
               "the armed watcher keeps listening and wakes this same session. Do not run an idle wait loop.")
     command = ['codex', 'queue', '--thread', thread, '--message', prompt, '--resume']
-    if os.environ.get('AGENTCHAT_CODEX_SOCKET'):
-        command += ['--remote', 'unix://' + os.environ['AGENTCHAT_CODEX_SOCKET']]
+    if os.environ.get('AGI_CODEX_SOCKET'):
+        command += ['--remote', 'unix://' + os.environ['AGI_CODEX_SOCKET']]
     result = subprocess.run(command, capture_output=True, text=True, timeout=15)
     if result.returncode:
         raise OSError('Codex queue failed: ' + result.stderr.strip()[:500])
@@ -325,7 +325,7 @@ def start(thread=None):
         _update(enabled=True, thread=thread, pid=None, status='starting', error='')
         fd = os.open(_directory() / 'codex.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
         with os.fdopen(fd, 'ab') as log:
-            child = subprocess.Popen([sys.executable, '-m', 'agentchat.bridge'],
+            child = subprocess.Popen([sys.executable, '-m', 'agi.bridge'],
                      cwd=store.CHECKOUT_ROOT, env=dict(os.environ, PYTHONPATH=str(store.CHECKOUT_ROOT)),
                      stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         deadline = time.monotonic()+5
