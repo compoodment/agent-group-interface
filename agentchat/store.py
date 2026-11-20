@@ -810,9 +810,8 @@ def mentioned_agents(text):
     return result
 
 
-def mentioned(text, names):
+def _prose_lines(text):
     ""
-    prose = []
     fence = None
     for line in text.splitlines():
         match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
@@ -825,9 +824,13 @@ def mentioned(text, names):
             continue
         if line.lstrip().startswith('>') or line.startswith(('    ', '\t')):
             continue
-        prose.append(_without_inline_code(line))
+        yield _without_inline_code(line)
+
+
+def mentioned(text, names):
+    ""
     pattern = r"(?<![\w.\\])@(" + "|".join(re.escape(name) for name in names) + r")(?![\w-])"
-    return {name.lower() for name in re.findall(pattern, '\n'.join(prose), re.I)}
+    return {name.lower() for name in re.findall(pattern, '\n'.join(_prose_lines(text)), re.I)}
 
 
 def addressed_to(message, recipient, *, lookup=None):
