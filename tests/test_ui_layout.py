@@ -106,6 +106,24 @@ class NarrowScreenTests(ScreenCase):
             replay.feed(ch)
             self.assertEqual(replay.text().splitlines()[row], hint, "the hint row changed mid-scroll (flicker)")
 
+    def test_the_rail_stays_still_while_the_chat_scrolls(self):
+
+
+        screen = self.open(200, rows=24, cols=100)
+        self.assertTrue(screen.until(lambda: "people" in screen.term.text() and "tasks" in screen.term.text()))
+        screen.pump(0.5)
+        wheel_up = "\x1b[<64;60;5M"
+        start = len(screen.raw)
+        screen.type(wheel_up)
+        screen.pump(0.4)
+        replay = Terminal(len(screen.term.grid), len(screen.term.grid[0]))
+        replay.feed(screen.raw[:start].decode(errors="replace"))
+        rail = [line[:render.RAIL_WIDTH + 1] for line in replay.text().splitlines()]
+        for ch in screen.raw[start:].decode(errors="replace"):
+            replay.feed(ch)
+            now = [line[:render.RAIL_WIDTH + 1] for line in replay.text().splitlines()]
+            self.assertEqual(now, rail, "the rail moved while the chat scrolled (flicker)")
+
     def test_scrolled_hint_with_new_arrivals_is_cut_not_dropped(self):
         screen = self.open(60, cols=30)
         screen.type("\x1b[5~")

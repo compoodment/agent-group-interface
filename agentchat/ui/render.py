@@ -73,6 +73,7 @@ class Renderer:
     ""
 
     left, rail_shown, gate_snapshot = 0, False, None
+    drawn_rows = None
 
 
 
@@ -643,6 +644,12 @@ class Renderer:
             scroll = self._scroll_to(message_id, body, needle)
             self.scroll = self.scroll if scroll is None else scroll
         rows = self.body_rows(width, body)
+        if self.rail_shown and rows != self.drawn_rows:
+
+
+
+            self.win.redrawln(0, body)
+        self.drawn_rows = rows
         y = body - len(rows)
         self.rows_top, self.shown_rows = y, rows
         for row in rows:
