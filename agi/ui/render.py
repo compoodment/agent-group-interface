@@ -459,6 +459,10 @@ class Renderer:
         if self.rail_shown and x < RAIL_WIDTH:
             return self.rail_clicked(self.rail_actions.get(y))
         index, x = y - self.rows_top, x - self.left
+        spot = getattr(self, "hint_spot", None)
+        if spot and y == spot[0] and spot[1] <= x < spot[2]:
+            self.escape()
+            return True
         if x < 0 or not 0 <= index < len(self.shown_rows):
             return False
         segments, right, _ = self.shown_rows[index]
@@ -770,8 +774,11 @@ class Renderer:
         for row in rows:
             self._put_row(y, row, width)
             y += 1
+        self.hint_spot = None
         if hint:
-            self._put(body, width - text_width(hint), hint, curses.A_REVERSE)
+            x = max(0, (width - text_width(hint)) // 2)
+            self._put(body, x, hint, curses.A_REVERSE)
+            self.hint_spot = (body, x, x + text_width(hint))
         y = body + bool(hint)
         for text, kind in note_rows:
             self._put(y, 2, text, self.attr[kind])
@@ -783,6 +790,8 @@ class Renderer:
                 x += text_width(text) + 3
             y += 1
         self._put(y, 0, "─" * width, self.attr["rule"])
+        if self.sending:
+            self._put(y, max(0, width - 12), " sending… ", self.attr["sending"])
         y += 1
         composer_top = y
         for number in range(shown):

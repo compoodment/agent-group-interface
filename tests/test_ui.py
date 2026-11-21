@@ -1147,6 +1147,21 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(text, "1. done ↪ #4294 you Yes, it is. ↪ #4296 codex Agreed. See #4296 and ↪ #9999")
         self.assertEqual(next(attr for piece, attr in out if piece == " you"), 5)
 
+    def test_a_send_in_flight_moves_nothing_and_the_jump_hint_is_a_button(self):
+
+
+        screen = self.screen()
+        screen.notes, screen.sending = [], ("draft", 0)
+        self.assertTrue(screen.busy())
+        self.assertEqual(screen.notes, [])
+        jumped = []
+        screen.escape = lambda: jumped.append(True)
+        screen.rail_shown, screen.left, screen.rows_top, screen.shown_rows = False, 0, 0, []
+        screen.hint_spot = (20, 30, 52)
+        self.assertTrue(screen.clicked(20, 40))
+        self.assertEqual(jumped, [True])
+        self.assertFalse(screen.clicked(20, 10))
+
     def test_a_task_names_its_helpers_after_its_driver(self):
 
         from datetime import datetime

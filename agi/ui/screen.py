@@ -371,7 +371,6 @@ class Screen(Renderer, Composer):
                         self.note(f"Draft not saved: {reason}", "error")
                 continue
             snapshot, self.sending = self.sending, None
-            self.notes = [n for n in self.notes if n[1] != "sending"]
             if error:
                 reason = error.strerror.lower() if isinstance(error, OSError) and error.strerror else str(error)
                 self.note(f"Not sent: {reason} · your text is still here, press Enter to retry", "error", sticky=True)

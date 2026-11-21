@@ -406,11 +406,7 @@ class Composer:
 
     def busy(self):
         ""
-        if self.sending:
-            if not any(n[1] == "sending" for n in self.notes):
-                self.notes.append(("sending…", "sending", None))
-            return True
-        return False
+        return bool(self.sending)
 
     def insert(self, text):
         if self.busy():
@@ -1207,7 +1203,6 @@ class Composer:
                                            store.USER, final)
                     self.set_highlight(None)
                     self.notes = [n for n in self.notes if n[1] != "error"]
-                    self.notes.append(("sending…", "sending", None))
                     return
                 if self.drafts:
                     self.drafts.send(final, self.draft, self.cursor, self.chips, self.chip_count, **extra)
