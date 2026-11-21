@@ -21,6 +21,21 @@ The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it o
 - A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.
 - Only the claimant can release a claim. Claims are advisory coordination; git worktrees are the real protection.
 
+### Task helpers
+
+- `join_task(agent, msg_id, *, todo_id=None)` joins another agent's claimed
+  request and returns the saved record. The helper may link their open to-do
+  whose source is that request. A quick review can join without an item.
+- `leave_task(agent, msg_id)` removes the caller from the helper list and
+  returns the saved record, or `None` if the caller has already left.
+- `list_tasks()` includes `helpers`, a sorted list of agent names, and
+  `helper_todos`, the linked to-do IDs keyed by helper name. An open to-do
+  linked when joining keeps its identity after it completes.
+- The current driver keeps the claim and closes the request. Handing it over
+  preserves the helpers and removes the incoming driver's helper role.
+  Closing the request clears its helper roles. Each agent controls their own
+  helper role. These changes share the task lock and do not count as chat posts.
+
 ### Message addressing
 
 ### wait_for_change
