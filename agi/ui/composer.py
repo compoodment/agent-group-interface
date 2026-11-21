@@ -1095,9 +1095,13 @@ class Composer:
                 held.append(f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since} · {about}")
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to") or gate is not None
                                                   or due is not None):
-                note = fit(" ".join(clean(task.get("note") or "Waiting for an owner").split()), 60)
-                label = waiting_for(task) if task.get("handoff_to") or task.get("deferred_todos") else "handoff"
-                handoffs.append(f"#{task['id']} {label} · {note} · {about}")
+                named = task.get("handoff_to") or task.get("deferred_todos")
+                note = " ".join(clean(task.get("note") or "").split())
+                if named and (not note or note.startswith("Waiting for")):
+                    note = ""
+                label = waiting_for(task) if named else "handoff"
+                note = fit(note or ("" if named else "Waiting for an owner"), 60)
+                handoffs.append(" · ".join(part for part in (f"#{task['id']} {label}", note, about) if part))
             elif len(ended) < ended_shown:
                 who = f"{task['owner']} done ✓" if task["state"] == "done" else "released"
                 result = f" · {fit(task['result'], 40)}" if task.get("result") else ""

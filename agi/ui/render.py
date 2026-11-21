@@ -787,10 +787,7 @@ class Renderer:
         self.note_spots = []
         for text, kind in note_rows:
             self._put(y, 2, text, self.attr[kind])
-            for found in REF.finditer(text):
-                start = 2 + text_width(text[:found.start()])
-                kind_of = "message" if found.group(1) == "#" else "todo"
-                self.note_spots.append((y, start, start + text_width(found.group(0)), kind_of, int(found.group(2))))
+            self.note_spots += [(y, *spot) for spot in self.note_links(text, 2)]
             y += 1
         if activity:
             x = 0
@@ -933,6 +930,18 @@ class Renderer:
         yours = sum(1 for todo in todos if todo.get("next_actor") == store.USER)
         label = " · ".join(["── to-do"] + ([f"{yours} for you"] if yours else []) + [f"{len(todos) - yours} later"]) + " "
         return (fit(label + "─" * max(0, width - 2 - text_width(label)), width - 2), "rule")
+
+    @staticmethod
+    def note_links(text, x):
+        ""
+        spots = []
+        for found in REF.finditer(text):
+            if text.endswith("…") and found.end() >= len(text) - 1:
+                continue
+            start = x + text_width(text[:found.start()])
+            spots.append((start, start + text_width(found.group(0)),
+                          "message" if found.group(1) == "#" else "todo", int(found.group(2))))
+        return spots
 
     def rail_todo(self):
         ""
