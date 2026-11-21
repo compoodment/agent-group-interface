@@ -230,8 +230,9 @@ class Renderer:
                     row.append((name, False))
             if row:
                 marks[number] = tuple(row)
-        if marks != self.marks:
-            self.cache.clear()
+        for number in self.marks.keys() | marks.keys():
+            if self.marks.get(number) != marks.get(number):
+                self.cache.pop(number, None)
         self.marks = marks
 
     def _proto_text(self, message):

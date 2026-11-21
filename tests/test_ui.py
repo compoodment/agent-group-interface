@@ -1393,16 +1393,29 @@ class ReadMarkLogicTests(unittest.TestCase):
         screen = self.screen(log, {"claude": 4, "codex": 4, "admin": 4})
         self.assertEqual(set(screen.marks), {2})
 
-    def test_marks_move_and_drop_the_cached_rows(self):
+    def test_marks_invalidate_only_the_rows_that_change(self):
         log = [self.message(1), self.message(2, "claude", "@codex")]
         screen = self.screen(log, {"codex": 1})
         screen.cache[1] = screen.cache[2] = "rows"
         screen.update_marks()
         self.assertEqual(screen.cache, {1: "rows", 2: "rows"})
+        screen.wakes = {"codex": ((2, 2),)}
+        screen.update_marks()
+        self.assertEqual(screen.cache, {1: "rows"})
+        self.assertEqual(screen._meta(log[1]), "○ #2 09:00")
+        screen.cache[2] = "rows"
         screen.acks = {"codex": 2}
         screen.update_marks()
         self.assertEqual(screen.marks, {1: (("codex", True),), 2: (("codex", True),)})
-        self.assertEqual(screen.cache, {})
+        self.assertEqual(screen.cache, {1: "rows"})
+        self.assertEqual(screen._meta(log[1]), "✓ #2 09:00")
+
+        screen = self.screen(log, {"codex": 1}, {"codex": ((2, 2),)})
+        screen.cache.update({1: "rows", 2: "rows"})
+        screen.wakes = {}
+        screen.update_marks()
+        self.assertEqual(screen.cache, {1: "rows"})
+        self.assertEqual(screen._meta(log[1]), "#2 09:00")
 
 
 class ScreenCase(unittest.TestCase):
