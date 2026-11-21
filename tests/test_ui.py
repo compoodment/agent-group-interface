@@ -1134,6 +1134,19 @@ class TaskTests(unittest.TestCase):
         self.assertIsNone(screen.todo_open)
         self.assertIn("T99 isn't a to-do here", screen.notes[-1][0])
 
+    def test_an_answer_inside_a_message_names_whose_message_it_answers(self):
+
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "me": 5, "code": 6, "found": 7}
+        screen.highlight = None
+        screen.by_id = {4294: {"id": 4294, "sender": "user", "kind": "msg", "text": "a question"},
+                        4296: {"id": 4296, "sender": "codex", "kind": "msg", "text": "a note"}}
+        out = []
+        screen._inline("1. done ↪ #4294 Yes, it is. ↪ #4296 Agreed. See #4296 and ↪ #9999", 0, out)
+        text = "".join(piece for piece, _ in out)
+        self.assertEqual(text, "1. done ↪ #4294 you Yes, it is. ↪ #4296 codex Agreed. See #4296 and ↪ #9999")
+        self.assertEqual(next(attr for piece, attr in out if piece == " you"), 5)
+
     def test_a_task_names_its_helpers_after_its_driver(self):
 
         from datetime import datetime

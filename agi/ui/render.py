@@ -135,6 +135,11 @@ class Renderer:
                             kind = "message" if found.group(1) == "#" else "todo"
                             out.append((found.group(0), LinkAttr(attr | curses.A_UNDERLINE, (kind, int(found.group(2))))))
                             at = found.end()
+                            target = (getattr(self, "by_id", None) or {}).get(int(found.group(2))) if kind == "message" else None
+                            if target and piece[:found.start()].endswith("↪ "):
+                                mine = target["sender"] == store.USER
+                                out.append((" " + ("you" if mine else target["sender"]),
+                                            self.attr["me"] if mine else self.attr["dim"]))
                         if at < len(piece):
                             out.append((piece[at:], attr))
                     elif self.highlight:
