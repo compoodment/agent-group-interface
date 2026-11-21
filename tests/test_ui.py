@@ -1119,6 +1119,17 @@ class TaskTests(unittest.TestCase):
         self.assertIn("done · shipped in db4ee48", shown)
         self.assertTrue(screen.todo_key("\r"))
         self.assertEqual(jumped, [4002])
+
+        screen.todo_all[1]["result"] = "shipped in db4ee48 after the Mini gate, reviewed twice, with the store and the screen together"
+        screen.open_todo(2)
+        result = " ".join(text.strip() for text, _ in screen.todo_view(50, 20))
+        self.assertIn("with the store and the screen together", result)
+
+        segments = screen._refs("T4157 claude · First daily review · see #4156", 4)
+        self.assertEqual([(text, getattr(attr, "target", None)) for text, attr in segments],
+                         [("T4157", ("todo", 4157)), (" claude · First daily review · see ", None), ("#4156", ("message", 4156))])
+        self.assertEqual(screen._refs("Rate limit", 4), [("Rate limit", 4)])
+        screen.leave_todo()
         screen.open_todo(99)
         self.assertIsNone(screen.todo_open)
         self.assertIn("T99 isn't a to-do here", screen.notes[-1][0])

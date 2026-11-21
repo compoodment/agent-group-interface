@@ -942,12 +942,11 @@ class Composer:
     def todo_detail(self, todo, width):
         ""
         lines = [(" ".join(clean(todo["title"]).split()), todo["owner"] if todo["owner"] in self.attr else "dim")]
-        if todo.get("result") is not None:
-            lines.append((f"done · {' '.join(clean(todo['result']).split())}", "dim"))
-        elif todo.get("is_next"):
+        if todo.get("is_next") and todo.get("result") is None:
             lines.append((f"up next for {todo['owner']}", "dim"))
         actor = todo.get("next_actor")
-        fields = [f"next: {' '.join(clean(todo['next_action']).split())}",
+        done = [f"done · {' '.join(clean(todo['result']).split())}"] if todo.get("result") is not None else []
+        fields = done + [f"next: {' '.join(clean(todo['next_action']).split())}",
                   f"{todo['project']} · owner {todo['owner']} · "
                   + (f"{'you' if actor == store.USER else actor} can act now" if actor else "waiting to start"),
                   self.todo_when(todo, short=False),

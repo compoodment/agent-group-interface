@@ -246,6 +246,18 @@ class Renderer:
         return text, ("error" if self._is_refusal(message) else "dim")
 
     @staticmethod
+    def _refs(text, attr):
+        ""
+        out, at = [], 0
+        for found in REF.finditer(text):
+            if found.start() > at:
+                out.append((text[at:found.start()], attr))
+            kind = "message" if found.group(1) == "#" else "todo"
+            out.append((found.group(0), LinkAttr(attr | curses.A_UNDERLINE, (kind, int(found.group(2))))))
+            at = found.end()
+        return out + ([(text[at:], attr)] if at < len(text) or not out else [])
+
+    @staticmethod
     def _todo_text(message, text):
         ""
         event, selection = message.get("todo_event"), message.get("todo_next")
@@ -308,7 +320,7 @@ class Renderer:
             text, kind_name = self._proto_text(message)
             symbol = ("⚑ " if kind in ("claim", "release")
                       else "◷ " if message.get("todo_event") or message.get("todo_next") else "· ")
-            body = wrap([(symbol, self.attr["dim"])], "  ", [(text, self.attr[kind_name])], room)
+            body = wrap([(symbol, self.attr["dim"])], "  ", self._refs(text, self.attr[kind_name]), room)
             rows = _rows(body, meta)
         self.cache[message["id"]] = rows
         return rows
