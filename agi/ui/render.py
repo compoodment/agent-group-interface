@@ -187,6 +187,8 @@ class Renderer:
                 out.append((f"{numbered.group(1)}{numbered.group(2)} ", self.attr["dim"]))
                 hangs[-1] = [(" " * text_width(f"{numbered.group(1)}{numbered.group(2)} "), 0)]
                 self._inline(numbered.group(3), attr, out)
+            elif re.match(r"Skills:\s", line):
+                self._inline(line, self.attr["dim"], out)
             elif quote:
                 out.append(("▎ ", self.attr["dim"]))
                 hangs[-1] = [("▎ ", self.attr["dim"])]

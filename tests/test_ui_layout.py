@@ -549,6 +549,13 @@ class FormattingTests(unittest.TestCase):
         plain = "".join(t for t, _ in c)
         self.assertIn("snake_case_name 2*3*4", plain)
 
+    def test_a_skills_line_is_grey_and_other_lines_are_not(self):
+
+        spans = dict(self.spans("Done, merged.\nSkills: test-runs, release-readiness"))
+        self.assertEqual(spans["Done, merged."], 0)
+        self.assertEqual(spans["Skills: test-runs, release-readiness"], 1 << 21)
+        self.assertEqual(dict(self.spans("Skills are fun"))["Skills are fun"], 0)
+
     def test_wrapped_rows_keep_their_line_s_bar_gutter_or_hanging_indent(self):
 
         self.spans("")
