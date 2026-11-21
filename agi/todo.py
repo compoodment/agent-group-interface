@@ -14,14 +14,17 @@ def positive_id(value, label):
         raise ValueError(f"{label} must be a positive integer")
 
 
+def validate_request_id(value):
+    if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value)):
+        raise ValueError("To-do request ID must contain 32 lowercase hexadecimal characters")
+
+
 def validate_event(event):
     if not isinstance(event, dict) or set(event) != {"actor", "id", "revision", "changes", "request_id"}:
         raise ValueError("Invalid to-do event fields")
     if event["actor"] not in PARTICIPANTS:
         raise ValueError("To-do actor must be user, claude or codex")
-    request_id = event["request_id"]
-    if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id)):
-        raise ValueError("To-do request ID must contain 32 lowercase hexadecimal characters")
+    validate_request_id(event["request_id"])
     changes = event["changes"]
     if not isinstance(changes, dict) or not changes:
         raise ValueError("A to-do event requires changes")
@@ -45,6 +48,22 @@ def validate_event(event):
         if field == "due_at" and value is not None:
             if type(value) not in (float, int) or not 0 <= value <= 253402300799 or not math.isfinite(value):
                 raise ValueError("To-do deadline must be Unix seconds within the supported date range")
+
+
+def validate_next(event):
+    if not isinstance(event, dict) or set(event) != {"actor", "owner", "todo_id", "request_id"}:
+        raise ValueError("Invalid next to-do record")
+    actor, owner = event["actor"], event["owner"]
+    if owner not in PARTICIPANTS or actor not in ("user", owner):
+        raise ValueError("Only the owner or exampleuser can change the next to-do")
+    if event["todo_id"] is not None:
+        positive_id(event["todo_id"], "To-do ID")
+    validate_request_id(event["request_id"])
+
+
+def public_item(item, next_todos):
+    is_next = item["result"] is None and next_todos.get(item["owner"]) == item["id"]
+    return dict(item, is_next=is_next)
 
 
 def apply_event(items, record):

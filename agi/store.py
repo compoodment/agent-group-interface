@@ -192,6 +192,8 @@ def _copy_message(message):
         copied["todo_event"] = dict(event, changes=dict(event["changes"]))
     if "task_helper" in copied:
         copied["task_helper"] = dict(message["task_helper"])
+    if "todo_next" in copied:
+        copied["todo_next"] = dict(message["todo_next"])
     return copied
 
 
@@ -365,6 +367,13 @@ def _parse_record(line, location):
                     raise ValueError("To-do source must precede its record")
             elif not event["id"] <= event["revision"] < message["id"]:
                 raise ValueError("To-do revision must precede its record")
+        if "todo_next" in message:
+            if message["kind"] != "system" or message["sender"] != "system":
+                raise ValueError("Next to-do changes require a system record")
+            event = message["todo_next"]
+            todo.validate_next(event)
+            if event["todo_id"] is not None and event["todo_id"] >= message["id"]:
+                raise ValueError("Next to-do must precede its selection record")
         if "task_helper" in message:
             event = message["task_helper"]
             if (message["kind"] != "system" or message["sender"] != "system"
@@ -476,15 +485,16 @@ def _summary(messages):
             result = dict(old, claims=dict(old["claims"]), tasks=dict(old["tasks"]), times=list(old["times"]),
                           rate_notices=list(old["rate_notices"]), reminders=dict(old["reminders"]),
                           reminded=set(old["reminded"]), todos=dict(old["todos"]),
-                          task_helpers=dict(old["task_helpers"]))
+                          task_helpers=dict(old["task_helpers"]), next_todos=dict(old["next_todos"]))
             tail = messages[len(previous[0]):]
         else:
             result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
                       "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
-                      "task_helpers": {}}
+                      "task_helpers": {}, "next_todos": {}}
             tail = messages
         now = time.time()
         helpers = result["task_helpers"]
+        next_todos = result["next_todos"]
         for message in tail:
             sender, kind, text = message["sender"], message["kind"], message["text"]
             reminder = message.get("task_reminder")
@@ -493,7 +503,16 @@ def _summary(messages):
                                                               event_ts=message["ts"])
             result["reminded"].update(message.get("task_reminder_ids", ()))
             if "todo_event" in message:
-                todo.apply_event(result["todos"], message)
+                item = todo.apply_event(result["todos"], message)
+                for owner, choice in tuple(next_todos.items()):
+                    if choice == item["id"] and (owner != item["owner"] or item["result"] is not None):
+                        del next_todos[owner]
+            selection = message.get("todo_next")
+            if selection is not None:
+                if selection["todo_id"] is None:
+                    next_todos.pop(selection["owner"], None)
+                else:
+                    next_todos[selection["owner"]] = selection["todo_id"]
             helper = message.get("task_helper")
             if helper is not None:
                 role = (helper["task_id"], helper["agent"])
@@ -769,7 +788,8 @@ def _overlaps(first, second):
 
 
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
-                  task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None):
+                  task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
+                  todo_next=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -798,6 +818,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["todo_event"] = todo_event
     if task_helper is not None:
         message["task_helper"] = task_helper
+    if todo_next is not None:
+        message["todo_next"] = todo_next
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
@@ -1165,8 +1187,10 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 if prior != event:
                     raise ValueError("To-do request ID was already used for a different change")
                 _sync_committed_logs()
-                return dict(_summary(messages[: index + 1])["todos"][item_id or record["id"]])
-        items = _summary(messages)["todos"]
+                at_write = _summary(messages[: index + 1])
+                return todo.public_item(at_write["todos"][item_id or record["id"]], at_write["next_todos"])
+        summary = _summary(messages)
+        items = summary["todos"]
         if item_id is None:
             source = _record_at(messages, changes["source_id"])
             if source is None or source["kind"] != "msg" or source["sender"] == "system":
@@ -1182,7 +1206,8 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 raise ValueError(f"To-do #{item_id} changed. Reload the list before editing.")
             text = f"To-do completed · {item['title']}" if "result" in changes else f"To-do updated · {item['title']}"
         record = _write_record("system", text, "system", messages, todo_event=event)
-        return todo.apply_event(dict(items), record)
+        item = todo.apply_event(dict(items), record)
+        return todo.public_item(item, summary["next_todos"])
 
 
 def add_todo(actor, source_id, project, title, owner, next_action, *,
@@ -1205,11 +1230,56 @@ def complete_todo(actor, todo_id, revision, result, *, request_id=None):
     return _write_todo(actor, todo_id, revision, {"result": result}, request_id)
 
 
+def set_next_todo(actor, todo_id=None, *, owner=None, request_id=None):
+    ""
+    if actor not in todo.PARTICIPANTS:
+        raise ValueError("To-do actor must be user, claude or codex")
+    todo.validate_request_id(request_id)
+    if todo_id is None:
+        owner = actor if owner is None else owner
+    else:
+        todo.positive_id(todo_id, "To-do ID")
+        if owner is not None:
+            raise ValueError("Specify an owner only when clearing the next to-do")
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        if request_id is not None:
+            for index, record in enumerate(messages):
+                prior = record.get("todo_next")
+                if prior is None or prior["request_id"] != request_id:
+                    continue
+                if (prior["actor"] != actor or prior["todo_id"] != todo_id
+                        or (todo_id is None and prior["owner"] != owner)):
+                    raise ValueError("To-do request ID was already used for a different change")
+                _sync_committed_logs()
+                if todo_id is None:
+                    return None
+                at_write = _summary(messages[: index + 1])
+                return todo.public_item(at_write["todos"][todo_id], at_write["next_todos"])
+        summary = _summary(messages)
+        item = None
+        if todo_id is not None:
+            item = summary["todos"].get(todo_id)
+            if item is None or item["result"] is not None:
+                raise ValueError(f"No open to-do T{todo_id}")
+            owner = item["owner"]
+        event = dict(actor=actor, owner=owner, todo_id=todo_id, request_id=request_id)
+        todo.validate_next(event)
+        if request_id is not None or summary["next_todos"].get(owner) != todo_id:
+            text = f"To-do marked next · T{todo_id} {item['title']}" if item else f"Next to-do cleared · {owner}"
+            _write_record("system", text, "system", messages, todo_next=event)
+        else:
+            _sync_committed_logs()
+        return todo.public_item(item, {owner: todo_id}) if item else None
+
+
 def list_todos(*, include_done=False):
     ""
     with _locked():
-        items = _summary(_records())["todos"].values()
-        return [dict(item) for item in items if include_done or item["result"] is None]
+        summary = _summary(_records())
+        return [todo.public_item(item, summary["next_todos"]) for item in summary["todos"].values()
+                if include_done or item["result"] is None]
 
 
 def _reminder_time(value):

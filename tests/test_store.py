@@ -92,6 +92,47 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.list_todos(), [item])
         self.assertEqual(store.guard_status()['agent_streak'], 1)
 
+    def test_next_todo_is_one_per_owner_and_keeps_the_original_trigger(self):
+        source = self.user()['id']
+        first = store.add_todo('codex', source, 'AGI', 'First', 'codex', 'Review when ready.')
+        second = store.add_todo('codex', source, 'AGI', 'Second', 'codex', 'Check Monday.', next_actor='codex')
+        third = store.add_todo('claude', source, 'AGI', 'Third', 'claude', 'Continue after the gate.')
+        with self.assertRaisesRegex(ValueError, 'Only the owner'):
+            store.set_next_todo('claude', first['id'])
+        chosen = store.set_next_todo('user', first['id'])
+        self.assertEqual(chosen, dict(first, is_next=True))
+        store.set_next_todo('codex', second['id'])
+        store.set_next_todo('claude', third['id'])
+        importlib.reload(store)
+        self.assertEqual([item['id'] for item in store.list_todos() if item['is_next']], [second['id'], third['id']])
+        store.set_next_todo('user', owner='claude')
+        self.assertEqual([item['id'] for item in store.list_todos() if item['is_next']], [second['id']])
+
+    def test_next_todo_clears_on_transfer_or_completion(self):
+        item = self.add_item()
+        store.set_next_todo('claude', item['id'])
+        moved = store.update_todo('claude', item['id'], item['revision'], owner='codex')
+        self.assertFalse(moved['is_next'])
+        restored = store.update_todo('codex', item['id'], moved['revision'], owner='claude')
+        self.assertFalse(restored['is_next'])
+        store.set_next_todo('claude', item['id'])
+        done = store.complete_todo('claude', item['id'], restored['revision'], 'Properties passed.')
+        self.assertFalse(done['is_next'])
+        self.assertEqual(store.list_todos(include_done=True), [done])
+        with self.assertRaisesRegex(ValueError, 'No open to-do'):
+            store.set_next_todo('claude', item['id'])
+
+    def test_next_todo_retry_preserves_a_later_choice(self):
+        first = self.add_item()
+        second = self.add_item()
+        request_id = 'a' * 32
+        receipt = store.set_next_todo('claude', first['id'], request_id=request_id)
+        store.set_next_todo('claude', second['id'])
+        self.assertEqual(store.set_next_todo('claude', first['id'], request_id=request_id), receipt)
+        self.assertEqual([item['id'] for item in store.list_todos() if item['is_next']], [second['id']])
+        with self.assertRaisesRegex(ValueError, 'already used'):
+            store.set_next_todo('claude', second['id'], request_id=request_id)
+
 
 class StoreTests(StoreFixture):
     def test_guard_four_and_once_per_episode(self):

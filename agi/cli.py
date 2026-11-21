@@ -14,6 +14,12 @@ def _todo_parser(commands):
     actions = parser.add_subparsers(dest="todo_action", required=True)
     listing = actions.add_parser("list", help="List open commitments")
     listing.add_argument("--all", action="store_true", help="Include completed commitments")
+    selection = actions.add_parser("next", help="Choose one next to-do for an owner")
+    selection.add_argument("--as", dest="actor", choices=todo.PARTICIPANTS, required=True)
+    selection.add_argument("id", type=int, nargs="?")
+    selection.add_argument("--clear", action="store_true", help="Clear the current choice")
+    selection.add_argument("--owner", choices=todo.PARTICIPANTS, help="Owner to clear, if different from the actor")
+    selection.add_argument("--request-id", help="Stable ID for retrying the same operation")
     for action in ("add", "update", "done"):
         command = actions.add_parser(action)
         command.add_argument("--as", dest="actor", choices=todo.PARTICIPANTS, required=True)
@@ -43,6 +49,10 @@ def _todo_parser(commands):
 def _todo_command(args):
     if args.todo_action == "list":
         return store.list_todos(include_done=args.all)
+    if args.todo_action == "next":
+        if (args.clear and args.id is not None) or (not args.clear and args.id is None):
+            raise ValueError("Give one to-do ID or --clear")
+        return store.set_next_todo(args.actor, args.id, owner=args.owner, request_id=args.request_id)
     if args.todo_action == "done":
         return store.complete_todo(args.actor, args.id, args.revision, args.result, request_id=args.request_id)
     fields = {key: value for key, value in vars(args).items() if key in todo.FIELDS}
