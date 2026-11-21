@@ -117,6 +117,7 @@ def _parser():
         task.add_argument("id", type=int, help="User message id")
         if command == "release-task":
             task.add_argument("--note", help="Optional handoff note for the next owner")
+            task.add_argument("--to", choices=store.AGENTS, help="Reserve the next claim for this agent")
         elif command == "done":
             task.add_argument("--result", help="Optional completion summary or reference")
         elif command == "join-task":
@@ -175,7 +176,7 @@ def main(argv=None):
         elif args.command == "take":
             print(json.dumps(store.take_task(args.agent, args.id), ensure_ascii=False))
         elif args.command == "release-task":
-            value = store.release_task(args.agent, args.id, note=args.note)
+            value = store.release_task(args.agent, args.id, note=args.note, handoff_to=args.to)
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "done":
             value = store.release_task(args.agent, args.id, done=True, result=args.result)

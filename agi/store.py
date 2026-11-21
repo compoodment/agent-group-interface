@@ -311,6 +311,12 @@ def _parse_record(line, location):
                     or not isinstance(message["note"], str) or not message["note"].strip()
                     or len(message["note"]) > MAX_HANDOFF_NOTE_CHARS):
                 raise ValueError("Handoff note requires an agent task release and must contain text")
+        if "handoff_to" in message:
+            target = message["handoff_to"]
+            if (message["kind"] != "release" or message["sender"] not in AGENTS
+                    or not TASK_KEY.fullmatch(message["text"]) or "done" in message
+                    or target not in AGENTS or target == message["sender"]):
+                raise ValueError("Named handoff requires an open task release to the other agent")
         if "task_reminder" in message:
             event = message["task_reminder"]
             if (message["sender"] != "system" or message["kind"] != "system"
@@ -789,7 +795,7 @@ def _overlaps(first, second):
 
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
-                  todo_next=None):
+                  todo_next=None, handoff_to=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -810,6 +816,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
             message["result"] = result
     if note is not None:
         message["note"] = note
+    if handoff_to is not None:
+        message["handoff_to"] = handoff_to
     if task_reminder is not None:
         message["task_reminder"] = dict(task_reminder)
     if task_reminder_ids:
@@ -1005,15 +1013,22 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 _sync_committed_logs()
                 return _copy_message(existing)
         if task_id is not None and kind == "claim":
-            source = next((m for m in messages if m["id"] == task_id), None)
+            source = _record_at(messages, task_id)
             if source is None or source["sender"] != USER or source["kind"] != "msg":
                 raise ValueError(f"Task {task_id} must refer to a user message")
-            completed = _summary(messages)["tasks"].get(text, {})
-            if completed.get("done"):
-                raise ClaimConflict(f"Task {task_id} was completed by {completed['sender']}")
-            assigned = mentioned_agents(source["text"])
+            prior = _summary(messages)["tasks"].get(text, {})
+            if prior.get("done"):
+                raise ClaimConflict(f"Task {task_id} was completed by {prior['sender']}")
+            if prior.get("handoff_to"):
+                assigned = {prior["handoff_to"]}
+            else:
+                assigned = mentioned_agents(source["text"])
+                target = reply_target(source, lookup=lambda number: _record_at(messages, number))
+                if target is not None and target["sender"] in AGENTS:
+                    assigned.add(target["sender"])
             if len(assigned) == 1 and sender not in assigned:
-                raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}")
+                raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}. "
+                                    "Join as a helper once it is claimed, or ask for a handoff.")
         status, noticed = _guard_state(messages)
         if kind == "msg" and sender in GUARDED_SENDERS and status["blocked"]:
             if status['mode'] in ('normal', 'custom'):
@@ -1054,7 +1069,7 @@ def _require_claim(claims, text, sender):
         raise ClaimConflict(f"{text} is held by {holder}" if holder else f"No active claim for {text}")
 
 
-def release_task(agent, msg_id, *, done=False, result=None, note=None):
+def release_task(agent, msg_id, *, done=False, result=None, note=None, handoff_to=None):
     ""
     _agent(agent)
     _integer(msg_id, "task id")
@@ -1070,15 +1085,18 @@ def release_task(agent, msg_id, *, done=False, result=None, note=None):
         note = note.strip()
         if len(note) > MAX_HANDOFF_NOTE_CHARS:
             raise ValueError(f"Handoff note can contain at most {MAX_HANDOFF_NOTE_CHARS} characters")
+    if handoff_to is not None and (handoff_to not in AGENTS or handoff_to == agent or done):
+        raise ValueError("A named handoff must release the request to the other agent")
     key = f"task:{msg_id}"
-    if not done and note is None:
+    if not done and note is None and handoff_to is None:
         return append_message(agent, key, kind="release")
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
         summary = _summary(messages)
         prior = summary["tasks"].get(key, {})
-        if note is not None and prior.get("note") == note and prior["sender"] == agent:
+        if (not done and prior.get("kind") == "release" and not prior.get("done")
+                and prior["sender"] == agent and prior.get("note") == note and prior.get("handoff_to") == handoff_to):
             _sync_committed_logs()
             return dict(prior)
         if done and prior.get("done"):
@@ -1087,7 +1105,7 @@ def release_task(agent, msg_id, *, done=False, result=None, note=None):
                 return dict(prior)
             raise ClaimConflict(f"Task {msg_id} was completed by {prior['sender']}")
         _require_claim(summary["claims"], key, agent)
-        return _write_record(agent, key, "release", messages, done=done, result=result, note=note)
+        return _write_record(agent, key, "release", messages, done=done, result=result, note=note, handoff_to=handoff_to)
 
 
 def _set_task_helper(agent, msg_id, action, todo_id=None):
@@ -1165,6 +1183,8 @@ def list_tasks():
             row["helper_todos"] = {agent: item_id for agent, item_id in roles.items() if item_id is not None}
             if state == "released" and event.get("note"):
                 row["note"] = event["note"]
+            if state == "released" and event.get("handoff_to"):
+                row["handoff_to"] = event["handoff_to"]
             if state != "done" and msg_id in reminders:
                 row["reminder_due"] = reminders[msg_id]
             if state != "done" and msg_id in gate_waits:

@@ -315,6 +315,47 @@ class StoreTests(StoreFixture):
         with self.assertRaises(store.ClaimConflict):
             store.take_task("codex", task)
 
+    def test_reply_claim_is_reserved_for_its_author(self):
+        question = store.append_message('codex', 'Which version?')['id']
+        task = self.user(f'↪ #{question} Use the current version.')['id']
+        with self.assertRaisesRegex(store.ClaimConflict, 'addressed to codex.*helper'):
+            store.take_task('claude', task)
+        store.take_task('codex', task)
+        store.join_task('claude', task)
+        self.assertEqual(store.list_tasks()[0]['helpers'], ['claude'])
+
+    def test_reply_claim_includes_explicit_mentions_and_allows_admin_replies(self):
+        question = store.append_message('codex', 'Ready for review?')['id']
+        admin = store.append_message('admin', 'Another question')['id']
+        for source, body in ((question, '@claude let us review.'), (question, '@all review.'),
+                             (admin, 'Please review.')):
+            with self.subTest(source=source, body=body):
+                task = self.user(f'↪ #{source} {body}')['id']
+                store.take_task('codex', task)
+                store.release_task('codex', task)
+                store.take_task('claude', task)
+        task = self.user(f'↪ #{admin} @codex please review.')['id']
+        with self.assertRaisesRegex(store.ClaimConflict, 'addressed to codex'):
+            store.take_task('claude', task)
+
+    def test_named_handoff_reserves_a_reply_for_the_incoming_driver(self):
+        question = store.append_message('claude', 'Ready?')['id']
+        task = self.user(f'↪ #{question} Proceed.')['id']
+        store.take_task('claude', task)
+        with self.assertRaises(store.ClaimConflict):
+            store.release_task('codex', task, handoff_to='claude')
+        with self.assertRaises(ValueError):
+            store.release_task('claude', task, done=True, handoff_to='codex')
+        receipt = store.release_task('claude', task, handoff_to='codex', note='Check the candidate.')
+        self.assertEqual(store.release_task('claude', task, handoff_to='codex', note='Check the candidate.'), receipt)
+        importlib.reload(store)
+        self.assertEqual(store.list_tasks()[0]['handoff_to'], 'codex')
+        with self.assertRaisesRegex(store.ClaimConflict, 'addressed to codex'):
+            store.take_task('claude', task)
+        store.take_task('codex', task)
+        self.assertEqual(store.list_tasks()[0]['owner'], 'codex')
+        self.assertNotIn('handoff_to', store.list_tasks()[0])
+
     def test_helper_keeps_one_driver_and_can_link_owned_work(self):
         task = self.user("Split the store and screen")['id']
         store.take_task('claude', task)
