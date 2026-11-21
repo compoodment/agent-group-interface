@@ -74,6 +74,18 @@ def _todo_command(args):
     return store.update_todo(args.actor, args.id, args.revision, request_id=args.request_id, **fields)
 
 
+def _decision_parser(commands):
+    parser = commands.add_parser("decision", help="Ask a marked question or list its recorded choices")
+    actions = parser.add_subparsers(dest="decision_action", required=True)
+    actions.add_parser("list", help="Show marked questions and recorded choices")
+    ask = actions.add_parser("ask", help="Send a question with explicit choice codes")
+    ask.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
+    ask.add_argument("--project", required=True)
+    ask.add_argument("--choice", action="append", required=True, help="Repeat for each code, such as 1a and 1b")
+    ask.add_argument("--request-id")
+    ask.add_argument("text")
+
+
 def _parser():
     parser = argparse.ArgumentParser(prog="agi", description="A tiny local agent group chat")
     parser.add_argument("--version", action="version", version=f"AGI {__version__}")
@@ -161,6 +173,7 @@ def _parser():
     whatsnew = commands.add_parser("whatsnew", help="Read the installed release notes or acknowledge a version")
     whatsnew.add_argument("--as", dest="reader", choices=(store.USER, *store.AGENTS), required=True)
     whatsnew.add_argument("--ack", metavar="VERSION", help="Acknowledge this version after reading the notes")
+    _decision_parser(commands)
     bridge = commands.add_parser("bridge", help="Manage the same-session Codex watcher")
     bridge.add_argument("action", choices=("start", "status", "stop", "refresh", "retry", "probe", "confirm"))
     bridge.add_argument("wake_id", nargs="?")
@@ -233,6 +246,13 @@ def main(argv=None):
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "todo":
             print(json.dumps(_todo_command(args), ensure_ascii=False))
+        elif args.command == "decision":
+            if args.decision_action == "ask":
+                prompt = {"project": args.project, "choices": args.choice}
+                value = store.append_message(args.agent, args.text, request_id=args.request_id, decision_prompt=prompt)
+            else:
+                value = store.list_decisions()
+            print(json.dumps(value, ensure_ascii=False))
         elif args.command == "ack":
             store.set_ack(args.agent, args.id)
         elif args.command == "whatsnew":

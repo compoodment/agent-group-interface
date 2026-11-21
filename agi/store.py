@@ -23,6 +23,7 @@ from agi import png_attachment
 from agi import gate_reminders
 from agi import release_tags
 from agi import todo
+from agi import decisions
 
 DATA_DIR = Path(os.environ.get(
     "AGI_DATA", "/srv/workspace/Projects/AGI/data"
@@ -209,6 +210,9 @@ def _copy_message(message):
         copied["todo_next"] = dict(message["todo_next"])
     if "deferred_todos" in copied:
         copied["deferred_todos"] = list(message["deferred_todos"])
+    if "decision_prompt" in copied:
+        prompt = copied["decision_prompt"]
+        copied["decision_prompt"] = dict(prompt, choices=list(prompt["choices"]))
     return copied
 
 
@@ -444,6 +448,10 @@ def _parse_record(line, location):
             if item_id is not None and (event["action"] == "leave" or type(item_id) is not int
                                         or not 0 < item_id < message["id"]):
                 raise ValueError("Invalid helper to-do ID")
+        if "decision_prompt" in message:
+            if message["kind"] != "msg" or message["sender"] not in AGENTS:
+                raise ValueError("A decision question must be an agent message")
+            decisions.validate_prompt(message["decision_prompt"])
         return message
     except (ValueError, UnicodeError) as error:
         raise ValueError(f"Invalid log record at {location}: {error}") from error
@@ -544,12 +552,12 @@ def _summary(messages):
                           rate_notices=list(old["rate_notices"]), reminders=dict(old["reminders"]),
                           reminded=set(old["reminded"]), todos=dict(old["todos"]), todo_checks=dict(old["todo_checks"]),
                           task_helpers=dict(old["task_helpers"]), task_actions=dict(old["task_actions"]),
-                          next_todos=dict(old["next_todos"]))
+                          next_todos=dict(old["next_todos"]), decisions=dict(old["decisions"]))
             tail = messages[len(previous[0]):]
         else:
             result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
                       "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
-                      "todo_checks": {}, "task_helpers": {}, "task_actions": {}, "next_todos": {}}
+                      "todo_checks": {}, "task_helpers": {}, "task_actions": {}, "next_todos": {}, "decisions": {}}
             tail = messages
         now = time.time()
         helpers = result["task_helpers"]
@@ -596,8 +604,16 @@ def _summary(messages):
                     helpers[role] = message
                 else:
                     helpers.pop(role, None)
+            if "decision_prompt" in message:
+                result["decisions"][message["id"]] = dict(message["decision_prompt"], question_id=message["id"],
+                                                          selections={}, review_answer_id=None)
             if kind == "msg" and sender == USER:
                 result["streak"], result["noticed"] = 0, False
+                question_id = message.get("reply_to") or _reply_id(text)
+                question = result["decisions"].get(question_id)
+                if question is not None:
+                    body = _REPLY_PREFIX.sub("", text, count=1)
+                    result["decisions"][question_id] = decisions.apply_reply(question, body, message["id"])
             elif kind == "msg" and sender in GUARDED_SENDERS:
                 result["streak"] += 1
                 result["times"].append(_timestamp(message, now))
@@ -887,7 +903,7 @@ def _overlaps(first, second):
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
-                  todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None):
+                  todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -932,6 +948,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["task_helper"] = task_helper
     if todo_next is not None:
         message["todo_next"] = todo_next
+    if decision_prompt is not None:
+        message["decision_prompt"] = decision_prompt
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
@@ -1116,7 +1134,8 @@ def _with_receipt_hints(message, messages):
     return receipt
 
 
-def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_hints=False):
+def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_hints=False,
+                   decision_prompt=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
@@ -1132,6 +1151,11 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         _request_id(request_id)
         if kind != "msg" or sender == "system":
             raise ValueError("request_id is only valid for participant messages")
+    if decision_prompt is not None:
+        if kind != "msg" or sender not in AGENTS or not text.strip():
+            raise ValueError("A decision question must be a text message from an agent")
+        decisions.validate_prompt(decision_prompt)
+        decision_prompt = dict(decision_prompt, choices=list(decision_prompt["choices"]))
     task_id = None
     if kind in ("claim", "release"):
         text = text.strip()
@@ -1160,7 +1184,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             existing = next((m for m in messages if m.get("request_id") == request_id), None)
             if existing is not None:
                 if ((existing["sender"], existing["kind"], existing["text"]) != (sender, kind, text)
-                        or existing.get("attachments", []) != images):
+                        or existing.get("attachments", []) != images
+                        or existing.get("decision_prompt") != decision_prompt):
                     raise ValueError("request_id was already used for different message content")
                 _sync_committed_logs()
                 receipt = _copy_message(existing)
@@ -1207,7 +1232,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 _require_claim(claims, text, sender)
         for ref in images:
             _check_attachment_file(ref)
-        record = _write_record(sender, text, kind, messages, request_id, attachments=images, doing=doing)
+        record = _write_record(sender, text, kind, messages, request_id, attachments=images, doing=doing,
+                               decision_prompt=decision_prompt)
         return _with_receipt_hints(record, messages) if with_hints else record
 
 
@@ -1535,6 +1561,14 @@ def list_todos(*, include_done=False):
         summary = _summary(_records())
         return [todo.public_item(item, summary["next_todos"]) for item in summary["todos"].values()
                 if include_done or item["result"] is None]
+
+
+def list_decisions():
+    ""
+    with _locked():
+        rows = _summary(_records())["decisions"].values()
+        return [dict(row, choices=list(row["choices"]),
+                     selections={number: dict(pick) for number, pick in row["selections"].items()}) for row in rows]
 
 
 def _reminder_time(value):

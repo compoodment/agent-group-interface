@@ -331,6 +331,55 @@ class TodoTests(StoreFixture):
             store.set_next_todo('claude', second['id'], request_id=request_id)
 
 
+class DecisionTests(StoreFixture):
+    def ask(self, request_id=None):
+        prompt = {'project': 'AGI', 'choices': ['1a', '1b', '2a', '2b', '3a', '3b']}
+        return store.append_message('codex', 'Choose the review, timing and record format.',
+                                    decision_prompt=prompt, request_id=request_id)
+
+    def test_direct_reply_records_selections_and_retains_original_qualification(self):
+        question = self.ask()
+        body = '1. a yes when the same task is shared.\n2. a\n3. a'
+        answer = self.user(f'↪ #{question["id"]} {body}')
+        importlib.reload(store)
+        row, = store.list_decisions()
+        self.assertEqual(row['question_id'], question['id'])
+        self.assertEqual(row['selections'], {
+            '1': {'choice': '1a', 'answer_id': answer['id'], 'qualified': True},
+            '2': {'choice': '2a', 'answer_id': answer['id'], 'qualified': False},
+            '3': {'choice': '3a', 'answer_id': answer['id'], 'qualified': False},
+        })
+        self.assertTrue(store.read_messages(answer['id'] - 1)[0]['text'].endswith(body))
+
+    def test_ambiguity_cannot_replace_a_prior_pick(self):
+        question = self.ask()
+        reply = f'↪ #{question["id"]} '
+        store.append_message('claude', reply + '1b')
+        self.user('1b')
+        self.assertEqual(store.list_decisions()[0]['selections'], {})
+        first = self.user(reply + '1a 2b')
+        uncertain = self.user(reply + '1. a or b')
+        row, = store.list_decisions()
+        self.assertEqual(row['review_answer_id'], uncertain['id'])
+        self.assertEqual(row['selections']['1']['answer_id'], first['id'])
+        corrected = self.user(reply + '1b')
+        row, = store.list_decisions()
+        self.assertIsNone(row['review_answer_id'])
+        self.assertEqual(row['selections']['1']['answer_id'], corrected['id'])
+        self.assertEqual(row['selections']['2']['choice'], '2b')
+
+    def test_marked_prompt_shares_posting_policy_and_request_receipt(self):
+        request_id = 'f' * 32
+        question = self.ask(request_id)
+        store.set_policy('paused')
+        self.assertEqual(self.ask(request_id), question)
+        with self.assertRaisesRegex(ValueError, 'different message content'):
+            store.append_message('codex', question['text'], request_id=request_id)
+        with self.assertRaises(store.GuardBlocked):
+            self.ask()
+        self.assertEqual(len(store.list_decisions()), 1)
+
+
 class StoreTests(StoreFixture):
     def test_guard_four_and_once_per_episode(self):
         store.set_policy('wait')

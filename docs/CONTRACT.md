@@ -36,6 +36,10 @@ The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it o
   Closing the request clears its helper roles. Each agent controls their own
   helper role. These changes share the task lock and do not count as chat posts.
 
+Deferred commitments use the [to-do store contract](Todo.md), with their own
+stable IDs and links to the messages that created them.
+Marked questions and user replies supply [decision records](Decisions.md).
+
 ### Message addressing
 
 ### wait_for_change
