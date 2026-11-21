@@ -916,9 +916,11 @@ class Composer:
             if not todos:
                 continue
             entries.append((f"{label} · {len(todos)}", colour if colour in self.attr else "dim", None))
-            for todo in sorted(todos, key=lambda todo: timestamp(todo["created_at"])):
+            for todo in sorted(todos, key=lambda todo: (not todo.get("is_next"), timestamp(todo["created_at"]))):
                 title, step = (" ".join(clean(todo[key]).split()) for key in ("title", "next_action"))
-                entries.append((f"  T{todo['id']} {self.todo_when(todo)} · {title} · next: {step}", "dim", todo))
+                up = "up next · " if todo.get("is_next") else ""
+                entries.append((f"  T{todo['id']} {self.todo_when(todo)} · {up}{title} · next: {step}",
+                                todo["owner"] if up and todo["owner"] in self.attr else "dim", todo))
         return entries
 
     def todo_rows(self):
@@ -940,6 +942,8 @@ class Composer:
     def todo_detail(self, todo, width):
         ""
         lines = [(" ".join(clean(todo["title"]).split()), todo["owner"] if todo["owner"] in self.attr else "dim")]
+        if todo.get("is_next"):
+            lines.append((f"up next for {todo['owner']}", "dim"))
         actor = todo.get("next_actor")
         fields = [f"next: {' '.join(clean(todo['next_action']).split())}",
                   f"{todo['project']} · owner {todo['owner']} · "
@@ -963,6 +967,7 @@ class Composer:
 
     def todo_key(self, key):
         ""
+        self.todo_said = None
         items = [todo for _, _, todo in self.todo_entries() if todo]
         ids = [todo["id"] for todo in items]
         if self.todo_open not in ids:
@@ -976,6 +981,16 @@ class Composer:
         if key in (curses.KEY_UP, curses.KEY_DOWN) and ids:
             here = ids.index(self.todo_focus) if self.todo_focus in ids else 0
             self.todo_focus = ids[(here + (1 if key == curses.KEY_DOWN else -1)) % len(ids)]
+            return True
+        if key == "n" and self.todo_focus in ids:
+            try:
+                store.set_next_todo(store.USER, self.todo_focus)
+            except (OSError, ValueError) as error:
+                self.todo_said = (f"Not marked next: {error}", "error")
+            else:
+                owner = next(todo for todo in items if todo["id"] == self.todo_focus)["owner"]
+                self.todo_said = (f"T{self.todo_focus} is {owner}'s next", "dim")
+                self.request_status()
             return True
         if key == "o" and opened:
             if opened.get("reference"):

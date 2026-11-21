@@ -1024,6 +1024,61 @@ class TaskTests(unittest.TestCase):
         self.assertIn(" · due ", rows[1])
         self.assertIn("Second copy of live data · next: exampleuser picks a place", rows[1])
 
+    def test_todo_records_read_as_one_line_after_a_clock(self):
+
+        import importlib, os, tempfile, time
+        from unittest import mock
+        from agi import store
+        with tempfile.TemporaryDirectory(prefix="agi-test-", dir=SCRATCH) as folder, \
+                mock.patch.dict(os.environ, AGI_DATA=folder):
+            importlib.reload(store)
+            try:
+                source = store.append_message(store.USER, "check the backup next week")
+                source = source if isinstance(source, int) else source["id"]
+                added = store.add_todo("claude", source, "AGI", "Check the backup", "claude", "look at the logs",
+                                       due_at=time.mktime((2026, 11, 28, 9, 0, 0, 0, 0, -1)))
+                store.set_next_todo("claude", added["id"])
+                store.complete_todo("claude", added["id"], store.list_todos()[0]["revision"], "logs fine, 7 of 7 days")
+                records = [m for m in store.read_messages(0, limit=50) if m.get("todo_event") or m.get("todo_next")]
+            finally:
+                importlib.reload(store)
+        screen = self.screen()
+        lines = [screen._proto_text(record)[0] for record in records]
+        number = added["id"]
+        self.assertEqual(lines, [f"T{number} claude · Check the backup · due 28 Nov 09:00",
+                                 f"T{number} is claude's next",
+                                 f"T{number} done · logs fine, 7 of 7 days"])
+        plain = {"id": 1, "sender": "system", "kind": "system", "text": "Rate limit: 5 agent messages per minute"}
+        self.assertIsNone(screen._todo_text(plain, plain["text"]))
+
+    def test_each_owner_s_next_leads_their_group_and_n_picks_it(self):
+
+        import time
+        import curses
+        from datetime import datetime
+        from unittest import mock
+        from agi import store
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "error": 7}
+        made = lambda ago: datetime.fromtimestamp(time.time() - ago).astimezone().isoformat()
+        row = lambda n, ago, is_next=False: {"id": n, "source_id": 4000 + n, "project": "AGI", "title": f"item {n}",
+                                             "owner": "claude", "next_action": "go", "next_actor": None, "due_at": None,
+                                             "reference": None, "result": None, "created_at": made(ago),
+                                             "updated_at": made(ago), "revision": 1, "is_next": is_next}
+        screen.todo_list = [row(1, 900), row(2, 600, is_next=True), row(3, 300)]
+        rows = screen.todo_rows()
+        self.assertTrue(rows[1][0].startswith("  T2 10m · up next · item 2"), rows)
+        self.assertEqual(rows[1][1], "claude")
+        self.assertIn("up next for claude", [text for text, _ in screen.todo_detail(screen.todo_list[1], 60)])
+        screen.notes, screen.board, screen.board_kind = [], None, "tasks"
+        screen.request_status = lambda: None
+        screen.enter_todo()
+        screen.todo_key(curses.KEY_DOWN)
+        with mock.patch.object(store, "set_next_todo") as picked:
+            self.assertTrue(screen.todo_key("n"))
+        picked.assert_called_once_with(store.USER, 1)
+        self.assertEqual(screen.todo_view(80, 10)[-1], ("T1 is claude's next", "dim"))
+
     def test_a_task_names_its_helpers_after_its_driver(self):
 
         from datetime import datetime

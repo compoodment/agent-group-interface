@@ -92,6 +92,7 @@ class Renderer:
     todo_focus = None
     todo_open = None
     todo_scroll = 0
+    todo_said = None
 
 
 
@@ -227,6 +228,9 @@ class Renderer:
             return f"{sender} claimed {text}", "dim"
         if kind == "release":
             return f"{sender} released {text}", "dim"
+        todo_line = self._todo_text(message, text)
+        if todo_line:
+            return todo_line, "dim"
         text = ISO.sub(lambda match: match.group(1), text)
         text = re.sub(r"(\d+) seconds", lambda m: f"{int(m.group(1)) // 60} min" if int(m.group(1)) % 60 == 0
                       else duration(int(m.group(1))), text)
@@ -235,6 +239,31 @@ class Renderer:
         text = text.replace("Autonomous mode disabled", "Auto mode off").replace(" agent messages per ", " agent messages / ")
         text = text.replace("; ", " · ").rstrip(".")
         return text, ("error" if self._is_refusal(message) else "dim")
+
+    @staticmethod
+    def _todo_text(message, text):
+        ""
+        event, selection = message.get("todo_event"), message.get("todo_next")
+        if event:
+            changes, number = event["changes"], event["id"] or message["id"]
+            title = text.split(" · ", 1)[1] if " · " in text else text
+            if event["id"] is None:
+                due = changes.get("due_at")
+                when = ""
+                if due is not None:
+                    try:
+                        when = f" · due {datetime.fromtimestamp(due).astimezone().strftime('%d %b %H:%M')}"
+                    except (OverflowError, OSError, ValueError):
+                        when = " · due date set"
+                return f"T{number} {changes['owner']} · {title}{when}"
+            if set(changes) == {"result"}:
+                return f"T{number} done · {' '.join(clean(changes['result']).split())}"
+            return f"T{number} changed · {title}"
+        if selection:
+            if selection["todo_id"] is None:
+                return f"{selection['owner']}'s next cleared"
+            return f"T{selection['todo_id']} is {selection['owner']}'s next"
+        return None
 
     def block(self, message, width):
         ""
@@ -272,7 +301,8 @@ class Renderer:
             rows = []
         else:
             text, kind_name = self._proto_text(message)
-            symbol = "⚑ " if kind in ("claim", "release") else "· "
+            symbol = ("⚑ " if kind in ("claim", "release")
+                      else "◷ " if message.get("todo_event") or message.get("todo_next") else "· ")
             body = wrap([(symbol, self.attr["dim"])], "  ", [(text, self.attr[kind_name])], room)
             rows = _rows(body, meta)
         self.cache[message["id"]] = rows
@@ -847,7 +877,7 @@ class Renderer:
                 hint = more + " · ".join((["↑↓"] if scrolls else []) + [f"Enter #{opened['source_id']}"]
                                          + (["o report"] if report else []) + ["Esc"])
             return rule + [(fit(text, width - 2), style) for text, style in shown] + [(fit(hint, width - 2), "dim")]
-        hint = ("↑ ↓ choose · Enter opens it · Esc back to typing", "dim")
+        hint = self.todo_said or ("↑ ↓ choose · Enter opens it · n makes it next · Esc back to typing", "dim")
         lines = [(("› " if todo and todo["id"] == self.todo_focus else "") + text,
                   "menu_on" if todo and todo["id"] == self.todo_focus else style) for text, style, todo in entries]
         room = max(1, want - 1)
