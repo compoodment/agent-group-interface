@@ -190,6 +190,8 @@ def _copy_message(message):
     if "todo_event" in copied:
         event = copied["todo_event"]
         copied["todo_event"] = dict(event, changes=dict(event["changes"]))
+    if "task_helper" in copied:
+        copied["task_helper"] = dict(message["task_helper"])
     return copied
 
 
@@ -363,6 +365,18 @@ def _parse_record(line, location):
                     raise ValueError("To-do source must precede its record")
             elif not event["id"] <= event["revision"] < message["id"]:
                 raise ValueError("To-do revision must precede its record")
+        if "task_helper" in message:
+            event = message["task_helper"]
+            if (message["kind"] != "system" or message["sender"] != "system"
+                    or not isinstance(event, dict) or set(event) != {"task_id", "agent", "action", "todo_id"}
+                    or event["agent"] not in AGENTS or event["action"] not in ("join", "leave")):
+                raise ValueError("Invalid task helper record")
+            if type(event["task_id"]) is not int or not 0 < event["task_id"] < message["id"]:
+                raise ValueError("Helper task ID must precede its record")
+            item_id = event["todo_id"]
+            if item_id is not None and (event["action"] == "leave" or type(item_id) is not int
+                                        or not 0 < item_id < message["id"]):
+                raise ValueError("Invalid helper to-do ID")
         return message
     except (ValueError, UnicodeError) as error:
         raise ValueError(f"Invalid log record at {location}: {error}") from error
@@ -461,13 +475,16 @@ def _summary(messages):
             old = previous[1]
             result = dict(old, claims=dict(old["claims"]), tasks=dict(old["tasks"]), times=list(old["times"]),
                           rate_notices=list(old["rate_notices"]), reminders=dict(old["reminders"]),
-                          reminded=set(old["reminded"]), todos=dict(old["todos"]))
+                          reminded=set(old["reminded"]), todos=dict(old["todos"]),
+                          task_helpers=dict(old["task_helpers"]))
             tail = messages[len(previous[0]):]
         else:
             result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
-                      "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {}}
+                      "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
+                      "task_helpers": {}}
             tail = messages
         now = time.time()
+        helpers = result["task_helpers"]
         for message in tail:
             sender, kind, text = message["sender"], message["kind"], message["text"]
             reminder = message.get("task_reminder")
@@ -477,6 +494,13 @@ def _summary(messages):
             result["reminded"].update(message.get("task_reminder_ids", ()))
             if "todo_event" in message:
                 todo.apply_event(result["todos"], message)
+            helper = message.get("task_helper")
+            if helper is not None:
+                role = (helper["task_id"], helper["agent"])
+                if helper["action"] == "join":
+                    helpers[role] = message
+                else:
+                    helpers.pop(role, None)
             if kind == "msg" and sender == USER:
                 result["streak"], result["noticed"] = 0, False
             elif kind == "msg" and sender in GUARDED_SENDERS:
@@ -500,6 +524,12 @@ def _summary(messages):
                     continue
                 if task:
                     tasks[text] = message
+                    task_id = int(text[5:])
+                    if message.get("done"):
+                        for agent in AGENTS:
+                            helpers.pop((task_id, agent), None)
+                    elif kind == "claim":
+                        helpers.pop((task_id, sender), None)
         result["times"].sort()
         result["rate_notices"].sort()
         _summary_cache = (messages, result)
@@ -739,7 +769,7 @@ def _overlaps(first, second):
 
 
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
-                  task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None):
+                  task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -766,6 +796,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["task_reminder_ids"] = list(task_reminder_ids)
     if todo_event is not None:
         message["todo_event"] = todo_event
+    if task_helper is not None:
+        message["task_helper"] = task_helper
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
@@ -1036,6 +1068,50 @@ def release_task(agent, msg_id, *, done=False, result=None, note=None):
         return _write_record(agent, key, "release", messages, done=done, result=result, note=note)
 
 
+def _set_task_helper(agent, msg_id, action, todo_id=None):
+    _agent(agent)
+    todo.positive_id(msg_id, "Task ID")
+    if todo_id is not None:
+        todo.positive_id(todo_id, "To-do ID")
+    key = f"task:{msg_id}"
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        summary = _summary(messages)
+        prior = summary["task_helpers"].get((msg_id, agent))
+        if action == "leave":
+            if prior is None:
+                _sync_committed_logs()
+                return None
+            text = f"{agent} left task #{msg_id}"
+        else:
+            if prior is not None and (todo_id is None or prior["task_helper"]["todo_id"] == todo_id):
+                _sync_committed_logs()
+                return _copy_message(prior)
+            driver = summary["claims"].get(key)
+            if driver is None:
+                raise ClaimConflict(f"Task #{msg_id} has no current driver")
+            if driver == agent:
+                raise ClaimConflict(f"{agent} already drives task #{msg_id}")
+            if todo_id is not None:
+                item = summary["todos"].get(todo_id)
+                if item is None or item["result"] is not None or item["owner"] != agent or item["source_id"] != msg_id:
+                    raise ValueError("Link an open to-do you own that points to this task")
+            text = f"{agent} joined task #{msg_id}"
+        event = dict(task_id=msg_id, agent=agent, action=action, todo_id=todo_id)
+        return _write_record("system", text, "system", messages, task_helper=event)
+
+
+def join_task(agent, msg_id, *, todo_id=None):
+    ""
+    return _set_task_helper(agent, msg_id, "join", todo_id)
+
+
+def leave_task(agent, msg_id):
+    ""
+    return _set_task_helper(agent, msg_id, "leave")
+
+
 def list_tasks():
     ""
     with _locked():
@@ -1061,6 +1137,10 @@ def list_tasks():
                        owner=event["sender"] if state != "released" else None,
                        result=event.get("result") if state == "done" else None, event_id=event["id"],
                        event_ts=event["ts"])
+            roles = {agent: summary["task_helpers"][(msg_id, agent)]["task_helper"]["todo_id"]
+                     for agent in AGENTS if (msg_id, agent) in summary["task_helpers"]}
+            row["helpers"] = sorted(roles)
+            row["helper_todos"] = {agent: item_id for agent, item_id in roles.items() if item_id is not None}
             if state == "released" and event.get("note"):
                 row["note"] = event["note"]
             if state != "done" and msg_id in reminders:

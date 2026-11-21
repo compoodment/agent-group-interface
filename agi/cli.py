@@ -99,7 +99,9 @@ def _parser():
     search.add_argument("--before", type=int, dest="before_id", metavar="ID")
     for command, help_text in [("take", "Atomically claim a user request before starting work"),
                                ("release-task", "Release ownership of a request"),
-                               ("done", "Mark an owned request complete")]:
+                               ("done", "Mark an owned request complete"),
+                               ("join-task", "Join another agent's task as a helper"),
+                               ("leave-task", "Leave a task's helper role")]:
         task = commands.add_parser(command, help=help_text)
         task.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
         task.add_argument("id", type=int, help="User message id")
@@ -107,6 +109,8 @@ def _parser():
             task.add_argument("--note", help="Optional handoff note for the next owner")
         elif command == "done":
             task.add_argument("--result", help="Optional completion summary or reference")
+        elif command == "join-task":
+            task.add_argument("--todo", type=int, metavar="TODO_ID", help="Link your open to-do for this task")
     remind = commands.add_parser("remind", help="Schedule a one-shot reminder for a claimed task")
     remind.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     remind.add_argument("id", type=int, help="User task message id")
@@ -166,6 +170,11 @@ def main(argv=None):
         elif args.command == "done":
             value = store.release_task(args.agent, args.id, done=True, result=args.result)
             print(json.dumps(value, ensure_ascii=False))
+        elif args.command == "join-task":
+            value = store.join_task(args.agent, args.id, todo_id=args.todo)
+            print(json.dumps(value, ensure_ascii=False))
+        elif args.command == "leave-task":
+            print(json.dumps(store.leave_task(args.agent, args.id), ensure_ascii=False))
         elif args.command == "remind":
             if args.after_gate is not None:
                 project, commit = args.after_gate

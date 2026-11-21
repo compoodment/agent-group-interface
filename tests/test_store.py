@@ -264,6 +264,7 @@ class StoreTests(StoreFixture):
             "id": task, "text": request["text"], "ts": request["ts"], "state": "done",
             "owner": "claude", "result": "fixed in abc123", "event_id": completion["id"],
             "event_ts": completion["ts"],
+            "helpers": [], "helper_todos": {},
         }])
         self.assertEqual(store.active_claims(), {})
         self.assertEqual(store.release_task("claude", task, done=True, result="fixed in abc123"), completion)
@@ -272,6 +273,78 @@ class StoreTests(StoreFixture):
             store.release_task("claude", task, done=True, result="different")
         with self.assertRaises(store.ClaimConflict):
             store.take_task("codex", task)
+
+    def test_helper_keeps_one_driver_and_can_link_owned_work(self):
+        task = self.user("Split the store and screen")['id']
+        store.take_task('claude', task)
+        before = store.guard_status()
+        item = store.add_todo('codex', task, 'AGI', 'Store', 'codex', 'Implement the store.')
+        event = store.join_task('codex', task, todo_id=item['id'])
+        self.assertEqual(store.join_task('codex', task), event)
+        self.assertEqual(store.active_claims(), {f'task:{task}': 'claude'})
+        self.assertEqual(store.guard_status()['agent_streak'], before['agent_streak'])
+        with self.assertRaises(store.ClaimConflict):
+            store.release_task('codex', task, done=True)
+        store.complete_todo('codex', item['id'], item['revision'], 'Store tested.')
+        importlib.reload(store)
+        row, = store.list_tasks()
+        self.assertEqual(row['owner'], 'claude')
+        self.assertEqual(row['helpers'], ['codex'])
+        self.assertEqual(row['helper_todos'], {'codex': item['id']})
+        store.leave_task('codex', task)
+        self.assertIsNone(store.leave_task('codex', task))
+        self.assertEqual(store.list_tasks()[0]['helpers'], [])
+        self.assertEqual(store.active_claims(), {f'task:{task}': 'claude'})
+
+    def test_helper_survives_handoff_and_drops_when_promoted_or_closed(self):
+        task = self.user()['id']
+        with self.assertRaisesRegex(store.ClaimConflict, 'no current driver'):
+            store.join_task('codex', task)
+        store.take_task('claude', task)
+        with self.assertRaisesRegex(store.ClaimConflict, 'already drives'):
+            store.join_task('claude', task)
+        store.join_task('codex', task)
+        store.release_task('claude', task, note='Codex will take over.')
+        self.assertEqual(store.list_tasks()[0]['helpers'], ['codex'])
+        store.take_task('codex', task)
+        self.assertEqual(store.list_tasks()[0]['helpers'], [])
+        store.join_task('claude', task)
+        store.release_task('codex', task, done=True)
+        self.assertEqual(store.list_tasks()[0]['helpers'], [])
+
+    def test_helper_rejects_unrelated_or_other_owner_todo(self):
+        task = self.user()['id']
+        other_task = self.user('Another request')['id']
+        store.take_task('claude', task)
+        other_owner = store.add_todo('claude', task, 'AGI', 'Screen', 'claude', 'Build the screen.')
+        other_source = store.add_todo('codex', other_task, 'AGI', 'Other', 'codex', 'Try another command.')
+        for item in (other_owner, other_source):
+            with self.assertRaisesRegex(ValueError, 'open to-do you own'):
+                store.join_task('codex', task, todo_id=item['id'])
+        self.assertEqual(store.list_tasks()[0]['helpers'], [])
+
+    def test_helper_join_racing_completion_cannot_leave_a_role(self):
+        task = self.user()['id']
+        store.take_task('claude', task)
+        start = threading.Barrier(2)
+
+        def join():
+            start.wait(timeout=5)
+            try:
+                store.join_task('codex', task)
+            except store.ClaimConflict:
+                pass
+
+        def complete():
+            start.wait(timeout=5)
+            store.release_task('claude', task, done=True)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(action) for action in (join, complete)]
+            for future in futures:
+                future.result(timeout=10)
+        row, = store.list_tasks()
+        self.assertEqual((row['state'], row['helpers']), ('done', []))
 
     def test_completion_metadata_is_only_valid_on_agent_task_releases(self):
         completion = dict(self.user(), sender="codex", text="task:1", kind="release", done=True)
