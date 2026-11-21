@@ -933,7 +933,7 @@ class TaskTests(unittest.TestCase):
         import curses
         from datetime import datetime
         screen = self.screen()
-        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5}
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6}
         screen.notes, screen.board, screen.board_kind = [], None, "tasks"
         jumped = []
         screen.go_to = jumped.append
@@ -949,6 +949,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(screen.todo_focus, 16)
         rows = screen.todo_view(50, 8)
         self.assertEqual(len(rows), 8)
+        self.assertEqual(rows[0], ("── to-do · 20 later " + "─" * 28, "rule"))
         self.assertTrue(rows[-2][0].startswith("›   T16 1h · item 16"), rows)
         self.assertEqual(rows[-2][1], "menu_on")
         self.assertIn("Enter opens it", rows[-1][0])

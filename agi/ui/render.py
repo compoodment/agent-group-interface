@@ -831,6 +831,8 @@ class Renderer:
         ""
         entries = self.todo_entries()
         opened = next((todo for _, _, todo in entries if todo and todo["id"] == self.todo_open), None)
+        rule = [self.todo_rule(width)]
+        want -= 1
         if opened:
             rows = self.todo_detail(opened, width)
             room = max(1, want - 1)
@@ -844,14 +846,21 @@ class Renderer:
             if text_width(hint) > width - 2:
                 hint = more + " · ".join((["↑↓"] if scrolls else []) + [f"Enter #{opened['source_id']}"]
                                          + (["o report"] if report else []) + ["Esc"])
-            return [(fit(text, width - 2), style) for text, style in shown] + [(fit(hint, width - 2), "dim")]
+            return rule + [(fit(text, width - 2), style) for text, style in shown] + [(fit(hint, width - 2), "dim")]
         hint = ("↑ ↓ choose · Enter opens it · Esc back to typing", "dim")
         lines = [(("› " if todo and todo["id"] == self.todo_focus else "") + text,
                   "menu_on" if todo and todo["id"] == self.todo_focus else style) for text, style, todo in entries]
         room = max(1, want - 1)
         chosen = next((at for at, (_, _, todo) in enumerate(entries) if todo and todo["id"] == self.todo_focus), 0)
         first = max(0, min(chosen - room + 1, len(lines) - room))
-        return [(fit(text, width - 2), style) for text, style in lines[first:first + room]] + [hint]
+        return rule + [(fit(text, width - 2), style) for text, style in lines[first:first + room]] + [hint]
+
+    def todo_rule(self, width):
+        ""
+        todos = self.todo_list or []
+        yours = sum(1 for todo in todos if todo.get("next_actor") == store.USER)
+        label = " · ".join(["── to-do"] + ([f"{yours} for you"] if yours else []) + [f"{len(todos) - yours} later"]) + " "
+        return (fit(label + "─" * max(0, width - 2 - text_width(label)), width - 2), "rule")
 
     def rail_todo(self):
         ""
