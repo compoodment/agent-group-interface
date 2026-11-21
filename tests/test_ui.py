@@ -1074,9 +1074,19 @@ class TaskTests(unittest.TestCase):
         screen.request_status = lambda: None
         screen.enter_todo()
         screen.todo_key(curses.KEY_DOWN)
-        with mock.patch.object(store, "set_next_todo") as picked:
+        with mock.patch.object(store, "set_next_todo", return_value={"id": 1, "owner": "codex"}) as picked:
             self.assertTrue(screen.todo_key("n"))
         picked.assert_called_once_with(store.USER, 1)
+        self.assertEqual(screen.todo_view(80, 10)[-1], ("T1 is codex's next", "dim"))
+        jobs = []
+        screen.writer = mock.Mock(submit=lambda *job: jobs.append(job))
+        self.assertTrue(screen.todo_key("n"))
+        self.assertEqual(jobs, [("todo-next", store.set_next_todo, store.USER, 1)])
+        self.assertEqual(screen.todo_view(80, 10)[-1], ("Marking T1 next…", "dim"))
+        screen.next_todo_result(None, ValueError("Only the owner or exampleuser can change the next to-do"))
+        self.assertEqual(screen.todo_view(80, 10)[-1][1], "error")
+        self.assertTrue(screen.todo_key("\r"))
+        screen.next_todo_result({"id": 1, "owner": "claude"}, None)
         self.assertEqual(screen.todo_view(80, 10)[-1], ("T1 is claude's next", "dim"))
 
     def test_a_task_names_its_helpers_after_its_driver(self):

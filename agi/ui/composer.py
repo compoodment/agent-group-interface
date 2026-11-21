@@ -983,14 +983,14 @@ class Composer:
             self.todo_focus = ids[(here + (1 if key == curses.KEY_DOWN else -1)) % len(ids)]
             return True
         if key == "n" and self.todo_focus in ids:
-            try:
-                store.set_next_todo(store.USER, self.todo_focus)
-            except (OSError, ValueError) as error:
-                self.todo_said = (f"Not marked next: {error}", "error")
+            if self.writer:
+                self.writer.submit("todo-next", store.set_next_todo, store.USER, self.todo_focus)
+                self.todo_said = (f"Marking T{self.todo_focus} next…", "dim")
             else:
-                owner = next(todo for todo in items if todo["id"] == self.todo_focus)["owner"]
-                self.todo_said = (f"T{self.todo_focus} is {owner}'s next", "dim")
-                self.request_status()
+                try:
+                    self.next_todo_result(store.set_next_todo(store.USER, self.todo_focus), None)
+                except (OSError, ValueError) as error:
+                    self.next_todo_result(None, error)
             return True
         if key == "o" and opened:
             if opened.get("reference"):
@@ -1041,6 +1041,14 @@ class Composer:
             self.note("Saving reminder…")
         else:
             self.show_reminder_result(update(*args))
+
+    def next_todo_result(self, item, error):
+        ""
+        if error:
+            self.todo_said = (f"Not marked next · {error}", "error")
+        elif item:
+            self.todo_said = (f"T{item['id']} is {item['owner']}'s next", "dim")
+        self.request_status()
 
     def show_reminder_result(self, reminder):
         task, state = reminder["task_id"], reminder["state"]

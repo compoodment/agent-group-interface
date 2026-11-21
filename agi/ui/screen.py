@@ -346,6 +346,9 @@ class Screen(Renderer, Composer):
             changed = True
             if kind == "seen":
                 continue
+            if kind == "todo-next":
+                self.next_todo_result(result, error)
+                continue
             if kind == "reminder":
                 if error:
                     self.note(f"Reminder not saved · {error}", "error")

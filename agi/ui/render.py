@@ -876,7 +876,8 @@ class Renderer:
             if text_width(hint) > width - 2:
                 hint = more + " · ".join((["↑↓"] if scrolls else []) + [f"Enter #{opened['source_id']}"]
                                          + (["o report"] if report else []) + ["Esc"])
-            return rule + [(fit(text, width - 2), style) for text, style in shown] + [(fit(hint, width - 2), "dim")]
+            said = self.todo_said or (hint, "dim")
+            return rule + [(fit(text, width - 2), style) for text, style in shown] + [(fit(said[0], width - 2), said[1])]
         hint = self.todo_said or ("↑ ↓ choose · Enter opens it · n makes it next · Esc back to typing", "dim")
         lines = [(("› " if todo and todo["id"] == self.todo_focus else "") + text,
                   "menu_on" if todo and todo["id"] == self.todo_focus else style) for text, style, todo in entries]
