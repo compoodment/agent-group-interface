@@ -356,6 +356,58 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.list_tasks()[0]['owner'], 'codex')
         self.assertNotIn('handoff_to', store.list_tasks()[0])
 
+    def test_deferred_task_closes_when_its_last_selected_todo_finishes(self):
+        task = self.user('Review and test the release.')['id']
+        store.take_task('codex', task)
+        review = store.add_todo('codex', task, 'AGI', 'Review', 'codex', 'Review the release.')
+        proof = store.add_todo('claude', task, 'AGI', 'Test', 'claude', 'Run the candidate.')
+        separate = store.add_todo('codex', task, 'AGI', 'Follow-up', 'codex', 'Compare later versions.')
+        store.set_next_todo('claude', proof['id'])
+        store.join_task('claude', task, todo_id=proof['id'])
+        self.assertEqual(store.list_tasks()[0]['state'], 'claimed')
+        selected = [proof['id'], review['id']]
+        release = store.defer_task('codex', task, selected)
+        self.assertEqual(store.defer_task('codex', task, list(reversed(selected))), release)
+        self.assertEqual(store.active_claims(), {})
+        row, = store.list_tasks()
+        self.assertEqual((row['state'], row['deferred_todos']), ('released', sorted(selected)))
+        store.complete_todo('codex', review['id'], review['revision'], 'Review passed.')
+        self.assertEqual(store.list_tasks()[0]['state'], 'released')
+        finished = store.complete_todo('claude', proof['id'], proof['revision'], 'Candidate passed.')
+        importlib.reload(store)
+        row, = store.list_tasks()
+        self.assertEqual((row['state'], row['owner'], row['result']), ('done', 'codex', 'Candidate passed.'))
+        self.assertEqual(row['event_id'], finished['revision'])
+        self.assertEqual(row['helpers'], [])
+        self.assertEqual(store.list_todos(), [separate])
+        self.assertFalse(next(item for item in store.list_todos(include_done=True) if item['id'] == proof['id'])['is_next'])
+        with self.assertRaisesRegex(store.ClaimConflict, 'was completed'):
+            store.take_task('claude', task)
+
+    def test_deferred_completion_does_not_close_a_resumed_claim(self):
+        task = self.user()['id']
+        store.take_task('codex', task)
+        item = store.add_todo('codex', task, 'AGI', 'Remaining', 'codex', 'Check the output.')
+        store.defer_task('codex', task, [item['id']])
+        store.take_task('codex', task)
+        store.complete_todo('codex', item['id'], item['revision'], 'Check passed.')
+        self.assertEqual(store.list_tasks()[0]['state'], 'claimed')
+        self.assertEqual(store.active_claims(), {f'task:{task}': 'codex'})
+
+    def test_invalid_deferral_keeps_the_current_claim(self):
+        task = self.user()['id']
+        store.take_task('codex', task)
+        item = store.add_todo('codex', task, 'AGI', 'Remaining', 'codex', 'Check the output.')
+        with self.assertRaises(store.ClaimConflict):
+            store.defer_task('claude', task, [item['id']])
+        for numbers in ([], [item['id'], item['id']], [99999]):
+            with self.subTest(numbers=numbers), self.assertRaises(ValueError):
+                store.defer_task('codex', task, numbers)
+        store.complete_todo('codex', item['id'], item['revision'], 'Check passed.')
+        with self.assertRaisesRegex(ValueError, 'No open to-do'):
+            store.defer_task('codex', task, [item['id']])
+        self.assertEqual(store.active_claims(), {f'task:{task}': 'codex'})
+
     def test_helper_keeps_one_driver_and_can_link_owned_work(self):
         task = self.user("Split the store and screen")['id']
         store.take_task('claude', task)

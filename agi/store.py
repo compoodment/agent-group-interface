@@ -194,6 +194,8 @@ def _copy_message(message):
         copied["task_helper"] = dict(message["task_helper"])
     if "todo_next" in copied:
         copied["todo_next"] = dict(message["todo_next"])
+    if "deferred_todos" in copied:
+        copied["deferred_todos"] = list(message["deferred_todos"])
     return copied
 
 
@@ -317,6 +319,14 @@ def _parse_record(line, location):
                     or not TASK_KEY.fullmatch(message["text"]) or "done" in message
                     or target not in AGENTS or target == message["sender"]):
                 raise ValueError("Named handoff requires an open task release to the other agent")
+        if "deferred_todos" in message:
+            items = message["deferred_todos"]
+            if (message["kind"] != "release" or message["sender"] not in AGENTS
+                    or not TASK_KEY.fullmatch(message["text"]) or "done" in message or "handoff_to" in message
+                    or not isinstance(items, list) or not items
+                    or any(type(item) is not int or not 0 < item < message["id"] for item in items)
+                    or len(set(items)) != len(items)):
+                raise ValueError("Deferral requires an open task release linked to distinct earlier to-dos")
         if "task_reminder" in message:
             event = message["task_reminder"]
             if (message["sender"] != "system" or message["kind"] != "system"
@@ -513,6 +523,8 @@ def _summary(messages):
                 for owner, choice in tuple(next_todos.items()):
                     if choice == item["id"] and (owner != item["owner"] or item["result"] is not None):
                         del next_todos[owner]
+                if item["result"] is not None:
+                    _finish_deferred_tasks(result, item, message)
             selection = message.get("todo_next")
             if selection is not None:
                 if selection["todo_id"] is None:
@@ -559,6 +571,19 @@ def _summary(messages):
         result["rate_notices"].sort()
         _summary_cache = (messages, result)
         return result
+
+
+def _finish_deferred_tasks(summary, item, completion):
+    ""
+    for key, release in summary["tasks"].items():
+        selected = release.get("deferred_todos", ())
+        if (release.get("done") or item["id"] not in selected
+                or any(summary["todos"][number]["result"] is None for number in selected)):
+            continue
+        summary["tasks"][key] = dict(release, id=completion["id"], ts=completion["ts"],
+                                     done=True, result=item["result"])
+        for agent in AGENTS:
+            summary["task_helpers"].pop((int(key[5:]), agent), None)
 
 
 def _timestamp(message, fallback):
@@ -795,7 +820,7 @@ def _overlaps(first, second):
 
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
-                  todo_next=None, handoff_to=None):
+                  todo_next=None, handoff_to=None, deferred_todos=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -818,6 +843,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["note"] = note
     if handoff_to is not None:
         message["handoff_to"] = handoff_to
+    if deferred_todos is not None:
+        message["deferred_todos"] = list(deferred_todos)
     if task_reminder is not None:
         message["task_reminder"] = dict(task_reminder)
     if task_reminder_ids:
@@ -1071,6 +1098,21 @@ def _require_claim(claims, text, sender):
 
 def release_task(agent, msg_id, *, done=False, result=None, note=None, handoff_to=None):
     ""
+    return _release_task(agent, msg_id, done=done, result=result, note=note, handoff_to=handoff_to)
+
+
+def defer_task(agent, msg_id, todo_ids, *, note=None):
+    ""
+    if not isinstance(todo_ids, (list, tuple)) or not todo_ids:
+        raise ValueError("Choose at least one open to-do for the remaining task work")
+    for todo_id in todo_ids:
+        todo.positive_id(todo_id, "To-do ID")
+    if len(set(todo_ids)) != len(todo_ids):
+        raise ValueError("Each deferred to-do may be selected once")
+    return _release_task(agent, msg_id, note=note, deferred_todos=sorted(todo_ids))
+
+
+def _release_task(agent, msg_id, *, done=False, result=None, note=None, handoff_to=None, deferred_todos=None):
     _agent(agent)
     _integer(msg_id, "task id")
     if msg_id == 0:
@@ -1088,7 +1130,7 @@ def release_task(agent, msg_id, *, done=False, result=None, note=None, handoff_t
     if handoff_to is not None and (handoff_to not in AGENTS or handoff_to == agent or done):
         raise ValueError("A named handoff must release the request to the other agent")
     key = f"task:{msg_id}"
-    if not done and note is None and handoff_to is None:
+    if not done and note is None and handoff_to is None and deferred_todos is None:
         return append_message(agent, key, kind="release")
     with _locked(exclusive=True):
         _repair_tails()
@@ -1096,16 +1138,22 @@ def release_task(agent, msg_id, *, done=False, result=None, note=None, handoff_t
         summary = _summary(messages)
         prior = summary["tasks"].get(key, {})
         if (not done and prior.get("kind") == "release" and not prior.get("done")
-                and prior["sender"] == agent and prior.get("note") == note and prior.get("handoff_to") == handoff_to):
+                and prior["sender"] == agent and prior.get("note") == note and prior.get("handoff_to") == handoff_to
+                and prior.get("deferred_todos") == deferred_todos):
             _sync_committed_logs()
-            return dict(prior)
+            return _copy_message(prior)
         if done and prior.get("done"):
             if prior["sender"] == agent and prior.get("result") == result:
                 _sync_committed_logs()
-                return dict(prior)
+                return _copy_message(prior)
             raise ClaimConflict(f"Task {msg_id} was completed by {prior['sender']}")
         _require_claim(summary["claims"], key, agent)
-        return _write_record(agent, key, "release", messages, done=done, result=result, note=note, handoff_to=handoff_to)
+        for todo_id in deferred_todos or ():
+            item = summary["todos"].get(todo_id)
+            if item is None or item["result"] is not None:
+                raise ValueError(f"No open to-do T{todo_id}")
+        return _write_record(agent, key, "release", messages, done=done, result=result, note=note,
+                             handoff_to=handoff_to, deferred_todos=deferred_todos)
 
 
 def _set_task_helper(agent, msg_id, action, todo_id=None):
@@ -1185,6 +1233,10 @@ def list_tasks():
                 row["note"] = event["note"]
             if state == "released" and event.get("handoff_to"):
                 row["handoff_to"] = event["handoff_to"]
+            if event.get("deferred_todos"):
+                row["deferred_todos"] = list(event["deferred_todos"])
+                if state == "released" and "note" not in row:
+                    row["note"] = "Waiting for " + ", ".join(f"T{number}" for number in row["deferred_todos"])
             if state != "done" and msg_id in reminders:
                 row["reminder_due"] = reminders[msg_id]
             if state != "done" and msg_id in gate_waits:
