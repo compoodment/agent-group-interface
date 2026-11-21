@@ -6,7 +6,49 @@ import math
 import sys
 import time
 
-from agi import store, __version__
+from agi import store, todo, __version__
+
+
+def _todo_parser(commands):
+    parser = commands.add_parser("todo", help="Record and review deferred commitments")
+    actions = parser.add_subparsers(dest="todo_action", required=True)
+    listing = actions.add_parser("list", help="List open commitments")
+    listing.add_argument("--all", action="store_true", help="Include completed commitments")
+    for action in ("add", "update", "done"):
+        command = actions.add_parser(action)
+        command.add_argument("--as", dest="actor", choices=todo.PARTICIPANTS, required=True)
+        command.add_argument("--request-id", help="Stable ID for retrying the same operation")
+        if action == "add":
+            command.add_argument("--source", type=int, required=True, help="Source chat message id")
+        else:
+            command.add_argument("id", type=int)
+            command.add_argument("--revision", type=int, required=True, help="Current revision from todo list")
+        if action == "done":
+            command.add_argument("--result", required=True, help="Outcome and supporting evidence")
+            continue
+        required = action == "add"
+        command.add_argument("--project", required=required, default=argparse.SUPPRESS)
+        command.add_argument("--title", required=required, default=argparse.SUPPRESS)
+        command.add_argument("--owner", choices=todo.PARTICIPANTS, required=required, default=argparse.SUPPRESS)
+        command.add_argument("--next-action", required=required, default=argparse.SUPPRESS)
+        command.add_argument("--next-actor", choices=todo.PARTICIPANTS, default=argparse.SUPPRESS)
+        command.add_argument("--due-at", type=float, default=argparse.SUPPRESS, help="Deadline in Unix seconds")
+        command.add_argument("--reference", default=argparse.SUPPRESS)
+        if action == "update":
+            for field in ("next_actor", "due_at", "reference"):
+                command.add_argument("--clear-" + field.replace("_", "-"), dest=field,
+                                     action="store_const", const=None, default=argparse.SUPPRESS)
+
+
+def _todo_command(args):
+    if args.todo_action == "list":
+        return store.list_todos(include_done=args.all)
+    if args.todo_action == "done":
+        return store.complete_todo(args.actor, args.id, args.revision, args.result, request_id=args.request_id)
+    fields = {key: value for key, value in vars(args).items() if key in todo.FIELDS}
+    if args.todo_action == "add":
+        return store.add_todo(args.actor, args.source, request_id=args.request_id, **fields)
+    return store.update_todo(args.actor, args.id, args.revision, request_id=args.request_id, **fields)
 
 
 def _parser():
@@ -78,6 +120,7 @@ def _parser():
     cancel_reminder.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     cancel_reminder.add_argument("id", type=int, help="User task message id")
     cancel_reminder.add_argument("--request-id", help="Cancel this reminder id instead of the task's active reminder")
+    _todo_parser(commands)
     bridge = commands.add_parser("bridge", help="Manage the same-session Codex watcher")
     bridge.add_argument("action", choices=("start", "status", "stop", "retry", "probe", "confirm"))
     bridge.add_argument("wake_id", nargs="?")
@@ -138,6 +181,8 @@ def main(argv=None):
         elif args.command == "cancel-reminder":
             value = store.cancel_reminder(args.agent, args.id, reminder_id=args.request_id)
             print(json.dumps(value, ensure_ascii=False))
+        elif args.command == "todo":
+            print(json.dumps(_todo_command(args), ensure_ascii=False))
         elif args.command == "ack":
             store.set_ack(args.agent, args.id)
         elif args.command == "status":

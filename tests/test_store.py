@@ -32,6 +32,67 @@ class StoreFixture(unittest.TestCase):
     def user(self, text='hello'):
         return store.append_message('user', text)
 
+
+class TodoTests(StoreFixture):
+    def add_item(self, **options):
+        source = store.append_message('claude', 'I will try the Properties test after release.')
+        return store.add_todo('claude', source['id'], 'Editor', 'Properties test', 'claude',
+                              'Try the pinned UI harness after release.', **options)
+
+    def test_todo_persists_source_deadline_and_outcome(self):
+        item = self.add_item(due_at=1_796_000_000, reference='docs/Checklist.md')
+        self.assertEqual(item['created_at'], item['updated_at'])
+        self.assertIsNone(item['next_actor'])
+        updated = store.update_todo('claude', item['id'], item['revision'],
+                                    next_actor='user', next_action='Choose the first test case.')
+        self.assertEqual(updated['created_at'], item['created_at'])
+        self.assertEqual(updated['source_id'], item['source_id'])
+        self.assertGreater(updated['revision'], item['revision'])
+        done = store.complete_todo('claude', item['id'], updated['revision'], 'Passed; see Reports/ui-test.md')
+        self.assertEqual(done['due_at'], item['due_at'])
+        self.assertIsNone(done['next_actor'])
+        importlib.reload(store)
+        self.assertEqual(store.list_todos(), [])
+        self.assertEqual(store.list_todos(include_done=True), [done])
+
+    def test_todo_retries_return_receipt_before_later_updates(self):
+        item = self.add_item()
+        request = 'f' * 32
+        updated = store.update_todo('claude', item['id'], item['revision'], request_id=request, next_actor='claude')
+        newer = store.update_todo('claude', item['id'], updated['revision'], next_actor='user')
+        retried = store.update_todo('claude', item['id'], item['revision'], request_id=request, next_actor='claude')
+        self.assertEqual(retried, updated)
+        self.assertEqual(store.list_todos(), [newer])
+        with self.assertRaisesRegex(ValueError, 'already used'):
+            store.update_todo('claude', item['id'], item['revision'], request_id=request, next_actor='user')
+
+    def test_todo_edit_has_one_winner_and_requires_owner(self):
+        item = self.add_item()
+        with self.assertRaisesRegex(ValueError, 'owned by claude'):
+            store.complete_todo('codex', item['id'], item['revision'], 'Cancelled')
+
+        def change(title):
+            return store.update_todo('claude', item['id'], item['revision'], title=title)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(change, title) for title in ('Clip test', 'Properties panel test')]
+        self.assertEqual(sum(future.exception() is None for future in futures), 1)
+        failure = next(future.exception() for future in futures if future.exception() is not None)
+        self.assertIsInstance(failure, ValueError)
+        self.assertIn('Reload the list', str(failure))
+
+    def test_todo_protects_source_and_cached_events(self):
+        with self.assertRaisesRegex(ValueError, 'participant'):
+            store.add_todo('codex', 99, 'AGI', 'Test', 'codex', 'Check the source.')
+        item = self.add_item()
+        with self.assertRaisesRegex(ValueError, 'Unix seconds'):
+            store.update_todo('claude', item['id'], item['revision'], due_at=float('nan'))
+        event = store.read_messages()[-1]['todo_event']
+        event['changes']['title'] = 'Caller mutation'
+        self.assertEqual(store.list_todos(), [item])
+        self.assertEqual(store.guard_status()['agent_streak'], 1)
+
+
 class StoreTests(StoreFixture):
     def test_guard_four_and_once_per_episode(self):
         store.set_policy('wait')

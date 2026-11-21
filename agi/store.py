@@ -21,6 +21,7 @@ from pathlib import Path
 
 from agi import png_attachment
 from agi import gate_reminders
+from agi import todo
 
 DATA_DIR = Path(os.environ.get(
     "AGI_DATA", "/srv/workspace/Projects/AGI/data"
@@ -186,6 +187,9 @@ def _copy_message(message):
         copied["task_reminder"] = dict(message["task_reminder"])
     if "task_reminder_ids" in copied:
         copied["task_reminder_ids"] = list(message["task_reminder_ids"])
+    if "todo_event" in copied:
+        event = copied["todo_event"]
+        copied["todo_event"] = dict(event, changes=dict(event["changes"]))
     return copied
 
 
@@ -349,6 +353,16 @@ def _parse_record(line, location):
                     or any(not isinstance(value, str) or REMINDER_ID.fullmatch(value) is None for value in ids)
                     or len(set(ids)) != len(ids)):
                 raise ValueError("Invalid task reminder delivery")
+        if "todo_event" in message:
+            if message["kind"] != "system" or message["sender"] != "system":
+                raise ValueError("To-do events require a system record")
+            event = message["todo_event"]
+            todo.validate_event(event)
+            if event["id"] is None:
+                if event["changes"]["source_id"] >= message["id"]:
+                    raise ValueError("To-do source must precede its record")
+            elif not event["id"] <= event["revision"] < message["id"]:
+                raise ValueError("To-do revision must precede its record")
         return message
     except (ValueError, UnicodeError) as error:
         raise ValueError(f"Invalid log record at {location}: {error}") from error
@@ -447,11 +461,11 @@ def _summary(messages):
             old = previous[1]
             result = dict(old, claims=dict(old["claims"]), tasks=dict(old["tasks"]), times=list(old["times"]),
                           rate_notices=list(old["rate_notices"]), reminders=dict(old["reminders"]),
-                          reminded=set(old["reminded"]))
+                          reminded=set(old["reminded"]), todos=dict(old["todos"]))
             tail = messages[len(previous[0]):]
         else:
             result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
-                      "times": [], "rate_notices": [], "reminders": {}, "reminded": set()}
+                      "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {}}
             tail = messages
         now = time.time()
         for message in tail:
@@ -461,6 +475,8 @@ def _summary(messages):
                 result["reminders"][reminder["id"]] = dict(reminder, event_id=message["id"],
                                                               event_ts=message["ts"])
             result["reminded"].update(message.get("task_reminder_ids", ()))
+            if "todo_event" in message:
+                todo.apply_event(result["todos"], message)
             if kind == "msg" and sender == USER:
                 result["streak"], result["noticed"] = 0, False
             elif kind == "msg" and sender in GUARDED_SENDERS:
@@ -723,7 +739,7 @@ def _overlaps(first, second):
 
 
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
-                  task_reminder=None, task_reminder_ids=None, attachments=None):
+                  task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -748,6 +764,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["task_reminder"] = dict(task_reminder)
     if task_reminder_ids:
         message["task_reminder_ids"] = list(task_reminder_ids)
+    if todo_event is not None:
+        message["todo_event"] = todo_event
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
@@ -1051,6 +1069,67 @@ def list_tasks():
                 row["reminder_gate"] = dict(gate_waits[msg_id])
             rows.append(row)
     return sorted(rows, key=lambda row: row["event_id"], reverse=True)
+
+
+def _write_todo(actor, item_id, revision, changes, request_id):
+    event = dict(actor=actor, id=item_id, revision=revision, changes=changes, request_id=request_id)
+    todo.validate_event(event)
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        if request_id is not None:
+            for index, record in enumerate(messages):
+                prior = record.get("todo_event")
+                if prior is None or prior["request_id"] != request_id:
+                    continue
+                if prior != event:
+                    raise ValueError("To-do request ID was already used for a different change")
+                _sync_committed_logs()
+                return dict(_summary(messages[: index + 1])["todos"][item_id or record["id"]])
+        items = _summary(messages)["todos"]
+        if item_id is None:
+            source = _record_at(messages, changes["source_id"])
+            if source is None or source["kind"] != "msg" or source["sender"] == "system":
+                raise ValueError("To-do source must be a participant's chat message")
+            text = f"To-do added · {changes['title']}"
+        else:
+            item = items.get(item_id)
+            if item is None:
+                raise ValueError(f"No to-do #{item_id}")
+            if actor not in (item["owner"], USER):
+                raise ValueError(f"To-do #{item_id} is owned by {item['owner']}")
+            if item["revision"] != revision or item["result"] is not None:
+                raise ValueError(f"To-do #{item_id} changed. Reload the list before editing.")
+            text = f"To-do completed · {item['title']}" if "result" in changes else f"To-do updated · {item['title']}"
+        record = _write_record("system", text, "system", messages, todo_event=event)
+        return todo.apply_event(dict(items), record)
+
+
+def add_todo(actor, source_id, project, title, owner, next_action, *,
+             next_actor=None, due_at=None, reference=None, request_id=None):
+    ""
+    changes = dict(source_id=source_id, project=project, title=title, owner=owner,
+                   next_action=next_action, next_actor=next_actor, due_at=due_at, reference=reference)
+    return _write_todo(actor, None, None, changes, request_id)
+
+
+def update_todo(actor, todo_id, revision, *, request_id=None, **changes):
+    ""
+    if not changes.keys() <= todo.FIELDS:
+        raise ValueError("Unknown or uneditable to-do field")
+    return _write_todo(actor, todo_id, revision, changes, request_id)
+
+
+def complete_todo(actor, todo_id, revision, result, *, request_id=None):
+    ""
+    return _write_todo(actor, todo_id, revision, {"result": result}, request_id)
+
+
+def list_todos(*, include_done=False):
+    ""
+    with _locked():
+        items = _summary(_records())["todos"].values()
+        return [dict(item) for item in items if include_done or item["result"] is None]
 
 
 def _reminder_time(value):
