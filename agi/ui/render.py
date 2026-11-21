@@ -34,7 +34,7 @@ PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 PARTICIPANTS = ("claude", "codex", "admin")
 ADMIN = store.ADMIN
 POSTERS = (*store.AGENTS, ADMIN)
-MARK_GLYPHS = {"claude": "✓", "codex": "✔", "admin": "☑"}
+MARK_GLYPHS = {"claude": "✓", "codex": "✓", "admin": "✓"}
 RAIL_WIDTH, RAIL_FROM = 26, 80
 
 MESSAGE_REF = re.compile(r"(?<![\w#&/])#(\d{1,9})\b")

@@ -326,7 +326,7 @@ class TranscriptTests(ScreenCase):
         sent = next(m for m in screen.messages() if m["text"] == "↪ #2 thanks!")
         self.assertEqual(sent.get("reply_to"), 2)
         admin_ack(self.data, sent["id"])
-        self.assertTrue(screen.until(lambda: "☑" in (TranscriptTests.row_of(screen, sent["id"]) or "")))
+        self.assertTrue(screen.until(lambda: "✓" in (TranscriptTests.row_of(screen, sent["id"]) or "")))
 
     @staticmethod
     def row_of(screen, message_id):
@@ -608,7 +608,7 @@ class ReadMarkLayoutTests(ScreenCase):
         screen.chat("ack", "--as", "claude", "2")
         admin_ack(self.data, 1)
         self.assertTrue(screen.until(lambda: "✓ #2" in screen.term.text()))
-        self.assertTrue(screen.until(lambda: "✓ ○ ☑ #1" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "✓ ○ ✓ #1" in screen.term.text()))
         return screen
 
     def test_marks_fit_forty_and_thirty_columns(self):
@@ -619,7 +619,7 @@ class ReadMarkLayoutTests(ScreenCase):
                 screen = self.thread(cols, "a very long request with café and 日本語 words that wrap " * 3)
                 lines = screen.term.text().splitlines()
                 first = next(line for line in lines if line.startswith("❯ @claude"))
-                self.assertTrue(first.endswith("✓ ○ ☑ #1 " + first[-5:]), first)
+                self.assertTrue(first.endswith("✓ ○ ✓ #1 " + first[-5:]), first)
                 self.assertLessEqual(text.text_width(first), cols)
                 shared = next(line for line in lines if "✓ #2" in line)
                 self.assertTrue(shared.startswith("● codex"), shared)

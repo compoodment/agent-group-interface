@@ -1195,7 +1195,7 @@ class ReadMarkLogicTests(unittest.TestCase):
         self.assertEqual(screen.marks, {1: (("claude", True), ("codex", False))})
         self.assertEqual(screen._meta(log[0]), "✓ ○ #1 09:00")
         screen = self.screen(log, {"claude": 1, "codex": 1})
-        self.assertEqual(screen._meta(log[0]), "✓ ✔ #1 09:00")
+        self.assertEqual(screen._meta(log[0]), "✓ ✓ #1 09:00")
 
     def test_marks_stay_on_older_messages_and_a_batch_receipt_covers_its_whole_range(self):
         log = [self.message(1), self.message(2, "claude", "chatter"), self.message(3)]
@@ -2175,7 +2175,7 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "✓ ○ #1" in (self.row(screen, 1) or "")))
         screen.chat("ack", "--as", "codex", "1")
         self.admin_ack(1)
-        self.assertTrue(screen.until(lambda: "✓ ✔ ☑ #1" in (self.row(screen, 1) or "")))
+        self.assertTrue(screen.until(lambda: "✓ ✓ ✓ #1" in (self.row(screen, 1) or "")))
 
     def test_marks_stay_on_older_messages_and_agent_chatter_gets_none(self):
         screen = self.thread()
@@ -2183,23 +2183,25 @@ class ChatScreenTests(ScreenCase):
         woke(self.data, "codex", 2, first=1)
         screen.chat("ack", "--as", "claude", "3")
         screen.chat("ack", "--as", "codex", "3")
-        self.assertTrue(screen.until(lambda: "✓ ✔ #1" in (self.row(screen, 1) or "")))
+        self.assertTrue(screen.until(lambda: "✓ ✓ #1" in (self.row(screen, 1) or "")))
         self.assertTrue(screen.until(lambda: "✓ #3" in (self.row(screen, 3) or "")))
-        self.assertNotIn("✔", self.row(screen, 3))
+        self.assertEqual(self.row(screen, 3).count("✓"), 1)
         self.assertTrue(re.search(r"#2 \d\d:\d\d$", self.row(screen, 2)) and not re.search("[○✓✔☑]", self.row(screen, 2)))
 
     def test_marks_are_coloured_per_participant_and_carry_no_names(self):
         screen = self.thread()
         screen.chat("ack", "--as", "codex", "1")
         self.admin_ack(1)
-        self.assertTrue(screen.until(lambda: "✔ ☑ #1" in (self.row(screen, 1) or "")))
-        for name in ("✓claude", "✔codex", "☑admin", "✓ claude"):
+        self.assertTrue(screen.until(lambda: "✓ ✓ #1" in (self.row(screen, 1) or "")))
+        for name in ("✓claude", "✓codex", "✓admin", "✓ claude"):
             self.assertNotIn(name, screen.term.text())
         import re as regex
-        for glyph, colour in (("☑", b"38;5;178"), ("✔", b"38;5;140")):
-            before = screen.raw[:screen.raw.rindex(glyph.encode())]
-            recent = b" ".join(regex.findall(rb"\x1b\[([0-9;]*)m", before)[-3:])
-            self.assertIn(colour, recent, glyph)
+
+
+        last = screen.raw.rindex("✓".encode())
+        for at, colour in ((last, b"38;5;178"), (screen.raw.rindex("✓".encode(), 0, last), b"38;5;140")):
+            recent = b" ".join(regex.findall(rb"\x1b\[([0-9;]*)m", screen.raw[:at])[-3:])
+            self.assertIn(colour, recent, at)
 
     def test_messages_not_delivered_get_no_marks(self):
         screen = self.open()
