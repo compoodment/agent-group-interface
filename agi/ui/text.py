@@ -193,3 +193,10 @@ def parse_duration(text):
         return int(text) * 60 if text.isdigit() else None
     hours, minutes, seconds = (int(value or 0) for value in parts.groups())
     return hours * 3600 + minutes * 60 + seconds
+
+
+def helpers_tag(task):
+    ""
+    if task.get("state") != "claimed":
+        return ""
+    return "".join(f" +{name}" for name in task.get("helpers") or () if name != task.get("owner"))

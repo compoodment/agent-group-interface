@@ -11,7 +11,7 @@ from datetime import datetime
 
 from agi import __version__, admin_mentions, store
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
-from agi.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, text_width, wrap
+from agi.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, helpers_tag, text_width, wrap
 
 
 LINK_ROOT = os.path.realpath(os.path.expanduser(os.environ.get("AGI_LINK_ROOT", "~")))
@@ -819,7 +819,7 @@ class Renderer:
     def rail_task(self, task, who, attr):
         ""
         action, words = ("task", task["id"]), rail_words(task["text"])
-        header = (f"#{task['id']} {who} {self._since(task['event_ts'])}", attr, action)
+        header = (f"#{task['id']} {who}{helpers_tag(task)} {self._since(task['event_ts'])}", attr, action)
         if task["id"] == self.rail_focus:
             header = (header[0], self.attr["menu_on"], action)
         if task["id"] != self.rail_open:

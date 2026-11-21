@@ -1023,6 +1023,20 @@ class TaskTests(unittest.TestCase):
         self.assertIn(" · due ", rows[1])
         self.assertIn("Second copy of live data · next: exampleuser picks a place", rows[1])
 
+    def test_a_task_names_its_helpers_after_its_driver(self):
+
+        from datetime import datetime
+        screen = self.screen()
+        now = datetime.now().astimezone().isoformat()
+        screen.task_list = [
+            {"id": 7, "text": "the to-do", "state": "claimed", "owner": "claude", "helpers": ["claude", "codex"],
+             "event_ts": now},
+            {"id": 3, "text": "the icon", "state": "done", "owner": "codex", "helpers": ["claude"], "result": "ok",
+             "event_ts": now}]
+        rows = [text for text, _ in screen.task_rows()]
+        self.assertTrue(rows[0].startswith("#7 claude +codex on it"), rows)
+        self.assertTrue(rows[1].startswith("#3 codex done ✓"), rows)
+
     def test_handoff_keeps_its_next_step_above_recent_completions(self):
         from datetime import datetime
         screen = self.screen()

@@ -489,6 +489,13 @@ class RailTests(unittest.TestCase):
         self.assertIn("later 1 · /todo", rows)
         self.assertFalse(any("/todo" in row for row in self.rail([self.task(5)], 20, [])))
 
+    def test_a_task_shows_its_helpers(self):
+
+        task = self.task(9, owner="claude")
+        task["helpers"] = ["codex"]
+        rows = self.rail([task], 20)
+        self.assertTrue(rows[rows.index("tasks") + 1].startswith("#9 claude +codex "), rows)
+
     def test_nothing_in_hand_says_so(self):
         self.assertIn("none in hand", self.rail([], 12))
 

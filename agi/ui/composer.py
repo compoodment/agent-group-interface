@@ -19,7 +19,7 @@ from agi import store
 from agi.ui import keys as modified
 from agi.ui import pixbuf
 from agi.ui.shiftkey import shift_held
-from agi.ui.text import REPLY, cell_width, clean, clusters, duration, fit, parse_duration, text_width
+from agi.ui.text import REPLY, cell_width, clean, clusters, duration, fit, helpers_tag, parse_duration, text_width
 
 
 QUIT_WINDOW = 2
@@ -1058,7 +1058,7 @@ class Composer:
                 except (OverflowError, OSError, ValueError):
                     about = f"Reminder set · {about}"
             if task["state"] == "claimed":
-                held.append(f"#{task['id']} {task['owner']} on it {since} · {about}")
+                held.append(f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since} · {about}")
             elif task["state"] == "released" and (task.get("note") or gate is not None or due is not None):
                 note = fit(" ".join(clean(task.get("note") or "Waiting for an owner").split()), 60)
                 handoffs.append(f"#{task['id']} handoff · {note} · {about}")
