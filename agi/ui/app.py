@@ -104,6 +104,7 @@ class StatusThread(threading.Thread):
                 reminders.wait_limit(STATUS_EVERY)
                 self.result = (store.guard_status(), store.active_claims(), store.get_presence(), store.last_id(),
                                store.list_tasks(),
+                               store.list_todos(),
                                read_acks(), read_wakes())
             except Exception as error:
                 self.result = error

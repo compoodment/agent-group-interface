@@ -8,6 +8,7 @@ import re
 import select
 import subprocess
 import sys
+import textwrap
 import time
 import unicodedata
 import urllib.parse
@@ -32,6 +33,7 @@ COMMAND_HELP = {
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
+    "/todo": ("", "work promised for later: yours first, then each owner's"),
     "/gates": ("", "integration locks and waiting branches"),
     "/remind": ("N 30m [note]", "set a deadline or a gate reminder"), "/unremind": ("N", "cancel a task reminder"),
     "/help": ("", "keys and commands"), "/quit": ("", "leave"),
@@ -41,6 +43,20 @@ ARGUMENT_CHOICES = {
     "/mouse": (("on", "scroll the chat with the mouse"), ("off", "select text normally")),
     "/custom": (("off", "return to the default posting rate"),),
 }
+def timestamp(value):
+    ""
+    return float(value) if isinstance(value, (int, float)) else datetime.fromisoformat(value).timestamp()
+
+
+def since_days(value):
+    ""
+    seconds = max(0, int(time.time() - timestamp(value)))
+    if seconds < 3600:
+        return duration(seconds)
+    hours = seconds // 3600
+    return f"{hours}h" if hours < 24 else f"{hours // 24}d" + (f" {hours % 24}h" if hours % 24 else "")
+
+
 WHEEL_ROWS = 3
 UNTIL_KEY = float("inf")
 
@@ -562,6 +578,12 @@ class Composer:
 
     def escape(self):
         now = time.time()
+        if self.todo_open is not None:
+            self.todo_open, self.todo_scroll = None, 0
+            return
+        if self.todo_focus is not None:
+            self.leave_todo()
+            return
         if self.rail_focus is not None:
             self.leave_rail()
             return
@@ -700,6 +722,8 @@ class Composer:
             self.interacted = True
         if key == curses.KEY_MOUSE:
             self.wheel()
+            return True
+        if self.todo_focus is not None and self.todo_key(key):
             return True
         if self.rail_focus is not None:
             if key in (curses.KEY_UP, curses.KEY_DOWN):
@@ -871,8 +895,104 @@ class Composer:
             rows.append((f"{agent}: {state} · {unread} unread · spoke {ago}{timing}", kind))
         return rows
 
-    def show_board(self):
-        self.notes = self.board = [(text, kind, UNTIL_KEY) for text, kind in self.task_rows()]
+    def show_board(self, kind="tasks"):
+        ""
+        self.board_kind = kind
+        rows = self.todo_rows() if kind == "todo" else self.task_rows()
+        self.notes = self.board = [(text, style, UNTIL_KEY) for text, style in rows]
+
+    def todo_entries(self):
+        ""
+        if self.todo_list is None:
+            return [("Checking to-dos…", "dim", None)]
+        if not self.todo_list:
+            return [("Nothing promised for later: agents record it with agi todo before saying later", "dim", None)]
+        yours = [todo for todo in self.todo_list if todo.get("next_actor") == store.USER]
+        groups = [("You", store.USER, yours)] + [
+            (owner, owner, [todo for todo in self.todo_list if todo not in yours and todo["owner"] == owner])
+            for owner in sorted({todo["owner"] for todo in self.todo_list if todo not in yours})]
+        entries = []
+        for label, colour, todos in groups:
+            if not todos:
+                continue
+            entries.append((f"{label} · {len(todos)}", colour if colour in self.attr else "dim", None))
+            for todo in sorted(todos, key=lambda todo: timestamp(todo["created_at"])):
+                title, step = (" ".join(clean(todo[key]).split()) for key in ("title", "next_action"))
+                entries.append((f"  T{todo['id']} {self.todo_when(todo)} · {title} · next: {step}", "dim", todo))
+        return entries
+
+    def todo_rows(self):
+        return [(text, style) for text, style, _ in self.todo_entries()]
+
+    @staticmethod
+    def todo_when(todo, short=True):
+        ""
+        age, still = since_days(todo["created_at"]), since_days(todo["updated_at"])
+        moved = timestamp(todo["updated_at"]) > timestamp(todo["created_at"]) + 60
+        when = (f"{age}" if short else f"made {age} ago") + (f", still {still}" if moved else "")
+        if todo.get("due_at") is not None:
+            try:
+                when += f" · due {datetime.fromtimestamp(todo['due_at']).astimezone().strftime('%d %b %H:%M')}"
+            except (OverflowError, OSError, ValueError):
+                when += " · due date set"
+        return when
+
+    def todo_detail(self, todo, width):
+        ""
+        lines = [(" ".join(clean(todo["title"]).split()), todo["owner"] if todo["owner"] in self.attr else "dim")]
+        actor = todo.get("next_actor")
+        fields = [f"next: {' '.join(clean(todo['next_action']).split())}",
+                  f"{todo['project']} · owner {todo['owner']} · "
+                  + (f"{'you' if actor == store.USER else actor} can act now" if actor else "waiting to start"),
+                  self.todo_when(todo, short=False),
+                  f"from #{todo['source_id']}" + (f" · see {todo['reference']}" if todo.get("reference") else "")]
+        for field in fields:
+            lines += [(line, "dim") for line in textwrap.wrap(field, max(10, width - 4), subsequent_indent="  ")]
+        return lines
+
+    def enter_todo(self):
+        ""
+        self.show_board("todo")
+        items = [todo["id"] for _, _, todo in self.todo_entries() if todo]
+        self.todo_focus, self.todo_open, self.todo_scroll = (items[0] if items else None), None, 0
+
+    def leave_todo(self):
+        self.todo_focus = self.todo_open = None
+        self.todo_scroll = 0
+        self.notes = []
+
+    def todo_key(self, key):
+        ""
+        items = [todo for _, _, todo in self.todo_entries() if todo]
+        ids = [todo["id"] for todo in items]
+        if self.todo_open not in ids:
+            self.todo_open, self.todo_scroll = None, 0
+        if self.todo_focus not in ids:
+            self.todo_focus = ids[0] if ids else None
+        opened = next((todo for todo in items if todo["id"] == self.todo_open), None)
+        if key in (curses.KEY_UP, curses.KEY_DOWN) and opened:
+            self.todo_scroll = max(0, self.todo_scroll + (1 if key == curses.KEY_DOWN else -1))
+            return True
+        if key in (curses.KEY_UP, curses.KEY_DOWN) and ids:
+            here = ids.index(self.todo_focus) if self.todo_focus in ids else 0
+            self.todo_focus = ids[(here + (1 if key == curses.KEY_DOWN else -1)) % len(ids)]
+            return True
+        if key == "o" and opened:
+            if opened.get("reference"):
+                self.open_link(opened["reference"])
+            else:
+                self.note("This one links no report", "dim")
+            return True
+        if key in ("\r", curses.KEY_ENTER) and self.todo_focus in ids:
+            if self.todo_open is None:
+                self.todo_open, self.todo_scroll = self.todo_focus, 0
+            else:
+                source = opened["source_id"]
+                self.leave_todo()
+                self.go_to(source)
+            return True
+        self.leave_todo()
+        return False
 
     def set_reminder(self, command, argument):
         parts = argument.split(maxsplit=2)
@@ -1093,6 +1213,8 @@ class Composer:
                 self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)
             elif command == "/tasks":
                 self.enter_rail() if self.rail_shown else self.show_board()
+            elif command == "/todo":
+                self.enter_todo()
             elif command == "/gates":
                 self.show_gates()
             elif command in ("/remind", "/unremind"):

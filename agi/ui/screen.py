@@ -60,7 +60,9 @@ class Screen(Renderer, Composer):
         self.by_id = {}
         self.tasks = {}
         self.task_list = None
+        self.todo_list = None
         self.board = None
+        self.board_kind = "tasks"
         self.gate_board = None
         self.body_height = 20
         self.hint_shown = False
@@ -465,15 +467,16 @@ class Screen(Renderer, Composer):
         if isinstance(result, Exception):
             self.note(f"Store error: {result}", "error")
             return True
-        guard, claims, presence, latest, tasks, acks, wakes = result
-        before = (self.guard, self.claims, self.presence, self.task_list, self.acks, self.wakes)
+        guard, claims, presence, latest, tasks, todos, acks, wakes = result
+        before = (self.guard, self.claims, self.presence, self.task_list, self.todo_list, self.acks, self.wakes)
         self.set_guard(guard)
-        self.claims, self.presence, self.task_list, self.acks, self.wakes = claims, presence, tasks, acks, wakes
-        changed = (guard, claims, presence, tasks, acks, wakes) != before
-        if (acks, wakes) != before[4:]:
+        self.claims, self.presence, self.task_list, self.todo_list = claims, presence, tasks, todos
+        self.acks, self.wakes = acks, wakes
+        changed = (guard, claims, presence, tasks, todos, acks, wakes) != before
+        if (acks, wakes) != before[5:]:
             self.update_marks()
         if changed and self.board and self.notes == self.board:
-            self.show_board()
+            self.show_board(self.board_kind)
         if latest > self.last_id:
             try:
                 self.refresh_data()

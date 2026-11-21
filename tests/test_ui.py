@@ -853,7 +853,7 @@ class TaskTests(unittest.TestCase):
         from datetime import datetime, timedelta
         screen = ChipTests.screen(self)
         screen.messages, screen.by_id, screen.tasks, screen.refused = [], {}, {}, False
-        screen.task_list = None
+        screen.task_list = screen.todo_list = None
         start = datetime.now().astimezone() - timedelta(minutes=30)
         for number, (sender, kind, text, *done) in enumerate(records, 1):
             record = {"id": number, "ts": (start + timedelta(minutes=number)).isoformat(),
@@ -895,6 +895,133 @@ class TaskTests(unittest.TestCase):
             "#9 claude on it 2m · and the docs",
             "#7 codex done ✓ 5m ago · in f4974b8 · fix the water",
             "#1 released 1h 00m ago · make it"])
+
+    def test_todo_lists_what_waits_on_you_first_with_its_age(self):
+
+        import time
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4}
+        self.assertEqual(screen.todo_rows(), [("Checking to-dos…", "dim")])
+        screen.todo_list = []
+        self.assertIn("agi todo", screen.todo_rows()[0][0])
+        from datetime import datetime
+        now = time.time()
+        iso = lambda ago: datetime.fromtimestamp(now - ago).astimezone().isoformat()
+        row = lambda number, title, owner, actor, made, moved, **more: {
+            "id": number, "source_id": 4000 + number, "project": "Editor", "title": title, "owner": owner,
+            "next_action": f"{title}: next", "next_actor": actor, "due_at": None, "reference": None, "result": None,
+            "created_at": iso(made), "updated_at": iso(moved), "revision": 1, **more}
+        screen.todo_list = [
+            row(3, "Properties row test", "claude", "claude", 600, 600),
+            row(2, "Second copy of live data", "codex", "user", 3 * 86400, 2 * 86400),
+            row(1, "Move the Codex home", "codex", None, 7200, 7200, due_at=None)]
+        rows = screen.todo_rows()
+        self.assertEqual([style for _, style in rows], ["user", "dim", "claude", "dim", "codex", "dim"])
+        self.assertEqual([text.split(" · ")[0] for text, _ in rows],
+                         ["You", "  T2 3d, still 2d", "claude", "  T3 10m", "codex", "  T1 2h"])
+        self.assertIn("Second copy of live data · next: Second copy of live data: next", rows[1][0])
+        detail = [text for text, _ in screen.todo_detail(screen.todo_list[1], 60)]
+        self.assertEqual(detail[0], "Second copy of live data")
+        self.assertIn("Editor · owner codex · you can act now", detail)
+        self.assertIn("made 3d ago, still 2d", detail)
+        self.assertIn("from #4002", detail)
+        self.assertIn("waiting to start", "".join(text for text, _ in screen.todo_detail(screen.todo_list[2], 60)))
+
+    def test_todo_takes_the_keyboard_and_opens_one_in_full(self):
+
+        import time
+        import curses
+        from datetime import datetime
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5}
+        screen.notes, screen.board, screen.board_kind = [], None, "tasks"
+        jumped = []
+        screen.go_to = jumped.append
+        made = datetime.fromtimestamp(time.time() - 3600).astimezone().isoformat()
+        screen.todo_list = [{"id": n, "source_id": 4000 + n, "project": "AGI", "title": f"item {n} " + "words " * 12,
+                             "owner": "claude", "next_action": "a long next step " * 6, "next_actor": None,
+                             "due_at": None, "reference": None, "result": None, "created_at": made,
+                             "updated_at": made, "revision": 1} for n in range(1, 21)]
+        screen.enter_todo()
+        self.assertEqual(screen.todo_focus, 1)
+        for _ in range(15):
+            self.assertTrue(screen.todo_key(curses.KEY_DOWN))
+        self.assertEqual(screen.todo_focus, 16)
+        rows = screen.todo_view(50, 8)
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(rows[-2][0].startswith("›   T16 1h · item 16"), rows)
+        self.assertEqual(rows[-2][1], "menu_on")
+        self.assertIn("Enter opens it", rows[-1][0])
+        self.assertTrue(screen.todo_key("\r"))
+        whole = " ".join(text for text, _ in screen.todo_view(50, 30))
+        self.assertIn("a long next step " * 5, whole.replace("   ", " ") + " ")
+        self.assertIn("from #4016", whole)
+        screen.escape()
+        self.assertEqual((screen.todo_open, screen.todo_focus), (None, 16))
+
+
+        long = screen.todo_list[15]
+        long["next_action"] = ("Rebuild the release package from the public commit and check it. " * 8)[:482]
+        long["reference"] = "/srv/workspace/Reports/Development/Editor/release.md"
+        opened = []
+        screen.open_link = opened.append
+        self.assertTrue(screen.todo_key("\r"))
+        first = screen.todo_view(50, 8)
+        self.assertEqual(len(first), 8)
+        self.assertTrue(first[-1][0].startswith("↓ ") and "↑↓" in first[-1][0], first[-1])
+        for _ in range(30):
+            screen.todo_key(curses.KEY_DOWN)
+        last = [text for text, _ in screen.todo_view(50, 8)]
+        self.assertIn("from #4016 · see", " ".join(last))
+        self.assertFalse(last[-1].startswith("↓"), last)
+        self.assertIn("o report", last[-1])
+        self.assertTrue(screen.todo_key("o"))
+        self.assertEqual(opened, [long["reference"]])
+        screen.escape()
+        long["reference"] = None
+        self.assertTrue(screen.todo_key("\r"))
+        self.assertTrue(screen.todo_key("\r"))
+        self.assertEqual((jumped, screen.todo_focus), ([4016], None))
+
+        screen.enter_todo()
+        screen.todo_key(curses.KEY_DOWN)
+        self.assertTrue(screen.todo_key("\r"))
+        self.assertEqual(screen.todo_open, 2)
+        screen.todo_list = [todo for todo in screen.todo_list if todo["id"] != 2]
+        self.assertIsNone(screen.todo_view(50, 8) and None)
+        self.assertTrue(screen.todo_key(curses.KEY_DOWN))
+        self.assertIsNone(screen.todo_open)
+        self.assertTrue(screen.todo_key("\r"))
+        self.assertEqual(screen.todo_open, screen.todo_focus)
+        self.assertNotEqual(screen.todo_open, 2)
+        screen.leave_todo()
+        screen.enter_todo()
+        self.assertFalse(screen.todo_key("x"))
+        self.assertIsNone(screen.todo_focus)
+
+    def test_todo_shows_a_row_the_store_made(self):
+
+        import importlib, os, tempfile, time
+        from unittest import mock
+        from agi import store
+        with tempfile.TemporaryDirectory(prefix="agi-test-", dir=SCRATCH) as folder, \
+                mock.patch.dict(os.environ, AGI_DATA=folder):
+            importlib.reload(store)
+            try:
+                source = store.append_message(store.USER, "record the backup decision")
+                store.add_todo("codex", source if isinstance(source, int) else source["id"], "Storage",
+                               "Second copy of live data", "codex", "exampleuser picks a place", next_actor=store.USER,
+                               due_at=time.time() + 86400)
+                screen = self.screen()
+                screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4}
+                screen.todo_list = store.list_todos()
+                rows = [text for text, _ in screen.todo_rows()]
+            finally:
+                importlib.reload(store)
+        self.assertEqual(rows[0], "You · 1")
+        self.assertIn("T", rows[1].split()[0])
+        self.assertIn(" · due ", rows[1])
+        self.assertIn("Second copy of live data · next: exampleuser picks a place", rows[1])
 
     def test_handoff_keeps_its_next_step_above_recent_completions(self):
         from datetime import datetime

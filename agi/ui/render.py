@@ -89,6 +89,9 @@ class Renderer:
     rail_actions, rail_open = {}, None
     jumped_from = []
     rail_focus = None
+    todo_focus = None
+    todo_open = None
+    todo_scroll = 0
 
 
 
@@ -435,6 +438,8 @@ class Renderer:
         if action[0] == "task":
             self.rail_open = action[1]
             self.go_to(action[1])
+        elif action[0] == "todo":
+            self.enter_todo()
         elif action[0] == "person":
             lines = textwrap.wrap(action[1], max(10, self.chat_width() - 3), subsequent_indent="  ")
             self.notes = [(line, "dim", UNTIL_KEY) for line in lines]
@@ -648,6 +653,8 @@ class Renderer:
             want = min(len(options), MENU_ROWS)
         else:
             want = len(HELP) + 1 if self.help else len(self.notes)
+            if self.todo_focus is not None:
+                want = max(want + 1, 12)
 
 
 
@@ -684,6 +691,8 @@ class Renderer:
             board_visible = self.notes == self.board or self.gates_visible()
             visible = self.notes[:want] if board_visible else self.notes[len(self.notes) - want:]
             note_rows = [(fit(text, width - 2), kind) for text, kind, _ in visible]
+            if self.todo_focus is not None:
+                note_rows = self.todo_view(width, want)
         images = self.image_row(width)
         if images:
             note_rows = note_rows + [(images, "user")]
@@ -750,8 +759,8 @@ class Renderer:
 
     def draw_rail(self, height):
         ""
-        people, tasks, gates = self.rail_people(), self.rail_tasks(), self.rail_gates()
-        room = height - len(people) - (len(gates) + 1 if gates else 0) - 2
+        people, tasks, gates, todo = self.rail_people(), self.rail_tasks(), self.rail_gates(), self.rail_todo()
+        room = height - len(people) - (len(gates) + 1 if gates else 0) - len(todo) - 2
         kept, shown = [], 0
         for task in tasks:
             rows = self.rail_task(*task)
@@ -763,7 +772,8 @@ class Renderer:
         dim = self.attr["dim"]
         more = [(f"+{len(tasks) - shown} more · /tasks", dim, None)] if shown < len(tasks) else []
         empty = "checking…" if self.task_list is None else "none in hand"
-        rows = people + [("", 0, None), ("tasks", dim, None)] + (kept or ([] if more else [(empty, dim, None)])) + more
+        rows = (people + [("", 0, None), ("tasks", dim, None)] + (kept or ([] if more else [(empty, dim, None)]))
+                + more + todo)
         if gates:
             rows += [("", 0, None)] + gates
         self.rail_actions = {}
@@ -816,6 +826,45 @@ class Renderer:
             return [header, ("  " + words, self.attr["dim"], action)]
         wrapped = ["".join(text for text, _ in row) for row in wrap([("  ", 0)], "  ", [(words, 0)], RAIL_WIDTH - 1)]
         return [(header[0], self.attr["menu_on"], action)] + [(line, self.attr["dim"], action) for line in wrapped[:6]]
+
+    def todo_view(self, width, want):
+        ""
+        entries = self.todo_entries()
+        opened = next((todo for _, _, todo in entries if todo and todo["id"] == self.todo_open), None)
+        if opened:
+            rows = self.todo_detail(opened, width)
+            room = max(1, want - 1)
+            self.todo_scroll = min(self.todo_scroll, max(0, len(rows) - room))
+            shown = rows[self.todo_scroll:self.todo_scroll + room]
+            below = len(rows) - self.todo_scroll - len(shown)
+            scrolls, report = len(rows) > room, bool(opened.get("reference"))
+            more = f"↓ {below} more · " if below else ""
+            hint = more + " · ".join((["↑ ↓ scroll"] if scrolls else []) + [f"Enter goes to #{opened['source_id']}"]
+                                     + (["o opens the report"] if report else []) + ["Esc back"])
+            if text_width(hint) > width - 2:
+                hint = more + " · ".join((["↑↓"] if scrolls else []) + [f"Enter #{opened['source_id']}"]
+                                         + (["o report"] if report else []) + ["Esc"])
+            return [(fit(text, width - 2), style) for text, style in shown] + [(fit(hint, width - 2), "dim")]
+        hint = ("↑ ↓ choose · Enter opens it · Esc back to typing", "dim")
+        lines = [(("› " if todo and todo["id"] == self.todo_focus else "") + text,
+                  "menu_on" if todo and todo["id"] == self.todo_focus else style) for text, style, todo in entries]
+        room = max(1, want - 1)
+        chosen = next((at for at, (_, _, todo) in enumerate(entries) if todo and todo["id"] == self.todo_focus), 0)
+        first = max(0, min(chosen - room + 1, len(lines) - room))
+        return [(fit(text, width - 2), style) for text, style in lines[first:first + room]] + [hint]
+
+    def rail_todo(self):
+        ""
+        if not self.todo_list:
+            return []
+        dim = self.attr["dim"]
+        yours = sum(1 for todo in self.todo_list if todo.get("next_actor") == store.USER)
+        rows = [("", 0, None)]
+        if yours:
+            rows.append((f"you {yours} · /todo", self.attr.get(store.USER, 0), ("todo",)))
+        if len(self.todo_list) > yours:
+            rows.append((f"later {len(self.todo_list) - yours} · /todo", dim, ("todo",)))
+        return rows
 
     def rail_gates(self):
         ""

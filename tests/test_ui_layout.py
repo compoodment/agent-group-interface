@@ -454,12 +454,12 @@ class RailTests(unittest.TestCase):
         def addstr(self, y, x, text, attr=0):
             self.cells[y] = self.cells.get(y, "").ljust(x)[:x] + text
 
-    def rail(self, tasks, height):
+    def rail(self, tasks, height, todos=None):
         from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
-        screen.attr = {"claude": 1, "codex": 2, "dim": 3, "rule": 4}
+        screen.attr = {"claude": 1, "codex": 2, "dim": 3, "rule": 4, "user": 5}
         screen.presence, screen.claims, screen.acks, screen.gate_snapshot = {}, {}, {}, None
-        screen.task_list = tasks
+        screen.task_list, screen.todo_list = tasks, todos
         screen.win = self.Win()
         screen.draw_rail(height)
         return [screen.win.cells.get(y, "")[:render.RAIL_WIDTH].rstrip() for y in range(height)]
@@ -479,6 +479,16 @@ class RailTests(unittest.TestCase):
         self.assertIn("#20 claude", rows[rows.index("tasks") + 1])
         self.assertTrue(any(row.startswith("+") and row.endswith("more · /tasks") for row in rows), rows)
 
+    def test_todo_shows_what_you_can_do_now_then_the_rest(self):
+
+        todo = lambda actor: {"next_actor": actor}
+        rows = self.rail([self.task(5)], 20, [todo("user"), todo("claude"), todo(None)])
+        self.assertEqual(rows[rows.index("you 1 · /todo") + 1], "later 2 · /todo")
+        rows = self.rail([self.task(5)], 20, [todo("codex")])
+        self.assertFalse(any(row.startswith("you") for row in rows), rows)
+        self.assertIn("later 1 · /todo", rows)
+        self.assertFalse(any("/todo" in row for row in self.rail([self.task(5)], 20, [])))
+
     def test_nothing_in_hand_says_so(self):
         self.assertIn("none in hand", self.rail([], 12))
 
@@ -490,6 +500,7 @@ class RailTests(unittest.TestCase):
         screen.attr = {"claude": 1, "codex": 2, "dim": 3, "rule": 4, "menu_on": 5}
         screen.presence, screen.claims, screen.acks, screen.gate_snapshot = {}, {}, {}, None
         screen.task_list, screen.win, screen.rail_shown = [self.task(9, text=long), self.task(5)], self.Win(), True
+        screen.todo_list = None
         jumped = []
         screen.go_to = jumped.append
         screen.draw_rail(30)
