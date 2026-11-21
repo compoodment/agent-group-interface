@@ -61,6 +61,7 @@ class Screen(Renderer, Composer):
         self.tasks = {}
         self.task_list = None
         self.todo_list = None
+        self.todo_all = None
         self.board = None
         self.board_kind = "tasks"
         self.gate_board = None
@@ -471,9 +472,10 @@ class Screen(Renderer, Composer):
             self.note(f"Store error: {result}", "error")
             return True
         guard, claims, presence, latest, tasks, todos, acks, wakes = result
-        before = (self.guard, self.claims, self.presence, self.task_list, self.todo_list, self.acks, self.wakes)
+        before = (self.guard, self.claims, self.presence, self.task_list, self.todo_all, self.acks, self.wakes)
         self.set_guard(guard)
-        self.claims, self.presence, self.task_list, self.todo_list = claims, presence, tasks, todos
+        self.claims, self.presence, self.task_list, self.todo_all = claims, presence, tasks, todos
+        self.todo_list = None if todos is None else [todo for todo in todos if todo["result"] is None]
         self.acks, self.wakes = acks, wakes
         changed = (guard, claims, presence, tasks, todos, acks, wakes) != before
         if (acks, wakes) != before[5:]:

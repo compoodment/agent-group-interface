@@ -942,7 +942,9 @@ class Composer:
     def todo_detail(self, todo, width):
         ""
         lines = [(" ".join(clean(todo["title"]).split()), todo["owner"] if todo["owner"] in self.attr else "dim")]
-        if todo.get("is_next"):
+        if todo.get("result") is not None:
+            lines.append((f"done · {' '.join(clean(todo['result']).split())}", "dim"))
+        elif todo.get("is_next"):
             lines.append((f"up next for {todo['owner']}", "dim"))
         actor = todo.get("next_actor")
         fields = [f"next: {' '.join(clean(todo['next_action']).split())}",
@@ -960,6 +962,16 @@ class Composer:
         items = [todo["id"] for _, _, todo in self.todo_entries() if todo]
         self.todo_focus, self.todo_open, self.todo_scroll = (items[0] if items else None), None, 0
 
+    def open_todo(self, number):
+        ""
+        known = {todo["id"]: todo for todo in self.todo_all or ()}
+        if number not in known:
+            self.note(f"T{number} isn't a to-do here" if self.todo_all is not None else "Checking to-dos…", "dim")
+            return
+        self.enter_todo()
+        self.todo_focus = self.todo_open = number
+        self.todo_scroll = 0
+
     def leave_todo(self):
         self.todo_focus = self.todo_open = None
         self.todo_scroll = 0
@@ -970,11 +982,12 @@ class Composer:
         self.todo_said = None
         items = [todo for _, _, todo in self.todo_entries() if todo]
         ids = [todo["id"] for todo in items]
-        if self.todo_open not in ids:
+        everything = {todo["id"]: todo for todo in self.todo_all or items}
+        if self.todo_open not in everything:
             self.todo_open, self.todo_scroll = None, 0
-        if self.todo_focus not in ids:
+        if self.todo_focus not in ids and self.todo_focus != self.todo_open:
             self.todo_focus = ids[0] if ids else None
-        opened = next((todo for todo in items if todo["id"] == self.todo_open), None)
+        opened = everything.get(self.todo_open)
         if key in (curses.KEY_UP, curses.KEY_DOWN) and opened:
             self.todo_scroll = max(0, self.todo_scroll + (1 if key == curses.KEY_DOWN else -1))
             return True
@@ -982,7 +995,8 @@ class Composer:
             here = ids.index(self.todo_focus) if self.todo_focus in ids else 0
             self.todo_focus = ids[(here + (1 if key == curses.KEY_DOWN else -1)) % len(ids)]
             return True
-        if key == "n" and self.todo_focus in ids:
+        if key == "n" and self.todo_focus in ids and not (opened and opened["result"] is not None):
+
             if self.writer:
                 self.writer.submit("todo-next", store.set_next_todo, store.USER, self.todo_focus)
                 self.todo_said = (f"Marking T{self.todo_focus} next…", "dim")
@@ -998,7 +1012,7 @@ class Composer:
             else:
                 self.note("This one links no report", "dim")
             return True
-        if key in ("\r", curses.KEY_ENTER) and self.todo_focus in ids:
+        if key in ("\r", curses.KEY_ENTER) and (self.todo_focus in ids or opened):
             if self.todo_open is None:
                 self.todo_open, self.todo_scroll = self.todo_focus, 0
             else:

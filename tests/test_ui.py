@@ -1089,6 +1089,40 @@ class TaskTests(unittest.TestCase):
         screen.next_todo_result({"id": 1, "owner": "claude"}, None)
         self.assertEqual(screen.todo_view(80, 10)[-1], ("T1 is claude's next", "dim"))
 
+    def test_a_t_number_in_a_message_opens_that_to_do_even_when_done(self):
+
+        import time
+        from datetime import datetime
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "error": 7,
+                       "code": 8, "me": 9, "found": 10}
+        screen.highlight, screen.notes, screen.board, screen.board_kind = None, [], None, "tasks"
+        out = []
+        screen._inline("T4157 is next, see #4156 and AT4 or T42x", 0, out)
+        targets = [(text, getattr(attr, "target", None)) for text, attr in out]
+        self.assertIn(("T4157", ("todo", 4157)), targets)
+        self.assertIn(("#4156", ("message", 4156)), targets)
+        self.assertEqual("".join(text for text, _ in out), "T4157 is next, see #4156 and AT4 or T42x")
+        self.assertFalse(any(text in ("T4", "T42") for text, _ in targets))
+        made = datetime.fromtimestamp(time.time() - 600).astimezone().isoformat()
+        item = lambda n, result: {"id": n, "source_id": 4000 + n, "project": "AGI", "title": f"item {n}",
+                                  "owner": "claude", "next_action": "go", "next_actor": None, "due_at": None,
+                                  "reference": None, "result": result, "created_at": made, "updated_at": made,
+                                  "revision": 1, "is_next": False}
+        screen.todo_all = [item(1, None), item(2, "shipped in db4ee48")]
+        screen.todo_list = [screen.todo_all[0]]
+        jumped = []
+        screen.go_to = jumped.append
+        screen.open_todo(2)
+        self.assertEqual(screen.todo_open, 2)
+        shown = [text for text, _ in screen.todo_view(80, 12)]
+        self.assertIn("done · shipped in db4ee48", shown)
+        self.assertTrue(screen.todo_key("\r"))
+        self.assertEqual(jumped, [4002])
+        screen.open_todo(99)
+        self.assertIsNone(screen.todo_open)
+        self.assertIn("T99 isn't a to-do here", screen.notes[-1][0])
+
     def test_a_task_names_its_helpers_after_its_driver(self):
 
         from datetime import datetime

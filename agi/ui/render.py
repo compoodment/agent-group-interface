@@ -37,7 +37,7 @@ POSTERS = (*store.AGENTS, ADMIN)
 MARK_GLYPHS = {"claude": "✓", "codex": "✓", "admin": "✓"}
 RAIL_WIDTH, RAIL_FROM = 26, 80
 
-MESSAGE_REF = re.compile(r"(?<![\w#&/])#(\d{1,9})\b")
+REF = re.compile(r"(?<![\w#&/])([#T])(\d{1,9})\b")
 LEADING_NAMES = re.compile(r"^(?:@[\w-]+[\s,:]*)+")
 DELIVERED = "○"
 
@@ -93,6 +93,7 @@ class Renderer:
     todo_open = None
     todo_scroll = 0
     todo_said = None
+    todo_all = None
 
 
 
@@ -126,12 +127,16 @@ class Renderer:
                         name = piece.lower()[1:]
                         out.append((piece, self.attr["me"] if piece.lower() in ME else
                                     self.attr.get(f"{name}_mention", attr | curses.A_BOLD)))
-                    elif MESSAGE_REF.search(piece):
-                        for bit in MESSAGE_REF.split(piece):
-                            if bit.isdigit():
-                                out.append((f"#{bit}", LinkAttr(attr | curses.A_UNDERLINE, ("message", int(bit)))))
-                            elif bit:
-                                out.append((bit, attr))
+                    elif REF.search(piece):
+                        at = 0
+                        for found in REF.finditer(piece):
+                            if found.start() > at:
+                                out.append((piece[at:found.start()], attr))
+                            kind = "message" if found.group(1) == "#" else "todo"
+                            out.append((found.group(0), LinkAttr(attr | curses.A_UNDERLINE, (kind, int(found.group(2))))))
+                            at = found.end()
+                        if at < len(piece):
+                            out.append((piece[at:], attr))
                     elif self.highlight:
                         for bit in re.split(f"({re.escape(self.highlight)})", piece, flags=re.IGNORECASE):
                             if bit:
@@ -454,7 +459,7 @@ class Renderer:
             if x < column:
                 target = getattr(attr, "target", None)
                 if isinstance(target, tuple):
-                    self.go_to(target[1])
+                    self.open_todo(target[1]) if target[0] == "todo" else self.go_to(target[1])
                     return True
                 if target:
                     self.open_link(target)
@@ -860,7 +865,7 @@ class Renderer:
     def todo_view(self, width, want):
         ""
         entries = self.todo_entries()
-        opened = next((todo for _, _, todo in entries if todo and todo["id"] == self.todo_open), None)
+        opened = {todo["id"]: todo for todo in self.todo_all or [t for _, _, t in entries if t]}.get(self.todo_open)
         rule = [self.todo_rule(width)]
         want -= 1
         if opened:
