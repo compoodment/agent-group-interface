@@ -936,7 +936,7 @@ class Renderer:
         ""
         spots = []
         for found in REF.finditer(text):
-            if text.endswith("…") and found.end() >= len(text) - 1:
+            if text[found.end():found.end() + 1] == "…":
                 continue
             start = x + text_width(text[:found.start()])
             spots.append((start, start + text_width(found.group(0)),

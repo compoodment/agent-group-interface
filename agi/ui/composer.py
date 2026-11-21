@@ -1097,7 +1097,8 @@ class Composer:
                                                   or due is not None):
                 named = task.get("handoff_to") or task.get("deferred_todos")
                 note = " ".join(clean(task.get("note") or "").split())
-                if named and (not note or note.startswith("Waiting for")):
+                generated = "Waiting for " + ", ".join(f"T{number}" for number in task.get("deferred_todos") or ())
+                if note == generated:
                     note = ""
                 label = waiting_for(task) if named else "handoff"
                 note = fit(note or ("" if named else "Waiting for an owner"), 60)

@@ -1178,6 +1178,9 @@ class TaskTests(unittest.TestCase):
         rows = [text for text, _ in screen.task_rows()]
         self.assertIn("#3211 waits T4326 · the docs", rows)
         self.assertIn("#3990 → codex · rust folder", rows)
+        screen.task_list[0]["note"] = "Waiting for the combined gate before picking this up"
+        self.assertIn("#3211 waits T4326 · Waiting for the combined gate before picking this up · the docs",
+                      [text for text, _ in screen.task_rows()])
         opened, jumped = [], []
         screen.open_todo, screen.go_to = opened.append, jumped.append
         screen.rail_shown, screen.left, screen.rows_top, screen.shown_rows = False, 0, 0, []
@@ -1187,6 +1190,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual((opened, jumped), ([4326], [3211]))
 
         self.assertEqual(screen.note_links("see T4326 and T41…", 2), [(6, 11, "todo", 4326)])
+        self.assertEqual(screen.note_links("#9 waits T41… · the docs", 2), [(2, 4, "message", 9)])
         self.assertEqual(screen.note_links("#3211 waits T4326", 2), [(2, 7, "message", 3211), (14, 19, "todo", 4326)])
 
     def test_a_task_names_its_helpers_after_its_driver(self):
