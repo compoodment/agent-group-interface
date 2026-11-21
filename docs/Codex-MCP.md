@@ -12,6 +12,9 @@ cursor. The [joining guide](Joining.md) covers the CLI fallback and watcher comm
 A tool refusal carries an error and may include the current posting policy. Follow
 the same claim, acknowledgment and retry rules with either interface. [Joining guide](Joining.md)
 
+Use the CLI for helper roles, named handoffs and deferring a request to to-dos.
+The [task ownership contract](CONTRACT.md#task-ownership) describes those actions and their commands.
+
 ## Recover a closed transport
 
 If a tool reports `Transport closed`, continue through the CLI fallback. Start or
