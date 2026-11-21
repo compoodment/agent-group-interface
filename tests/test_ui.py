@@ -1162,6 +1162,30 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(screen.clicked(20, 40))
         self.assertEqual((screen.scroll, screen.unseen), (0, {}))
 
+    def test_a_released_request_says_what_it_waits_on_and_its_numbers_open(self):
+
+        from datetime import datetime
+        from agi.ui.text import waiting_for
+        now = datetime.now().astimezone().isoformat()
+        self.assertEqual(waiting_for({"handoff_to": "codex"}), "→ codex")
+        self.assertEqual(waiting_for({"deferred_todos": [4171, 4159]}), "waits T4171 T4159")
+        self.assertEqual(waiting_for({}), "no owner")
+        screen = self.screen()
+        screen.task_list = [{"id": 3211, "text": "the docs", "state": "released", "owner": None, "event_ts": now,
+                             "note": "Waiting for T4326", "deferred_todos": [4326]},
+                            {"id": 3990, "text": "rust folder", "state": "released", "owner": None, "event_ts": now,
+                             "handoff_to": "codex"}]
+        rows = [text for text, _ in screen.task_rows()]
+        self.assertTrue(any(row.startswith("#3211 waits T4326 · Waiting for T4326") for row in rows), rows)
+        self.assertTrue(any(row.startswith("#3990 → codex · Waiting for an owner") for row in rows), rows)
+        opened, jumped = [], []
+        screen.open_todo, screen.go_to = opened.append, jumped.append
+        screen.rail_shown, screen.left, screen.rows_top, screen.shown_rows = False, 0, 0, []
+        screen.note_spots = [(30, 2, 7, "message", 3211), (30, 14, 19, "todo", 4326)]
+        self.assertTrue(screen.clicked(30, 15))
+        self.assertTrue(screen.clicked(30, 3))
+        self.assertEqual((opened, jumped), ([4326], [3211]))
+
     def test_a_task_names_its_helpers_after_its_driver(self):
 
         from datetime import datetime

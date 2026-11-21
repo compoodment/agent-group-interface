@@ -19,7 +19,7 @@ from agi import store
 from agi.ui import keys as modified
 from agi.ui import pixbuf
 from agi.ui.shiftkey import shift_held
-from agi.ui.text import REPLY, cell_width, clean, clusters, duration, fit, helpers_tag, parse_duration, text_width
+from agi.ui.text import REPLY, cell_width, clean, clusters, duration, fit, helpers_tag, parse_duration, text_width, waiting_for
 
 
 QUIT_WINDOW = 2
@@ -1093,9 +1093,11 @@ class Composer:
                     about = f"Reminder set · {about}"
             if task["state"] == "claimed":
                 held.append(f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since} · {about}")
-            elif task["state"] == "released" and (task.get("note") or gate is not None or due is not None):
+            elif task["state"] == "released" and (task.get("note") or task.get("handoff_to") or gate is not None
+                                                  or due is not None):
                 note = fit(" ".join(clean(task.get("note") or "Waiting for an owner").split()), 60)
-                handoffs.append(f"#{task['id']} handoff · {note} · {about}")
+                label = waiting_for(task) if task.get("handoff_to") or task.get("deferred_todos") else "handoff"
+                handoffs.append(f"#{task['id']} {label} · {note} · {about}")
             elif len(ended) < ended_shown:
                 who = f"{task['owner']} done ✓" if task["state"] == "done" else "released"
                 result = f" · {fit(task['result'], 40)}" if task.get("result") else ""

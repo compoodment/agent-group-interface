@@ -200,3 +200,12 @@ def helpers_tag(task):
     if task.get("state") != "claimed":
         return ""
     return "".join(f" +{name}" for name in task.get("helpers") or () if name != task.get("owner"))
+
+
+def waiting_for(task):
+    ""
+    if task.get("handoff_to"):
+        return f"→ {task['handoff_to']}"
+    if task.get("deferred_todos"):
+        return "waits " + " ".join(f"T{number}" for number in task["deferred_todos"])
+    return "no owner"

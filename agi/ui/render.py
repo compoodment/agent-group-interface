@@ -11,7 +11,7 @@ from datetime import datetime
 
 from agi import __version__, admin_mentions, store
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
-from agi.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, helpers_tag, text_width, wrap
+from agi.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, helpers_tag, text_width, waiting_for, wrap
 
 
 LINK_ROOT = os.path.realpath(os.path.expanduser(os.environ.get("AGI_LINK_ROOT", "~")))
@@ -459,6 +459,10 @@ class Renderer:
         if self.rail_shown and x < RAIL_WIDTH:
             return self.rail_clicked(self.rail_actions.get(y))
         index, x = y - self.rows_top, x - self.left
+        for row, start, end, kind, number in getattr(self, "note_spots", ()):
+            if y == row and start <= x < end:
+                self.open_todo(number) if kind == "todo" else self.go_to(number)
+                return True
         spot = getattr(self, "hint_spot", None)
         if spot and y == spot[0] and spot[1] <= x < spot[2]:
             self.jump_to_latest()
@@ -780,8 +784,13 @@ class Renderer:
             self._put(body, x, hint, curses.A_REVERSE)
             self.hint_spot = (body, x, x + text_width(hint))
         y = body + bool(hint)
+        self.note_spots = []
         for text, kind in note_rows:
             self._put(y, 2, text, self.attr[kind])
+            for found in REF.finditer(text):
+                start = 2 + text_width(text[:found.start()])
+                kind_of = "message" if found.group(1) == "#" else "todo"
+                self.note_spots.append((y, start, start + text_width(found.group(0)), kind_of, int(found.group(2))))
             y += 1
         if activity:
             x = 0
@@ -869,9 +878,10 @@ class Renderer:
         for task in self.task_list:
             if task["state"] == "claimed":
                 held.append((task, task["owner"], self.attr.get(task["owner"], 0)))
-            elif task["state"] == "released" and (task.get("note") or task.get("reminder_gate") is not None
+            elif task["state"] == "released" and (task.get("note") or task.get("handoff_to")
+                                                  or task.get("reminder_gate") is not None
                                                   or task.get("reminder_due") is not None):
-                handoffs.append((task, "no owner", dim))
+                handoffs.append((task, waiting_for(task), dim))
             elif task["state"] == "done" and len(ended) < 3:
                 ended.append((task, f"✓ {task['owner']}", dim))
         self.rail_sorted = (self.task_list, held + handoffs + ended)
