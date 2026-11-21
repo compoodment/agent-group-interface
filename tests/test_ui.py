@@ -1154,13 +1154,13 @@ class TaskTests(unittest.TestCase):
         screen.notes, screen.sending = [], ("draft", 0)
         self.assertTrue(screen.busy())
         self.assertEqual(screen.notes, [])
-        jumped = []
-        screen.escape = lambda: jumped.append(True)
         screen.rail_shown, screen.left, screen.rows_top, screen.shown_rows = False, 0, 0, []
+        screen.view, screen.scroll, screen.unseen = None, 12, {"codex": 3}
+        screen.menu_closed, screen.draft = False, "/"
         screen.hint_spot = (20, 30, 52)
-        self.assertTrue(screen.clicked(20, 40))
-        self.assertEqual(jumped, [True])
         self.assertFalse(screen.clicked(20, 10))
+        self.assertTrue(screen.clicked(20, 40))
+        self.assertEqual((screen.scroll, screen.unseen), (0, {}))
 
     def test_a_task_names_its_helpers_after_its_driver(self):
 

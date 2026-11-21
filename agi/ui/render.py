@@ -461,7 +461,7 @@ class Renderer:
         index, x = y - self.rows_top, x - self.left
         spot = getattr(self, "hint_spot", None)
         if spot and y == spot[0] and spot[1] <= x < spot[2]:
-            self.escape()
+            self.jump_to_latest()
             return True
         if x < 0 or not 0 <= index < len(self.shown_rows):
             return False

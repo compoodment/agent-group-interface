@@ -592,10 +592,8 @@ class Composer:
             self.asked = False
         elif self.menu():
             self.menu_closed = True
-        elif self.view is not None:
-            self.view, self.scroll, self.unseen = None, 0, {}
-        elif self.scroll:
-            self.scroll, self.unseen = 0, {}
+        elif self.view is not None or self.scroll:
+            self.jump_to_latest()
         elif (self.draft or self.images) and now - self.esc_at < QUIT_WINDOW and not self.busy():
             self.stash, self.stash_chips = self.draft, dict(self.chips)
             self.stash_images, self.images = self.images, []
@@ -605,6 +603,10 @@ class Composer:
             return
         self.notes = []
         self.esc_at = now
+
+    def jump_to_latest(self):
+        ""
+        self.view, self.scroll, self.unseen = None, 0, {}
 
     def _line_bounds(self):
         start = self.draft.rfind("\n", 0, self.cursor) + 1
