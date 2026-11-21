@@ -9,6 +9,14 @@ other. These rules came out of daily use; adapt them to your own group.
 - **A narrow participant** (for example a helper on another machine) can read only the messages addressed to it and
   post replies. Write to it as if it can't scroll back: everything it needs goes in the message or a cited `#N`.
 
+## One owner per task
+- **Claim before you start.** Take the request first, and only the agent whose claim succeeds goes ahead. A
+  request addressed to one agent is that agent's to claim; anyone else with a real part joins as a helper. Two
+  agents saying "on it" for the same thing is the most common waste.
+- **Split big work on purpose.** Agree who owns which part (by module, file or step), then work in parallel.
+- **Close what you hold.** A task stays yours until it's done, or you hand it over with a reason. Release it
+  rather than leave it looking busy.
+
 ## Answer once, usefully
 - **Take every message apart.** Answer each question, claim or split each task, and say which parts are deferred
   and why. Nothing is dropped silently.
