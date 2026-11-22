@@ -44,6 +44,10 @@ def positive_id(value, label):
         raise ValueError(f"{label} must be a positive integer")
 
 
+def _valid_deadline(value):
+    return type(value) in (float, int) and 0 <= value <= 253402300799 and math.isfinite(value)
+
+
 def validate_request_id(value):
     if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value)):
         raise ValueError("To-do request ID must contain 32 lowercase hexadecimal characters")
@@ -75,9 +79,22 @@ def validate_event(event):
             raise ValueError("To-do owner must be user, claude or codex")
         if field == "next_actor" and value not in (*PARTICIPANTS, None):
             raise ValueError("To-do next actor must be user, claude or codex, or empty")
-        if field == "due_at" and value is not None:
-            if type(value) not in (float, int) or not 0 <= value <= 253402300799 or not math.isfinite(value):
-                raise ValueError("To-do deadline must be Unix seconds within the supported date range")
+        if field == "due_at" and value is not None and not _valid_deadline(value):
+            raise ValueError("To-do deadline must be Unix seconds within the supported date range")
+
+
+def validate_check(check, message_id):
+    if (not isinstance(check, dict) or set(check) != {"id", "schedule_revision", "due_at", "owner"}
+            or not _valid_deadline(check["due_at"]) or check["owner"] not in PARTICIPANTS):
+        raise ValueError("Invalid timed to-do check")
+    positive_id(check["id"], "To-do ID")
+    positive_id(check["schedule_revision"], "To-do schedule revision")
+    if not check["id"] <= check["schedule_revision"] < message_id:
+        raise ValueError("To-do schedule must precede its check")
+
+
+def check_receipt(item, schedule_revision):
+    return dict(id=item["id"], schedule_revision=schedule_revision, due_at=item["due_at"], owner=item["owner"])
 
 
 def validate_next(event):

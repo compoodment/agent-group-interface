@@ -65,6 +65,24 @@ class BridgeTests(unittest.TestCase):
         self.controller.tick()
         self.assertEqual(len(self.calls), 1)
 
+    def test_due_todo_uses_the_same_wake_and_ack(self):
+        items = {}
+        for owner in ('claude', 'codex'):
+            source = self.user('check the published build')
+            items[owner] = store.add_todo('user', source['id'], 'AGI', 'Check build', owner,
+                                         'Confirm it launches.', due_at=time.time())
+        store.set_ack('codex', store.last_id())
+        self.assertEqual(reminders.wait_limit(20), 20)
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+        through = self.calls[0][1]['through']
+        message = store.read_messages(through - 1, limit=1)[0]
+        self.assertEqual(message['todo_check']['id'], items['codex']['id'])
+        store.set_ack('codex', through)
+        reminders.wait_limit(20)
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+
     def test_active_turn_prevents_queue_and_ack_clears_one_wake(self):
         message=self.user();self.native.status.return_value='active';self.controller.tick()
         self.assertEqual(self.calls,[])

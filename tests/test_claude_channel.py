@@ -303,16 +303,21 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(self.store.get_ack("claude"), request["id"])
 
     def test_due_reminder_only_notifies_the_current_owner(self):
+        items = {}
         for owner in ("codex", "claude"):
             task = self.store.append_message("user", "check the build")
             self.store.take_task(owner, task["id"])
             self.store.schedule_reminder(owner, task["id"], time.time())
+            items[owner] = self.store.add_todo("user", task["id"], "AGI", "Check build", owner,
+                                               "Confirm it launches.", due_at=time.time())
         self.store.set_ack("claude", self.store.last_id())
         self.start()
         notification = self.notification(ARRIVES)
         self.assertIsNotNone(notification)
         self.assertIn("@claude Reminder", notification["params"]["content"])
         self.assertNotIn("@codex Reminder", notification["params"]["content"])
+        self.assertIn(f"@claude T{items['claude']['id']} is due.", notification["params"]["content"])
+        self.assertNotIn(f"@codex T{items['codex']['id']} is due.", notification["params"]["content"])
         self.assertIsNone(self.notification(1.2))
 
     def test_code_and_quoted_mentions_do_not_wake(self):

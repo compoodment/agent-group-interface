@@ -201,6 +201,8 @@ def _copy_message(message):
     if "todo_event" in copied:
         event = copied["todo_event"]
         copied["todo_event"] = dict(event, changes=dict(event["changes"]))
+    if "todo_check" in copied:
+        copied["todo_check"] = dict(message["todo_check"])
     if "task_helper" in copied:
         copied["task_helper"] = dict(message["task_helper"])
     if "todo_next" in copied:
@@ -416,6 +418,13 @@ def _parse_record(line, location):
                 raise ValueError("Invalid to-do readiness record")
             if not message["text"].startswith(f"@{event['actor']} T{event['id']} is ready.\n"):
                 raise ValueError("To-do readiness requires a notice to its owner")
+        if "todo_check" in message:
+            check = message["todo_check"]
+            todo.validate_check(check, message["id"])
+            if (message["sender"] != "system" or message["kind"] != "msg"
+                    or "task_reminder_ids" in message
+                    or not message["text"].startswith(f"@{check['owner']} T{check['id']} is due.\n")):
+                raise ValueError("Timed to-do checks require a notice to their owner")
         if "todo_next" in message:
             if message["kind"] != "system" or message["sender"] != "system":
                 raise ValueError("Next to-do changes require a system record")
@@ -533,19 +542,21 @@ def _summary(messages):
             old = previous[1]
             result = dict(old, claims=dict(old["claims"]), tasks=dict(old["tasks"]), times=list(old["times"]),
                           rate_notices=list(old["rate_notices"]), reminders=dict(old["reminders"]),
-                          reminded=set(old["reminded"]), todos=dict(old["todos"]),
+                          reminded=set(old["reminded"]), todos=dict(old["todos"]), todo_checks=dict(old["todo_checks"]),
                           task_helpers=dict(old["task_helpers"]), task_actions=dict(old["task_actions"]),
                           next_todos=dict(old["next_todos"]))
             tail = messages[len(previous[0]):]
         else:
             result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
                       "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
-                      "task_helpers": {}, "task_actions": {}, "next_todos": {}}
+                      "todo_checks": {}, "task_helpers": {}, "task_actions": {}, "next_todos": {}}
             tail = messages
         now = time.time()
         helpers = result["task_helpers"]
         actions = result["task_actions"]
         next_todos = result["next_todos"]
+        items = result["todos"]
+        todo_checks = result["todo_checks"]
         for message in tail:
             sender, kind, text = message["sender"], message["kind"], message["text"]
             reminder = message.get("task_reminder")
@@ -554,12 +565,24 @@ def _summary(messages):
                                                               event_ts=message["ts"])
             result["reminded"].update(message.get("task_reminder_ids", ()))
             if "todo_event" in message:
-                item = todo.apply_event(result["todos"], message)
+                prior_due = items.get(message["todo_event"]["id"], {}).get("due_at")
+                item = todo.apply_event(items, message)
+                if item["due_at"] is None or item["result"] is not None:
+                    todo_checks.pop(item["id"], None)
+                elif item["due_at"] != prior_due:
+                    todo_checks[item["id"]] = item["revision"]
                 for owner, choice in tuple(next_todos.items()):
                     if choice == item["id"] and (owner != item["owner"] or item["result"] is not None):
                         del next_todos[owner]
                 if item["result"] is not None:
                     _finish_deferred_tasks(result, item, message)
+            if "todo_check" in message:
+                check = message["todo_check"]
+                item_id = check["id"]
+                schedule_revision = todo_checks.get(item_id)
+                if schedule_revision is None or check != todo.check_receipt(items[item_id], schedule_revision):
+                    raise ValueError(f"Invalid timed check for T{item_id}")
+                del todo_checks[item_id]
             selection = message.get("todo_next")
             if selection is not None:
                 if selection["todo_id"] is None:
@@ -864,7 +887,7 @@ def _overlaps(first, second):
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
-                  todo_wait=_UNCHANGED_WAIT, todo_ready=False):
+                  todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -903,6 +926,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["todo_wait"] = todo_wait
     if todo_ready:
         message["todo_ready"] = True
+    if todo_check is not None:
+        message["todo_check"] = dict(todo_check)
     if task_helper is not None:
         message["task_helper"] = task_helper
     if todo_next is not None:
@@ -1040,6 +1065,8 @@ def addressed_to(message, recipient, *, lookup=None):
     ""
     if (message["kind"] != "msg" and not message.get("todo_ready")) or message["sender"] == recipient:
         return False
+    if "todo_check" in message:
+        return message["todo_check"]["owner"] == recipient
     names = ("user", "you", "all", "exampleuser") if recipient == USER else (recipient, "all")
     if mentioned(message["text"], names):
         return True
@@ -1759,7 +1786,7 @@ def next_reminder_deadline(now=None):
     with _locked():
         messages = _records()
         summary = _summary(messages)
-        due = []
+        due = [summary["todos"][item_id]["due_at"] for item_id in summary["todo_checks"]]
         for reminder_id, event in summary["reminders"].items():
             task = summary["tasks"].get(f"task:{event['task_id']}")
             if (event.get("trigger", "time") != "time" or event["state"] != "scheduled"
@@ -1803,6 +1830,24 @@ def _deliver_reminder_batch(messages, summary, due_by_owner):
     return delivered
 
 
+def _deliver_due_todo_checks(messages, summary, now):
+    items = summary["todos"]
+    scheduled = summary["todo_checks"]
+    due_ids = [item_id for item_id in scheduled if items[item_id]["due_at"] <= now]
+    delivered = []
+    for item_id in sorted(due_ids, key=lambda item_id: (items[item_id]["due_at"], item_id)):
+        item = items[item_id]
+        lines = [f"@{item['owner']} T{item_id} is due."]
+        for detail in (item["title"], item["next_action"]):
+            lines.extend("> " + line for line in detail.splitlines())
+        check = todo.check_receipt(item, scheduled[item_id])
+        record = _write_record("system", "\n".join(lines), "msg", messages, todo_check=check)
+        messages.append(record)
+        del scheduled[item_id]
+        delivered.append(_copy_message(record))
+    return delivered
+
+
 def dispatch_due_reminders(now=None):
     ""
     now = time.time() if now is None else _reminder_time(now)
@@ -1826,7 +1871,8 @@ def dispatch_due_reminders(now=None):
             owner = summary["claims"].get(f"task:{task_id}")
             if owner in due_by_owner:
                 due_by_owner[owner].append((reminder_id, event))
-        return _deliver_reminder_batch(messages, summary, due_by_owner)
+        task_notices = _deliver_reminder_batch(messages, summary, due_by_owner)
+        return task_notices + _deliver_due_todo_checks(messages, summary, now)
 
 
 def dispatch_gate_reminders():

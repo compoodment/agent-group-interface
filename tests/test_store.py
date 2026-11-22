@@ -57,6 +57,94 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.list_todos(), [])
         self.assertEqual(store.list_todos(include_done=True), [done])
 
+    def test_timed_todo_wakes_the_current_owner_without_changing_the_item(self):
+        when = time.time() + 60
+        prerequisite = self.add_item()
+        item = self.add_item(due_at=when, wait_for=f"todo:{prerequisite['id']}")
+        current = store.update_todo('user', item['id'], item['revision'],
+                                    owner='codex', title='Check @claude', next_action='Check again.\n@all text')
+        self.assertEqual(store.next_reminder_deadline(now=when - 1), when)
+        self.assertEqual(store.dispatch_due_reminders(now=when - 1), [])
+        notice, = store.dispatch_due_reminders(now=when)
+        self.assertEqual(notice["todo_check"], dict(id=item["id"], schedule_revision=item["revision"],
+                                                  due_at=when, owner="codex"))
+        self.assertIn("> Check again.\n> @all text", notice["text"])
+        self.assertTrue(store.addressed_to(notice, "codex"))
+        self.assertFalse(store.addressed_to(notice, "claude"))
+        self.assertFalse(store.addressed_to(notice, "user"))
+        self.assertEqual(store.list_todos(), [prerequisite, current])
+        self.assertIsNone(store.next_reminder_deadline(now=when))
+
+        repeated = store.update_todo('user', item['id'], current['revision'], due_at=when, owner='claude')
+        self.assertEqual(store.dispatch_due_reminders(now=when), [])
+        rescheduled = store.update_todo('claude', item['id'], repeated['revision'], due_at=when + 60)
+        self.assertEqual(store.dispatch_due_reminders(now=when + 59), [])
+        notice, = store.dispatch_due_reminders(now=when + 60)
+        self.assertEqual(notice["todo_check"]["schedule_revision"], rescheduled["revision"])
+        self.assertTrue(store.addressed_to(notice, "claude"))
+        self.assertFalse(store.addressed_to(notice, "codex"))
+
+    def test_timed_todo_clear_complete_and_resume(self):
+        when = time.time()
+        cleared = self.add_item(due_at=when)
+        completed = self.add_item(due_at=when)
+        pending = self.add_item(due_at=when)
+        store.update_todo('claude', cleared['id'], cleared['revision'], due_at=None)
+        store.complete_todo('claude', completed['id'], completed['revision'], 'Checked.')
+        store.update_todo('user', pending['id'], pending['revision'], owner='user')
+
+        store.set_policy("paused")
+        self.assertIsNone(store.next_reminder_deadline(now=when))
+        self.assertEqual(store.dispatch_due_reminders(now=when), [])
+        store.resume_policy()
+        notice, = store.dispatch_due_reminders(now=when)
+        self.assertEqual(notice["todo_check"]["id"], pending["id"])
+        self.assertTrue(store.addressed_to(notice, 'user'))
+        self.assertFalse(store.addressed_to(notice, 'claude'))
+
+    def test_timed_todo_interrupted_dispatch_retries_and_concurrent_listeners_do_not_duplicate(self):
+        when = time.time()
+        item = self.add_item(due_at=when)
+        write = store._write_record
+        with mock.patch.object(store, "_write_record", side_effect=OSError("disk full before append")):
+            with self.assertRaisesRegex(OSError, "before append"):
+                store.dispatch_due_reminders(now=when)
+        self.assertEqual(store.next_reminder_deadline(now=when), when)
+
+        def lose_receipt(*args, **kwargs):
+            record = write(*args, **kwargs)
+            if kwargs.get("todo_check"):
+                raise OSError("connection lost after durable append")
+            return record
+
+        with mock.patch.object(store, "_write_record", side_effect=lose_receipt):
+            with self.assertRaisesRegex(OSError, "after durable append"):
+                store.dispatch_due_reminders(now=when)
+        importlib.reload(store)
+        self.assertEqual(store.dispatch_due_reminders(now=when), [])
+        records = [record for record in store.read_messages() if "todo_check" in record]
+        self.assertEqual([record["todo_check"]["id"] for record in records], [item["id"]])
+
+        cleared = store.update_todo('claude', item['id'], item['revision'], due_at=None)
+        rescheduled = store.update_todo('claude', item['id'], cleared['revision'], due_at=when)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda _: store.dispatch_due_reminders(now=when), range(2)))
+        notice, = (record for batch in results for record in batch)
+        self.assertEqual(notice["todo_check"]["schedule_revision"], rescheduled["revision"])
+        self.assertEqual(store.dispatch_due_reminders(now=when), [])
+
+    def test_timed_todo_replay_rejects_a_false_receipt(self):
+        when = time.time()
+        item = self.add_item(due_at=when)
+        notice, = store.dispatch_due_reminders(now=when)
+        rows = store.read_messages()
+        invalid = dict(notice, todo_check=dict(notice["todo_check"], due_at=when + 1))
+        with self.assertRaisesRegex(ValueError, f"Invalid timed check for T{item['id']}"):
+            store._summary(rows[:-1] + [invalid])
+        malformed = dict(notice, todo_check=dict(notice["todo_check"], schedule_revision=notice["id"]))
+        with self.assertRaisesRegex(ValueError, "schedule must precede"):
+            store._parse_record(json.dumps(malformed).encode(), "malformed check")
+
     def test_todo_retries_return_receipt_before_later_updates(self):
         item = self.add_item()
         request = 'f' * 32

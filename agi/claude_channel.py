@@ -139,7 +139,7 @@ class Channel(StdioServer):
             fresh = []
             for message in rows:
                 delivered = max(delivered, message["id"])
-                reminder = "task_reminder_ids" in message or "todo_ready" in message
+                reminder = any(key in message for key in ("task_reminder_ids", "todo_ready", "todo_check"))
                 if (message["sender"] != AGENT and (message["kind"] == "msg" or message.get("todo_ready"))
                         and (not reminder or urgent(message))):
                     fresh.append(message)
