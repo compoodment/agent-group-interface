@@ -50,7 +50,8 @@ h1, h2, h3 { font-family: "Outfit", system-ui, sans-serif; font-weight: 600; lin
 .top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
   gap: var(--s2) var(--s6); min-height: 76px; padding-top: var(--s4); padding-bottom: var(--s4); }
 .top nav { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s5); font-size: 15px; }
-.top nav a { text-decoration: none; padding: var(--s1) 0; }
+
+.top nav a { text-decoration: none; display: inline-block; padding: var(--s2) 0; min-height: 40px; }
 .top nav a:hover, .top nav a[aria-current] { text-decoration: underline; text-decoration-color: var(--neutral); }
 
 
@@ -106,7 +107,7 @@ h1, h2, h3 { font-family: "Outfit", system-ui, sans-serif; font-weight: 600; lin
 .foot .word { font-size: 20px; }
 .names .tag { color: var(--neutral); margin-left: var(--s3); }
 .foot-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s5); color: var(--neutral); }
-.foot-links a { color: var(--ink); }
+.foot-links a { color: var(--ink); display: inline-block; padding: var(--s2) 0; min-height: 40px; }
 
 @media (max-width: 900px) {
   .hero { padding: var(--s6) 0; }
