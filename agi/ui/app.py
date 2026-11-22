@@ -12,7 +12,7 @@ import threading
 import time
 import tty
 
-from agi import admin_view, gates, reminders, store, ui_state
+from agi import admin_view, gates, membership, reminders, store, ui_state
 from agi.ui import keys as modified
 from agi.ui.composer import DRAG_OFF
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
@@ -23,6 +23,16 @@ WATCH_TIMEOUT = 300
 MODIFIED_KEYS = os.environ.get("AGI_KEYS") != "legacy"
 
 
+
+
+def with_membership(presence):
+    ""
+    for agent in store.AGENTS:
+        try:
+            presence.setdefault(agent, {})["member"] = membership.status(agent)
+        except Exception:
+            pass
+    return presence
 
 
 class Watcher(threading.Thread):
@@ -103,7 +113,8 @@ class StatusThread(threading.Thread):
         while True:
             try:
                 reminders.wait_limit(STATUS_EVERY)
-                self.result = (store.guard_status(), store.active_claims(), store.get_presence(), store.last_id(),
+                self.result = (store.guard_status(), store.active_claims(), with_membership(store.get_presence()),
+                               store.last_id(),
                                store.list_tasks(),
                                store.list_todos(include_done=True),
 

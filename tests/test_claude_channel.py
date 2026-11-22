@@ -71,12 +71,19 @@ class ChannelTest(unittest.TestCase):
             if message.get("id") == ident:
                 return message
 
-    def start(self, version="2025-06-18"):
+    def start(self, version="2025-06-18", join=True):
+        ""
         reply = self.request("initialize", {"protocolVersion": version, "capabilities": {},
                                             "clientInfo": {"name": "test", "version": "0"}})
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         self.proc.stdin.flush()
+        if join:
+            self.assertIn("joined", self.call("chat_join"))
         return reply
+
+    def call(self, name, **arguments):
+        result = self.request("tools/call", {"name": name, "arguments": arguments})["result"]
+        return result["content"][0]["text"]
 
     def notification(self, timeout):
         while True:
@@ -93,8 +100,68 @@ class ChannelTest(unittest.TestCase):
         self.assertIn("tools", result["capabilities"])
         self.assertEqual(result["protocolVersion"], "2025-06-18")
         names = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(names, {"chat_reply", "chat_ack", "chat_release_notes", "chat_take", "chat_doing", "chat_done", "chat_read"})
+        self.assertEqual(names, {"chat_reply", "chat_ack", "chat_release_notes", "chat_take", "chat_doing", "chat_done",
+                                 "chat_read", "chat_join", "chat_leave"})
         self.assertEqual(self.request("ping")["result"], {})
+
+    def test_nothing_arrives_until_the_session_joins(self):
+
+        self.start(join=False)
+        self.store.append_message("user", "@claude are you there?")
+        self.assertIsNone(self.notification(3))
+        self.assertIn("joined", self.call("chat_join"))
+        delivered = json.dumps(self.notification(ARRIVES))
+        self.assertIn("are you there?", delivered)
+        self.assertIn("1 message arrived while this session was away", delivered)
+
+    def test_leaving_stops_delivery_and_rejoining_brings_the_missed_ones(self):
+        self.start()
+        self.assertIn("left", self.call("chat_leave"))
+        self.store.append_message("user", "@claude one")
+        self.store.append_message("user", "@claude two")
+        self.assertIsNone(self.notification(3))
+        from agi import membership
+        status = membership.status("claude")
+        self.assertFalse(status["joined"])
+        self.assertIsNotNone(status["session"])
+        membership.resume("claude")
+        delivered = json.dumps(self.notification(ARRIVES))
+        self.assertIn("2 messages arrived while this session was away", delivered)
+        self.assertIn("one", delivered)
+        self.assertIn("two", delivered)
+
+    def test_a_second_session_asks_and_the_person_moves_claude_there(self):
+        self.start()
+        other = subprocess.Popen([sys.executable, "-m", "agi.claude_channel"], cwd=ROOT, env=self.env,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(other.kill)
+        lines = queue.Queue()
+        threading.Thread(target=lambda: [lines.put(line) for line in other.stdout], daemon=True).start()
+
+        def ask(method, params, ident):
+            other.stdin.write(json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": params}) + "\n")
+            other.stdin.flush()
+            while True:
+                message = json.loads(lines.get(timeout=ARRIVES))
+                if message.get("id") == ident:
+                    return message
+
+        ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}, 1)
+        other.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        other.stdin.flush()
+        answer = ask("tools/call", {"name": "chat_join", "arguments": {}}, 2)["result"]["content"][0]["text"]
+        self.assertIn("asked to join", answer)
+        from agi import membership
+        pending = membership.status("claude")["pending"]
+        self.assertIsNotNone(pending)
+        membership.resume("claude", session=pending)
+        self.store.append_message("user", "@claude which one of you gets this?")
+        self.assertIsNone(self.notification(3))
+        while True:
+            message = json.loads(lines.get(timeout=ARRIVES))
+            if message.get("method") == "notifications/claude/channel":
+                break
+        self.assertIn("which one of you", json.dumps(message))
 
     def test_unknown_method_is_error(self):
         self.start()
@@ -378,6 +445,8 @@ class ChannelTest(unittest.TestCase):
         from agi import claude_channel
         out = io.StringIO()
         channel = claude_channel.Channel(out=out)
+        claude_channel.membership.observe("claude", channel.session)
+        claude_channel.membership.request_join("claude", channel.session)
         wait = claude_channel.store.wait_for_change
         with mock.patch.object(claude_channel.store, "set_reachable", side_effect=OSError("drive busy")), \
                 mock.patch.object(claude_channel.store, "wait_for_change",

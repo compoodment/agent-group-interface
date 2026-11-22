@@ -1045,6 +1045,102 @@ class WhoTests(unittest.TestCase):
             self.assertIn("#1604 handled 40s", self.rows(missed)["claude"][0])
 
 
+class JoinLeaveTests(unittest.TestCase):
+    ""
+
+    def screen(self):
+        screen = ChipTests.screen(self)
+        screen.confirming = None
+        screen.request_status = lambda: None
+        screen.drafts, screen.view, screen.scroll, screen.unseen = None, None, 0, {}
+        screen.selection = screen.todo_open = screen.todo_focus = screen.rail_focus = None
+        return screen
+
+    def run_command(self, screen, text):
+        from unittest import mock
+        with mock.patch.object(screen, "refresh_data", lambda *a, **k: None, create=True):
+            screen.submit(text)
+
+    def test_leave_and_join_call_the_membership_and_say_what_happened(self):
+        from unittest import mock
+        from agi import membership
+        screen = self.screen()
+        calls = []
+        live = {"session": "s1", "joined": True, "reachable": True, "pending": None, "pending_reachable": False}
+        with mock.patch.object(membership, "status", lambda agent: live), \
+                mock.patch.object(membership, "leave", lambda agent: calls.append(("leave", agent))), \
+                mock.patch.object(membership, "resume", lambda agent, session=None: calls.append(("resume", agent))):
+            self.run_command(screen, "/leave claude")
+            self.assertIn("Claude left · its claims stay", screen.notes[0][0])
+            self.run_command(screen, "/join claude")
+            self.assertIn("Claude joined", screen.notes[0][0])
+        self.assertEqual(calls, [("leave", "claude"), ("resume", "claude")])
+
+    def test_join_without_a_live_session_says_how_to_start_one(self):
+        from unittest import mock
+        from agi import membership
+        screen = self.screen()
+        gone = {"session": "s1", "joined": False, "reachable": False, "pending": None, "pending_reachable": False}
+        with mock.patch.object(membership, "status", lambda agent: gone), \
+                mock.patch.object(membership, "resume", side_effect=AssertionError("must not resume")):
+            self.run_command(screen, "/join claude")
+        self.assertIn("No Claude session is connected", screen.notes[0][0])
+        self.assertIn("--dangerously-load-development-channels server:agi", screen.notes[0][0])
+
+    def test_a_waiting_session_is_moved_on_enter_and_declined_on_esc(self):
+        from unittest import mock
+        from agi import membership
+        waiting = {"session": "s1", "joined": True, "reachable": True, "pending": "s2", "pending_reachable": True}
+        for key, expected in (("\r", ("resume", "s2")), ("esc", ("decline", "s2"))):
+            with self.subTest(key):
+                screen, calls = self.screen(), []
+                with mock.patch.object(membership, "status", lambda agent: waiting), \
+                        mock.patch.object(membership, "resume",
+                                          lambda agent, session=None: calls.append(("resume", session))), \
+                        mock.patch.object(membership, "decline",
+                                          lambda agent, session: calls.append(("decline", session))):
+                    self.run_command(screen, "/join claude")
+                    self.assertIn("move Claude there?", screen.notes[0][0])
+                    self.assertIn("Enter yes · Esc no", screen.notes[0][0])
+                    self.assertEqual(calls, [])
+                    screen.escape() if key == "esc" else screen.key("\r")
+                self.assertEqual(calls, [expected])
+                self.assertIsNone(screen.confirming)
+
+    def test_unclaim_shows_the_exact_claim_and_releases_only_that_one(self):
+        from unittest import mock
+        from agi import store
+        screen, released = self.screen(), []
+        claim = {"claim_id": 812, "owner": "codex", "doing": "running the gate", "since": "now"}
+        with mock.patch.object(store, "task_claim", lambda number: claim if number == 800 else None), \
+                mock.patch.object(store, "release_task_claim", lambda number, claim_id: released.append((number, claim_id))):
+            self.run_command(screen, "/unclaim #800")
+            self.assertIn("Take #800 from codex (doing: running the gate)?", screen.notes[0][0])
+            screen.key("\r")
+            self.assertEqual(released, [(800, 812)])
+            self.assertIn("#800 released from codex", screen.notes[0][0])
+            self.run_command(screen, "/unclaim #801")
+            self.assertIn("Nobody holds #801", screen.notes[0][0])
+            self.run_command(screen, "/unclaim #800")
+            screen.key("h")
+            screen.draft, screen.cursor = "", 0
+            screen.key("\r")
+            self.assertEqual(released, [(800, 812)])
+
+    def test_the_sidebar_says_left_apart_from_away_and_shows_a_waiting_session(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agi import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.claims, screen.attr = {}, {"claude": 0, "codex": 0, "dim": 0}
+        member = {"session": "s1", "joined": False, "pending": None, "pending_reachable": False}
+        screen.presence = {"claude": {"state": "idle", "reachable": True, "member": member}, "codex": {}}
+        self.assertEqual(screen.activity(80)[0][0], "○ claude left · /join claude")
+        self.assertEqual(screen.activity(80)[1][0], "○ codex away")
+        member.update(joined=True, pending="s2", pending_reachable=True)
+        self.assertEqual(screen.activity(80)[0][0], "○ claude idle · another session wants to join: /join claude")
+
+
 class TaskTests(unittest.TestCase):
     ""
 

@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from agi import __version__, reminders, store, updates
+from agi import __version__, membership, reminders, store, updates
 from agi.mcp_stdio import MAX_REQUEST, StdioServer, tool
 
 REACH_EVERY = 30
@@ -29,7 +29,8 @@ INSTRUCTIONS = (
     "Before starting a user request, call chat_take with its id; if it fails, leave it to the owner. When it's "
     "finished, call chat_done with its id. After handling, call chat_ack with the last id handled (never ack "
     "unhandled ids). Use chat_read for history. On joining, check chat_release_notes and acknowledge "
-    "its version after reading."
+    "its version after reading. Messages arrive only while this session is joined: when the person asks you to "
+    "join or leave the chat, call chat_join or chat_leave."
 )
 
 
@@ -98,6 +99,10 @@ TOOLS = [
           "skills": {"type": "string"}, "done": {"type": "boolean"}}, ["id", "result", "check", "skills"]),
     tool("chat_read", "Read recent messages (exact text), or those after an id. Does not ack.",
          {"after": {"type": "integer"}}),
+    tool("chat_join", "Join the chat from this session: messages start arriving here. If another Claude session is "
+         "joined, the person is asked in AGI to move Claude to this one.", {}),
+    tool("chat_leave", "Leave the chat from this session: no more messages arrive here until you join again. Your "
+         "claims stay yours.", {}),
 ]
 
 
@@ -109,14 +114,20 @@ class Channel(StdioServer):
         self.reached = 0.0
         self.stopping = threading.Event()
         self.delivered = self.resumed_from = 0
+
+
+        self.session = os.environ.get("AGI_CHANNEL_SESSION") or uuid.uuid4().hex
+        self.away = False
+        self.preface = ""
         self._handshake["capabilities"]["tools"]["listChanged"] = True
 
     def notify(self, batch):
         meta = {"first_id": str(batch[0]["id"]), "last_id": str(batch[-1]["id"]),
                 "count": str(len(batch)),
                 "senders": ",".join(dict.fromkeys(m["sender"] for m in batch))}
+        preface, self.preface = self.preface, ""
         self.send({"jsonrpc": "2.0", "method": "notifications/claude/channel",
-                   "params": {"content": "\n\n".join(block(m) for m in batch), "meta": meta}})
+                   "params": {"content": preface + "\n\n".join(block(m) for m in batch), "meta": meta}})
 
 
     def watch(self):
@@ -135,12 +146,16 @@ class Channel(StdioServer):
         while not self.stopping.is_set():
             now = time.monotonic()
             wait = 25.0 if not held else max(0.05, due() - now)
+            if self.away:
+                wait = min(wait, 1.0)
             if now - self.reached >= REACH_EVERY:
-                try:
-                    store.set_reachable(AGENT, ttl=90)
-                    self.reached = now
-                except Exception as error:
-                    log(f"reachability not renewed: {error}")
+                for renew in (lambda: store.set_reachable(AGENT, ttl=90),
+                              lambda: membership.observe(AGENT, self.session, ttl=90)):
+                    try:
+                        renew()
+                    except Exception as error:
+                        log(f"reachability not renewed: {error}")
+                self.reached = now
             try:
                 store.wait_for_change(delivered, timeout=reminders.wait_limit(min(wait, 25.0)))
                 rows = store.read_messages(delivered)
@@ -148,6 +163,19 @@ class Channel(StdioServer):
                 log(f"store error: {error}")
                 time.sleep(5)
                 continue
+            if not self.joined():
+                if rows:
+                    delivered = self.delivered = rows[-1]["id"]
+                held, called, self.away = [], None, True
+                continue
+            if self.away:
+                self.away = False
+                delivered = self.delivered = self.ack()
+                rows = store.read_messages(delivered)
+                called = time.monotonic()
+                waiting = self.waiting()
+                self.preface = (f"{waiting} message{'s' if waiting != 1 else ''} arrived while this session was "
+                                "away.\n\n" if waiting else "")
             fresh = []
             for message in rows:
                 delivered = self.delivered = max(delivered, message["id"])
@@ -166,6 +194,9 @@ class Channel(StdioServer):
                 batch, held = split(held)
                 if not held:
                     called = None
+                if not self.joined():
+                    held, called, self.away = [], None, True
+                    continue
                 try:
                     self.notify(batch)
                 except Exception as error:
@@ -215,6 +246,17 @@ class Channel(StdioServer):
                 store.release_task(AGENT, args.get("id"), done=done, result=args.get("result"),
                                    check=args.get("check"), skills=args.get("skills"))
                 return f"{'finished' if done else 'handed back'} task {args['id']}{self.holding()}", False
+            if name == "chat_join":
+                membership.observe(AGENT, self.session, ttl=90)
+                state = membership.request_join(AGENT, self.session)
+                if state["joined"] and state["session"] == self.session:
+                    waiting = self.waiting()
+                    return ("joined: messages arrive here now" +
+                            (f"; {waiting} waiting since your last ack" if waiting else "")), False
+                return "asked to join: another Claude session is joined, so the person decides in AGI", False
+            if name == "chat_leave":
+                membership.leave(AGENT, self.session)
+                return f"left: no messages arrive here until chat_join{self.holding()}", False
             if name == "chat_read":
                 after = args.get("after")
                 rows = store.read_messages(after, limit=50) if after is not None else store.read_tail(20)
@@ -234,6 +276,28 @@ class Channel(StdioServer):
         except Exception:
             return ""
         return f" · still holding {' '.join(sorted(held))}: chat_done when finished" if held else ""
+
+    def ack(self):
+        try:
+            return store.get_ack(AGENT)
+        except Exception as error:
+            log(f"cannot read ack: {error}")
+            return 0
+
+    def joined(self):
+        ""
+        try:
+            return membership.can_deliver(AGENT, self.session)
+        except Exception as error:
+            log(f"membership not read: {error}")
+            return False
+
+    def waiting(self):
+        ""
+        try:
+            return sum(1 for m in store.read_messages(self.ack()) if m["sender"] != AGENT and m["kind"] == "msg")
+        except Exception:
+            return 0
 
     def on_initialized(self):
         if not self.started:
@@ -294,7 +358,8 @@ class Channel(StdioServer):
         with self._write_lock:
             log("code changed on main: restarting in place")
             sys.stdout.flush()
-            env = dict(os.environ, AGI_CHANNEL_RESUMED="1", AGI_CHANNEL_DELIVERED=str(self.delivered))
+            env = dict(os.environ, AGI_CHANNEL_RESUMED="1", AGI_CHANNEL_DELIVERED=str(self.delivered),
+                       AGI_CHANNEL_SESSION=self.session)
             os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], env)
 
 

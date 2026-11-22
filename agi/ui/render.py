@@ -794,6 +794,11 @@ class Renderer:
                 attr = self.attr[agent] if task else self.attr["dim"]
             else:
                 text, attr = f"○ {agent} away" + (f" · {task}" if task else ""), self.attr["dim"]
+            member = info.get("member") or {}
+            if member.get("session") and not member.get("joined"):
+                text, attr = f"○ {agent} left" + (f" · {task}" if task else "") + f" · /join {agent}", self.attr["dim"]
+            if member.get("pending") and member.get("pending_reachable"):
+                text += f" · another session wants to join: /join {agent}"
             if info.get("note"):
                 text += f" · {' '.join(clean(info['note']).split())}"
             parts.append((text, attr))

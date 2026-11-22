@@ -15,7 +15,7 @@ import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 
-from agi import gate_reminders, store, todo as todo_state
+from agi import gate_reminders, membership, store, todo as todo_state
 from agi.ui import clipboard, pixbuf, sound
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
@@ -35,6 +35,9 @@ COMMAND_HELP = {
     "/sound": ("away | always | off", "a sound when you're mentioned"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
+    "/join": ("claude | codex", "deliver the chat to that agent again"),
+    "/leave": ("claude | codex", "stop delivering to that agent; its claims stay"),
+    "/unclaim": ("#N", "take an agent's claim off request N"),
     "/todo": ("[#N 30m | #N gate PROJECT SHA | #N off]", "work promised for later, or a check on a request"),
     "/gates": ("", "integration locks and waiting branches"),
     "/whatsnew": ("", "what's new in this version"),
@@ -47,7 +50,18 @@ ARGUMENT_CHOICES = {
     "/sound": (("away", "only while you're not looking at AGI"), ("always", "also while AGI is in front"),
                ("off", "no sound")),
     "/custom": (("off", "return to the default posting rate"),),
+    "/join": (("claude", "Claude's session"), ("codex", "Codex's session")),
+    "/leave": (("claude", "Claude's session"), ("codex", "Codex's session")),
 }
+START_LINE = {"claude": "start Claude with `claude --dangerously-load-development-channels server:agi` and say "
+                        "\"join the chat\"",
+              "codex": "start Codex and say \"join the chat\""}
+def codex_resume(agent, session=None):
+    ""
+    from agi import bridge
+    return bridge.resume(session=session)
+
+
 def timestamp(value):
     ""
     return float(value) if isinstance(value, (int, float)) else datetime.fromisoformat(value).timestamp()
@@ -655,8 +669,90 @@ class Composer:
         self.rail_focus = None
         self.notes = []
 
+
+    def ask(self, question, yes, no=None):
+        ""
+        self.confirming = (yes, no)
+        self.note(f"{question} · Enter yes · Esc no", "user", sticky=True)
+
+    def answer(self, yes):
+        action = self.confirming[0 if yes else 1]
+        self.confirming = None
+        self.notes = []
+        if action:
+            action()
+
+    def membership_command(self, command, agent):
+        if agent not in store.AGENTS:
+            self.note(f"Usage: {command} claude · {command} codex", "error")
+            return False
+        name = agent.capitalize()
+        try:
+            state = membership.status(agent)
+        except ValueError as error:
+            self.note(f"{name}: {error}", "error")
+            return False
+        resume = membership.resume if agent == "claude" else codex_resume
+        if command == "/leave":
+            self.membership_step(membership.leave, agent,
+                                 f"{name} left · its claims stay · /join {agent} brings it back")
+            return True
+        pending = state.get("pending") if state.get("pending_reachable") else None
+        if pending:
+            self.ask(f"Another {name} session asked to join: move {name} there? The current one stops getting messages",
+                     lambda: self.membership_step(functools.partial(resume, session=pending), agent,
+                                                  f"{name} moved to the new session"),
+                     lambda: self.membership_step(functools.partial(membership.decline, session=pending), agent,
+                                                  f"{name} stays in its session"))
+            return True
+        if not state.get("session") or (agent == "claude" and not state.get("reachable")):
+
+            self.note(f"No {name} session is connected · {START_LINE[agent]}", "error", sticky=True)
+            return False
+        return self.membership_step(resume, agent, f"{name} joined · messages reach it again")
+
+    def membership_step(self, step, agent, done):
+        try:
+            step(agent)
+        except (ValueError, OSError) as error:
+            self.note(f"{agent.capitalize()}: {error}", "error")
+            return False
+        self.note(done)
+        self.request_status()
+        return True
+
+    def unclaim(self, argument):
+        number = argument.lstrip("#")
+        if not number.isdigit():
+            self.note("Usage: /unclaim #N · takes an agent's claim off request N", "error")
+            return False
+        try:
+            claim = store.task_claim(int(number))
+        except ValueError as error:
+            self.note(str(error), "error")
+            return False
+        if not claim:
+            self.note(f"Nobody holds #{number}", "error")
+            return False
+        doing = f" (doing: {claim['doing']})" if claim.get("doing") else ""
+        self.ask(f"Take #{number} from {claim['owner']}{doing}? It goes back to open",
+                 lambda: self.release_claim(int(number), claim))
+        return True
+
+    def release_claim(self, number, claim):
+        try:
+            store.release_task_claim(number, claim["claim_id"])
+        except (ValueError, OSError, store.ClaimConflict) as error:
+            self.note(f"#{number} not released: {error}", "error")
+            return
+        self.note(f"#{number} released from {claim['owner']}")
+        self.request_status()
+
     def escape(self):
         now = time.time()
+        if self.confirming:
+            self.answer(False)
+            return
         if self.selection:
             self.selection = self.press = None
             return
@@ -850,6 +946,11 @@ class Composer:
         if options and key in ("\t", "\r", curses.KEY_ENTER):
             self.menu_pick(run=key != "\t")
             return self.running
+        if key in ("\r", curses.KEY_ENTER) and self.confirming and not self.draft.strip():
+            self.answer(True)
+            return True
+        if self.confirming and key != curses.KEY_RESIZE:
+            self.confirming, self.notes = None, []
         if key in ("\r", curses.KEY_ENTER):
             if self.busy():
                 return True
@@ -1355,6 +1456,12 @@ class Composer:
                 self.enter_todo()
             elif command == "/gates":
                 self.show_gates()
+            elif command in ("/join", "/leave"):
+                if not self.membership_command(command, argument):
+                    return
+            elif command == "/unclaim":
+                if not self.unclaim(argument):
+                    return
             elif command == "/who":
                 self.notes = [(text, kind, UNTIL_KEY) for text, kind in self.who()]
             elif command == "/help":
