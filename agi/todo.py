@@ -9,7 +9,8 @@ from agi import gate_reminders
 PARTICIPANTS = ("user", "claude", "codex")
 TEXT_LIMITS = {"project": 80, "title": 120, "next_action": 500, "reference": 1000, "result": 1000}
 INITIAL_FIELDS = frozenset(("project", "title", "owner", "next_action", "next_actor", "due_at", "reference"))
-FIELDS = INITIAL_FIELDS | {"wait_for"}
+OPTIONAL_FIELDS = {"remind_next_actor"}
+FIELDS = INITIAL_FIELDS | OPTIONAL_FIELDS | {"wait_for"}
 RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 
 
@@ -63,13 +64,14 @@ def validate_event(event):
     if not isinstance(changes, dict) or not changes:
         raise ValueError("A to-do event requires changes")
     if event["id"] is None:
-        if event["revision"] is not None or set(changes) != INITIAL_FIELDS | {"source_id"}:
+        required = INITIAL_FIELDS | {"source_id"}
+        if event["revision"] is not None or not required <= changes.keys() <= required | OPTIONAL_FIELDS:
             raise ValueError("Adding a to-do requires its source and all initial fields")
         positive_id(changes["source_id"], "Source ID")
     else:
         positive_id(event["id"], "To-do ID")
         positive_id(event["revision"], "To-do revision")
-        if set(changes) != {"result"} and not changes.keys() <= INITIAL_FIELDS:
+        if set(changes) != {"result"} and not changes.keys() <= INITIAL_FIELDS | OPTIONAL_FIELDS:
             raise ValueError("Unknown or uneditable to-do field")
     for field, value in changes.items():
         if field in TEXT_LIMITS and not (field == "reference" and value is None):
@@ -81,11 +83,15 @@ def validate_event(event):
             raise ValueError("To-do next actor must be user, claude or codex, or empty")
         if field == "due_at" and value is not None and not _valid_deadline(value):
             raise ValueError("To-do deadline must be Unix seconds within the supported date range")
+        if field == "remind_next_actor" and type(value) is not bool:
+            raise ValueError("Routing the deadline to the next actor must be true or false")
 
 
 def validate_check(check, message_id):
-    if (not isinstance(check, dict) or set(check) != {"id", "schedule_revision", "due_at", "owner"}
-            or not _valid_deadline(check["due_at"]) or check["owner"] not in PARTICIPANTS):
+    fields = {"id", "schedule_revision", "due_at", "owner"}
+    if (not isinstance(check, dict) or not fields <= check.keys() <= fields | {"recipient"}
+            or not _valid_deadline(check["due_at"]) or check["owner"] not in PARTICIPANTS
+            or check.get("recipient", check["owner"]) not in PARTICIPANTS):
         raise ValueError("Invalid timed to-do check")
     positive_id(check["id"], "To-do ID")
     positive_id(check["schedule_revision"], "To-do schedule revision")
@@ -93,8 +99,16 @@ def validate_check(check, message_id):
         raise ValueError("To-do schedule must precede its check")
 
 
+def check_recipient(item):
+    return item["next_actor"] if item.get("remind_next_actor") else item["owner"]
+
+
 def check_receipt(item, schedule_revision):
-    return dict(id=item["id"], schedule_revision=schedule_revision, due_at=item["due_at"], owner=item["owner"])
+    receipt = dict(id=item["id"], schedule_revision=schedule_revision, due_at=item["due_at"], owner=item["owner"])
+    recipient = check_recipient(item)
+    if recipient != item["owner"]:
+        receipt["recipient"] = recipient
+    return receipt
 
 
 def validate_next(event):

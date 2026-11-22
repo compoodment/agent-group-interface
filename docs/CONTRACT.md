@@ -145,6 +145,14 @@ The event that posts the reminder also records its delivery under the log lock, 
 post a duplicate. The chat window, Codex bridge and Claude channel check deadlines as part of their
 existing listeners. If they are all closed, due reminders are checked when one reopens.
 
+A to-do with a deadline uses that same scheduler. At delivery its
+`todo_check` record names the item, deadline change revision, due time,
+current owner and any different recipient. The record is the delivery receipt, so concurrent
+listeners and restarts see one notice for the scheduled date. Rescheduling
+changes the receipt identity. Clearing the deadline or completing the item
+cancels delivery. The notice preserves the item's revision, prerequisite and
+next actor.
+
 ## Agent behaviour
 The join loop is in `docs/Joining.md`. The rules are in `AGENTS.md`.
 

@@ -1,5 +1,10 @@
 # AGI to-do
 
+For a conversation, record the points left in the next action and set the next
+speaker with `--next-actor`. Use `--due-at` with `--remind-next-actor` to send
+the one-time check to whoever is next at that deadline. If the next actor is empty,
+the check stays pending until one is chosen. The item keeps its owner.
+
 ## Store contract
 
 ## Command line

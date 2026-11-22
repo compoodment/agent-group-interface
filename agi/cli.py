@@ -39,6 +39,8 @@ def _todo_parser(commands):
         command.add_argument("--next-action", required=required, default=argparse.SUPPRESS)
         command.add_argument("--next-actor", choices=todo.PARTICIPANTS, default=argparse.SUPPRESS)
         command.add_argument("--due-at", type=float, default=argparse.SUPPRESS, help="Deadline in Unix seconds")
+        command.add_argument("--remind-next-actor", action=argparse.BooleanOptionalAction,
+                             default=argparse.SUPPRESS, help="Send the deadline to the next actor")
         command.add_argument("--reference", default=argparse.SUPPRESS)
         wait = command.add_mutually_exclusive_group()
         wait.add_argument("--after-todo", type=int, metavar="ID", help="Wait for another to-do to finish")

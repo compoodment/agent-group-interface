@@ -45,6 +45,25 @@ class TodoTests(StoreFixture):
         return store.add_todo('claude', source['id'], 'Editor', 'Properties test', 'claude',
                               'Try the pinned UI harness after release.', **options)
 
+    def test_conversation_deadline_waits_for_a_speaker_and_cues_them_once(self):
+        when = 1_796_000_000
+        item = self.add_item(due_at=when, remind_next_actor=True)
+        self.assertIsNone(store.next_reminder_deadline(when))
+        self.assertEqual(store.dispatch_due_reminders(when), [])
+        item = store.update_todo('claude', item['id'], item['revision'], next_actor='codex')
+        self.assertEqual(store.next_reminder_deadline(when), when)
+        notice, = store.dispatch_due_reminders(when)
+        self.assertTrue(store.addressed_to(notice, 'codex'))
+        self.assertFalse(store.addressed_to(notice, 'claude'))
+        self.assertEqual(notice['todo_check']['recipient'], 'codex')
+        self.assertEqual(notice['todo_check']['owner'], 'claude')
+        self.assertIn(item['next_action'], notice['text'])
+        importlib.reload(store)
+        stored, = store.list_todos()
+        self.assertEqual(stored, item)
+        store.update_todo('claude', item['id'], item['revision'], next_actor='claude')
+        self.assertEqual(store.dispatch_due_reminders(when), [])
+
     def test_todo_persists_source_deadline_and_outcome(self):
         item = self.add_item(due_at=1_796_000_000, reference='docs/Checklist.md')
         self.assertEqual(item['project'], 'Editor')
