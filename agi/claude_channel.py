@@ -130,7 +130,7 @@ TOOLS = [
 
 class Channel(StdioServer):
     def __init__(self, out=None):
-        super().__init__(out, TOOLS, name="agi", version="0.1.0", instructions=INSTRUCTIONS,
+        super().__init__(out, TOOLS, name="agi", version=__version__, instructions=INSTRUCTIONS,
                          experimental={"claude/channel": {}}, fallback="2025-06-18", require_version=False)
         self.started = False
         self.reached = 0.0

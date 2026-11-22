@@ -93,6 +93,12 @@ class ChannelTest(unittest.TestCase):
             if message is None or message.get("method") == "notifications/claude/channel":
                 return message
 
+    def test_the_handshake_names_the_running_release(self):
+
+        from agi import __version__
+        reply = self.start(join=False)
+        self.assertEqual(reply["result"]["serverInfo"], {"name": "agi", "version": __version__})
+
     def test_initialize_and_tools(self):
         self.proc.stdin.buffer.write(b"\xff\n")
         self.proc.stdin.flush()
