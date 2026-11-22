@@ -14,8 +14,9 @@ TOOLS = [
               request_id=dict(type='string', pattern='^[0-9a-f]{32}$')), ['text']),
     tool('chat_ack', 'Acknowledge only messages handled; never past an unhandled message.',
          dict(id=dict(type='integer', minimum=0)), ['id']),
-    tool('chat_task', 'Take a user task before starting, or release it when completed or handed off.',
-         dict(action=dict(type='string', enum=['take', 'release']), id=dict(type='integer', minimum=1)), ['action', 'id']),
+    tool('chat_task', 'Take a task with the current action, update that action, or release the task.',
+         dict(action=dict(type='string', enum=['take', 'doing', 'release']), id=dict(type='integer', minimum=1),
+              doing=dict(type='string', minLength=1, maxLength=store.MAX_TASK_DOING_CHARS)), ['action', 'id']),
     tool('chat_status', 'Read posting policy, active claims and presence. Does not change acknowledgments.'),
 ]
 BY_NAME = {item['name']: item for item in TOOLS}
@@ -57,16 +58,23 @@ class Server(StdioServer):
         if name == 'chat_post':
             if args.get('kind', 'msg') not in ('msg', 'claim', 'release'):
                 raise ValueError('Only msg, claim and release can be posted')
-            row = store.append_message(self.agent, args['text'], args.get('kind', 'msg'), request_id=args.get('request_id'))
-            return {key:row[key] for key in ('id','sender','kind')}
+            row = store.append_message(self.agent, args['text'], args.get('kind', 'msg'),
+                                       request_id=args.get('request_id'), with_task_hint=True)
+            return {key:row[key] for key in ('id','sender','kind','task_hint') if key in row}
         if name == 'chat_ack':
             store.set_ack(self.agent, args['id'])
             return dict(acked=store.get_ack(self.agent))
         if name == 'chat_task':
-            if args['action'] not in ('take', 'release'):
-                raise ValueError('Task action must be take or release')
-            action = store.take_task if args['action'] == 'take' else store.release_task
-            return store.delivery_message(action(self.agent, args['id']), compact=True)
+            action, task_id = args['action'], args['id']
+            if action == 'take':
+                row = store.take_task(self.agent, task_id, doing=args.get('doing'))
+            elif action == 'doing':
+                row = store.set_task_doing(self.agent, task_id, args.get('doing'))
+            elif action == 'release' and 'doing' not in args:
+                row = store.release_task(self.agent, task_id)
+            else:
+                raise ValueError('Task action must be take, doing or release. Release takes no current action.')
+            return store.delivery_message(row, compact=True)
         return dict(policy=store.guard_status(), claims=store.active_claims(), presence=store.get_presence())
 
     def call_tool(self, name, arguments):

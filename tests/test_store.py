@@ -278,7 +278,7 @@ class StoreTests(StoreFixture):
     def test_task_race_and_assignment(self):
         task=self.user('shared request')['id']
         def take(agent):
-            try:store.take_task(agent,task);return True
+            try:store.take_task(agent, task, doing=f"{agent} checks the request");return True
             except store.ClaimConflict:return False
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             wins=list(pool.map(take,store.AGENTS))
@@ -286,6 +286,28 @@ class StoreTests(StoreFixture):
         targeted=self.user('@CoDeX only')['id']
         with self.assertRaises(store.ClaimConflict):store.take_task('claude',targeted)
         store.take_task('codex',targeted)
+
+    def test_current_task_action_follows_its_owner(self):
+        task = self.user("Rename the GitHub repositories")["id"]
+        claim = store.take_task("claude", task, doing="Checking the repository names")
+        self.assertEqual(claim["doing"], "Checking the repository names")
+        self.assertEqual(store.list_tasks()[0]["doing"], claim["doing"])
+        with self.assertRaises(store.ClaimConflict):
+            store.set_task_doing("codex", task, "Starting the rename")
+        with self.assertRaises(ValueError):
+            store.set_task_doing("claude", task, "One line\nAnother line")
+
+        updated = store.set_task_doing("claude", task, "Renaming the GitHub repositories")
+        row = store.list_tasks()[0]
+        self.assertEqual(row["doing"], updated["doing"])
+        self.assertEqual((row["event_id"], row["event_ts"]), (claim["id"], claim["ts"]))
+        self.assertEqual(store.set_task_doing("claude", task, updated["doing"])["id"], updated["id"])
+        self.assertEqual(store.take_task("claude", task)["doing"], updated["doing"])
+        store.release_task("claude", task, handoff_to="codex")
+        self.assertNotIn("doing", store.list_tasks()[0])
+        store.take_task("codex", task, doing="Checking the links")
+        store.release_task("codex", task, done=True)
+        self.assertNotIn("doing", store.list_tasks()[0])
 
     def test_task_handoff_stays_open_and_completion_closes_it(self):
         request = self.user("repair this")

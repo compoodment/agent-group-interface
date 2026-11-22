@@ -108,6 +108,7 @@ def _parser():
     search.add_argument("--last", type=int, default=50, metavar="N")
     search.add_argument("--before", type=int, dest="before_id", metavar="ID")
     for command, help_text in [("take", "Atomically claim a user request before starting work"),
+                               ("doing", "Update the action on your active task"),
                                ("release-task", "Release ownership of a request"),
                                ("defer-task", "Move a request's remaining work to its open to-dos"),
                                ("done", "Mark an owned request complete"),
@@ -116,7 +117,11 @@ def _parser():
         task = commands.add_parser(command, help=help_text)
         task.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
         task.add_argument("id", type=int, help="User message id")
-        if command == "release-task":
+        if command == "take":
+            task.add_argument("--doing", help="What you are starting on this task")
+        elif command == "doing":
+            task.add_argument("doing", help="What you are doing on this task now")
+        elif command == "release-task":
             task.add_argument("--note", help="Optional handoff note for the next owner")
             task.add_argument("--to", choices=store.AGENTS, help="Reserve the next claim for this agent")
         elif command == "defer-task":
@@ -160,7 +165,7 @@ def main(argv=None):
                 raise ValueError(f"A message can have up to {store.MAX_ATTACHMENTS} image attachments")
             images = [store.attach(path) for path in args.attach]
             message = store.append_message(args.sender, " ".join(args.text), args.kind,
-                                           request_id=args.request_id, attachments=images)
+                                           request_id=args.request_id, attachments=images, with_task_hint=True)
             print(json.dumps(store.delivery_message(message), ensure_ascii=False))
         elif args.command == "bridge":
             from agi import bridge
@@ -178,7 +183,9 @@ def main(argv=None):
                 value = getattr(bridge, args.action)()
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "take":
-            print(json.dumps(store.take_task(args.agent, args.id), ensure_ascii=False))
+            print(json.dumps(store.take_task(args.agent, args.id, doing=args.doing), ensure_ascii=False))
+        elif args.command == "doing":
+            print(json.dumps(store.set_task_doing(args.agent, args.id, args.doing), ensure_ascii=False))
         elif args.command == "release-task":
             value = store.release_task(args.agent, args.id, note=args.note, handoff_to=args.to)
             print(json.dumps(value, ensure_ascii=False))

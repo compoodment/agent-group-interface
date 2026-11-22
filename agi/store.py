@@ -38,6 +38,7 @@ SENDERS = (USER, "system", *GUARDED_SENDERS)
 KINDS = ("msg", "claim", "release", "system")
 GUARD_LIMIT = 4
 MAX_HANDOFF_NOTE_CHARS = 500
+MAX_TASK_DOING_CHARS = 160
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 ATTACHMENT_PATH = re.compile(r"attachments/[0-9a-f]{64}\.png")
 MAX_ATTACHMENTS = 4
@@ -313,6 +314,13 @@ def _parse_record(line, location):
                     or not isinstance(message["note"], str) or not message["note"].strip()
                     or len(message["note"]) > MAX_HANDOFF_NOTE_CHARS):
                 raise ValueError("Handoff note requires an agent task release and must contain text")
+        if "doing" in message:
+            if (message["kind"] != "claim" or message["sender"] not in AGENTS
+                    or not TASK_KEY.fullmatch(message["text"])):
+                raise ValueError("Current action requires an agent task claim")
+            _task_doing(message["doing"])
+        if "doing_update" in message and (message["doing_update"] is not True or "doing" not in message):
+            raise ValueError("An action update requires current action text")
         if "handoff_to" in message:
             target = message["handoff_to"]
             if (message["kind"] != "release" or message["sender"] not in AGENTS
@@ -501,15 +509,17 @@ def _summary(messages):
             result = dict(old, claims=dict(old["claims"]), tasks=dict(old["tasks"]), times=list(old["times"]),
                           rate_notices=list(old["rate_notices"]), reminders=dict(old["reminders"]),
                           reminded=set(old["reminded"]), todos=dict(old["todos"]),
-                          task_helpers=dict(old["task_helpers"]), next_todos=dict(old["next_todos"]))
+                          task_helpers=dict(old["task_helpers"]), task_actions=dict(old["task_actions"]),
+                          next_todos=dict(old["next_todos"]))
             tail = messages[len(previous[0]):]
         else:
             result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
                       "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
-                      "task_helpers": {}, "next_todos": {}}
+                      "task_helpers": {}, "task_actions": {}, "next_todos": {}}
             tail = messages
         now = time.time()
         helpers = result["task_helpers"]
+        actions = result["task_actions"]
         next_todos = result["next_todos"]
         for message in tail:
             sender, kind, text = message["sender"], message["kind"], message["text"]
@@ -551,6 +561,10 @@ def _summary(messages):
             if kind in ("claim", "release"):
                 claims, tasks = result["claims"], result["tasks"]
                 task = TASK_KEY.fullmatch(text) is not None
+                if message.get("doing_update"):
+                    if claims.get(text) == sender:
+                        actions[text] = message
+                    continue
                 if kind == "claim":
                     if task and tasks.get(text, {}).get("done"):
                         continue
@@ -561,6 +575,10 @@ def _summary(messages):
                     continue
                 if task:
                     tasks[text] = message
+                    if "doing" in message:
+                        actions[text] = message
+                    else:
+                        actions.pop(text, None)
                     task_id = int(text[5:])
                     if message.get("done"):
                         for agent in AGENTS:
@@ -820,7 +838,7 @@ def _overlaps(first, second):
 
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
-                  todo_next=None, handoff_to=None, deferred_todos=None):
+                  todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -841,6 +859,10 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
             message["result"] = result
     if note is not None:
         message["note"] = note
+    if doing is not None:
+        message["doing"] = doing
+    if doing_update:
+        message["doing_update"] = True
     if handoff_to is not None:
         message["handoff_to"] = handoff_to
     if deferred_todos is not None:
@@ -995,7 +1017,27 @@ def addressed_to(message, recipient, *, lookup=None):
     return target is not None and target["sender"] == recipient
 
 
-def append_message(sender, text, kind="msg", *, request_id=None, attachments=None):
+def _task_doing(value):
+    if (not isinstance(value, str) or not value.strip() or not value.strip().isprintable()
+            or len(value.strip()) > MAX_TASK_DOING_CHARS):
+        raise ValueError(f"Current action must contain 1–{MAX_TASK_DOING_CHARS} characters on one line")
+    return value.strip()
+
+
+def _with_task_hint(message, messages, include):
+    target_id = message.get("reply_to")
+    if not include or target_id is None or message["sender"] not in AGENTS:
+        return message
+    summary = _summary(messages)
+    key = f"task:{target_id}"
+    claim = summary["tasks"].get(key)
+    if claim is None or claim["kind"] != "claim" or claim["sender"] == message["sender"]:
+        return message
+    doing = summary["task_actions"].get(key, {}).get("doing")
+    return dict(message, task_hint={"id": target_id, "owner": claim["sender"], "doing": doing})
+
+
+def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_task_hint=False):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
@@ -1028,6 +1070,10 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             if kind == "claim" and text.startswith("task:"):
 
                 raise ValueError("File claims cannot use the reserved task: namespace")
+    if doing is not None:
+        if kind != "claim" or task_id is None:
+            raise ValueError("Current action requires an agent task claim")
+        doing = _task_doing(doing)
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
@@ -1038,14 +1084,17 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                         or existing.get("attachments", []) != images):
                     raise ValueError("request_id was already used for different message content")
                 _sync_committed_logs()
-                return _copy_message(existing)
+                return _with_task_hint(_copy_message(existing), messages, with_task_hint)
         if task_id is not None and kind == "claim":
             source = _record_at(messages, task_id)
             if source is None or source["sender"] != USER or source["kind"] != "msg":
                 raise ValueError(f"Task {task_id} must refer to a user message")
-            prior = _summary(messages)["tasks"].get(text, {})
+            summary = _summary(messages)
+            prior = summary["tasks"].get(text, {})
             if prior.get("done"):
                 raise ClaimConflict(f"Task {task_id} was completed by {prior['sender']}")
+            if doing is None and prior.get("kind") == "claim" and prior.get("sender") == sender:
+                doing = summary["task_actions"].get(text, {}).get("doing")
             if prior.get("handoff_to"):
                 assigned = {prior["handoff_to"]}
             else:
@@ -1078,16 +1127,35 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 _require_claim(claims, text, sender)
         for ref in images:
             _check_attachment_file(ref)
-        return _write_record(sender, text, kind, messages, request_id, attachments=images)
+        record = _write_record(sender, text, kind, messages, request_id, attachments=images, doing=doing)
+        return _with_task_hint(record, messages, with_task_hint)
 
 
-def take_task(agent, msg_id):
+def take_task(agent, msg_id, *, doing=None):
     ""
     _agent(agent)
     _integer(msg_id, "task id")
     if msg_id == 0:
         raise ValueError("Task id must be positive")
-    return append_message(agent, f"task:{msg_id}", kind="claim")
+    return append_message(agent, f"task:{msg_id}", kind="claim", doing=doing)
+
+
+def set_task_doing(agent, msg_id, doing):
+    ""
+    _agent(agent)
+    todo.positive_id(msg_id, "Task ID")
+    doing = _task_doing(doing)
+    key = f"task:{msg_id}"
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        summary = _summary(messages)
+        _require_claim(summary["claims"], key, agent)
+        prior = summary["task_actions"].get(key, {})
+        if prior.get("doing") == doing:
+            _sync_committed_logs()
+            return _copy_message(prior)
+        return _write_record(agent, key, "claim", messages, doing=doing, doing_update=True)
 
 
 def _require_claim(claims, text, sender):
@@ -1226,6 +1294,8 @@ def list_tasks():
                        owner=event["sender"] if state != "released" else None,
                        result=event.get("result") if state == "done" else None, event_id=event["id"],
                        event_ts=event["ts"])
+            if key in summary["task_actions"]:
+                row["doing"] = summary["task_actions"][key]["doing"]
             roles = {agent: summary["task_helpers"][(msg_id, agent)]["task_helper"]["todo_id"]
                      for agent in AGENTS if (msg_id, agent) in summary["task_helpers"]}
             row["helpers"] = sorted(roles)

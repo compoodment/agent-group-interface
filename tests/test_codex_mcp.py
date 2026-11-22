@@ -48,7 +48,10 @@ class MCPTests(unittest.TestCase):
 
     def test_sender_bound_guard_claims_and_tasks_match_store(self):
         request = store.append_message('user','please work')
-        self.server.call('chat_task',{'action':'take','id':request['id']})
+        self.server.call('chat_task',{'action':'take','id':request['id'],'doing':'Checking the release'})
+        self.assertEqual(store.list_tasks()[0]['doing'], 'Checking the release')
+        self.server.call('chat_task',{'action':'doing','id':request['id'],'doing':'Verifying the download'})
+        self.assertEqual(store.list_tasks()[0]['doing'], 'Verifying the download')
         with self.assertRaises(store.ClaimConflict):store.take_task('claude',request['id'])
         self.server.call('chat_task',{'action':'release','id':request['id']})
         self.server.call('chat_post',{'text':'agi','kind':'claim'})
@@ -59,6 +62,22 @@ class MCPTests(unittest.TestCase):
         policy = self.server.call('chat_status', {})['policy']
         self.assertTrue(policy['blocked'])
         self.assertEqual((policy['limit'], policy['used']), (5, 5))
+
+    def test_reply_to_another_agents_claim_reports_current_action(self):
+        request = store.append_message('user', 'Rename the repositories')
+        task_id = request['id']
+        store.take_task('claude', task_id, doing='Renaming the GitHub repositories')
+        args = dict(text=f'↪ #{task_id} I can verify the links.', request_id='a' * 32)
+        posted = self.server.call('chat_post', args)
+        self.assertEqual(posted['task_hint'], dict(id=task_id, owner='claude', doing='Renaming the GitHub repositories'))
+        self.assertNotIn('task_hint', store.read_messages(posted['id'] - 1, limit=1)[0])
+        self.assertEqual(self.server.call('chat_post', args), posted)
+        store.set_task_doing('claude', task_id, 'Verifying the old URLs')
+        updated = self.server.call('chat_post', args)
+        self.assertEqual(updated['id'], posted['id'])
+        self.assertEqual(updated['task_hint']['doing'], 'Verifying the old URLs')
+        store.release_task('claude', task_id)
+        self.assertNotIn('task_hint', self.server.call('chat_post', dict(text=f'↪ #{task_id} The links work.')))
 
     def test_validation_idempotency_and_future_ack(self):
         args={'text':'one message','request_id':'a'*32}
