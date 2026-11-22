@@ -157,6 +157,16 @@ h1, h2, h3 { font-family: "Outfit", system-ui, sans-serif; font-weight: 600; lin
 .term .cmd::before { content: "❯ "; color: #a3f0b8; user-select: none; }
 .term .claude { color: #ee6a2c; } .term .codex { color: #6a86f2; }
 .by-hand { font-size: 15px; color: var(--neutral); }
+.term .bar { display: flex; justify-content: space-between; align-items: center; }
+.term .copy { font: inherit; color: #efe9df; background: none; border: 1px solid #3a342b; border-radius: 6px;
+  padding: 6px 10px; margin: -6px -6px -6px var(--s3); cursor: pointer; min-height: 32px; }
+.term .copy:hover { border-color: #958c7e; }
+.term .copy:focus-visible { outline: 2px solid #a3f0b8; outline-offset: 2px; }
+
+.walk { background: var(--surface); border-radius: 10px; padding: var(--s4) var(--s5); margin: 0 0 var(--s5); }
+.walk .walk-head { font: 400 14px/1.4 "JetBrains Mono", ui-monospace, monospace; color: var(--neutral); margin: 0 0 var(--s2); }
+.walk ol { margin: 0; }
+.docs .prose > .term { max-width: var(--read); }
 
 kbd { font: 500 .8em/1 "JetBrains Mono", ui-monospace, monospace; border: 1px solid var(--rule); border-bottom-width: 2px;
   border-radius: 5px; padding: 3px 6px; background: var(--surface); white-space: nowrap; }
@@ -165,12 +175,15 @@ kbd { font: 500 .8em/1 "JetBrains Mono", ui-monospace, monospace; border: 1px so
   .docs { display: block; }
   .rail { display: none; }
   .step { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
-  .prose.install .step:first-of-type { margin-top: var(--s5); }
 
-  .prose.install .lead, .prose.install h2:first-of-type { display: none; }
+  .prose.install .lead { display: none; }
   .toc-phone { display: block; margin: var(--s5) 0; border: 1px solid var(--rule); border-radius: 10px;
     padding: 0 var(--s4); font: 400 14px/1.5 "JetBrains Mono", ui-monospace, monospace; }
-  .toc-phone summary { cursor: pointer; color: var(--neutral); min-height: 44px; display: flex; align-items: center; }
+  .toc-phone summary { cursor: pointer; color: var(--neutral); min-height: 44px; display: flex; align-items: center;
+    list-style: none; }
+  .toc-phone summary::-webkit-details-marker { display: none; }
+  .toc-phone summary::before { content: "▸"; margin-right: var(--s2); }
+  .toc-phone[open] summary::before { content: "▾"; }
   .toc-phone div { display: flex; flex-direction: column; padding: 0 0 var(--s3); }
   .toc-phone a { min-height: 40px; display: flex; align-items: center; text-decoration: none; }
 }
