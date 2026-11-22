@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import shlex
 import sys
 import time
 
@@ -95,6 +96,22 @@ def _parser():
     parser.add_argument("--version", action="version", version=f"AGI {__version__}")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("ui", help="Open the user's chat screen")
+    install = commands.add_parser("install", help="Install AGI for this user")
+    install.add_argument("--prefix", metavar="PATH", help="Directory for installed versions")
+    install.add_argument("--bin-dir", metavar="PATH", help="Directory for the agi and agi-mcp commands")
+    update = commands.add_parser("update", help="Check for and install an AGI release")
+    update.add_argument("--version", metavar="VERSION", help="Select a specific newer release")
+    confirmation = update.add_mutually_exclusive_group()
+    confirmation.add_argument("--check", action="store_true", help="Show what's available without installing")
+    confirmation.add_argument("--yes", action="store_true", help="Apply the update without a prompt")
+    backup = commands.add_parser("backup", help="Export a verified ZIP of the conversation")
+    backup.add_argument("--output", metavar="PATH", help="Write a new backup to this file")
+    restore = commands.add_parser("restore", help="Recover a backup into a new conversation directory")
+    restore.add_argument("backup", metavar="BACKUP")
+    restore.add_argument("--into", required=True, metavar="PATH", help="New conversation directory")
+    connect = commands.add_parser("connect", help="Register AGI with an installed agent")
+    connect.add_argument("provider", choices=("claude", "codex"))
+    connect.add_argument("--dry-run", action="store_true", help="Show the registration command")
     say = commands.add_parser("say", help="Append a message")
     say.add_argument("--from", dest="sender", choices=(store.USER,) + store.AGENTS, required=True)
     say.add_argument("--kind", choices=("msg", "claim", "release"), default="msg")
@@ -200,7 +217,23 @@ def main(argv=None):
         if args.command in (None, "ui"):
             from agi import ui
             return ui.main()
-        if args.command == "say":
+        if args.command == "install":
+            from agi import installation
+            installation.install(args.prefix, args.bin_dir)
+        elif args.command == "update":
+            from agi import installation
+            installation.update(check=args.check, yes=args.yes, requested=args.version)
+        elif args.command == "backup":
+            from agi import backup
+            print(backup.create(args.output))
+        elif args.command == "restore":
+            from agi import backup
+            recovered = backup.restore(args.backup, args.into)
+            print(f"Open the recovered copy with AGI_DATA={shlex.quote(str(recovered))} agi")
+        elif args.command == "connect":
+            from agi import connect
+            return connect.main([args.provider] + (["--dry-run"] if args.dry_run else []))
+        elif args.command == "say":
             if args.attach and args.kind != "msg":
                 raise ValueError("Attachments require a participant message")
             if len(args.attach) > store.MAX_ATTACHMENTS:
