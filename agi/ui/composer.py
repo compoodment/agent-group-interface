@@ -20,7 +20,7 @@ from agi.ui import clipboard, pixbuf, sound
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
 from agi.ui.text import (REPLY, cell_width, clean, clusters, duration, fit, held_over_a_day, helpers_tag,
-                         parse_duration, text_width, waiting_for)
+                         text_width, waiting_for)
 
 
 QUIT_WINDOW = 2
@@ -37,7 +37,6 @@ COMMAND_HELP = {
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
     "/todo": ("", "work promised for later: yours first, then each owner's"),
     "/gates": ("", "integration locks and waiting branches"),
-    "/remind": ("N 30m [note]", "set a deadline or a gate reminder"), "/unremind": ("N", "cancel a task reminder"),
     "/whatsnew": ("", "what's new in this version"),
     "/decisions": ("", "your answers to marked questions"),
     "/help": ("", "keys and commands"), "/quit": ("", "leave"),
@@ -1115,56 +1114,12 @@ class Composer:
         self.leave_todo()
         return False
 
-    def set_reminder(self, command, argument):
-        parts = argument.split(maxsplit=2)
-        target = parts[0].removeprefix("#") if parts else ""
-        if not target.isascii() or not target.isdigit():
-            raise ValueError(f"Usage: {command} N" + (" 30m [note]" if command == "/remind" else ""))
-        task = int(target)
-        if command == "/remind" and len(parts) > 1 and parts[1].lower() == "gate":
-            gate = parts[2].split(maxsplit=2) if len(parts) == 3 else []
-            if len(gate) < 2:
-                raise ValueError("Usage: /remind N gate PROJECT SHA [note]")
-            project, commit = gate[:2]
-            update = store.schedule_gate_reminder
-            args = (store.USER, task, project, commit, gate[2] if len(gate) == 3 else None)
-        elif command == "/remind":
-            delay = parse_duration(parts[1]) if len(parts) > 1 else None
-            if not delay:
-                raise ValueError("Use /remind N 30m [note] or /remind N gate PROJECT SHA [note]")
-            try:
-                due_at = time.time() + delay
-            except OverflowError as error:
-                raise ValueError("Reminder duration is too large") from error
-            update = store.schedule_reminder
-            args = (store.USER, task, due_at, parts[2] if len(parts) > 2 else None)
-        else:
-            if len(parts) != 1:
-                raise ValueError("Usage: /unremind N")
-            update, args = store.cancel_reminder, (store.USER, task)
-        if self.writer:
-            self.writer.submit("reminder", update, *args)
-            self.note("Saving reminder…")
-        else:
-            self.show_reminder_result(update(*args))
-
     def next_todo_result(self, item, error):
         ""
         if error:
             self.todo_said = (f"Not marked next · {error}", "error")
         elif item:
             self.todo_said = (f"T{item['id']} is {item['owner']}'s next", "dim")
-        self.request_status()
-
-    def show_reminder_result(self, reminder):
-        task, state = reminder["task_id"], reminder["state"]
-        text = {
-            "scheduled": f"Reminder set for task #{task}",
-            "cancelled": f"Reminder cancelled for task #{task}",
-            "delivered": f"Reminder for task #{task} was already sent",
-            "suppressed": f"Task #{task} is already complete",
-        }[state]
-        self.note(text)
         self.request_status()
 
     def task_rows(self, ended_shown=3):
@@ -1371,8 +1326,6 @@ class Composer:
                 self.enter_todo()
             elif command == "/gates":
                 self.show_gates()
-            elif command in ("/remind", "/unremind"):
-                self.set_reminder(command, argument)
             elif command == "/who":
                 self.notes = [(text, kind, UNTIL_KEY) for text, kind in self.who()]
             elif command == "/help":

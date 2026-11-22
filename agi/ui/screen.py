@@ -370,12 +370,6 @@ class Screen(Renderer, Composer):
             if kind == "todo-next":
                 self.next_todo_result(result, error)
                 continue
-            if kind == "reminder":
-                if error:
-                    self.note(f"Reminder not saved · {error}", "error")
-                else:
-                    self.show_reminder_result(result)
-                continue
             if kind == "attach":
                 self.attached(result, error)
                 continue
