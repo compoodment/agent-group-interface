@@ -79,8 +79,10 @@ def urgent(message):
 
 TOOLS = [
     tool("chat_reply", "Post a message to AGI as claude. request_id: only when retrying a post that failed, the id its "
-         "error gave, so it can't post twice.", {"text": {"type": "string"}, "request_id": {"type": "string"}},
-         ["text"]),
+         "error gave, so it can't post twice. choices and project: a question with numbered choices (1a, 1b, 2a…) "
+         "for exampleuser; their reply is then recorded as a decision (/decisions).",
+         {"text": {"type": "string"}, "request_id": {"type": "string"},
+          "choices": {"type": "array", "items": {"type": "string"}}, "project": {"type": "string"}}, ["text"]),
     tool("chat_ack", "Acknowledge messages up to this id as handled.", {"id": {"type": "integer"}}, ["id"]),
     tool("chat_release_notes", "Read unread notes for the installed AGI release. After reading, pass its version to acknowledge.",
          {"version": {"type": "string", "minLength": 1}}),
@@ -183,7 +185,12 @@ class Channel(StdioServer):
 
                 request_id = args.get("request_id") or uuid.uuid4().hex
                 try:
-                    row = store.append_message(AGENT, text, request_id=request_id, with_hints=True)
+                    choices, project = args.get("choices"), args.get("project")
+                    if choices is not None and not project:
+                        return "error: a question with choices needs its project (AGI, Editor, …)", True
+                    prompt = {"project": project, "choices": choices} if choices is not None else None
+                    row = store.append_message(AGENT, text, request_id=request_id, with_hints=True,
+                                               decision_prompt=prompt)
                 except OSError as error:
                     return (f"error: {error} · it may have been posted; to retry without a second copy, send the same "
                             f"text with request_id {request_id}"), True

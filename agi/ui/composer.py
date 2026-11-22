@@ -38,6 +38,7 @@ COMMAND_HELP = {
     "/gates": ("", "integration locks and waiting branches"),
     "/remind": ("N 30m [note]", "set a deadline or a gate reminder"), "/unremind": ("N", "cancel a task reminder"),
     "/whatsnew": ("", "what's new in this version"),
+    "/decisions": ("", "your answers to marked questions"),
     "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
 ARGUMENT_CHOICES = {
@@ -1351,6 +1352,8 @@ class Composer:
                 self.find(argument)
             elif command == "/whatsnew":
                 self.show_release()
+            elif command == "/decisions":
+                self.show_decisions()
             elif command == "/claims":
                 self.note("; ".join(f"{path} → {who}" for path, who in sorted(self.claims.items()))
                           or "No active claims.", until_key=True)

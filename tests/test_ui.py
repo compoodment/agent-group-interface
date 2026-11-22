@@ -2062,6 +2062,23 @@ class ChatScreenTests(ScreenCase):
         again.pump(0.5)
         self.assertNotIn(f"new in AGI {version}", again.term.text())
 
+    def test_decisions_lists_the_picks_and_where_they_were_given(self):
+
+        screen = self.open()
+        screen.chat("decision", "ask", "--as", "claude", "--project", "AGI", "--choice", "1a", "--choice", "1b",
+                    "--choice", "2a", "--choice", "2b", "Two questions: 1a or 1b, 2a or 2b")
+        screen.chat("say", "--from", "user", "↪ #1 1. b but only on Linux\n2. a")
+        self.assertTrue(screen.until(lambda: "only on Linux" in screen.term.text()))
+        screen.type("/decisions\r")
+        self.assertTrue(screen.until(lambda: "#1 AGI · 1b✎ 2a · in #2" in screen.term.text()))
+        self.assertIn("Two questions", screen.term.text())
+        screen.chat("decision", "ask", "--as", "codex", "--project", "Editor", "--choice", "1a", "--choice", "1b",
+                    "Another one")
+        screen.chat("say", "--from", "user", "↪ #3 maybe a or b")
+        screen.type("\x1b")
+        screen.type("/decisions\r")
+        self.assertTrue(screen.until(lambda: "#3 Editor · no answer yet · needs a look: #4" in screen.term.text()))
+
     def test_mentions_notify_the_desktop_only_when_unfocused(self):
         record = os.path.join(self.folder.name, "notified.txt")
         fake = os.path.join(self.folder.name, "fake-notify")

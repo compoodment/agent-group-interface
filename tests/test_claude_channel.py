@@ -162,6 +162,22 @@ class ChannelTest(unittest.TestCase):
         self.proc.stdin.close()
         self.assertEqual(self.proc.wait(10), 0)
 
+    def test_a_reply_with_choices_is_a_marked_question_and_its_answer_a_decision(self):
+
+        self.start()
+        result = self.request("tools/call", {"name": "chat_reply", "arguments": {
+            "text": "Which one? 1a red 1b blue", "choices": ["1a", "1b"], "project": "AGI"}})["result"]
+        self.assertFalse(result["isError"], result)
+        question = self.store.read_messages()[-1]
+        self.assertEqual(question["decision_prompt"], {"project": "AGI", "choices": ["1a", "1b"]})
+        self.store.append_message("user", f"↪ #{question['id']} 1b")
+        [decision] = self.store.list_decisions()
+        self.assertEqual(decision["selections"]["1"]["choice"], "1b")
+        missing = self.request("tools/call", {"name": "chat_reply", "arguments": {
+            "text": "Which? 1a 1b", "choices": ["1a", "1b"]}})["result"]
+        self.assertTrue(missing["isError"])
+        self.assertIn("project", missing["content"][0]["text"])
+
     def test_reply_appends_as_claude(self):
         self.start()
         result = self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "hi there"}})["result"]

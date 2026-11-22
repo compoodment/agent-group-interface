@@ -110,6 +110,7 @@ class Screen(Renderer, Composer):
         self.unseen = {}
         self.notes = []
         self.whatsnew = self.release_board = None
+        self.decision_board = None
         self.help = False
         self.asked = False
         self.esc_at = self.ctrl_c_at = 0
@@ -548,6 +549,37 @@ class Screen(Renderer, Composer):
                 updates.acknowledge_release(store.USER, version)
             except (ValueError, OSError) as error:
                 self.note(f"Couldn't record that you've read it: {error}", "error")
+
+    def show_decisions(self):
+        ""
+        try:
+            records = store.list_decisions()
+        except (OSError, ValueError) as error:
+            self.note(f"Decisions unavailable: {error}", "error")
+            return
+        if not records:
+            self.note("No marked questions yet: an agent marks one with its choices (1a, 1b, …).")
+            return
+        rows = [("Decisions · newest first · ✎ you added words · click a # to read them · Esc closes", "key")]
+        for record in sorted(records, key=lambda record: -record["question_id"]):
+            picks = sorted(record["selections"].items(), key=lambda pick: int(pick[0]))
+            chosen = " ".join(pick["choice"] + ("✎" if pick["qualified"] else "") for _, pick in picks)
+            asked = sorted({code[:-1] for code in record["choices"]}, key=int)
+            open_ = [number for number in asked if number not in record["selections"]]
+            where = sorted({pick["answer_id"] for _, pick in picks})
+            line = f"#{record['question_id']} {record['project']} · {chosen or 'no answer yet'}"
+            if where:
+                line += " · in " + " ".join(f"#{answer}" for answer in where)
+            if record["review_answer_id"]:
+                line += f" · needs a look: #{record['review_answer_id']}"
+            elif open_ and chosen:
+                line += " · open: " + " ".join(open_)
+            rows.append((line, "dim"))
+            question = self.by_id.get(record["question_id"])
+            if question:
+                plain = re.sub(r"\*\*|`", "", " ".join(clean(question["text"]).split()))
+                rows.append(("  " + plain[:200], "dim"))
+        self.notes = self.decision_board = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
 
     def show_gates(self):
         self.notes = self.gate_board = [("Checking integration gates…", "dim", composer.UNTIL_KEY)]

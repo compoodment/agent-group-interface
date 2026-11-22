@@ -914,7 +914,8 @@ class Renderer:
         else:
 
             board_visible = (self.notes == self.board or self.gates_visible()
-                             or self.notes == getattr(self, "release_board", None))
+                             or self.notes == getattr(self, "release_board", None)
+                             or self.notes == getattr(self, "decision_board", None))
             visible = self.notes[:want] if board_visible else self.notes[len(self.notes) - want:]
             if self.notes == getattr(self, "release_board", None) and len(self.notes) > want > 1:
                 visible = visible[:want - 1] + [(f"… {len(self.notes) - want + 1} more lines: a taller window shows "
