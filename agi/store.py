@@ -2046,8 +2046,8 @@ def dispatch_todo_answers():
             return []
         delivered = []
         for cue in sorted(pending.values(), key=lambda cue: (cue["answer"], cue["id"])):
-            text = (f"@{cue['owner']} You have a reply in #{cue['answer']}. "
-                    f"Is T{cue['id']} still waiting on you?")
+            text = (f"@{cue['owner']} The user replied in #{cue['answer']}. "
+                    f"Is T{cue['id']} still waiting on them?")
             record = _write_record("system", text, "msg", messages, todo_answer=cue)
             messages.append(record)
             delivered.append(_copy_message(record))

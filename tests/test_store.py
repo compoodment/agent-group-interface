@@ -77,7 +77,7 @@ class TodoTests(StoreFixture):
             results = list(pool.map(lambda _: store.dispatch_todo_answers(), range(2)))
         cue, = [row for notices in results for row in notices]
         self.assertEqual(cue['todo_answer']['answer'], answer['id'])
-        self.assertIn(f"Is T{item['id']} still waiting on you?", cue['text'])
+        self.assertIn(f"Is T{item['id']} still waiting on them?", cue['text'])
         self.assertTrue(store.addressed_to(cue, 'claude'))
         self.assertFalse(store.addressed_to(cue, 'codex'))
         self.assertFalse(store.addressed_to(cue, 'user'))
