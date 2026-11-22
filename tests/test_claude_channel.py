@@ -140,6 +140,7 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(membership.status("claude")["session"], conversation)
         self.proc.stdin.close()
         self.proc.wait(5)
+        self.proc.stdout.close()
         boot()
         self.start(join=False)
         self.store.append_message("user", "@claude back after the reboot?")
