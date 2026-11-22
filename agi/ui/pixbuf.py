@@ -7,8 +7,10 @@ TIMEOUT_S = 15
 
 MAX_PIXELS = 16_000_000
 NO_GTK = 3
-MISSING_NOTE = ("Ctrl+V needs GTK 3 for Python (python3-gi) for pictures and the clipboard; your terminal's own "
-                "paste (often Ctrl+Shift+V) still works for text.")
+
+CLIPBOARD_NOTE = ("Couldn't read the clipboard: Ctrl+V needs GTK 3 for Python (python3-gi). Your terminal's own "
+                  "paste (often Ctrl+Shift+V) works for text.")
+MISSING_NOTE = "Attaching pictures needs GTK 3 for Python (python3-gi)."
 ADDRESS_SPACE = 1536 << 20
 
 

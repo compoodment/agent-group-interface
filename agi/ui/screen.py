@@ -56,7 +56,7 @@ class Writer(threading.Thread):
 
 
 class Screen(Renderer, Composer):
-    image_note_shown = False
+    image_note_shown = frozenset()
 
     def __init__(self, win):
         self.win = win
@@ -278,9 +278,9 @@ class Screen(Renderer, Composer):
             self.attaching = max(0, self.attaching - 1)
         else:
             self.notes = [note for note in self.notes if note[0] != "Reading the clipboard…"]
-        if not self.image_note_shown:
-            self.image_note_shown = True
-            self.note(pixbuf.MISSING_NOTE, "error")
+        if kind not in self.image_note_shown:
+            self.image_note_shown = self.image_note_shown | {kind}
+            self.note(pixbuf.MISSING_NOTE if kind == "attach" else pixbuf.CLIPBOARD_NOTE, "error")
 
     def desktop_notify(self, messages):
         ""

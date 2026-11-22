@@ -1449,11 +1449,15 @@ class NotifyAndImageSupportTests(unittest.TestCase):
         screen.writer.done.put(("clipboard", None, None))
         screen.apply_writes()
         self.assertEqual([note[0] for note in screen.notes][-1], "The clipboard is empty")
-        screen.notes.clear()
-        for kind in ("clipboard", "attach", "clipboard"):
+
+
+        shown = []
+        for kind in ("clipboard", "attach", "clipboard", "attach"):
+            screen.notes.clear()
             screen.writer.done.put((kind, None, pixbuf.ImageSupportMissing()))
-        screen.apply_writes()
-        self.assertEqual([note[0] for note in screen.notes], [pixbuf.MISSING_NOTE])
+            screen.apply_writes()
+            shown += [note[0] for note in screen.notes]
+        self.assertEqual(shown, [pixbuf.CLIPBOARD_NOTE, pixbuf.MISSING_NOTE])
         self.assertEqual(screen.attaching, 0)
 
 
