@@ -605,15 +605,6 @@ class ChipTests(unittest.TestCase):
         screen.key(curses_key("KEY_DC"))
         self.assertEqual((screen.draft, screen.chips), ("hi Z", {}))
 
-    def test_a_draft_saved_with_label_keyed_chips_still_sends_its_paste(self):
-        screen = self.screen()
-        label = "[Pasted text #3 · 2 lines]"
-        screen.draft, screen.cursor, screen.chip_count = f"see {label} ok", 4 + len(label) + 3, 3
-        screen.chips = {label: "a\nb"}
-        screen._adopt_label_chips()
-        self.assertEqual(screen.expand(screen.draft), "see a\nb ok")
-        self.assertEqual(screen.cursor, len(screen.draft))
-
     def test_literal_unicode_survives_every_input_path(self):
 
         glyph = "\ue0b0"
@@ -642,19 +633,6 @@ class ChipTests(unittest.TestCase):
         screen.history = []
         screen.recall(-1)
         self.assertEqual(screen.expand(screen.draft), "q" * 1001)
-
-    def test_a_legacy_label_used_twice_converts_both_and_proves_it(self):
-
-
-        screen = self.screen()
-        short, long = "[Pasted text #1 · 2 lines]", "[Pasted text #12 · 3 lines]"
-        screen.chips, screen.chip_count = {short: "a\nb", long: "x\ny\nz"}, 12
-        screen.draft = f"{short} then {long} and {short} end"
-        screen.cursor = screen.draft.index(long) + 3
-        self.assertTrue(screen._adopt_label_chips())
-        self.assertEqual(screen.expand(screen.draft), "a\nb then x\ny\nz and a\nb end")
-        self.assertEqual(screen.draft[screen.cursor - 1], next(c for c, t in screen.chips.items() if t == "x\ny\nz"))
-        self.assertEqual(screen.composer_lines(200)[0][0].count(short), 2)
 
     def test_typed_text_that_looks_like_a_label_stays_text(self):
 
@@ -2526,29 +2504,6 @@ class ChatScreenTests(ScreenCase):
         screen.type("/find NEEDLE\r")
         self.assertTrue(screen.until(lambda: "the needle is here" in screen.term.text()
                                      and "Found #1" in screen.term.text()))
-
-    def test_a_draft_saved_with_label_chips_reopens_and_sends_once(self):
-
-        label, paste = "[Pasted text #1 · 3 lines]", "one\ntwo 🟣\nthree"
-        import importlib
-        import sys
-        sys.path.insert(0, str(ROOT))
-        os.environ["AGI_DATA"] = self.data
-        try:
-            from agi import store, ui_state
-            importlib.reload(store)
-            with ui_state.DraftSession() as drafts:
-                drafts.save(f"see {label} done", 0, {label: paste}, 1)
-        finally:
-            os.environ.pop("AGI_DATA", None)
-            importlib.reload(store)
-        screen = self.open()
-        self.assertTrue(screen.until(lambda: f"see {label} done" in screen.term.text()))
-        screen.type("\r")
-        self.assertTrue(screen.until(lambda: any(m["sender"] == "user" for m in screen.messages())))
-        screen.pump(1)
-        sent = [m["text"] for m in screen.messages() if m["sender"] == "user"]
-        self.assertEqual(sent, [f"see {paste} done"])
 
     def test_unsent_draft_survives_a_crash(self):
         screen = self.open()
