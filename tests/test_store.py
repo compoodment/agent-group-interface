@@ -145,6 +145,30 @@ class TodoTests(StoreFixture):
         with self.assertRaisesRegex(ValueError, "schedule must precede"):
             store._parse_record(json.dumps(malformed).encode(), "malformed check")
 
+    def test_timed_todo_preserves_a_partial_tail_and_a_stale_sequence(self):
+        when = time.time()
+        item = self.add_item(due_at=when)
+        path = next(store.CHAT_DIR.glob("*.jsonl"))
+        suffix = b'{"todo_check":{"id":'
+        with path.open("ab") as stream:
+            stream.write(suffix)
+        write = store._atomic_write
+
+        def fail_sequence(path, contents):
+            if path.name == "seq":
+                raise OSError("interrupted after journal append")
+            return write(path, contents)
+
+        with mock.patch.object(store, "_atomic_write", side_effect=fail_sequence):
+            notice, = store.dispatch_due_reminders(now=when)
+        preserved, = (store.DATA_DIR / "recovery").glob("*.partial")
+        self.assertEqual(preserved.read_bytes(), suffix)
+        self.assertEqual(int((store.DATA_DIR / "seq").read_text()), item["revision"])
+        importlib.reload(store)
+        self.assertEqual(store.dispatch_due_reminders(now=when), [])
+        self.assertEqual(store.read_messages()[-1], notice)
+        self.assertGreater(self.user()["id"], notice["id"])
+
     def test_todo_retries_return_receipt_before_later_updates(self):
         item = self.add_item()
         request = 'f' * 32
