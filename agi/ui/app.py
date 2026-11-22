@@ -11,6 +11,7 @@ import termios
 import threading
 import time
 import tty
+from pathlib import Path
 
 from agi import admin_view, gates, membership, reminders, store, ui_state
 from agi.ui import keys as modified
@@ -361,5 +362,13 @@ def main():
             _goodbye(screen_box[0])
     launcher = screen_box[0].restart_with if screen_box else None
     if launcher and not screen_box[0].unsaved:
-        os.execv(launcher, [launcher])
+
+
+        old = str(Path(__file__).resolve().parents[2])
+        path = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+                if entry and os.path.realpath(entry) != old]
+        environment = dict(os.environ, PYTHONPATH=os.pathsep.join(path))
+        if not path:
+            environment.pop("PYTHONPATH")
+        os.execve(launcher, [launcher], environment)
     return 0

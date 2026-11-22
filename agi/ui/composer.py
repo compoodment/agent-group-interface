@@ -1189,7 +1189,7 @@ class Composer:
             return self.running
         if key in ("\r", curses.KEY_ENTER) and self.confirming and not self.draft.strip():
             self.answer(True)
-            return True
+            return self.running
         if self.confirming and key != curses.KEY_RESIZE:
             self.confirming, self.notes = None, []
         if key in ("\r", curses.KEY_ENTER):
