@@ -587,7 +587,9 @@ class Composer:
         choices = []
         for name in names:
             hint, description = COMMAND_HELP[name]
-            default = name == "/export" and name == query
+
+
+            default = hint.startswith("[") and name == query
             repeat_find = name == "/find" and self.found
             choices.append(MenuChoice(name, f"{name} {hint}".rstrip(), description,
                                       not hint or default or bool(repeat_find)))
@@ -689,7 +691,8 @@ class Composer:
     def ask(self, question, yes, no=None, keep=False):
         ""
         self.confirming = (yes, no)
-        row = (f"{question} · Enter yes · Esc no", "user", None)
+        row = (f"Enter yes · Esc no · {question}", "user", None)
+
         self.notes = self.notes + [row] if keep else [row]
 
     def answer(self, yes):
