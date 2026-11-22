@@ -240,6 +240,8 @@ class Screen(Renderer, Composer):
         elif self._is_refusal(message):
             self.refused = True
         task = TASK.match(text) if kind in ("claim", "release") else None
+        if task and kind == "claim" and message.get("doing_update"):
+            task = None
         if task:
             target = int(task.group(1))
             ended = "done" if kind == "release" and message.get("done") is True else kind

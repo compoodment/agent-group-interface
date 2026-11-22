@@ -877,6 +877,14 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(summary, {1: "claude took this · released", 4: "codex took this · done ✓",
                                    7: "claude is on it"})
 
+    def test_changing_what_an_owner_is_doing_keeps_who_took_it(self):
+
+        screen = self.screen(("user", "msg", "rename it"), ("claude", "claim", "task:1"))
+        screen._add({"id": 3, "ts": "2026-11-22T06:00:00+01:00", "sender": "claude", "kind": "claim",
+                     "text": "task:1", "doing_update": True})
+        self.assertEqual(len(screen.tasks[1]), 1)
+        self.assertEqual(screen._task_summary(screen.tasks[1]), "claude is on it")
+
     def test_the_board_lists_what_is_in_hand_then_what_ended(self):
 
         from datetime import datetime, timedelta
