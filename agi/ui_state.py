@@ -1,6 +1,7 @@
 ""
 import json
 import math
+import os
 import re
 import threading
 import time
@@ -20,6 +21,39 @@ def _directory():
     if created:
         store._sync_directory(store.DATA_DIR)
     return root
+
+
+SETTING_ENV = {"notifications": "AGI_NOTIFY", "mouse": "AGI_MOUSE"}
+
+
+def _saved_settings():
+    try:
+        data = json.loads((_directory() / "settings.json").read_text())
+    except FileNotFoundError:
+        return {}
+    if (not isinstance(data, dict) or data.get("version") != VERSION
+            or set(data) - {"version", *SETTING_ENV}
+            or any(type(data[name]) is not bool for name in SETTING_ENV if name in data)):
+        raise ValueError("Invalid AGI user settings.")
+    return {name: data[name] for name in SETTING_ENV if name in data}
+
+
+def user_settings():
+    ""
+    saved = _saved_settings()
+    return {name: os.environ[env] != "0" if env in os.environ else saved.get(name, True)
+            for name, env in SETTING_ENV.items()}
+
+
+def set_user_setting(name, enabled):
+    if name not in SETTING_ENV or type(enabled) is not bool:
+        raise ValueError("Choose a setting and whether to turn it on.")
+    directory = _directory()
+    with store._file_lock(directory / "settings.lock"):
+        saved = _saved_settings()
+        saved[name] = enabled
+        store._atomic_json(directory / "settings.json", dict(saved, version=VERSION))
+    return user_settings()
 
 
 def get_read_marker():

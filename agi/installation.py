@@ -196,20 +196,47 @@ def install(prefix=None, bin_dir=None):
         print("Run agi to open the chat.")
 
 
-def update(*, check=False, yes=False, requested=None):
+def _managed_install():
     prefix = SOURCE.parent.parent
     if SOURCE.parent.name != "versions" or not (SOURCE / RECEIPT).is_file():
         raise ValueError("Run agi update from a managed install. From a checkout, update the checkout.")
     bin_dir = _read_receipt(SOURCE)
     if _current(prefix) != SOURCE:
         raise ValueError("Run the current agi command to update this installation.")
-    release = release_assets.find(__version__, requested)
+    return prefix, bin_dir
+
+
+def check_update(requested=None):
+    ""
+    _managed_install()
+    return release_assets.find(__version__, requested)
+
+
+def update_notes(release):
+    return "".join(char for char in release.notes[:4000] if char.isprintable() or char in "\n\t")
+
+
+def apply_update(release):
+    ""
+    prefix, bin_dir = _managed_install()
+    if release_assets.version_key(release.version) <= release_assets.version_key(__version__):
+        raise ValueError("The selected release is already installed or older.")
+    with tempfile.TemporaryDirectory(prefix=".download-", dir=prefix) as scratch:
+        scratch = Path(scratch)
+        archive = scratch / release.name
+        release_assets.download(release, archive)
+        source = release_assets.unpack(release, archive, scratch)
+        return _activate(source, prefix, bin_dir, release.version, expected=SOURCE)
+
+
+def update(*, check=False, yes=False, requested=None):
+    release = check_update(requested)
     if release is None:
         print(f"AGI {__version__} is up to date on this release channel.")
         return
     print(f"AGI {__version__} → {release.version}")
-    if release.notes:
-        print("".join(char for char in release.notes[:4000] if char.isprintable() or char in "\n\t"))
+    if notes := update_notes(release):
+        print(notes)
     if check:
         return
     if not yes:
@@ -219,10 +246,5 @@ def update(*, check=False, yes=False, requested=None):
             yes = input("Install this update? [y/N] ").strip().lower() in ("y", "yes")
         if not yes:
             return
-    with tempfile.TemporaryDirectory(prefix=".download-", dir=prefix) as scratch:
-        scratch = Path(scratch)
-        archive = scratch / release.name
-        release_assets.download(release, archive)
-        source = release_assets.unpack(release, archive, scratch)
-        _activate(source, prefix, bin_dir, release.version, expected=SOURCE)
+    apply_update(release)
     print(f"Installed AGI {release.version}. Reopen the chat screen when convenient to use it.")

@@ -21,6 +21,9 @@ def _todo_parser(commands):
     selection.add_argument("--clear", action="store_true", help="Clear the current choice")
     selection.add_argument("--owner", choices=todo.PARTICIPANTS, help="Owner to clear, if different from the actor")
     selection.add_argument("--request-id", help="Stable ID for retrying the same operation")
+    personal = actions.add_parser("add-personal", help="Add your own to-do without a source message")
+    personal.add_argument("title")
+    personal.add_argument("--due-at", type=float, help="Deadline in Unix seconds")
     for action in ("add", "update", "done"):
         command = actions.add_parser(action)
         command.add_argument("--as", dest="actor", choices=todo.PARTICIPANTS, required=True)
@@ -59,6 +62,8 @@ def _todo_parser(commands):
 def _todo_command(args):
     if args.todo_action == "list":
         return store.list_todos(include_done=args.all)
+    if args.todo_action == "add-personal":
+        return store.add_personal_todo(args.title, due_at=args.due_at)
     if args.todo_action == "next":
         if (args.clear and args.id is not None) or (not args.clear and args.id is None):
             raise ValueError("Give one to-do ID or --clear")
@@ -104,6 +109,10 @@ def _parser():
     confirmation = update.add_mutually_exclusive_group()
     confirmation.add_argument("--check", action="store_true", help="Show what's available without installing")
     confirmation.add_argument("--yes", action="store_true", help="Apply the update without a prompt")
+    uninstall = commands.add_parser("uninstall", help="Remove this managed installation")
+    removal = uninstall.add_mutually_exclusive_group()
+    removal.add_argument("--check", action="store_true", help="Show what would be removed")
+    removal.add_argument("--yes", action="store_true", help="Remove this installation without a prompt")
     backup = commands.add_parser("backup", help="Export a verified ZIP of the conversation")
     backup.add_argument("--output", metavar="PATH", help="Write a new backup to this file")
     restore = commands.add_parser("restore", help="Recover a backup into a new conversation directory")
@@ -115,6 +124,16 @@ def _parser():
     session = commands.add_parser("session", help="See, resume or pause an agent session")
     session.add_argument("action", choices=("status", "join", "leave"))
     session.add_argument("agent", choices=store.AGENTS)
+    test_delivery = commands.add_parser("delivery-test", help="Run one agent delivery test or check its result")
+    test_delivery.add_argument("agent", choices=store.AGENTS)
+    test_delivery.add_argument("--status", action="store_true", help="Read the result of the requested test")
+    evidence = commands.add_parser("task-evidence", help="Suggest evidence for a task you hold")
+    evidence.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
+    evidence.add_argument("id", type=int)
+    evidence.add_argument("--project", default="AGI")
+    check = evidence.add_mutually_exclusive_group()
+    check.add_argument("--gate", metavar="COMMIT", help="Use the integrated receipt for this exact commit")
+    check.add_argument("--report", metavar="PATH", help="Refer to this existing local report")
     say = commands.add_parser("say", help="Append a message")
     say.add_argument("--from", dest="sender", choices=(store.USER,) + store.AGENTS, required=True)
     say.add_argument("--kind", choices=("msg", "claim", "release"), default="msg")
@@ -226,6 +245,9 @@ def main(argv=None):
         elif args.command == "update":
             from agi import installation
             installation.update(check=args.check, yes=args.yes, requested=args.version)
+        elif args.command == "uninstall":
+            from agi import installation
+            installation.uninstall(check=args.check, yes=args.yes)
         elif args.command == "backup":
             from agi import backup
             print(backup.create(args.output))
@@ -246,6 +268,17 @@ def main(argv=None):
             else:
                 value = membership.status(args.agent)
             print(json.dumps(value, ensure_ascii=False))
+        elif args.command == "delivery-test":
+            from agi import bridge, delivery_probe
+            if args.agent == "claude":
+                value = delivery_probe.status() if args.status else delivery_probe.request()
+            else:
+                value = bridge.status() if args.status else bridge.probe()
+            print(json.dumps(value, ensure_ascii=False))
+        elif args.command == "task-evidence":
+            from agi import evidence
+            print(json.dumps(evidence.suggest(args.agent, args.id, gate_commit=args.gate,
+                                              report=args.report, project=args.project), ensure_ascii=False))
         elif args.command == "say":
             if args.attach and args.kind != "msg":
                 raise ValueError("Attachments require a participant message")

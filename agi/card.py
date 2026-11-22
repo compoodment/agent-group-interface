@@ -77,7 +77,7 @@ def card(agent):
         lines += [("    next: " if n == 0 else "          ") + text for n, text in enumerate(shown)]
         cited = sorted({int(number) for number in REF.findall(item["next_action"])}, reverse=True)
         governing = [found for found in map(message, cited) if found and found["sender"] == store.USER][:2]
-        source = message(item["source_id"])
+        source = message(item["source_id"]) if item["source_id"] is not None else None
         if not governing and source and source["sender"] == store.USER:
             governing = [source]
         for found in governing:

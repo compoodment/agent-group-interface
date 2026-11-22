@@ -52,7 +52,9 @@ def _reachable(agent, session):
 
 
 def _status(agent, entry):
-    return dict(entry, reachable=_reachable(agent, entry["session"]),
+    contact = store._lease(_lease_path(agent, entry["session"])) if entry["session"] is not None else None
+    return dict(entry, reachable=store._live_contact(contact, time.time()),
+                last_contact=contact["updated_at"] if contact is not None else None,
                 pending_reachable=_reachable(agent, entry["pending"]))
 
 
