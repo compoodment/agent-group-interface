@@ -54,6 +54,11 @@ def log(text):
     print(f"claude_channel: {text}", file=sys.stderr, flush=True)
 
 
+def session_id(given):
+    ""
+    return given if given and membership.SESSION_ID.fullmatch(given) else uuid.uuid4().hex
+
+
 def block(message):
     ""
     tag = "" if message["kind"] == "msg" else f"/{message['kind']}"
@@ -116,7 +121,9 @@ class Channel(StdioServer):
         self.delivered = self.resumed_from = 0
 
 
-        self.session = os.environ.get("AGI_CHANNEL_SESSION") or uuid.uuid4().hex
+
+
+        self.session = os.environ.get("AGI_CHANNEL_SESSION") or session_id(os.environ.get("CLAUDE_CODE_SESSION_ID"))
         self.away = False
         self.preface = ""
         self._handshake["capabilities"]["tools"]["listChanged"] = True

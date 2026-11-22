@@ -29,6 +29,8 @@ class ChannelTest(unittest.TestCase):
         quiet, hold = ("60", "120") if self._testMethodName in self.LONG_HOLD else ("1", "3")
         self.env = dict(os.environ, AGI_DATA=self.directory.name, CHANNEL_QUIET_S=quiet,
                         CHANNEL_HOLD_S=hold, PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
+        for inherited in ("CLAUDE_CODE_SESSION_ID", "AGI_CHANNEL_SESSION"):
+            self.env.pop(inherited, None)
         self.proc = subprocess.Popen([sys.executable, "-m", "agi.claude_channel"], cwd=ROOT, env=self.env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      text=True)
@@ -113,6 +115,33 @@ class ChannelTest(unittest.TestCase):
         delivered = json.dumps(self.notification(ARRIVES))
         self.assertIn("are you there?", delivered)
         self.assertIn("1 message arrived while this session was away", delivered)
+
+    def test_a_resumed_claude_session_is_still_the_joined_one_after_a_restart(self):
+
+
+        from agi import membership
+        self.proc.stdin.close()
+        self.proc.wait(5)
+        self.proc.stdout.close()
+        conversation = "5f0c2a1e-0000-4000-8000-00000000c1a0"
+
+        def boot():
+            self.env["CLAUDE_CODE_SESSION_ID"] = conversation
+            self.proc = subprocess.Popen([sys.executable, "-m", "agi.claude_channel"], cwd=ROOT, env=self.env,
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                         text=True)
+            self.lines, self.raw, self.next_id = queue.Queue(), [], 1
+            threading.Thread(target=self.pump, daemon=True).start()
+
+        boot()
+        self.start()
+        self.assertEqual(membership.status("claude")["session"], conversation)
+        self.proc.stdin.close()
+        self.proc.wait(5)
+        boot()
+        self.start(join=False)
+        self.store.append_message("user", "@claude back after the reboot?")
+        self.assertIn("back after the reboot", json.dumps(self.notification(ARRIVES)))
 
     def test_leaving_stops_delivery_and_rejoining_brings_the_missed_ones(self):
         self.start()
