@@ -54,9 +54,8 @@ h1, h2, h3 { font-family: "Outfit", system-ui, sans-serif; font-weight: 600; lin
 .top nav a:hover, .top nav a[aria-current] { text-decoration: underline; text-decoration-color: var(--neutral); }
 
 
-.hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s7); align-items: center;
-  padding: var(--s8) 0 var(--s7); }
-.hero h1 { font-size: clamp(40px, 5.6vw, 68px); letter-spacing: -.03em; line-height: 1.04; margin: 0 0 var(--s5);
+.hero { padding: var(--s8) 0 var(--s7); }
+.hero h1 { max-width: 12em; font-size: clamp(40px, 6.4vw, 76px); letter-spacing: -.03em; line-height: 1.04; margin: 0 0 var(--s5);
   text-wrap: balance; }
 .sub { font-size: 20px; line-height: 1.5; margin: 0 0 var(--s6); max-width: 32em; color: var(--neutral); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--s3) var(--s5); align-items: baseline; margin: 0; }
@@ -64,17 +63,16 @@ h1, h2, h3 { font-family: "Outfit", system-ui, sans-serif; font-weight: 600; lin
   border-radius: 999px; font-weight: 600; text-decoration: none; line-height: 1.4; }
 .button:hover { background: var(--neutral); }
 .meta { color: var(--neutral); font-size: 15px; }
-.hero-mark svg { display: block; width: clamp(220px, 26vw, 320px); height: auto; }
 
 .shot { margin: 0 0 var(--s8); }
-.shot a { display: block; border-radius: 10px; overflow: hidden; border: 1px solid var(--rule); }
+.shot .frame { border-radius: 10px; overflow: hidden; border: 1px solid var(--rule); }
 .shot img { display: block; width: 100%; height: auto; }
 .shot figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2) var(--s5);
   margin-top: var(--s3); font-size: 15px; color: var(--neutral); }
 .shot details { max-width: var(--read); }
 .shot summary { cursor: pointer; color: var(--ink); }
-.shot details p { margin: var(--s2) 0 0; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 14px;
-  color: var(--ink); }
+.shot details p { margin: var(--s3) 0 0; color: var(--ink); }
+.shot .who { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 14px; font-weight: 500; }
 
 .features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s6) var(--s7);
   padding: var(--s5) 0 var(--s8); border-top: 1px solid var(--rule); }
@@ -111,8 +109,7 @@ h1, h2, h3 { font-family: "Outfit", system-ui, sans-serif; font-weight: 600; lin
 .foot-links a { color: var(--ink); }
 
 @media (max-width: 900px) {
-  .hero { grid-template-columns: 1fr; padding: var(--s6) 0 var(--s6); gap: 0; }
-  .hero-mark { display: none; }
+  .hero { padding: var(--s6) 0; }
   .sub { font-size: 18px; }
   .features { grid-template-columns: 1fr; gap: 0; }
   .prose { padding-top: var(--s5); }
