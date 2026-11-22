@@ -2,7 +2,22 @@
 
 ## Unreleased
 
+## 0.1.0-alpha.5 — 2026-11-22
+
+Read the help that comes with your installed version and write answers to numbered choices faster.
+
+### Added
+
 ### Changed
+
+- In dark mode, 256-colour terminals use a consistent pale green for your name, prompt and reply marks. Light mode keeps its existing shade.
+- Press Shift+Enter after a numbered answer such as `1a` to start the next line at `2`. Press it again on the number alone to end the list.
+
+### Fixed
+
+- The Claude Code channel reports the version of AGI it is running when it connects.
+
+### Upgrade notes
 
 ### Added
 
