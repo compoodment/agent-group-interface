@@ -983,7 +983,8 @@ class Composer:
         if self.confirming:
             self.answer(False)
             return
-        if self.notes and self.notes[0][2] is UNTIL_KEY and not self.draft:
+        notes = getattr(self, "notes", ())
+        if notes and notes[0][2] is UNTIL_KEY and not self.draft:
             self.interacted = False
         if self.selection:
             self.selection = self.press = None
