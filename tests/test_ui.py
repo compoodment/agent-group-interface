@@ -20,6 +20,8 @@ import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
 LAUNCHER = str(ROOT / "bin" / "agi")
 SCRATCH = os.environ.get("AGI_SCRATCH") or "/var/tmp"
 
@@ -2415,19 +2417,28 @@ class LatencyTests(ScreenCase):
         self.assertLess(statistics.median(delays), 0.05, delays)
 
 
-def _selected(latency):
+def _selected(latency, shard=None):
     ""
-    loader, suite = unittest.TestLoader(), unittest.TestSuite()
+    loader, tests = unittest.TestLoader(), []
     for case in globals().values():
         if isinstance(case, type) and issubclass(case, unittest.TestCase) and case is not ScreenCase:
             if issubclass(case, LatencyTests) == latency:
-                suite.addTests(loader.loadTestsFromTestCase(case))
-    return suite
+                tests.extend(loader.loadTestsFromTestCase(case))
+    if shard:
+        index, count = shard
+        tests = sorted(tests, key=lambda test: test.id())[index - 1::count]
+    return unittest.TestSuite(tests)
 
 
 if __name__ == "__main__":
     import sys
     if sys.argv[1:] in (["--functional"], ["--latency"]):
         result = unittest.TextTestRunner().run(_selected(sys.argv[1] == "--latency"))
+        sys.exit(0 if result.wasSuccessful() else 1)
+    if len(sys.argv) == 4 and sys.argv[1:3] == ["--functional", "--shard"]:
+        index, _, count = sys.argv[3].partition("/")
+        if not (index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
+            sys.exit("--shard takes N/M, 1 <= N <= M")
+        result = unittest.TextTestRunner().run(_selected(False, (int(index), int(count))))
         sys.exit(0 if result.wasSuccessful() else 1)
     unittest.main()
