@@ -1092,7 +1092,9 @@ class Composer:
                 except (OverflowError, OSError, ValueError):
                     about = f"Reminder set · {about}"
             if task["state"] == "claimed":
-                held.append(f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since} · {about}")
+                doing = fit(" ".join(clean(task.get("doing") or "").split()), 48)
+                held.append(" · ".join(part for part in (f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since}",
+                                                         f"▸ {doing}" if doing else "", about) if part))
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to") or gate is not None
                                                   or due is not None):
                 named = task.get("handoff_to") or task.get("deferred_todos")

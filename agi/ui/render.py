@@ -893,10 +893,15 @@ class Renderer:
         header = (f"#{task['id']} {who}{helpers_tag(task)} {self._since(task['event_ts'])}", attr, action)
         if task["id"] == self.rail_focus:
             header = (header[0], self.attr["menu_on"], action)
+
+        doing = " ".join(clean(task.get("doing") or "").split()) if task["state"] == "claimed" else ""
         if task["id"] != self.rail_open:
-            return [header, ("  " + words, self.attr["dim"], action)]
-        wrapped = ["".join(text for text, _ in row) for row in wrap([("  ", 0)], "  ", [(words, 0)], RAIL_WIDTH - 1)]
-        return [(header[0], self.attr["menu_on"], action)] + [(line, self.attr["dim"], action) for line in wrapped[:6]]
+            return [header] + ([("  ▸ " + doing, attr, action)] if doing else []) + [("  " + words, self.attr["dim"], action)]
+        lines = lambda text, lead: ["".join(piece for piece, _ in row)
+                                    for row in wrap([(lead, 0)], "  ", [(text, 0)], RAIL_WIDTH - 1)]
+        rows = [(line, attr, action) for line in lines(doing, "  ▸ ")[:3]] if doing else []
+        return ([(header[0], self.attr["menu_on"], action)] + rows
+                + [(line, self.attr["dim"], action) for line in lines(words, "  ")[:6]])
 
     def todo_view(self, width, want):
         ""

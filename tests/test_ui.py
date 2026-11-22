@@ -13,6 +13,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import collections
 import tempfile
 import termios
 import time
@@ -1208,6 +1209,31 @@ class TaskTests(unittest.TestCase):
         rows = [text for text, _ in screen.task_rows()]
         self.assertTrue(rows[0].startswith("#7 claude +codex on it"), rows)
         self.assertTrue(rows[1].startswith("#3 codex done ✓"), rows)
+
+    def test_a_claim_shows_what_its_owner_is_doing_now(self):
+
+
+        from datetime import datetime
+        screen = self.screen()
+        now = datetime.now().astimezone().isoformat()
+        doing = "renaming the GitHub repositories"
+        screen.task_list = [
+            {"id": 5202, "text": "rename it", "state": "claimed", "owner": "claude", "doing": doing, "event_ts": now},
+            {"id": 7, "text": "the docs", "state": "claimed", "owner": "codex", "event_ts": now},
+            {"id": 3, "text": "the icon", "state": "done", "owner": "codex", "doing": "stale", "event_ts": now}]
+        rows = [text for text, _ in screen.task_rows()]
+        self.assertIn(f"#5202 claude on it", rows[-2])
+        self.assertIn(f"· ▸ {doing} · rename it", rows[-2])
+        self.assertNotIn("▸", rows[-1] + rows[-3])
+        screen.attr = collections.defaultdict(int)
+        screen.rail_open = screen.rail_focus = None
+        header, line, words = screen.rail_task(screen.task_list[0], "claude", 0)
+        self.assertEqual((line[0], words[0]), (f"  ▸ {doing}", "  rename it"))
+        self.assertEqual(len(screen.rail_task(screen.task_list[1], "codex", 0)), 2)
+        screen.rail_open = 5202
+        opened = [text for text, _, _ in screen.rail_task(screen.task_list[0], "claude", 0)]
+        self.assertTrue(opened[1].startswith("  ▸ renaming"), opened)
+        self.assertIn("repositories", " ".join(opened))
 
     def test_handoff_keeps_its_next_step_above_recent_completions(self):
         from datetime import datetime
