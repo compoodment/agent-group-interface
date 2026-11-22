@@ -435,6 +435,7 @@ def resume(session=None):
                 raise ValueError("The selected Codex session is closed. Open it and join again.")
         finally:
             client.close()
+        membership.observe('codex', thread, ttl=ACTIVITY_TTL)
         result = membership.resume('codex', session)
         _launch_locked(result['session'])
         return result
