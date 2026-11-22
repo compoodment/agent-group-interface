@@ -107,6 +107,34 @@ class ChannelTest(unittest.TestCase):
         last = self.store.read_messages()[-1]
         self.assertEqual((last["sender"], last["text"]), ("claude", "hi there"))
 
+    def test_a_reply_whose_write_landed_before_an_error_retries_without_a_second_copy(self):
+
+
+
+        import io
+        from unittest import mock
+        from agi import claude_channel
+        channel = claude_channel.Channel(out=io.StringIO())
+        real, failed = self.store._sync_directory, []
+
+        def once(path):
+            if not failed:
+                failed.append(path)
+                raise OSError(5, "Input/output error")
+            return real(path)
+
+        with mock.patch.object(self.store, "_sync_directory", once):
+            text, error = channel.call_tool("chat_reply", {"text": "posted once"})
+        self.assertTrue(error, text)
+        self.assertEqual([m["text"] for m in self.store.read_messages()].count("posted once"), 1)
+        self.assertIn("request_id ", text)
+        request_id = text.rsplit("request_id ", 1)[1].split()[0]
+        text, error = channel.call_tool("chat_reply", {"text": "posted once", "request_id": request_id})
+        self.assertFalse(error, text)
+        copies = [m for m in self.store.read_messages() if m["text"] == "posted once"]
+        self.assertEqual(len(copies), 1)
+        self.assertIn(f"posted #{copies[0]['id']}", text)
+
     def test_a_reply_into_codexs_request_says_whose_it_is_and_what_codex_is_doing(self):
 
 

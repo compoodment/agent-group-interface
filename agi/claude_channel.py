@@ -4,6 +4,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 
 from agi import reminders, store, updates
 from agi.mcp_stdio import StdioServer, tool
@@ -72,7 +73,9 @@ def urgent(message):
 
 
 TOOLS = [
-    tool("chat_reply", "Post a message to AGI as claude.", {"text": {"type": "string"}}, ["text"]),
+    tool("chat_reply", "Post a message to AGI as claude. request_id: only when retrying a post that failed, the id its "
+         "error gave, so it can't post twice.", {"text": {"type": "string"}, "request_id": {"type": "string"}},
+         ["text"]),
     tool("chat_ack", "Acknowledge messages up to this id as handled.", {"id": {"type": "integer"}}, ["id"]),
     tool("chat_release_notes", "Read unread notes for the installed AGI release. After reading, pass its version to acknowledge.",
          {"version": {"type": "string", "minLength": 1}}),
@@ -168,7 +171,14 @@ class Channel(StdioServer):
                 text = args.get("text")
                 if not isinstance(text, str):
                     return "error: text must be a string", True
-                row = store.append_message(AGENT, text, with_hints=True)
+
+
+                request_id = args.get("request_id") or uuid.uuid4().hex
+                try:
+                    row = store.append_message(AGENT, text, request_id=request_id, with_hints=True)
+                except OSError as error:
+                    return (f"error: {error} · it may have been posted; to retry without a second copy, send the same "
+                            f"text with request_id {request_id}"), True
                 return f"posted #{row['id']}{task_hint(row.get('task_hint'))}{todo_hint(row.get('todo_hint'))}", False
             if name == "chat_ack":
                 store.set_ack(AGENT, args.get("id"))
