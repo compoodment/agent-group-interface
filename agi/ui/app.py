@@ -12,7 +12,7 @@ import threading
 import time
 import tty
 
-from agi import admin_view, gates, reminders, store
+from agi import admin_view, gates, reminders, store, ui_state
 from agi.ui import keys as modified
 from agi.ui.composer import DRAG_OFF
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
@@ -137,9 +137,32 @@ def _run(win, screen_box):
     screen.set_mouse(os.environ.get("AGI_MOUSE") != "0")
     screen.open_state()
     try:
+        position = _open_reading_position(screen)
         _loop(win, screen)
+        if position is not None and not screen.force_quit and screen.row_owners:
+            historical = screen.view is not None or screen.scroll
+            anchor = screen.row_owners[0] if historical else None
+            if anchor != position.anchor:
+                screen.writer.submit("position", position.save, anchor)
     finally:
         screen.close_state()
+
+
+def _open_reading_position(screen):
+    try:
+        position = ui_state.ReadingPosition()
+    except OSError:
+        return None
+    anchor = position.anchor
+    if anchor is not None:
+        try:
+            if anchor not in screen.by_id:
+                screen.view = store.read_messages(max(0, anchor - 15), limit=40)
+            if not screen.jump_to(anchor):
+                screen.view = None
+        except (OSError, ValueError):
+            screen.view = None
+    return position
 
 
 def _pipe():

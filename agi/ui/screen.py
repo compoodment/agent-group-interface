@@ -359,7 +359,7 @@ class Screen(Renderer, Composer):
         while self.writer and not self.writer.done.empty():
             kind, result, error = self.writer.done.get()
             changed = True
-            if kind == "seen":
+            if kind in ("seen", "position"):
                 continue
             if kind == "todo-next":
                 self.next_todo_result(result, error)

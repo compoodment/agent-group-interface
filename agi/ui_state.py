@@ -48,6 +48,50 @@ def mark_read(message_id):
         return message_id
 
 
+def _read_position(path):
+    try:
+        with path.open('rb') as stream:
+            data = stream.read(257)
+        if len(data) > 256:
+            return None
+        record = json.loads(data)
+    except (FileNotFoundError, ValueError):
+        return None
+    if not isinstance(record, dict) or set(record) != {'version', 'revision', 'message_id'}:
+        return None
+    version, revision, anchor = record['version'], record['revision'], record['message_id']
+    if (type(version) is not int or version != VERSION
+            or not isinstance(revision, str) or not SESSION_ID.fullmatch(revision)
+            or (anchor is not None and (type(anchor) is not int or anchor < 1))):
+        return None
+    return record
+
+
+class ReadingPosition:
+    ""
+
+    def __init__(self):
+        self.path = _directory() / 'position.json'
+        self._record = _read_position(self.path)
+
+    @property
+    def anchor(self):
+        return self._record['message_id'] if self._record else None
+
+    def save(self, message_id):
+        if message_id is not None and (type(message_id) is not int or message_id < 1):
+            raise ValueError('Reading position requires a positive message id')
+        if message_id == self.anchor:
+            return
+        store._prepare()
+        with store._file_lock(self.path.with_suffix('.lock')):
+            if _read_position(self.path) != self._record:
+                return
+            record = {'version': VERSION, 'revision': uuid.uuid4().hex, 'message_id': message_id}
+            store._atomic_json(self.path, record)
+            self._record = record
+
+
 def _payload(draft, cursor, chips, chip_count, *, attachments=None):
     if not isinstance(draft, str):
         raise ValueError('Draft must be text')

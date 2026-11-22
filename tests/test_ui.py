@@ -1974,8 +1974,26 @@ class ChatScreenTests(ScreenCase):
 
         self.assertTrue(screen.until(lambda: "ancient needle here" in screen.term.text()
                                      and "History view" in screen.term.text()))
-        screen.type("\x1b")
-        self.assertTrue(screen.until(lambda: "History view" not in screen.term.text()))
+        screen.type("draft kept separately")
+        self.assertTrue(screen.until(lambda: "draft kept separately" in screen.term.text()))
+        self.assertEqual(screen.quit(), 0)
+        self.others.append(screen)
+        screen.chat("say", "--from", "user", "latest after the first close")
+
+        self.screen = again = ChatScreen(self.data, cols=55)
+        self.assertTrue(again.until(lambda: all(text in again.term.text() for text in (
+            "ancient needle here", "History view", "draft kept separately"))))
+        self.assertNotIn("latest after the first close", again.term.text())
+        again.type("\x1b")
+        self.assertTrue(again.until(lambda: "History view" not in again.term.text()
+                                    and "latest after the first close" in again.term.text()))
+        self.assertEqual(again.quit(), 0)
+        self.others.append(again)
+        again.chat("say", "--from", "user", "latest after the second close")
+
+        self.screen = latest = ChatScreen(self.data)
+        self.assertTrue(latest.until(lambda: "latest after the second close" in latest.term.text()))
+        self.assertNotIn("History view", latest.term.text())
 
     def test_a_note_goes_on_the_rule_and_moves_nothing_above_it(self):
 

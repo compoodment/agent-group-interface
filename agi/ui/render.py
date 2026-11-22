@@ -695,10 +695,10 @@ class Renderer:
             return None
         return max(n for n, start in enumerate(starts) if start <= found)
 
-    def _scroll_to(self, message_id, rows, needle=None):
+    def _scroll_to(self, message_id, rows, needle=None, *, width=None):
         ""
         below = 0
-        for message, block in self.blocks_backward(self.cache_width or 80):
+        for message, block in self.blocks_backward(width or self.cache_width or 80):
             below += len(block)
             if message["id"] == message_id:
                 separator = next((n for n, row in enumerate(block) if row[0]), 0)
@@ -930,7 +930,7 @@ class Renderer:
         self.body_height, self.hint_shown = body, bool(hint)
         if self.pinned is not None:
             (message_id, needle), self.pinned = self.pinned, None
-            scroll = self._scroll_to(message_id, body, needle)
+            scroll = self._scroll_to(message_id, body, needle, width=width)
             self.scroll = self.scroll if scroll is None else scroll
         rows = self.body_rows(width, body)
         if self.rail_shown and (rows, body) != (self.drawn_rows, self.drawn_body):

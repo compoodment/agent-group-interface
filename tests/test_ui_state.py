@@ -87,6 +87,48 @@ class UIStateTests(unittest.TestCase):
         with ui_state.DraftSession() as recovered:
             self.assertEqual(recovered.restored['draft'],'saved before failure')
 
+    def test_reading_position_is_private_and_independent_of_the_read_marker(self):
+        store.append_message('user', 'first')
+        store.append_message('user', 'second')
+        ui_state.mark_read(2)
+
+        position = ui_state.ReadingPosition()
+        position.save(None)
+        self.assertFalse(position.path.exists())
+        position.save(1)
+        self.assertEqual(position.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(ui_state.ReadingPosition().anchor, 1)
+        self.assertEqual(ui_state.get_read_marker(), 2)
+
+        original = position.path.read_bytes()
+        with mock.patch.object(store, '_atomic_json') as write:
+            position.save(1)
+        write.assert_not_called()
+        self.assertEqual(position.path.read_bytes(), original)
+        position.save(None)
+        self.assertIsNone(ui_state.ReadingPosition().anchor)
+        self.assertEqual(store.get_ack('codex'), 0)
+
+    def test_a_stale_window_cannot_overwrite_a_newer_position(self):
+        first, stale = ui_state.ReadingPosition(), ui_state.ReadingPosition()
+        first.save(5)
+        stale.save(7)
+        self.assertEqual(ui_state.ReadingPosition().anchor, 5)
+        ui_state.ReadingPosition().save(None)
+        stale.save(9)
+        self.assertIsNone(ui_state.ReadingPosition().anchor)
+
+    def test_invalid_position_is_ignored_and_failed_save_keeps_the_previous_one(self):
+        position = ui_state.ReadingPosition()
+        position.path.write_bytes(b'invalid position')
+        self.assertIsNone(ui_state.ReadingPosition().anchor)
+        self.assertEqual(position.path.read_bytes(), b'invalid position')
+        position.save(4)
+        with mock.patch.object(store, '_atomic_write', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                position.save(9)
+        self.assertEqual(ui_state.ReadingPosition().anchor, 4)
+
     def test_human_marker_is_monotonic_and_separate_from_agent_ack(self):
         for index in range(10):store.append_message('user',str(index))
         self.assertEqual(ui_state.get_read_marker(),0)
