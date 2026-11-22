@@ -184,7 +184,7 @@ class ChatScreen:
     def __init__(self, data, rows=24, cols=80, background=None, **env):
         self.data = data
 
-        self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **{"AGI_SOUND_CMD": "agi-test-no-sound", "AGI_RELEASE_NOTICE": "0", **env})
+        self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **{"AGI_SOUND_CMD": "agi-test-no-sound", "AGI_RELEASE_NOTICE": "0", "AGI_GATES": "0", **env})
         if background is None:
             self.env.setdefault("AGI_THEME", "dark")
         else:
@@ -1386,7 +1386,7 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(screen.busy())
         self.assertEqual(screen.notes, [])
         screen.rail_shown, screen.left, screen.rows_top, screen.shown_rows = False, 0, 0, []
-        screen.view, screen.scroll, screen.unseen = None, 12, {"codex": 3}
+        screen.view, screen.scroll, screen.unseen = None, 12, {7: "codex", 8: "codex", 9: "codex"}
         screen.menu_closed, screen.draft = False, "/"
         screen.hint_spot = (20, 30, 52)
         self.assertFalse(screen.clicked(20, 10))
@@ -1728,7 +1728,7 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("❯", screen.term.text())
 
     def test_gates_is_read_only_and_dismisses_on_the_next_key(self):
-        screen = self.open(rows=8, cols=30)
+        screen = self.open(rows=8, cols=30, AGI_GATES="1")
         screen.type("/gates\r")
 
 
@@ -2108,6 +2108,11 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "Sound on for every mention" in screen.term.text()))
         screen.chat("say", "--from", "codex", "@user third")
         self.assertTrue(screen.until(lambda: count() == 2))
+
+        logged = (Path(self.data) / "ui" / "sounds.log").read_text()
+        self.assertRegex(logged, r"sound and popup #2 from codex \(msg\): for you while away")
+        self.assertRegex(logged, r"sound \(always\) #3 from codex \(msg\): mentions you")
+        self.assertRegex(logged, r"terminal bell #3 from codex \(msg\): mentions you")
         screen.type("/sound off\r")
         self.assertTrue(screen.until(lambda: "Sound off" in screen.term.text()))
         screen.quit()

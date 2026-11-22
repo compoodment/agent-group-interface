@@ -145,6 +145,32 @@ class NarrowScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "new" in screen.term.text() and "▼ 1" in screen.term.text()))
         self.assertIn("Esc", next(line for line in screen.term.text().splitlines() if "▼ 1" in line))
 
+    def test_the_new_count_goes_down_as_new_messages_scroll_into_view(self):
+
+        screen = self.open(60, rows=24, cols=80)
+        self.assertTrue(screen.until(lambda: "#60" in screen.term.text()))
+        for _ in range(3):
+            screen.type("\x1b[5~")
+        self.assertTrue(screen.until(lambda: "▼" in screen.term.text()))
+        for n in range(3):
+            screen.chat("say", "--from", "codex", f"arrival {n}")
+        self.assertTrue(screen.until(lambda: "▼ 3 new" in screen.term.text()))
+        def count():
+            match = re.search(r"▼ (\d+) new", screen.term.text())
+            return int(match.group(1)) if match else 0
+        seen = []
+        for _ in range(12):
+            screen.type("\x1b[<65;30;5M")
+            screen.pump(0.15)
+            seen.append(count())
+            if "arrival 2" in screen.term.text():
+                break
+        self.assertIn("arrival 0", screen.term.text())
+        self.assertEqual(seen, sorted(seen, reverse=True), seen)
+        self.assertTrue(any(0 < value < 3 for value in seen), seen)
+        self.assertTrue(screen.until(lambda: "new" not in next(
+            (line for line in screen.term.text().splitlines() if "▼" in line), "")))
+
     def test_history_hint_is_cut_not_dropped(self):
         seed(self.data, 1200)
         log = next((Path(self.data) / "chat").glob("*.jsonl"))

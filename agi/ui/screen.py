@@ -183,7 +183,7 @@ class Screen(Renderer, Composer):
             new = store.read_tail(HISTORY)
         else:
             new = store.read_messages(self.last_id)
-        ring, notify, mentioned = False, [], False
+        ring, notify, mentioned = None, [], None
 
 
 
@@ -192,11 +192,13 @@ class Screen(Renderer, Composer):
             self._add(message)
             if not initial and message["sender"] != store.USER:
                 if self.scroll or self.view is not None:
-                    self.unseen[message["sender"]] = self.unseen.get(message["sender"], 0) + 1
-                if self.addressed_to_me(message) or self._is_refusal(message):
-                    ring = True
-                if self.addressed_to_me(message):
-                    mentioned = True
+                    self.unseen[message["id"]] = message["sender"]
+                addressed = self.addressed_to_me(message)
+                if addressed or self._is_refusal(message):
+                    ring = (message, "mentions you" if self.mentions_me(message) else
+                            "answers your message" if addressed else "a guard refused a post")
+                if addressed:
+                    mentioned = ring
                     if not self.focused:
                         notify.append(message)
                 if not self.focused and message["kind"] == "msg":
@@ -210,9 +212,11 @@ class Screen(Renderer, Composer):
             self.request_status()
         if ring:
             curses.beep()
+            sound.log("terminal bell", *ring)
         if notify:
             self.desktop_notify(notify)
         elif mentioned and self.focused and sound.mode() == "always":
+            sound.log("sound (always)", *mentioned)
             sound.play()
 
     def _view_anchor(self):
@@ -263,7 +267,7 @@ class Screen(Renderer, Composer):
         ""
         latest = messages[-1]
         title = f"{latest['sender']} mentioned you" + (f" (+{len(messages) - 1} more)" if len(messages) > 1 else "")
-        self.desktop.notify(title, fit(" ".join(clean(latest["text"]).split()), 200))
+        self.desktop.notify(title, fit(" ".join(clean(latest["text"]).split()), 200), latest)
 
 
 

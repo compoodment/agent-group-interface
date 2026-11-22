@@ -112,7 +112,10 @@ class StatusThread(threading.Thread):
                 self.result = error
             if self.gates_visible():
                 try:
-                    self.gate_result = gates.snapshot(store._main_root())
+
+
+                    live = os.environ.get("AGI_GATES") != "0"
+                    self.gate_result = gates.snapshot(store._main_root()) if live else []
                 except (OSError, ValueError):
                     self.gate_result = None
             os.write(self.wake_fd, b"s")

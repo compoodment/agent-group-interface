@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 
 from agi import store, ui_state
 
@@ -44,3 +45,21 @@ def play():
     subprocess.Popen([command, sound], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
     return True
+
+
+LOG_LIMIT = 64 * 1024
+
+
+def log(what, message, why):
+    ""
+    try:
+        path = ui_state._directory() / "sounds.log"
+        line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} {what} #{message['id']} from {message['sender']}"
+                f" ({message['kind']}): {why}\n")
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(line)
+        if path.stat().st_size > LOG_LIMIT:
+            kept = path.read_text(encoding="utf-8")[-LOG_LIMIT // 2:]
+            path.write_text(kept[kept.find("\n") + 1:], encoding="utf-8")
+    except (OSError, KeyError):
+        pass

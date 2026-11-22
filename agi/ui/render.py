@@ -798,6 +798,19 @@ class Renderer:
             parts.append((text, attr))
         return parts
 
+    def jump_hint(self, width):
+        ""
+        count, senders = len(self.unseen), ", ".join(dict.fromkeys(self.unseen.values()))
+        if self.view is not None:
+            waiting = f" · {count} new" if count else ""
+            return self._hint(width, f" History view{waiting} · Esc returns to latest ", f" History{waiting} · Esc ")
+        if self.scroll and self.unseen:
+            return self._hint(width, f" ▼ {count} new · {senders} · Esc to jump ",
+                              f" ▼ {count} new · Esc to jump ", f" ▼ {count} new · Esc ")
+        if self.scroll:
+            return self._hint(width, " ▼ Esc to jump to latest ", " ▼ Esc ")
+        return ""
+
     @staticmethod
     def _hint(width, *options):
         ""
@@ -881,18 +894,7 @@ class Renderer:
 
 
 
-        if self.view is not None:
-            count = sum(self.unseen.values())
-            waiting = f" · {count} new" if count else ""
-            hint = self._hint(width, f" History view{waiting} · Esc returns to latest ", f" History{waiting} · Esc ")
-        elif self.scroll and self.unseen:
-            count = sum(self.unseen.values())
-            hint = self._hint(width, f" ▼ {count} new · {', '.join(self.unseen)} · Esc to jump ",
-                              f" ▼ {count} new · Esc to jump ", f" ▼ {count} new · Esc ")
-        elif self.scroll:
-            hint = self._hint(width, " ▼ Esc to jump to latest ", " ▼ Esc ")
-        else:
-            hint = ""
+        hint = self.jump_hint(width)
         activity = not self.rail_shown
         room = height - 4 - activity - bool(hint)
         shown = max(1, min(len(lines), COMPOSER_ROWS, room - want))
@@ -933,6 +935,10 @@ class Renderer:
             scroll = self._scroll_to(message_id, body, needle, width=width)
             self.scroll = self.scroll if scroll is None else scroll
         rows = self.body_rows(width, body)
+        if self.unseen and any(self.row_owners):
+            newest = max(owner for owner in self.row_owners if owner)
+            self.unseen = {message_id: sender for message_id, sender in self.unseen.items() if message_id > newest}
+            hint = self.jump_hint(width) if hint else hint
         if self.rail_shown and (rows, body) != (self.drawn_rows, self.drawn_body):
 
 

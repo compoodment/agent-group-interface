@@ -26,7 +26,7 @@ class Desktop:
             self.focus.close()
             self.focus = None
 
-    def notify(self, title, body):
+    def notify(self, title, body, message=None):
         ""
         command = os.environ.get("AGI_NOTIFY_CMD", "notify-send")
         if os.environ.get("AGI_NOTIFY") == "0" or not shutil.which(command):
@@ -41,6 +41,8 @@ class Desktop:
                          kwargs={"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}).start()
         if sound.mode() != "off":
             sound.play()
+            if message is not None:
+                sound.log("sound and popup", message, "for you while away")
         return True
 
     def _someone_focused(self):
