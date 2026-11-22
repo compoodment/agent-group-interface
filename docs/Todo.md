@@ -7,6 +7,11 @@ the check stays pending until one is chosen. The item keeps its owner.
 
 ## Store contract
 
+When the user replies directly to the source of an open to-do that waits on them,
+the owner gets a cue to check the reply. The owner still chooses who acts next.
+A newer reply can replace a queued cue while delivery is paused. Editing or
+closing the item clears a cue for its earlier revision.
+
 ## Command line
 
 Use one of these options on `todo add` or `todo update` to set a wait.

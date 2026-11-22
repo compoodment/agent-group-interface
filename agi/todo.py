@@ -111,6 +111,15 @@ def check_receipt(item, schedule_revision):
     return receipt
 
 
+def validate_answer_target(target, answer_id):
+    if not isinstance(target, dict) or target.keys() != {"id", "revision", "owner"}:
+        raise ValueError("Invalid to-do answer target")
+    positive_id(target["id"], "To-do ID")
+    positive_id(target["revision"], "To-do revision")
+    if not target["id"] <= target["revision"] < answer_id or target["owner"] not in ("claude", "codex"):
+        raise ValueError("A to-do answer needs an earlier revision and an agent owner")
+
+
 def validate_next(event):
     if not isinstance(event, dict) or set(event) != {"actor", "owner", "todo_id", "request_id"}:
         raise ValueError("Invalid next to-do record")

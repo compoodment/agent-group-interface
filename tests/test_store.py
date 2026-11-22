@@ -64,6 +64,32 @@ class TodoTests(StoreFixture):
         store.update_todo('claude', item['id'], item['revision'], next_actor='claude')
         self.assertEqual(store.dispatch_due_reminders(when), [])
 
+    def test_answer_to_a_waiting_todo_cues_only_its_current_owner_once(self):
+        item = self.add_item(next_actor='user')
+        store.set_policy('paused')
+        self.user(f"↪ #{item['source_id']} Start with Linux.")
+        answer = self.user(f"↪ #{item['source_id']} Use the larger Linux fixture.")
+        self.assertEqual(store.dispatch_todo_answers(), [])
+
+        importlib.reload(store)
+        store.resume_policy()
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: store.dispatch_todo_answers(), range(2)))
+        cue, = [row for notices in results for row in notices]
+        self.assertEqual(cue['todo_answer']['answer'], answer['id'])
+        self.assertIn(f"Is T{item['id']} still waiting on you?", cue['text'])
+        self.assertTrue(store.addressed_to(cue, 'claude'))
+        self.assertFalse(store.addressed_to(cue, 'codex'))
+        self.assertFalse(store.addressed_to(cue, 'user'))
+        self.assertEqual(store.list_todos(), [item])
+
+        self.user(f"↪ #{item['source_id']} One more detail.")
+        updated = store.update_todo('claude', item['id'], item['revision'], next_actor='claude')
+        self.assertEqual(store.dispatch_todo_answers(), [])
+        self.user(f"↪ #{item['source_id']} This item now waits on Claude.")
+        self.assertEqual(store.dispatch_todo_answers(), [])
+        self.assertEqual(store.list_todos(), [updated])
+
     def test_todo_persists_source_deadline_and_outcome(self):
         item = self.add_item(due_at=1_796_000_000, reference='docs/Checklist.md')
         self.assertEqual(item['project'], 'Editor')

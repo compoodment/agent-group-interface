@@ -7,6 +7,7 @@ from agi import store
 
 def wait_limit(default):
     ""
+    store.dispatch_todo_answers()
     store.dispatch_gate_reminders()
     store.dispatch_todo_waiters()
     now = time.time()
