@@ -2086,7 +2086,19 @@ class ChatScreenTests(ScreenCase):
 
     def test_a_check_on_a_request_follows_its_holder_and_can_be_cancelled(self):
 
-        screen = self.open()
+
+
+        repo = Path(self.folder.name) / "gate-repo"
+        git = lambda *args: subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
+                                           check=True).stdout.strip()
+        repo.mkdir()
+        git("init", "-q", "-b", "main")
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base")
+        git("checkout", "-q", "-b", "candidate")
+        git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "next")
+        sha = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        screen = self.open(AGI_GATE_REPO=str(repo))
         screen.chat("say", "--from", "user", "please look at the build")
         screen.chat("take", "--as", "claude", "1")
         screen.type("/todo #1 30m look again\r")
@@ -2097,8 +2109,6 @@ class ChatScreenTests(ScreenCase):
         screen.type("/todo #1 45m\r")
         self.assertTrue(screen.until(lambda: f"T{check['id']} now checks #1 at" in screen.term.text()))
         self.assertEqual(sum(item["source_id"] == 1 for item in json.loads(screen.chat("todo", "list").stdout)), 1)
-        sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True,
-                             check=True).stdout.strip()
         screen.type(f"/todo #1 gate agi {sha}\r")
         self.assertTrue(screen.until(lambda: f"T{check['id']} now checks #1 when {sha[:7]}" in screen.term.text()))
         moved = next(item for item in json.loads(screen.chat("todo", "list").stdout) if item["id"] == check["id"])
