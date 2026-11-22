@@ -118,7 +118,8 @@ h1, h2, h3 { font-family: "Outfit", system-ui, sans-serif; font-weight: 600; lin
 @media (max-width: 480px) {
   body { font-size: 16px; }
   .top { min-height: 0; }
-  .names .tag { display: none; }
+  .foot-brand { align-items: flex-start; }
+  .names .tag { display: block; margin: var(--s1) 0 0; }
   .top nav .wide-only { display: none; }
 }
 @media print { .top, .foot, .skip { display: none; } }
