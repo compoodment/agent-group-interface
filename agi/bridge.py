@@ -322,33 +322,57 @@ def start(thread=None):
             session.status()
         finally:
             session.close()
-        _update(enabled=True, thread=thread, pid=None, status='starting', error='')
-        fd = os.open(_directory() / 'codex.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
-        with os.fdopen(fd, 'ab') as log:
-            child = subprocess.Popen([sys.executable, '-m', 'agi.bridge'],
-                     cwd=store.CHECKOUT_ROOT, env=dict(os.environ, PYTHONPATH=str(store.CHECKOUT_ROOT)),
-                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        deadline = time.monotonic()+5
-        while time.monotonic() < deadline:
-            state = status()
-            if state['running'] and state['pid'] == child.pid:
-                return state
-            if child.poll() is not None:
-                break
-            time.sleep(.025)
-        _update(enabled=False, error='Watcher failed to start; inspect bridge/codex.log')
-        raise OSError('Watcher failed to start; inspect bridge/codex.log')
+        return _launch_locked(thread)
+
+
+def _launch_locked(thread):
+    _update(enabled=True, thread=thread, pid=None, status='starting', error='')
+    fd = os.open(_directory() / 'codex.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, 'ab') as log:
+        child = subprocess.Popen([sys.executable, '-m', 'agi.bridge'],
+                 cwd=store.CHECKOUT_ROOT, env=dict(os.environ, PYTHONPATH=str(store.CHECKOUT_ROOT)),
+                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    deadline = time.monotonic()+5
+    while time.monotonic() < deadline:
+        state = status()
+        if state['running'] and state['pid'] == child.pid:
+            return state
+        if child.poll() is not None:
+            break
+        time.sleep(.025)
+    _update(enabled=False, error='Watcher failed to start; inspect bridge/codex.log')
+    raise OSError('Watcher failed to start; inspect bridge/codex.log')
+
+
+def _stop_locked():
+    _update(enabled=False)
+    deadline = time.monotonic()+20
+    while running() and time.monotonic() < deadline:
+        time.sleep(.025)
+    if running():
+        raise OSError('Watcher is still stopping; inspect bridge status')
 
 
 def stop():
     with store._file_lock(_directory() / 'manager.lock'):
-        _update(enabled=False)
-        deadline = time.monotonic()+20
-        while running() and time.monotonic() < deadline:
-            time.sleep(.025)
-        if running():
-            raise OSError('Watcher is still stopping; inspect bridge status')
+        _stop_locked()
         return status()
+
+
+def refresh():
+    ""
+    with store._file_lock(_directory() / 'manager.lock'):
+        previous = status()
+        if not previous['enabled'] or not previous['running']:
+            return previous
+        thread = previous['thread']
+        session = CodexSession(thread)
+        try:
+            session.refresh_mcp()
+        finally:
+            session.close()
+        _stop_locked()
+        return _launch_locked(thread)
 
 
 def retry():

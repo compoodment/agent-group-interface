@@ -458,6 +458,34 @@ class ProcessDeliveryTests(unittest.TestCase):
         self.until(lambda:bridge.status()['pending'] is None)
         self.assertEqual(self.native.errors,[])
 
+    def test_refresh_keeps_the_session_and_pending_inbox_and_respects_stop(self):
+        question = store.append_message('user', 'Pending review')
+        first = bridge.start(THREAD)
+        self.until(lambda: (bridge.status()['pending'] or {}).get('phase') == 'queued')
+        before = bridge.status()['pending']
+        with mock.patch.object(bridge.CodexSession, 'refresh_mcp', autospec=True) as request:
+            refreshed = bridge.refresh()
+            request.assert_called_once()
+            self.assertEqual(request.call_args.args[0].thread, THREAD)
+            self.assertNotEqual(refreshed['pid'], first['pid'])
+            self.assertEqual(refreshed['thread'], THREAD)
+            self.assertEqual(refreshed['pending'], before)
+            self.assertEqual(store.get_ack('codex'), 0)
+            self.assertEqual(self.cli('wait', '--as', 'codex', '--timeout', '0'), [question])
+            bridge.stop()
+            self.assertFalse(bridge.refresh()['running'])
+            request.assert_called_once()
+            self.assertEqual(bridge.status()['pending'], before)
+
+    def test_mcp_refresh_validates_the_same_existing_session(self):
+        client = bridge.CodexSession(THREAD)
+        try:
+            self.assertEqual(client.refresh_mcp(), {})
+        finally:
+            client.close()
+        self.assertEqual(self.native.reads, ['idle'])
+        self.assertEqual(self.native.refreshes, 1)
+
     def test_probe_through_real_queue_process_confirms_only_same_session(self):
         bridge.start(THREAD)
         probe=bridge.probe()['probe_requested']

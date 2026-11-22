@@ -28,6 +28,7 @@ class NativeFixture:
         self.active = self.root / 'native-active'
         self.queue_log = self.root / 'queue.jsonl'
         self.errors, self.reads = [], []
+        self.refreshes = 0
         self.stopped = threading.Event()
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(str(self.path)); self.server.listen(); self.server.settimeout(.1)
@@ -102,6 +103,9 @@ with (root / 'queue.jsonl').open('a') as output:
                     raise ValueError('wrong session or non-metadata request')
                 self.reads.append('active' if self.active.exists() else 'idle')
                 result = dict(thread=dict(id=self.thread,status=dict(type=self.reads[-1])))
+            elif request['method'] == 'config/mcpServer/reload' and request['params'] == {}:
+                self.refreshes += 1
+                result = {}
             else: raise ValueError('unexpected native method')
             data = json.dumps(dict(id=request['id'],result=result)).encode()
             head = bytes((129,len(data))) if len(data)<126 else bytes((129,126))+struct.pack('!H',len(data))

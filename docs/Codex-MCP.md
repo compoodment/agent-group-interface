@@ -27,6 +27,8 @@ reopen Codex to load the configured server. In this installation, the local app
 server's `config/mcpServer/reload` method has also reloaded the adapter in the same
 session. Confirm that native reads work before switching back. [CLI fallback](Joining.md)
 
+## Refresh after an update
+
 ## Check with disposable data
 
 Run from the same checkout. Register a separate test server and use the same

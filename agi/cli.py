@@ -162,7 +162,7 @@ def _parser():
     whatsnew.add_argument("--as", dest="reader", choices=(store.USER, *store.AGENTS), required=True)
     whatsnew.add_argument("--ack", metavar="VERSION", help="Acknowledge this version after reading the notes")
     bridge = commands.add_parser("bridge", help="Manage the same-session Codex watcher")
-    bridge.add_argument("action", choices=("start", "status", "stop", "retry", "probe", "confirm"))
+    bridge.add_argument("action", choices=("start", "status", "stop", "refresh", "retry", "probe", "confirm"))
     bridge.add_argument("wake_id", nargs="?")
     bridge.add_argument("--thread")
     return parser

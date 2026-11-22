@@ -144,3 +144,8 @@ class CodexSession:
         except BaseException:
             self.close()
             raise
+
+    def refresh_mcp(self):
+        ""
+        self.status()
+        return self._request('config/mcpServer/reload', {})
