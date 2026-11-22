@@ -24,24 +24,17 @@ def _first_line(text, width=80):
     return line if len(line) <= width else line[:width - 1] + "…"
 
 
+DIRECTION_SHOWN = 3
+TODOS_SHOWN = 3
+DECISIONS_SHOWN = 3
+
+
 def card(agent):
+    ""
+    other = next(name for name in store.AGENTS if name != agent)
     lines = [f"AGI · where {agent} stands · {datetime.datetime.now().strftime('%a %d %b %H:%M')}"]
-    held = [task for task in store.list_tasks() if task["state"] == "claimed" and task["owner"] == agent]
-    lines.append(f"Requests you hold ({len(held)}):" if held else "Requests you hold: none")
-    lines += [f"  #{task['id']} {_first_line(task['text'], 70)}" for task in held]
-
-    todos = [item for item in store.list_todos()
-             if item["owner"] == agent or item["next_actor"] == agent]
-    yours_now = [item for item in todos if item["next_actor"] == agent]
-    later = len(todos) - len(yours_now)
-    lines.append(f"To-dos waiting on you ({len(yours_now)}, {later} more you own that wait on others):")
-    for item in sorted(yours_now, key=lambda item: (item["due_at"] is None, item["due_at"] or 0, item["id"])):
-        due = f" · due {_when(item['due_at'])}" if item["due_at"] else ""
-        lines.append(f"  T{item['id']} {_first_line(item['title'], 60)}{due}")
-
-    ack = store.get_ack(agent) or 0
-    messages = store.read_messages(ack)
-    by_id = {message["id"]: message for message in messages}
+    recent = store.read_tail(300)
+    by_id = {message["id"]: message for message in recent}
 
     def lookup(message_id):
         if message_id not in by_id:
@@ -49,7 +42,45 @@ def card(agent):
             by_id[message_id] = older[0] if older and older[0]["id"] == message_id else None
         return by_id[message_id]
 
-    unread = [message for message in messages if message["sender"] != agent
+    said = [message for message in recent if message["sender"] == store.USER and message["kind"] == "msg"]
+    lines.append("exampleuser's latest (their direction):" if said else "exampleuser's latest: nothing in recent chat")
+    lines += [f"  #{message['id']} {_first_line(message['text'], 100)}" for message in said[-DIRECTION_SHOWN:]]
+
+    tasks = store.list_tasks()
+    held = [task for task in tasks if task["state"] == "claimed" and task["owner"] == agent]
+    lines.append(f"Requests you hold ({len(held)}):" if held else "Requests you hold: none")
+    for task in held:
+        doing = f" · doing: {_first_line(task['doing'], 40)}" if task.get("doing") else ""
+        lines.append(f"  #{task['id']} {_first_line(task['text'], 60)}{doing}")
+
+    todos = [item for item in store.list_todos() if item["next_actor"] == agent]
+    todos.sort(key=lambda item: (item["due_at"] is None, item["due_at"] or 0, not item.get("is_next"), -item["id"]))
+    lines.append(f"Up to you next ({len(todos)} to-dos; the first {min(len(todos), TODOS_SHOWN)}):" if todos
+                 else "Up to you next: no to-dos")
+    for item in todos[:TODOS_SHOWN]:
+        due = f" · due {_when(item['due_at'])}" if item["due_at"] else ""
+        lines.append(f"  T{item['id']} {_first_line(item['title'], 50)}{due}")
+        lines.append(f"    next: {_first_line(item['next_action'], 96)}")
+
+    decisions = [record for record in store.list_decisions() if record["selections"]]
+    decisions.sort(key=lambda record: max(pick["answer_id"] for pick in record["selections"].values()))
+    if decisions:
+        lines.append("exampleuser's latest decisions:")
+        for record in decisions[-DECISIONS_SHOWN:]:
+            picks = " ".join(pick["choice"] for _, pick in sorted(record["selections"].items(), key=lambda p: int(p[0])))
+            answered = max(pick["answer_id"] for pick in record["selections"].values())
+            question = lookup(record["question_id"])
+            about = f" · {_first_line(question['text'], 60)}" if question else ""
+            lines.append(f"  #{record['question_id']} {record['project']}: {picks} (in #{answered}){about}")
+
+    theirs = [task for task in tasks if task["state"] == "claimed" and task["owner"] == other]
+    lines.append(f"{other} holds:" if theirs else f"{other} holds: nothing")
+    for task in theirs:
+        doing = f" · doing: {_first_line(task['doing'], 40)}" if task.get("doing") else ""
+        lines.append(f"  #{task['id']} {_first_line(task['text'], 60)}{doing}")
+
+    ack = store.get_ack(agent) or 0
+    unread = [message for message in store.read_messages(ack) if message["sender"] != agent
               and store.addressed_to(message, agent, lookup=lookup)]
     lines.append(f"Unread for you since #{ack} ({len(unread)}):" if unread else f"Unread for you since #{ack}: none")
     for message in unread[-UNREAD_SHOWN:]:

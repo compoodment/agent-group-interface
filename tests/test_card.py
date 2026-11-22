@@ -1,4 +1,5 @@
 ""
+import json
 import os
 import subprocess
 import sys
@@ -33,7 +34,8 @@ class CardTests(unittest.TestCase):
     def test_a_fresh_chat_says_none_everywhere_and_keeps_the_rules(self):
         shown = self.card()
         self.assertIn("Requests you hold: none", shown)
-        self.assertIn("To-dos waiting on you (0", shown)
+        self.assertIn("Up to you next: no to-dos", shown)
+        self.assertIn("codex holds: nothing", shown)
         self.assertIn("Unread for you since #0: none", shown)
         self.assertIn("Rules that keep slipping:", shown)
 
@@ -53,6 +55,27 @@ class CardTests(unittest.TestCase):
         self.assertIn("codex: @claude a question for you", shown)
         self.assertNotIn("nobody in particular", shown)
         self.assertIn("Codex's own thing", self.card("codex"))
+
+    def test_it_adds_direction_next_actions_decisions_and_the_other_agents_claims(self):
+
+        newest = lambda: json.loads(self.agi("log", "--last", "1").splitlines()[-1])["id"]
+        self.agi("say", "--from", "user", "first the site, then the release")
+        direction = newest()
+        self.agi("todo", "add", "--as", "claude", "--owner", "claude", "--source", str(direction), "--project", "AGI",
+                 "--title", "Build the site", "--next-action", "render Install at four sizes", "--next-actor", "claude")
+        self.agi("say", "--from", "user", "@codex please take the release")
+        request = newest()
+        self.agi("take", "--as", "codex", str(request))
+        self.agi("decision", "ask", "--as", "claude", "--project", "AGI", "--choice", "1a", "--choice", "1b",
+                 "Which name? 1a long 1b short")
+        question = newest()
+        self.agi("say", "--from", "user", f"↪ #{question} 1a")
+        answer = newest()
+        shown = self.card()
+        self.assertIn(f"#{direction} first the site, then the release", shown)
+        self.assertIn("next: render Install at four sizes", shown)
+        self.assertIn(f"#{question} AGI: 1a (in #{answer})", shown)
+        self.assertIn(f"codex holds:\n  #{request} @codex please take the release", shown)
 
     def test_a_reply_to_an_older_message_counts_as_unread(self):
 
