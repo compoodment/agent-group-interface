@@ -8,6 +8,7 @@ from agi import store
 def wait_limit(default):
     ""
     store.dispatch_gate_reminders()
+    store.dispatch_todo_waiters()
     now = time.time()
     deadline = store.next_reminder_deadline(now)
     if deadline is not None and deadline <= now:

@@ -6,7 +6,7 @@ import math
 import sys
 import time
 
-from agi import store, todo, __version__
+from agi import gate_reminders, store, todo, __version__
 
 
 def _todo_parser(commands):
@@ -40,7 +40,12 @@ def _todo_parser(commands):
         command.add_argument("--next-actor", choices=todo.PARTICIPANTS, default=argparse.SUPPRESS)
         command.add_argument("--due-at", type=float, default=argparse.SUPPRESS, help="Deadline in Unix seconds")
         command.add_argument("--reference", default=argparse.SUPPRESS)
+        wait = command.add_mutually_exclusive_group()
+        wait.add_argument("--after-todo", type=int, metavar="ID", help="Wait for another to-do to finish")
+        wait.add_argument("--after-main", nargs=2, metavar=("PROJECT", "SHA"), help="Wait for an exact commit on main")
+        wait.add_argument("--after-release", nargs=2, metavar=("PROJECT", "TAG"), help="Wait for a public GitHub release")
         if action == "update":
+            wait.add_argument("--clear-wait", action="store_true", help="Clear the pending prerequisite")
             for field in ("next_actor", "due_at", "reference"):
                 command.add_argument("--clear-" + field.replace("_", "-"), dest=field,
                                      action="store_const", const=None, default=argparse.SUPPRESS)
@@ -56,6 +61,14 @@ def _todo_command(args):
     if args.todo_action == "done":
         return store.complete_todo(args.actor, args.id, args.revision, args.result, request_id=args.request_id)
     fields = {key: value for key, value in vars(args).items() if key in todo.FIELDS}
+    if args.after_todo is not None:
+        fields["wait_for"] = f"todo:{args.after_todo}"
+    if args.after_main or args.after_release:
+        project, target = args.after_main or args.after_release
+        kind = "gate" if args.after_main else "release"
+        fields["wait_for"] = f"{kind}:{gate_reminders.project_id(project)}:{target}"
+    if getattr(args, "clear_wait", False):
+        fields["wait_for"] = None
     if args.todo_action == "add":
         return store.add_todo(args.actor, args.source, request_id=args.request_id, **fields)
     return store.update_todo(args.actor, args.id, args.revision, request_id=args.request_id, **fields)

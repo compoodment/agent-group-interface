@@ -2,6 +2,7 @@
 import concurrent.futures
 from datetime import datetime
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -66,6 +67,89 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.list_todos(), [newer])
         with self.assertRaisesRegex(ValueError, 'already used'):
             store.update_todo('claude', item['id'], item['revision'], request_id=request, next_actor='user')
+
+    def test_todo_prerequisite_wakes_the_owner_once_and_replays_the_ready_row(self):
+        first = self.add_item()
+        source = self.user()['id']
+        second = store.add_todo('codex', source, 'AGI', 'Follow up @claude', 'codex', 'Check after the first test.',
+                                wait_for=f"todo:{first['id']}", next_actor='codex')
+        self.assertIsNone(second['next_actor'])
+        self.assertEqual(store.dispatch_todo_waiters(), [])
+        store.complete_todo('claude', first['id'], first['revision'], 'Passed.')
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            delivered = list(executor.map(lambda _: store.dispatch_todo_waiters(), range(2)))
+        notices = [record for batch in delivered for record in batch]
+        self.assertEqual(len(notices), 1)
+        notice = notices[0]
+        self.assertTrue(store.addressed_to(notice, 'codex'))
+        self.assertFalse(store.addressed_to(notice, 'claude'))
+
+        importlib.reload(store)
+        ready = store.list_todos()[0]
+        self.assertEqual((ready['next_actor'], ready['revision']), ('codex', notice['id']))
+        self.assertNotIn('wait_for', ready)
+        self.assertEqual(store.dispatch_todo_waiters(), [])
+        with self.assertRaisesRegex(ValueError, 'Reload the list'):
+            store.complete_todo('codex', second['id'], second['revision'], 'Stale revision.')
+        store.complete_todo('codex', ready['id'], ready['revision'], 'Verified.')
+        self.assertEqual(store.list_todos(), [])
+
+    def test_todo_wait_validates_references_and_cancellation(self):
+        first = self.add_item()
+        second = self.add_item(wait_for=f"todo:{first['id']}")
+        with self.assertRaisesRegex(ValueError, 'cannot wait for itself'):
+            store.update_todo('claude', first['id'], first['revision'], wait_for=f"todo:{second['id']}")
+        with self.assertRaisesRegex(ValueError, 'No prerequisite to-do'):
+            store.update_todo('claude', second['id'], second['revision'], wait_for='todo:999')
+        with self.assertRaisesRegex(ValueError, 'Clear the prerequisite'):
+            store.update_todo('claude', second['id'], second['revision'], next_actor='claude')
+        resumed = store.update_todo('claude', second['id'], second['revision'],
+                                    wait_for=None, next_actor='claude', request_id='7' * 32)
+        self.assertEqual(store.update_todo('claude', second['id'], second['revision'], wait_for=None,
+                                          next_actor='claude', request_id='7' * 32), resumed)
+        self.assertNotIn('wait_for', resumed)
+        self.assertEqual(resumed['next_actor'], 'claude')
+        store.complete_todo('claude', first['id'], first['revision'], 'Passed.')
+        self.assertEqual(store.dispatch_todo_waiters(), [])
+
+    def test_todo_gate_revalidates_revision_and_release_requires_a_published_tag(self):
+        sha = 'a' * 40
+        with mock.patch.object(store.gate_reminders, 'validate_commit', return_value=sha):
+            item = self.add_item(wait_for=f'gate:AGI:{sha}')
+
+        def closed_during_probe(project, commit, head):
+            self.assertEqual((project, commit, head), ('AGI', sha, 'b' * 40))
+            store.complete_todo('claude', item['id'], item['revision'], 'Completed before the gate.')
+            return True
+
+        with mock.patch.object(store.gate_reminders, 'main_head', return_value='b' * 40):
+            with mock.patch.object(store.gate_reminders, 'is_ancestor', side_effect=closed_during_probe):
+                self.assertEqual(store.dispatch_todo_waiters(), [])
+            with mock.patch.object(store.gate_reminders, 'validate_commit', return_value=sha):
+                self.add_item(wait_for=f'gate:AGI:{sha}')
+            with mock.patch.object(store.gate_reminders, 'is_ancestor', return_value=True):
+                self.assertEqual(len(store.dispatch_todo_waiters()), 1)
+
+        release = self.add_item(wait_for='release:Editor:v0.8.0-alpha.1')
+        for interval, draft, tag, published_at, ready in [
+            (1, True, 'v0.8.0-alpha.1', None, False),
+            (2, False, 'v0.7.0-alpha.1', '2026-11-21T05:00:00Z', False),
+            (3, False, 'v0.8.0-alpha.1', '2026-11-22T05:00:00Z', True),
+        ]:
+            payload = json.dumps(dict(draft=draft, tag_name=tag, published_at=published_at)).encode()
+            with mock.patch.object(store.release_tags, 'urlopen', return_value=io.BytesIO(payload)) as get, \
+                    mock.patch.object(store.release_tags.time, 'monotonic', return_value=interval * 120):
+                notices = store.dispatch_todo_waiters()
+                self.assertEqual(bool(notices), ready)
+                request = get.call_args.args[0]
+                self.assertEqual(request.full_url, 'https://api.github.com/repos/example/editor/'
+                                                  'releases/tags/v0.8.0-alpha.1')
+                self.assertIsNone(request.get_header('Authorization'))
+                if ready:
+                    self.assertTrue(notices[0]['todo_ready'])
+                    self.assertEqual(notices[0]['todo_event']['id'], release['id'])
+        self.assertEqual(store.dispatch_todo_waiters(), [])
 
     def test_todo_edit_has_one_winner_and_requires_owner(self):
         item = self.add_item()

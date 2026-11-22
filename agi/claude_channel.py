@@ -132,8 +132,9 @@ class Channel(StdioServer):
             fresh = []
             for message in rows:
                 delivered = max(delivered, message["id"])
-                if (message["sender"] != AGENT and message["kind"] == "msg"
-                        and ("task_reminder_ids" not in message or urgent(message))):
+                reminder = "task_reminder_ids" in message or "todo_ready" in message
+                if (message["sender"] != AGENT and (message["kind"] == "msg" or message.get("todo_ready"))
+                        and (not reminder or urgent(message))):
                     fresh.append(message)
             now = time.monotonic()
             if fresh:

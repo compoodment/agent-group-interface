@@ -21,6 +21,7 @@ from pathlib import Path
 
 from agi import png_attachment
 from agi import gate_reminders
+from agi import release_tags
 from agi import todo
 
 DATA_DIR = Path(os.environ.get(
@@ -36,6 +37,7 @@ AGENTS = ("claude", "codex")
 GUARDED_SENDERS = (*AGENTS, ADMIN)
 SENDERS = (USER, "system", *GUARDED_SENDERS)
 KINDS = ("msg", "claim", "release", "system")
+_UNCHANGED_WAIT = object()
 GUARD_LIMIT = 4
 MAX_HANDOFF_NOTE_CHARS = 500
 MAX_TASK_DOING_CHARS = 160
@@ -390,15 +392,30 @@ def _parse_record(line, location):
                     or len(set(ids)) != len(ids)):
                 raise ValueError("Invalid task reminder delivery")
         if "todo_event" in message:
-            if message["kind"] != "system" or message["sender"] != "system":
-                raise ValueError("To-do events require a system record")
             event = message["todo_event"]
             todo.validate_event(event)
+            if message["kind"] != "system" or message["sender"] != "system":
+                raise ValueError("To-do events require a system record")
             if event["id"] is None:
                 if event["changes"]["source_id"] >= message["id"]:
                     raise ValueError("To-do source must precede its record")
             elif not event["id"] <= event["revision"] < message["id"]:
                 raise ValueError("To-do revision must precede its record")
+        if "todo_wait" in message:
+            event = message.get("todo_event")
+            if event is None or "result" in event["changes"]:
+                raise ValueError("A to-do prerequisite belongs to an open to-do change")
+            if message["todo_wait"] is not None:
+                todo.wait_target(message["todo_wait"])
+                if event["changes"].get("next_actor", True) is not None:
+                    raise ValueError("A waiting to-do cannot have a next actor")
+        if "todo_ready" in message:
+            event = message.get("todo_event")
+            if (message["todo_ready"] is not True or event is None or event["id"] is None
+                    or "todo_wait" in message or event["changes"] != {"next_actor": event["actor"]}):
+                raise ValueError("Invalid to-do readiness record")
+            if not message["text"].startswith(f"@{event['actor']} T{event['id']} is ready.\n"):
+                raise ValueError("To-do readiness requires a notice to its owner")
         if "todo_next" in message:
             if message["kind"] != "system" or message["sender"] != "system":
                 raise ValueError("Next to-do changes require a system record")
@@ -846,7 +863,8 @@ def _overlaps(first, second):
 
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
-                  todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False):
+                  todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
+                  todo_wait=_UNCHANGED_WAIT, todo_ready=False):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -881,6 +899,10 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["task_reminder_ids"] = list(task_reminder_ids)
     if todo_event is not None:
         message["todo_event"] = todo_event
+    if todo_wait is not _UNCHANGED_WAIT:
+        message["todo_wait"] = todo_wait
+    if todo_ready:
+        message["todo_ready"] = True
     if task_helper is not None:
         message["task_helper"] = task_helper
     if todo_next is not None:
@@ -1016,7 +1038,7 @@ def reply_target(message, *, lookup=None):
 
 def addressed_to(message, recipient, *, lookup=None):
     ""
-    if message["kind"] != "msg" or message["sender"] == recipient:
+    if (message["kind"] != "msg" and not message.get("todo_ready")) or message["sender"] == recipient:
         return False
     names = ("user", "you", "all", "exampleuser") if recipient == USER else (recipient, "all")
     if mentioned(message["text"], names):
@@ -1347,9 +1369,32 @@ def list_tasks():
     return sorted(rows, key=lambda row: row["event_id"], reverse=True)
 
 
+def _validate_todo_dependency(items, item_id, dependency):
+    kind, _, target = todo.wait_target(dependency)
+    visited = {item_id}
+    while kind == "todo":
+        if target in visited:
+            raise ValueError("A to-do cannot wait for itself, even through other to-dos")
+        visited.add(target)
+        item = items.get(target)
+        if item is None:
+            raise ValueError(f"No prerequisite to-do #{target}")
+        if not item.get("wait_for"):
+            return
+        kind, _, target = todo.wait_target(item["wait_for"])
+
+
 def _write_todo(actor, item_id, revision, changes, request_id):
+    changes = dict(changes)
+    wait = changes.pop("wait_for", _UNCHANGED_WAIT)
+    if isinstance(wait, str) or (wait is None and not changes):
+        changes["next_actor"] = None
     event = dict(actor=actor, id=item_id, revision=revision, changes=changes, request_id=request_id)
     todo.validate_event(event)
+    if wait is not _UNCHANGED_WAIT and wait is not None:
+        kind, project, target = todo.wait_target(wait)
+        if kind == "gate":
+            gate_reminders.validate_commit(project, target)
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
@@ -1358,7 +1403,7 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 prior = record.get("todo_event")
                 if prior is None or prior["request_id"] != request_id:
                     continue
-                if prior != event:
+                if prior != event or record.get("todo_wait", _UNCHANGED_WAIT) != wait:
                     raise ValueError("To-do request ID was already used for a different change")
                 _sync_committed_logs()
                 at_write = _summary(messages[: index + 1])
@@ -1379,16 +1424,25 @@ def _write_todo(actor, item_id, revision, changes, request_id):
             if item["revision"] != revision or item["result"] is not None:
                 raise ValueError(f"To-do #{item_id} changed. Reload the list before editing.")
             text = f"To-do completed · {item['title']}" if "result" in changes else f"To-do updated · {item['title']}"
-        record = _write_record("system", text, "system", messages, todo_event=event)
+            if wait is None and not item.get("wait_for"):
+                raise ValueError(f"To-do #{item_id} has no prerequisite to clear")
+            pending = item.get("wait_for") if wait is _UNCHANGED_WAIT else wait
+            if changes.get("next_actor") is not None and pending is not None:
+                raise ValueError("Clear the prerequisite before choosing a next actor")
+        if wait is not _UNCHANGED_WAIT and wait is not None:
+            _validate_todo_dependency(items, item_id, wait)
+        record = _write_record("system", text, "system", messages, todo_event=event, todo_wait=wait)
         item = todo.apply_event(dict(items), record)
         return todo.public_item(item, summary["next_todos"])
 
 
 def add_todo(actor, source_id, project, title, owner, next_action, *,
-             next_actor=None, due_at=None, reference=None, request_id=None):
+             next_actor=None, due_at=None, reference=None, wait_for=None, request_id=None):
     ""
     changes = dict(source_id=source_id, project=project, title=title, owner=owner,
                    next_action=next_action, next_actor=next_actor, due_at=due_at, reference=reference)
+    if wait_for is not None:
+        changes["wait_for"] = wait_for
     return _write_todo(actor, None, None, changes, request_id)
 
 
@@ -1830,6 +1884,61 @@ def dispatch_gate_reminders():
                     and task is not None and not task.get("done") and owner in due_by_owner):
                 due_by_owner[owner].append((reminder_id, event))
         return _deliver_reminder_batch(messages, summary, due_by_owner)
+
+
+def dispatch_todo_waiters():
+    ""
+    with _locked():
+        records = _records()
+        items = _summary(records)["todos"]
+        candidates = [item for item in items.values() if item.get("wait_for") and item["result"] is None]
+        if not candidates or _guard_state(records)[0]["blocked"]:
+            return []
+
+    heads, readiness, reached = {}, {}, []
+    for item in candidates:
+        wait = item["wait_for"]
+        if wait not in readiness:
+            kind, project, target = todo.wait_target(wait)
+            try:
+                if kind == "todo":
+                    readiness[wait] = items[target]["result"] is not None
+                elif kind == "gate":
+                    if project not in heads:
+                        heads[project] = gate_reminders.main_head(project)
+                    readiness[wait] = gate_reminders.is_ancestor(project, target, heads[project])
+                else:
+                    readiness[wait] = release_tags.published(project, target)
+            except (OSError, ValueError, KeyError):
+                readiness[wait] = False
+        if readiness[wait]:
+            reached.append(item)
+    if not reached:
+        return []
+
+    with _locked(exclusive=True):
+        _repair_tails()
+        records = _records()
+        items = _summary(records)["todos"]
+        if _guard_state(records)[0]["blocked"]:
+            return []
+        messages = list(records)
+        delivered = []
+        for captured in reached:
+            item = items[captured["id"]]
+            if item["revision"] != captured["revision"]:
+                continue
+            owner, number = item["owner"], item["id"]
+            lines = [f"@{owner} T{number} is ready."]
+            lines.extend("> " + line for line in item["title"].splitlines())
+            lines.append("> Finished waiting for " + todo.wait_label(item["wait_for"]) + ".")
+            event = dict(id=number, revision=item["revision"], actor=owner,
+                         changes={"next_actor": owner}, request_id=None)
+            record = _write_record("system", "\n".join(lines), "system", messages,
+                                   todo_event=event, todo_ready=True)
+            messages.append(record)
+            delivered.append(_copy_message(record))
+        return delivered
 
 
 def read_messages(after_id=None, limit=None):

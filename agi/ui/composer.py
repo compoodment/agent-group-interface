@@ -15,7 +15,7 @@ import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 
-from agi import store
+from agi import store, todo as todo_state
 from agi.ui import keys as modified
 from agi.ui import pixbuf
 from agi.ui.shiftkey import shift_held
@@ -949,6 +949,8 @@ class Composer:
                   + (f"{'you' if actor == store.USER else actor} can act now" if actor else "waiting to start"),
                   self.todo_when(todo, short=False),
                   f"from #{todo['source_id']}" + (f" · see {todo['reference']}" if todo.get("reference") else "")]
+        if wait := todo.get("wait_for"):
+            fields.insert(1, "Waiting for " + todo_state.wait_label(wait))
         for field in fields:
             lines += [(line, "dim") for line in textwrap.wrap(field, max(10, width - 4), subsequent_indent="  ")]
         return lines

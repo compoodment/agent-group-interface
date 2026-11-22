@@ -3,12 +3,40 @@
 import math
 import re
 
-from agi.gate_reminders import display_name
+from agi import gate_reminders
 
 
 PARTICIPANTS = ("user", "claude", "codex")
 TEXT_LIMITS = {"project": 80, "title": 120, "next_action": 500, "reference": 1000, "result": 1000}
-FIELDS = frozenset(("project", "title", "owner", "next_action", "next_actor", "due_at", "reference"))
+INITIAL_FIELDS = frozenset(("project", "title", "owner", "next_action", "next_actor", "due_at", "reference"))
+FIELDS = INITIAL_FIELDS | {"wait_for"}
+RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+
+
+def wait_target(value):
+    ""
+    if not isinstance(value, str):
+        raise ValueError("Invalid to-do prerequisite")
+    parts = value.split(":")
+    if len(parts) == 2 and parts[0] == "todo" and re.fullmatch(r"[1-9][0-9]{0,11}", parts[1]):
+        return "todo", None, int(parts[1])
+    if len(parts) == 3:
+        kind, project, target = parts
+        if kind == "gate":
+            gate_reminders.validate_target_format(project, target)
+            return kind, project, target
+        if kind == "release" and gate_reminders.project_id(project) == project and RELEASE_TAG.fullmatch(target):
+            return kind, project, target
+    raise ValueError("Prerequisite must name a to-do, a full main commit or a public release tag")
+
+
+def wait_label(value):
+    kind, project, target = wait_target(value)
+    if kind == "todo":
+        return f"T{target} to finish"
+    if kind == "gate":
+        return f"{gate_reminders.display_name(project)} main to include {target}"
+    return f"{gate_reminders.display_name(project)} to publish {target}"
 
 
 def positive_id(value, label):
@@ -31,13 +59,13 @@ def validate_event(event):
     if not isinstance(changes, dict) or not changes:
         raise ValueError("A to-do event requires changes")
     if event["id"] is None:
-        if event["revision"] is not None or set(changes) != FIELDS | {"source_id"}:
+        if event["revision"] is not None or set(changes) != INITIAL_FIELDS | {"source_id"}:
             raise ValueError("Adding a to-do requires its source and all initial fields")
         positive_id(changes["source_id"], "Source ID")
     else:
         positive_id(event["id"], "To-do ID")
         positive_id(event["revision"], "To-do revision")
-        if set(changes) != {"result"} and not changes.keys() <= FIELDS:
+        if set(changes) != {"result"} and not changes.keys() <= INITIAL_FIELDS:
             raise ValueError("Unknown or uneditable to-do field")
     for field, value in changes.items():
         if field in TEXT_LIMITS and not (field == "reference" and value is None):
@@ -65,7 +93,7 @@ def validate_next(event):
 
 def public_item(item, next_todos):
     is_next = item["result"] is None and next_todos.get(item["owner"]) == item["id"]
-    return dict(item, project=display_name(item["project"]), is_next=is_next)
+    return dict(item, project=gate_reminders.display_name(item["project"]), is_next=is_next)
 
 
 def apply_event(items, record):
@@ -79,9 +107,16 @@ def apply_event(items, record):
         prior = items.get(item_id)
         if prior is None or prior["revision"] != event["revision"] or prior["result"] is not None:
             raise ValueError(f"Invalid to-do revision for #{item_id}")
+        if record.get("todo_ready") and (
+                not prior.get("wait_for") or changes["next_actor"] != prior["owner"]):
+            raise ValueError(f"Invalid to-do readiness for #{item_id}")
         item = dict(prior, **changes)
         if item["result"] is not None:
             item["next_actor"] = None
+    if record.get("todo_wait") is not None:
+        item["wait_for"] = record["todo_wait"]
+    elif "todo_wait" in record or record.get("todo_ready") or item["result"] is not None:
+        item.pop("wait_for", None)
     item.update(revision=record["id"], updated_at=record["ts"])
     items[item_id] = item
     return item

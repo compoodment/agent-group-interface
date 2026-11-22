@@ -274,6 +274,8 @@ class Renderer:
         if event:
             changes, number = event["changes"], event["id"] or message["id"]
             title = text.split(" · ", 1)[1] if " · " in text else text
+            if message.get("todo_ready"):
+                return f"T{number} ready · next for {changes['next_actor']}"
             if event["id"] is None:
                 due = changes.get("due_at")
                 when = ""
