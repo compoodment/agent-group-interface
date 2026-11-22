@@ -1463,8 +1463,12 @@ def _add_check(request, project, due_at, commit, note):
             changes["due_at"] = due_at
         if wait != existing.get("wait_for"):
             changes["wait_for"] = wait
-        if note:
+        if label != existing.get("project"):
+            changes["project"] = label
+        if note and (note, note) != (existing.get("title"), existing.get("next_action")):
             changes.update(title=note, next_action=note)
+        if not changes:
+            return f"T{existing['id']} already checks #{request} {when}"
         item = store.update_todo(store.USER, existing["id"], existing["revision"], **changes)
         return f"T{item['id']} now checks #{request} {when}"
     item = store.add_todo(store.USER, request, label, note or f"Check on #{request}", holder,

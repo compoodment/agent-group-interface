@@ -2097,6 +2097,14 @@ class ChatScreenTests(ScreenCase):
         screen.type("/todo #1 45m\r")
         self.assertTrue(screen.until(lambda: f"T{check['id']} now checks #1 at" in screen.term.text()))
         self.assertEqual(sum(item["source_id"] == 1 for item in json.loads(screen.chat("todo", "list").stdout)), 1)
+        sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+        screen.type(f"/todo #1 gate agi {sha}\r")
+        self.assertTrue(screen.until(lambda: f"T{check['id']} now checks #1 when {sha[:7]}" in screen.term.text()))
+        moved = next(item for item in json.loads(screen.chat("todo", "list").stdout) if item["id"] == check["id"])
+        self.assertEqual((moved["project"], moved["due_at"]), ("AGI", None))
+        screen.type(f"/todo #1 gate agi {sha}\r")
+        self.assertTrue(screen.until(lambda: f"T{check['id']} already checks #1" in screen.term.text()))
         screen.chat("todo", "add", "--as", "claude", "--owner", "claude", "--source", "1", "--project", "AGI",
                     "--title", "Another check", "--next-action", "x", "--next-actor", "claude", "--follow-request")
         screen.type("/todo #1 off\r")
