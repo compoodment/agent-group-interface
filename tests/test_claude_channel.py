@@ -123,6 +123,19 @@ class ChannelTest(unittest.TestCase):
         own = call("chat_reply", text=f"↪ #{mine['id']} on it")
         self.assertNotIn("note:", own["content"][0]["text"])
 
+    def test_a_promise_for_later_comes_back_as_a_question_not_a_todo(self):
+
+        self.start()
+        asked = self.store.append_message("user", "fix the footer")
+        call = lambda text: self.request("tools/call", {"name": "chat_reply",
+                                                        "arguments": {"text": text}})["result"]["content"][0]["text"]
+        before = len(self.store.list_todos(include_done=True))
+        promised = call(f"↪ #{asked['id']} Done for the page.\nI'll check the phone layout later.")
+        self.assertIn("question:", promised)
+        self.assertIn("I'll check the phone layout later.", promised)
+        self.assertEqual(len(self.store.list_todos(include_done=True)), before)
+        self.assertNotIn("question:", call(f"↪ #{asked['id']} The footer is fixed and live."))
+
     def test_user_message_notifies_quickly_and_ack_works(self):
         self.start()
         user = self.store.append_message("user", "hello claude")

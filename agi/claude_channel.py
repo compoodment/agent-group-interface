@@ -33,6 +33,14 @@ def task_hint(hint):
     return f" · note: #{hint['id']} is {hint['owner']}'s{doing}. Check before acting on it"
 
 
+def todo_hint(hint):
+    ""
+    if not hint:
+        return ""
+    return (f" · question: \"{hint['candidate']}\" sounds like a commitment for later. If it is one and isn't done "
+            f"or recorded yet: agi todo add --source {hint['source_id']} …")
+
+
 def log(text):
     print(f"claude_channel: {text}", file=sys.stderr, flush=True)
 
@@ -156,7 +164,7 @@ class Channel(StdioServer):
                 if not isinstance(text, str):
                     return "error: text must be a string", True
                 row = store.append_message(AGENT, text, with_hints=True)
-                return f"posted #{row['id']}{task_hint(row.get('task_hint'))}", False
+                return f"posted #{row['id']}{task_hint(row.get('task_hint'))}{todo_hint(row.get('todo_hint'))}", False
             if name == "chat_ack":
                 store.set_ack(AGENT, args.get("id"))
                 return f"acked {args['id']}{self.holding()}", False
