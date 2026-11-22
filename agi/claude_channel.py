@@ -136,6 +136,7 @@ class Channel(StdioServer):
         self.session = os.environ.get("AGI_CHANNEL_SESSION") or session_id(os.environ.get("CLAUDE_CODE_SESSION_ID"))
         self.away = False
         self.revision = None
+        self.nudged = False
         self.preface = ""
         self._handshake["capabilities"]["tools"]["listChanged"] = True
 
@@ -185,7 +186,9 @@ class Channel(StdioServer):
                 if rows:
                     delivered = self.delivered = rows[-1]["id"]
                 held, called, self.away = [], None, True
+                self.nudge(rows)
                 continue
+            self.nudged = False
             if self.away:
                 self.away = False
                 delivered = self.delivered = self.ack()
@@ -317,6 +320,26 @@ class Channel(StdioServer):
                 self.away = True
             self.revision = state["revision"]
         return True
+
+    def nudge(self, rows):
+        ""
+        waiting = [m for m in rows if m["sender"] != AGENT and m["kind"] == "msg" and urgent(m)]
+        if self.nudged or not waiting:
+            return
+        try:
+            if membership.status(AGENT)["session"] is not None:
+                return
+        except Exception:
+            return
+        self.nudged = True
+        try:
+            self.send({"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": {
+                "content": (f"{len(waiting)} AGI message{'s' if len(waiting) != 1 else ''} for you "
+                            f"(from #{waiting[0]['id']}) are waiting, but no Claude session has joined the chat. "
+                            "If this session should be in it, call chat_join; they arrive then."),
+                "meta": {"count": str(len(waiting)), "first_id": str(waiting[0]["id"]), "joined": "false"}}})
+        except Exception as error:
+            log(f"nudge not sent: {error}")
 
     def still_joined(self):
         ""

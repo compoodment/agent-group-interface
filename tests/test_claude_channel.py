@@ -110,7 +110,9 @@ class ChannelTest(unittest.TestCase):
 
         self.start(join=False)
         self.store.append_message("user", "@claude are you there?")
-        self.assertIsNone(self.notification(3))
+        notice = json.dumps(self.notification(ARRIVES))
+        self.assertIn("no Claude session has joined", notice)
+        self.assertNotIn("are you there?", notice)
         self.assertIn("joined", self.call("chat_join"))
         delivered = json.dumps(self.notification(ARRIVES))
         self.assertIn("are you there?", delivered)
@@ -154,6 +156,25 @@ class ChannelTest(unittest.TestCase):
         self.store.release_task_claim(request["id"], claim["claim_id"])
         delivered = json.dumps(self.notification(ARRIVES))
         self.assertIn(f"The person took #{request['id']} back from you", delivered)
+
+    def test_a_session_nobody_joined_is_told_once_that_messages_wait(self):
+
+        self.start(join=False)
+        self.store.append_message("user", "@claude are you there?")
+        self.store.append_message("user", "@claude hello?")
+        notice = json.dumps(self.notification(ARRIVES))
+        self.assertIn("are waiting, but no Claude session has joined the chat", notice)
+        self.assertNotIn("are you there?", notice)
+        self.store.append_message("user", "@claude still?")
+        self.assertIsNone(self.notification(3))
+        self.call("chat_join")
+        self.assertIn("still?", json.dumps(self.notification(ARRIVES)))
+
+    def test_a_session_that_left_by_choice_is_not_nudged(self):
+        self.start()
+        self.call("chat_leave")
+        self.store.append_message("user", "@claude anything?")
+        self.assertIsNone(self.notification(3))
 
     def test_leaving_stops_delivery_and_rejoining_brings_the_missed_ones(self):
         self.start()
