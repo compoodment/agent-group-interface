@@ -209,6 +209,44 @@ class ChannelTest(unittest.TestCase):
             os.environ.pop("AGI_SKILLS_DIR")
         self.assertIn("skills: clean-ui", self.call("chat_evidence", id=request["id"]))
 
+    def reboot_into(self, conversation):
+        ""
+        self.proc.stdin.close()
+        self.proc.wait(5)
+        self.proc.stdout.close()
+        self.env["CLAUDE_CODE_SESSION_ID"] = conversation
+        self.proc = subprocess.Popen([sys.executable, "-m", "agi.claude_channel"], cwd=ROOT, env=self.env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.lines, self.raw, self.next_id = queue.Queue(), [], 1
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def test_reboot_with_two_sessions_in_one_folder_keeps_the_joined_one(self):
+
+
+        from agi import membership
+        joined, other = "5f0c2a1e-0000-4000-8000-0000000000a1", "5f0c2a1e-0000-4000-8000-0000000000b2"
+        self.reboot_into(joined)
+        self.start()
+        membership.observe("claude", other)
+        self.assertEqual(membership.request_join("claude", other)["pending"], other)
+        self.reboot_into(joined)
+        self.start(join=False)
+        self.store.append_message("user", "@claude after the reboot")
+        self.assertIn("after the reboot", json.dumps(self.notification(ARRIVES)))
+        self.assertEqual(membership.status("claude")["session"], joined)
+
+    def test_reboot_after_leaving_stays_quiet(self):
+
+
+        conversation = "5f0c2a1e-0000-4000-8000-0000000000c3"
+        self.reboot_into(conversation)
+        self.start()
+        self.call("chat_leave")
+        self.reboot_into(conversation)
+        self.start(join=False)
+        self.store.append_message("user", "@claude are you back?")
+        self.assertIsNone(self.notification(3))
+
     def test_leaving_stops_delivery_and_rejoining_brings_the_missed_ones(self):
         self.start()
         self.assertIn("left", self.call("chat_leave"))
