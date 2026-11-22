@@ -891,6 +891,14 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(summary, {1: "claude took this · released", 4: "codex took this · done ✓",
                                    7: "claude is on it"})
 
+    def test_a_doing_update_never_gets_a_row_even_without_its_request(self):
+
+        from agi.ui.render import Renderer
+        update = {"id": 9, "kind": "claim", "sender": "claude", "text": "task:1", "doing_update": True}
+        self.assertTrue(Renderer._folded(update, {}))
+        self.assertFalse(Renderer._folded(dict(update, doing_update=False), {}))
+        self.assertTrue(Renderer._folded(dict(update, doing_update=False), {1: {}}))
+
     def test_changing_what_an_owner_is_doing_keeps_who_took_it(self):
 
         screen = self.screen(("user", "msg", "rename it"), ("claude", "claim", "task:1"))

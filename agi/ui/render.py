@@ -212,6 +212,8 @@ class Renderer:
     def _folded(message, by_id):
         ""
         task = TASK.match(message["text"]) if message["kind"] in ("claim", "release") else None
+        if task and message["kind"] == "claim" and message.get("doing_update"):
+            return True
         return bool(task) and int(task.group(1)) in by_id
 
     def update_marks(self):
