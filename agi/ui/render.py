@@ -911,7 +911,7 @@ class Renderer:
 
 
 
-        hint = self.jump_hint(width)
+        hint = None if getattr(self, "confirming", None) else self.jump_hint(width)
         activity = not self.rail_shown
         room = height - 4 - activity - bool(hint)
         shown = max(1, min(len(lines), COMPOSER_ROWS, room - want))

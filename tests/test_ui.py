@@ -1281,7 +1281,9 @@ class OwnTodoTests(unittest.TestCase):
         with mock.patch.object(store, "add_personal_todo",
                                lambda title, due_at=None: added.append((title, due_at)) or {"id": 7001}):
             JoinLeaveTests.run_command(self, screen, "/todo add water the plants 2h")
-            self.assertIn("Add a to-do for you: \u201cwater the plants\u201d · due ", screen.notes[0][0])
+            self.assertTrue(screen.notes[0][0].startswith("due "))
+            self.assertIn(" · water the plants", screen.notes[0][0])
+            self.assertIn("Enter yes · Esc no · Add a to-do for you?", screen.notes[1][0])
             self.assertEqual(added, [])
             screen.key("\r")
         self.assertEqual(added[0][0], "water the plants")

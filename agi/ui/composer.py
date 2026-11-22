@@ -900,8 +900,9 @@ class Composer:
                 self.restore_kept_draft()
             return run
 
-        self.ask(f"Add a to-do for you: \u201c{title}\u201d" + (f" · due {when.say(due)}" if due else " · no due time")
-                 + "?", then(save), then(None))
+        self.ask("Add a to-do for you?", then(save), then(None))
+        schedule = f"due {when.say(due)}" if due else "no due time"
+        self.notes.insert(0, (f"{schedule} · {title}", "user", None))
         return True
 
     def restore_kept_draft(self):
