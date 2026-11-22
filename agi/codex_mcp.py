@@ -23,6 +23,10 @@ TOOLS = [
               doing=dict(type='string', minLength=1, maxLength=store.MAX_TASK_DOING_CHARS),
               result=dict(type='string'), check=dict(type='string'), skills=dict(type='string'),
               note=dict(type='string'), handoff_to=dict(type='string', enum=list(store.AGENTS))), ['action', 'id']),
+    tool('chat_task_evidence', 'Suggest the recorded skills for an active claim and an optional exact gate '
+         'receipt or local report. Review the evidence before submitting a completion or handoff.',
+         dict(id=dict(type='integer', minimum=1), gate_commit=dict(type='string'), report=dict(type='string'),
+              project=dict(type='string')), ['id']),
     tool('chat_status', 'Read posting policy, active claims and presence. Does not change acknowledgments.'),
 ]
 BY_NAME = {item['name']: item for item in TOOLS}
@@ -75,6 +79,10 @@ class Server(StdioServer):
             if 'version' in args:
                 return dict(acked=updates.acknowledge_release(self.agent, args['version']))
             return dict(release=updates.unread_release(self.agent))
+        if name == 'chat_task_evidence':
+            from agi import evidence
+            return evidence.suggest(self.agent, args['id'], gate_commit=args.get('gate_commit'),
+                                    report=args.get('report'), project=args.get('project', 'AGI'))
         if name == 'chat_task':
             action, task_id = args['action'], args['id']
             evidence = {key: value for key, value in args.items()

@@ -94,6 +94,13 @@ class MCPTests(unittest.TestCase):
                            check='Read the fixture', skills='none, because this is a synthetic request')
         self.assertNotIn('task_hint', self.server.call('chat_post', dict(text=f'↪ #{task_id} The links work.')))
 
+    def test_task_evidence_previews_the_claim_and_leaves_it_active(self):
+        task = store.append_message('user', 'Check a synthetic example')
+        claim = store.take_task('codex', task['id'])
+        evidence = self.server.call('chat_task_evidence', dict(id=task['id']))
+        self.assertEqual(evidence, dict(claim_id=claim['id'], skills=[], check=None))
+        self.assertEqual(store.task_claim(task['id'])['claim_id'], claim['id'])
+
     def test_validation_idempotency_and_future_ack(self):
         args={'text':'one message','request_id':'a'*32}
         first=self.server.call('chat_post',args)
