@@ -688,9 +688,9 @@ class Composer:
         self.notes = []
 
 
-    def ask(self, question, yes, no=None, keep=False):
+    def ask(self, question, yes, no=None, keep=False, *, keep_draft=False):
         ""
-        self.confirming = (yes, no)
+        self.confirming = (yes, no, keep_draft)
         row = (f"Enter yes · Esc no · {question}", "user", None)
 
         self.notes = self.notes + [row] if keep else [row]
@@ -847,7 +847,7 @@ class Composer:
             self.note(f"Not installed: {launcher} · AGI {__version__} stays as it was", "error", sticky=True)
             return
         self.ask(f"AGI {offer.version} is installed. Restart now? Your draft and your place stay",
-                 lambda: self.restart_into(launcher))
+                 lambda: self.restart_into(launcher), keep_draft=True)
 
     def restart_into(self, launcher):
         ""
@@ -1187,7 +1187,8 @@ class Composer:
         if options and key in ("\t", "\r", curses.KEY_ENTER):
             self.menu_pick(run=key != "\t")
             return self.running
-        if key in ("\r", curses.KEY_ENTER) and self.confirming and not self.draft.strip():
+        if (key in ("\r", curses.KEY_ENTER) and self.confirming
+                and (not self.draft.strip() or self.confirming[2])):
             self.answer(True)
             return self.running
         if self.confirming and key != curses.KEY_RESIZE:

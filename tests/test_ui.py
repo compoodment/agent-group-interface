@@ -1329,12 +1329,15 @@ class UpdateAndBackupTests(unittest.TestCase):
             self.assertIn("Install AGI 0.1.0-alpha.5?", rows[-1])
             self.assertEqual(applied, [])
             screen.key("\r")
+            screen.draft = "Written while installing"
+            screen.cursor = len(screen.draft)
             self.settle(screen)
             self.assertEqual(applied, ["0.1.0-alpha.5"])
             self.assertIn("Restart now?", screen.notes[-1][0])
             self.assertTrue(screen.running)
-            screen.key("\r")
+            self.assertFalse(screen.key("\r"))
         self.assertEqual((screen.restart_with, screen.running), ("/home/example/.local/bin/agi", False))
+        self.assertEqual(screen.draft, "Written while installing")
 
     def test_no_update_and_a_failed_check_say_so(self):
         from unittest import mock
