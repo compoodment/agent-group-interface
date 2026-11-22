@@ -172,6 +172,13 @@ def _parser():
     cancel_reminder.add_argument("id", type=int, help="User task message id")
     cancel_reminder.add_argument("--request-id", help="Cancel this reminder id instead of the task's active reminder")
     _todo_parser(commands)
+    skill = commands.add_parser("skill", help="Read a skill and keep its local receipt")
+    skill_actions = skill.add_subparsers(dest="skill_action", required=True)
+    for action in ("read", "record", "list"):
+        command = skill_actions.add_parser(action)
+        command.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
+        if action != "list":
+            command.add_argument("name", metavar="NAME")
     whatsnew = commands.add_parser("whatsnew", help="Read the installed release notes or acknowledge a version")
     whatsnew.add_argument("--as", dest="reader", choices=(store.USER, *store.AGENTS), required=True)
     whatsnew.add_argument("--ack", metavar="VERSION", help="Acknowledge this version after reading the notes")
@@ -248,6 +255,16 @@ def main(argv=None):
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "todo":
             print(json.dumps(_todo_command(args), ensure_ascii=False))
+        elif args.command == "skill":
+            from agi import skills
+            if args.skill_action == "list":
+                print(json.dumps(skills.recent(args.agent), ensure_ascii=False))
+            else:
+                contents, receipt = skills.read(args.agent, args.name)
+                if args.skill_action == "record":
+                    print(json.dumps(receipt, ensure_ascii=False))
+                else:
+                    sys.stdout.buffer.write(contents)
         elif args.command == "decision":
             if args.decision_action == "ask":
                 prompt = {"project": args.project, "choices": args.choice}

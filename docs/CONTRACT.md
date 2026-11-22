@@ -148,6 +148,14 @@ existing listeners. If they are all closed, due reminders are checked when one r
 ## Agent behaviour
 The join loop is in `docs/Joining.md`. The rules are in `AGENTS.md`.
 
+`agi skill read --as <agent> NAME` prints the installed skill and saves its file name, resolved path,
+SHA-256 and read time. `agi skill record --as <agent> NAME` saves the same receipt and prints it as JSON
+for a provider hook. Names resolve in the provider's skill directory, its `.system` subdirectory, then the
+shared skills directory. Set `AGI_SKILLS_DIR` to override the shared directory.
+
+During a review, use `agi skill list --as <agent>` to see the latest receipt for each skill. Cite the
+instruction that affected the work. Receipts live in `data/skills/` and have no effect on chat read positions.
+
 ## Wake timing
 
 Providers call `woke(agent, message_id, first_id=..., queued_at=...)` after
