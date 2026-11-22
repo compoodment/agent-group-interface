@@ -16,8 +16,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from agi import store, todo as todo_state
+from agi.ui import clipboard, pixbuf, sound
 from agi.ui import keys as modified
-from agi.ui import pixbuf, sound
 from agi.ui.shiftkey import shift_held
 from agi.ui.text import REPLY, cell_width, clean, clusters, duration, fit, helpers_tag, parse_duration, text_width, waiting_for
 
@@ -61,6 +61,7 @@ def since_days(value):
 
 
 WHEEL_ROWS = 3
+DRAG_ON, DRAG_OFF = "\x1b[?1002h", "\x1b[?1002l"
 UNTIL_KEY = float("inf")
 
 WAKE_LATE = 180
@@ -266,13 +267,36 @@ class Composer:
                 break
         return bool(self.pending_tail)
 
-    def wheel(self):
+    def pointer(self):
+        ""
         event = self.mouse_events.popleft() if self.mouse_events else None
         if event is None:
             return
         _, x, y, _, buttons = event
-        if buttons & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED):
+        if buttons & curses.BUTTON1_CLICKED:
+            self.selection = self.press = None
             self.clicked(y, x)
+        elif buttons & curses.BUTTON1_PRESSED:
+            self.selection, spot = None, self.spot(y, x)
+            self.press = (y, x, spot)
+            if not spot:
+                self.clicked(y, x)
+        elif buttons & (curses.REPORT_MOUSE_POSITION | curses.BUTTON1_RELEASED):
+            released = buttons & curses.BUTTON1_RELEASED
+            if self.press is None:
+                if released:
+                    self.selection = None
+                    self.clicked(y, x)
+                    return
+                self.selection, self.press = None, (y, x, self.spot(y, x))
+            start_y, start_x, anchor = self.press
+            end = self.spot(y, x, clamp=True)
+            if anchor and end and (y, x) != (start_y, start_x):
+                self.selection = (anchor, end)
+            if released:
+                self.press = None
+                if anchor and not self.selection:
+                    self.clicked(start_y, start_x)
         elif buttons & curses.BUTTON4_PRESSED:
             self.scroll += WHEEL_ROWS
         elif buttons & curses.BUTTON5_PRESSED:
@@ -283,8 +307,66 @@ class Composer:
     def set_mouse(self, on):
         ""
         self.mouse = on
-        clicks = curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED
+        self.selection = self.press = None
+        clicks = curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED | curses.BUTTON1_RELEASED | curses.REPORT_MOUSE_POSITION
         curses.mousemask(curses.BUTTON4_PRESSED | curses.BUTTON5_PRESSED | clicks if on else 0)
+        self.drag_mode = DRAG_ON if on else DRAG_OFF
+
+    def copy_selection(self):
+        ""
+        text = self.selected_text()
+        self.selection = self.press = None
+        if not text.strip():
+            return False
+        lines = text.count("\n") + 1
+        said = f"{lines} line{'s' if lines > 1 else ''}"
+        if self.writer:
+            self.writer.submit("copy", functools.partial(_copy, said), text)
+            self.note(f"Copying {said}…")
+            return True
+        try:
+            self.copied(_copy(said, text), None)
+        except ValueError as error:
+            self.copied(None, error)
+        return True
+
+    def copied(self, said, error):
+        if error:
+            self.note(f"Not copied: {error}", "error")
+        else:
+            self.note(f"Copied {said}")
+
+    def paste_clipboard(self):
+        ""
+        if self.busy():
+            return
+        if self.writer:
+            self.writer.submit("clipboard", _read_clipboard)
+            self.note("Reading the clipboard…")
+            return
+        try:
+            self.pasted(_read_clipboard(), None)
+        except (ValueError, OSError) as error:
+            self.pasted(None, error)
+
+    def pasted(self, found, error):
+        ""
+        self.notes = [note for note in self.notes if note[0] != "Reading the clipboard…"]
+        if error:
+            self.note(f"Not pasted: {error}", "error")
+        elif found is None:
+            self.note("The clipboard is empty", "error")
+        elif found[0] == "text":
+            if self.busy():
+                self.note("Not pasted: your message is still sending", "error")
+                return
+            self.paste(found[1].replace("\r\n", "\n").replace("\r", "\n"))
+            self.interacted = True
+        elif len(self.images) >= store.MAX_ATTACHMENTS:
+            self.note(f"A message holds up to {store.MAX_ATTACHMENTS} images", "error")
+        else:
+            self.images = [*self.images, found[1]]
+            self.interacted = True
 
     def focus(self, gained):
         ""
@@ -298,7 +380,7 @@ class Composer:
         if self.busy():
             return
         if not text:
-            self.paste_image()
+            self.paste_clipboard()
             return
         files = image_files(text)
         if files:
@@ -316,10 +398,6 @@ class Composer:
         at = self.snap(self.cursor)
         self.draft, self.cursor = self.draft[:at] + chip + self.draft[at:], at + 1
         self.menu_index, self.menu_closed, self.history_pos = 0, False, None
-
-    def paste_image(self):
-        ""
-        self.attach(_attach_clipboard, "the clipboard's image")
 
     def attach(self, job, name):
         ""
@@ -577,6 +655,9 @@ class Composer:
 
     def escape(self):
         now = time.time()
+        if self.selection:
+            self.selection = self.press = None
+            return
         if self.todo_open is not None:
             self.todo_open, self.todo_scroll = None, 0
             return
@@ -722,7 +803,7 @@ class Composer:
         if key != curses.KEY_RESIZE:
             self.interacted = True
         if key == curses.KEY_MOUSE:
-            self.wheel()
+            self.pointer()
             return True
         if self.todo_focus is not None and self.todo_key(key):
             return True
@@ -742,6 +823,8 @@ class Composer:
             if self.closing:
                 self.force_quit = True
                 return False
+            if self.selection and self.copy_selection():
+                return True
             if time.time() - self.ctrl_c_at < QUIT_WINDOW:
                 return False
             self.ctrl_c_at = time.time()
@@ -781,7 +864,7 @@ class Composer:
             elif self.images and not self.busy():
                 self.images = list(self.images[:-1])
         elif key == "\x16":
-            self.paste_image()
+            self.paste_clipboard()
         elif key == curses.KEY_DC or key == "\x04":
             if self.cursor < len(self.draft):
                 self.cut(self.cursor, self._step(self.cursor, True))
@@ -1245,7 +1328,7 @@ class Composer:
                 return
             elif command == "/mouse":
                 self.set_mouse(argument == "on")
-                self.note("Scrolling moves the chat · Shift+drag selects text" if self.mouse
+                self.note("Scrolling moves the chat · drag selects, Ctrl+C copies" if self.mouse
                           else "Mouse off · normal selection · PgUp/PgDn scroll")
             elif command == "/sound" and argument not in sound.MODES:
                 self.note(f"Sound is {sound.mode()} · /sound away · /sound always · /sound off",
@@ -1323,11 +1406,17 @@ def image_files(text):
     return paths[:store.MAX_ATTACHMENTS]
 
 
-def _attach_clipboard():
-    data = pixbuf.clipboard_png()
-    if not data:
-        raise ValueError("there's no image on the clipboard")
-    return store.attach(data)
+def _copy(said, text):
+    clipboard.copy(text)
+    return said
+
+
+def _read_clipboard():
+    ""
+    found = clipboard.read()
+    if found and found[0] == "image":
+        return "image", store.attach(found[1])
+    return found
 
 
 def _attach_file(path):

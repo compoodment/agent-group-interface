@@ -7,11 +7,13 @@ import re
 import sys
 import textwrap
 import time
+import unicodedata
 from datetime import datetime
 
 from agi import __version__, admin_view, store
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
-from agi.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, helpers_tag, text_width, waiting_for, wrap
+from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, helpers_tag, text_width,
+                         waiting_for, wrap)
 
 
 LINK_ROOT = os.path.realpath(os.path.expanduser(os.environ.get("AGI_LINK_ROOT", "~")))
@@ -25,8 +27,8 @@ FRAME_START = b"\x1b[?2026h\x1b[?25l"
 FRAME_END = b"\x1b[?25h\x1b[?2026l"
 HELP = ["Enter send · Ctrl+J or Alt+Enter new line (continues 1. and - lists) · Tab completes names and commands",
         "↑↓ move a row, at the top or bottom jump to the start or end · Shift+↑↓ sent messages",
-        "Scroll/PgUp/PgDn · Shift+drag selects · Esc to latest · Ctrl+W word · Ctrl+C ×2",
-        "Ctrl+V or a dropped file attaches an image · Backspace at the start drops the last",
+        "Scroll/PgUp/PgDn · drag selects, Ctrl+C copies · Esc to latest · Ctrl+W word · Ctrl+C ×2",
+        "Ctrl+V pastes text or an image; a dropped file attaches · Backspace at the start drops the last",
         "/reply N · /find · /custom 10 1 60 · /mode normal|wait · /pause · /export"]
 PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
 
@@ -75,6 +77,65 @@ class Meta(str):
         return value
 
 
+class Mark(int):
+    ""
+
+
+class Source(list):
+    ""
+
+
+def _sourced(body, info, lines):
+    rows = []
+    for segments, (line, joint, lead) in zip(body, info):
+        row = Source(segments)
+        row.line, row.joint, row.lead = line, joint, lead
+        row.text = lines[line] if line < len(lines) else ""
+        rows.append(row)
+    return rows
+
+
+def _written(text):
+    ""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return ["".join(ch for ch in line if ch == "\t" or unicodedata.category(ch) != "Cc") for line in lines]
+
+
+def _clusters(segments):
+    ""
+    column, out = 0, []
+    for text, attr in segments:
+        for ch in text:
+            size = cell_width(ch)
+            if not size and out:
+                out[-1][0] += ch
+                continue
+            out.append([ch, attr, column, size])
+            column += size
+    return out
+
+
+def _is_mark(attr):
+    return isinstance(attr, Mark) or getattr(attr, "mark", False)
+
+
+def _cut(row, cells):
+    ""
+    start, end = cells
+    text, first, last = "", None, None
+    for characters, attr, column, size in _clusters(row):
+        if column < row.lead or _is_mark(attr):
+            continue
+        if not characters.isspace():
+            first = column if first is None else first
+            last = column + size
+        if column + size > start and column < end:
+            text += characters
+    if first is None:
+        return "", True, True
+    return text, start <= first, end >= last
+
+
 def _rows(body, meta=None, band=False):
     ""
     return [(row, meta if number == 0 else None, band) for number, row in enumerate(body)]
@@ -94,6 +155,10 @@ class Renderer:
     todo_scroll = 0
     todo_said = None
     todo_all = None
+    row_offsets = []
+    selection = None
+    press = None
+    drag_mode = None
 
 
 
@@ -116,7 +181,7 @@ class Renderer:
                 target = link.group(2)
                 hint = site.group(1) if site else link_hint(target)
                 out += [(link.group(1), LinkAttr(attr | curses.A_UNDERLINE, target)),
-                        (f" ↗ {hint}" if hint else " ↗", LinkAttr(self.attr["dim"], target))]
+                        (f" ↗ {hint}" if hint else " ↗", LinkAttr(self.attr["dim"], target, mark=True))]
             elif part.startswith(("http://", "https://")):
                 out.append((part, LinkAttr(attr | curses.A_UNDERLINE, part)))
             else:
@@ -139,7 +204,7 @@ class Renderer:
                             if target and piece[:found.start()].endswith("↪ "):
                                 mine = target["sender"] == store.USER
                                 out.append((" " + ("you" if mine else target["sender"]),
-                                            self.attr["me"] if mine else self.attr["dim"]))
+                                            Mark(self.attr["me"] if mine else self.attr["dim"])))
                         if at < len(piece):
                             out.append((piece[at:], attr))
                     elif self.highlight:
@@ -160,10 +225,10 @@ class Renderer:
             if line.lstrip().startswith("```"):
                 fenced = not fenced
                 label = line.strip()[3:].strip()
-                out.append((f"── {label} " if fenced and label else "──", self.attr["dim"]))
+                out.append((f"── {label} " if fenced and label else "──", Mark(self.attr["dim"])))
                 continue
             if fenced:
-                out += [("│ ", self.attr["dim"]), (line, self.attr["code"])]
+                out += [("│ ", Mark(self.attr["dim"])), (line, self.attr["code"])]
                 hangs[-1] = [("│ ", self.attr["dim"])]
                 continue
             heading = re.match(r"#{1,4} (.*)", line)
@@ -174,13 +239,13 @@ class Renderer:
             if heading:
                 self._inline(heading.group(1), attr | curses.A_BOLD | curses.A_UNDERLINE, out)
             elif re.fullmatch(r"\s*(-{3,}|\*{3,}|_{3,})\s*", line):
-                out.append(("─" * 12, self.attr["dim"]))
+                out.append(("─" * 12, Mark(self.attr["dim"])))
             elif task:
-                out.append((task.group(1) + ("☑ " if task.group(2) != " " else "☐ "), self.attr["dim"]))
+                out.append((task.group(1) + ("☑ " if task.group(2) != " " else "☐ "), Mark(self.attr["dim"])))
                 hangs[-1] = [(" " * text_width(task.group(1) + "☐ "), 0)]
                 self._inline(task.group(3), attr | curses.A_DIM if task.group(2) != " " else attr, out)
             elif bullet:
-                out.append((bullet.group(1) + "• ", self.attr["dim"]))
+                out.append((bullet.group(1) + "• ", Mark(self.attr["dim"])))
                 hangs[-1] = [(" " * text_width(bullet.group(1) + "• "), 0)]
                 self._inline(bullet.group(2), attr, out)
             elif numbered:
@@ -190,7 +255,7 @@ class Renderer:
             elif re.match(r"Skills:\s", line):
                 self._inline(line, self.attr["dim"], out)
             elif quote:
-                out.append(("▎ ", self.attr["dim"]))
+                out.append(("▎ ", Mark(self.attr["dim"])))
                 hangs[-1] = [("▎ ", self.attr["dim"])]
                 self._inline(quote.group(1), attr | ITALIC, out)
             else:
@@ -309,9 +374,9 @@ class Renderer:
             text = f"{text}\n{links}" if text.strip() else links
         if kind == "msg" and sender == store.USER:
             arrow = self.attr.get("user_band", self.attr["user"])
-            hangs = []
-            body = wrap([("❯ ", arrow)], "  ", self._spans(text, hangs=hangs), room, hangs=hangs)
-            rows = quote + _rows(body, meta, band=True)
+            hangs, info = [], []
+            body = wrap([("❯ ", arrow)], "  ", self._spans(text, hangs=hangs), room, hangs=hangs, info=info)
+            rows = quote + _rows(_sourced(body, info, _written(text)), meta, band=True)
             events = self.tasks.get(message["id"], [])
             if events:
                 rows.append(([("  └  ", self.attr["dim"]),
@@ -321,19 +386,21 @@ class Renderer:
             mine = self.addressed_to_me(message)
             rows = [(header, meta, False)] + quote
 
-            hangs = []
-            body = wrap([("  ", 0)], "  ", self._spans(text, hangs=hangs), width, first_width=room, hangs=hangs)
+            hangs, info = [], []
+            body = wrap([("  ", 0)], "  ", self._spans(text, hangs=hangs), width, first_width=room, hangs=hangs,
+                        info=info)
             if mine:
                 body = [[("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:] for row in body]
-            rows += _rows(body)
+            rows += _rows(_sourced(body, info, _written(text)))
         elif self._folded(message, self.by_id):
             rows = []
         else:
             text, kind_name = self._proto_text(message)
             symbol = ("⚑ " if kind in ("claim", "release")
                       else "◷ " if message.get("todo_event") or message.get("todo_next") else "· ")
-            body = wrap([(symbol, self.attr["dim"])], "  ", self._refs(text, self.attr[kind_name]), room)
-            rows = _rows(body, meta)
+            info = []
+            body = wrap([(symbol, self.attr["dim"])], "  ", self._refs(text, self.attr[kind_name]), room, info=info)
+            rows = _rows(_sourced(body, info, text.split("\n")), meta)
         self.cache[message["id"]] = rows
         return rows
 
@@ -395,6 +462,7 @@ class Renderer:
         if width != self.cache_width:
             self.cache.clear()
             self.cache_width = width
+            self.selection = None
         messages = self.view if self.view is not None else self.messages
         for index in range(len(messages) - 1, -1, -1):
             message = messages[index]
@@ -448,10 +516,11 @@ class Renderer:
     def body_rows(self, width, height):
         ""
         need = height + self.scroll
-        rows, owners, exhausted = [], [], True
+        rows, owners, offsets, exhausted = [], [], [], True
         for message, block in self.blocks_backward(width):
             rows[:0] = block
             owners[:0] = [message["id"]] * len(block)
+            offsets[:0] = range(len(block))
             if len(rows) >= need:
                 exhausted = False
                 break
@@ -459,7 +528,73 @@ class Renderer:
             self.scroll = max(0, min(self.scroll, len(rows) - height))
         end = len(rows) - self.scroll
         self.row_owners = owners[max(0, end - height):end]
+        self.row_offsets = offsets[max(0, end - height):end]
         return rows[max(0, end - height):end]
+
+
+
+    def spot(self, y, x, clamp=False):
+        ""
+        index, column = y - self.rows_top, x - self.left
+        count = len(self.shown_rows)
+        if not count or not clamp and (column < 0 or not 0 <= index < count):
+            return None
+        if index < 0:
+            index, column = 0, 0
+        elif index >= count:
+            index, column = count - 1, sys.maxsize
+        return self.row_owners[index], self.row_offsets[index], max(0, column)
+
+    def selected_cells(self, key):
+        ""
+        if not self.selection:
+            return None
+        first, last = sorted(self.selection)
+        if not first[:2] <= key <= last[:2]:
+            return None
+        start = first[2] if key == first[:2] else 0
+        end = last[2] + 1 if key == last[:2] else sys.maxsize
+        return (start, end) if start < end else None
+
+    def selected_text(self):
+        ""
+        if not self.selection:
+            return ""
+        first, last = sorted(self.selection)
+        messages = []
+        for message, block in self.blocks_backward(self.cache_width or self.chat_width()):
+            if message["id"] < first[0]:
+                break
+            if message["id"] > last[0]:
+                continue
+            lines, group = [], []
+            for offset, (segments, _, _) in enumerate(block):
+                if not isinstance(segments, Source):
+                    continue
+                if group and segments.joint is None:
+                    lines.append(self._copied_line(group))
+                    group = []
+                group.append((segments, self.selected_cells((message["id"], offset))))
+            if group:
+                lines.append(self._copied_line(group))
+            lines = [line for line in lines if line is not None]
+            if lines:
+                messages.append("\n".join(lines))
+        return "\n\n".join(reversed(messages))
+
+    @staticmethod
+    def _copied_line(group):
+        ""
+        cuts = [(row, _cut(row, cells)) for row, cells in group if cells]
+        if not cuts:
+            return None
+        whole = len(cuts) == len(group) and cuts[0][1][1] and cuts[-1][1][2]
+        if whole:
+            return group[0][0].text
+        text = ""
+        for number, (row, (piece, _, _)) in enumerate(cuts):
+            text += (row.joint or "") + piece if number else piece
+        return text.rstrip() or None
 
     def clicked(self, y, x):
         ""
@@ -617,6 +752,13 @@ class Renderer:
             base = getattr(right, "base", right)
             self._put(y, x, base, self.attr["meta"] | (self.attr["band"] if band else 0))
 
+    def _put_selected(self, y, row, cells):
+        ""
+        segments, _, band = row
+        start, end = cells
+        for characters, attr, column, size in _clusters(segments):
+            if column >= segments.lead and column + size > start and column < end:
+                self._put(y, column, characters, self._band_attr(attr, band) | curses.A_REVERSE)
 
     def activity(self, width):
         if not self.presence:
@@ -782,8 +924,12 @@ class Renderer:
         self.drawn_rows, self.drawn_body = rows, body
         y = body - len(rows)
         self.rows_top, self.shown_rows = y, rows
-        for row in rows:
+        for index, row in enumerate(rows):
             self._put_row(y, row, width)
+            cells = self.selection and isinstance(row[0], Source) and self.selected_cells(
+                (self.row_owners[index], self.row_offsets[index]))
+            if cells:
+                self._put_selected(y, row, cells)
             y += 1
         self.hint_spot = None
         if hint:
@@ -987,15 +1133,18 @@ class Renderer:
         os.write(sys.stdout.fileno(), FRAME_START)
         self.win.noutrefresh()
         curses.doupdate()
+        if self.drag_mode:
+            os.write(sys.stdout.fileno(), self.drag_mode.encode())
+            self.drag_mode = None
         os.write(sys.stdout.fileno(), FRAME_END)
 
 
 class LinkAttr(int):
     ""
 
-    def __new__(cls, attr, target):
+    def __new__(cls, attr, target, mark=False):
         value = super().__new__(cls, attr)
-        value.target = target
+        value.target, value.mark = target, mark
         return value
 
 

@@ -366,6 +366,12 @@ class Screen(Renderer, Composer):
             if kind == "attach":
                 self.attached(result, error)
                 continue
+            if kind == "copy":
+                self.copied(result, error)
+                continue
+            if kind == "clipboard":
+                self.pasted(result, error)
+                continue
             if kind == "save":
                 if error:
                     self.saved_state = None

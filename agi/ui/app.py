@@ -14,6 +14,7 @@ import tty
 
 from agi import admin_view, gates, reminders, store
 from agi.ui import keys as modified
+from agi.ui.composer import DRAG_OFF
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
 from agi.ui.text import clean, fit
 
@@ -309,7 +310,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        sys.stdout.write("\x1b[?2004l\x1b[?1004l" + (modified.DISABLE if MODIFIED_KEYS else ""))
+        sys.stdout.write("\x1b[?2004l\x1b[?1004l" + DRAG_OFF + (modified.DISABLE if MODIFIED_KEYS else ""))
         sys.stdout.flush()
         if screen_box:
             _goodbye(screen_box[0])

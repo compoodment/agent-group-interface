@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from collections import namedtuple
 
 
 MENTION = re.compile(r"(?<![\w.])(@[\w-]+)")
@@ -98,7 +99,13 @@ def fit(text, width):
     return out + "…"
 
 
-def wrap(first, indent, segments, width, first_width=None, hangs=()):
+RowInfo = namedtuple("RowInfo", "line joint lead")
+RowInfo.__doc__ = """Where a wrapped row came from: its source line, what joins it to the row before (None: it starts
+its line; " " for a space the wrap dropped; "" inside a word or after a space it kept), and the cells of indent and
+hang the screen put in front of it."""
+
+
+def wrap(first, indent, segments, width, first_width=None, hangs=(), info=None):
     ""
     limit = width if first_width is None else min(width, first_width)
     rows, row = [], list(first)
@@ -106,8 +113,10 @@ def wrap(first, indent, segments, width, first_width=None, hangs=()):
     used = sum(text_width(text) for text, _ in first)
     fresh = True
     source = 0
+    if info is not None:
+        info.append(RowInfo(0, None, used))
 
-    def newline(hard=False):
+    def newline(hard=False, joint=" "):
         nonlocal row, used, limit, fresh, start
         fresh = False
         rows.append(row)
@@ -117,6 +126,8 @@ def wrap(first, indent, segments, width, first_width=None, hangs=()):
         row = ([(indent, 0)] if indent else []) + hang
         start = text_width(indent) + sum(text_width(text) for text, _ in hang)
         used, limit = start, width
+        if info is not None:
+            info.append(RowInfo(source + 1, None, start) if hard else RowInfo(source, joint, start))
 
 
 
@@ -150,7 +161,7 @@ def wrap(first, indent, segments, width, first_width=None, hangs=()):
         parts = token[1]
         size = sum(text_width(text) for text, _ in parts)
         if used + size > limit and used > start:
-            newline()
+            newline(joint="" if row and row[-1][0][-1:].isspace() else " ")
         if used + size > limit:
             for text, attr in parts:
                 begin, taken = 0, 0
@@ -159,7 +170,7 @@ def wrap(first, indent, segments, width, first_width=None, hangs=()):
                     if used + taken + cells > limit and (index > begin or used > start):
                         if index > begin:
                             row.append((text[begin:index], attr))
-                        newline()
+                        newline(joint="")
                         begin, taken = index, 0
                     taken += cells
                 if text[begin:]:

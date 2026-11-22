@@ -21,10 +21,6 @@ def _helper(*args, timeout=TIMEOUT_S):
     return done.stdout if done.returncode == 0 and done.stdout else None
 
 
-def clipboard_png():
-    return _helper("clipboard")
-
-
 def file_png(path):
     return _helper("file", path)
 
@@ -41,11 +37,6 @@ def _main(command, *args):
     gi.require_version("Gdk", "3.0")
     gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import GdkPixbuf
-    if command == "clipboard":
-        gi.require_version("Gtk", "3.0")
-        from gi.repository import Gdk, Gtk
-        pixbuf = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_image()
-        return _png(pixbuf) if pixbuf is not None else b""
     info, width, height = GdkPixbuf.Pixbuf.get_file_info(args[0])
     if info is None or width * height > MAX_PIXELS:
         return b""

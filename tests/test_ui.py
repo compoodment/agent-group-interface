@@ -495,28 +495,30 @@ class ChipTests(unittest.TestCase):
 
         import subprocess
         from unittest import mock
-        from agi.ui import composer, pixbuf
+        from agi.ui import clipboard, composer, pixbuf
         self.assertGreaterEqual(pixbuf.TIMEOUT_S, 15)
         slow = mock.Mock(side_effect=subprocess.TimeoutExpired("python3", pixbuf.TIMEOUT_S))
         with mock.patch.object(pixbuf.subprocess, "run", slow):
             with self.assertRaisesRegex(ValueError, "took too long"):
                 composer._attach_file("/tmp/drop.png")
             with self.assertRaisesRegex(ValueError, "took too long"):
-                composer._attach_clipboard()
+                composer._read_clipboard()
+            with self.assertRaisesRegex(ValueError, "took too long"):
+                clipboard.copy("words")
 
     def test_an_image_pasted_or_dropped_joins_the_draft_and_sends_with_it(self):
 
         import tempfile
         from unittest import mock
         from agi import store
-        from agi.ui import pixbuf
+        from agi.ui import clipboard, pixbuf
         ref = {"path": "attachments/" + "a" * 64 + ".png", "width": 1200, "height": 800}
         sent = []
         screen = self.screen()
         screen.drafts, screen.view, screen.scroll, screen.unseen = None, None, 0, {}
         screen.images, screen.attaching, screen.interacted = [], 0, False
         with tempfile.TemporaryDirectory() as folder, \
-                mock.patch.object(pixbuf, "clipboard_png", lambda: b"png"), \
+                mock.patch.object(clipboard, "read", lambda: ("image", b"png")), \
                 mock.patch.object(pixbuf, "file_png", lambda path: b"png"), \
                 mock.patch.object(store, "attach", lambda data: dict(ref)), \
                 mock.patch.object(store, "append_message",
@@ -648,6 +650,154 @@ class ChipTests(unittest.TestCase):
         self.assertEqual(screen.expand(screen.draft), typed + "p" * 1001)
         self.assertEqual(screen.chip_spans(), [(len(typed), len(typed) + 1)])
         self.assertIn("[Pasted text #1 · 1001 chars]", screen.composer_lines(80)[0][0])
+
+
+class SelectionTests(unittest.TestCase):
+    ""
+
+    def screen(self, *records, width=40):
+        import collections
+        from datetime import datetime, timedelta
+        screen = ChipTests.screen(self)
+        screen.win = type("Window", (), {"getmaxyx": lambda self: (24, width)})()
+        screen.attr = collections.defaultdict(int)
+        screen.messages, screen.by_id, screen.tasks, screen.refused, screen.marks = collections.deque(), {}, {}, False, {}
+        screen.view = screen.new_after = screen.cache_width = None
+        screen.scroll, screen.unseen, screen.left, screen.rail_shown = 0, {}, 0, False
+        screen.closing = screen.force_quit = False
+        start = datetime.now().astimezone() - timedelta(hours=1)
+        for number, (sender, text) in enumerate(records, 1):
+            screen._add({"id": number, "ts": (start + timedelta(minutes=10 * number)).isoformat(), "sender": sender,
+                         "kind": "msg", "text": text})
+        return screen
+
+    @staticmethod
+    def rows(screen, width=40):
+        ""
+        from agi.ui import render
+        return {message["id"]: [(n, "".join(t for t, _ in segments), isinstance(segments, render.Source))
+                                for n, (segments, _, _) in enumerate(block)]
+                for message, block in screen.blocks_backward(width)}
+
+    def test_whole_lines_copy_as_written_across_wrapping_and_messages(self):
+        screen = self.screen(("user", "my first line is long enough to wrap twice at forty columns\nshort one"),
+                             ("claude", "- a bullet that wraps past the edge of the screen\nrun `git status` then "
+                                        "**push** [the docs](https://example.org/a)"),
+                             ("codex", "↪ #2 the reply's own words"))
+        rows = self.rows(screen)
+        drawn = [text for _, text, _ in rows[1]]
+        self.assertTrue(any(text.startswith("  ") and "wrap" in text for text in drawn[1:]), drawn)
+        first = next(n for n, _, source in rows[1] if source)
+        last = rows[3][-1][0]
+        screen.selection = ((1, first, 0), (3, last, 39))
+        self.assertEqual(screen.selected_text(),
+                         "my first line is long enough to wrap twice at forty columns\nshort one\n\n"
+                         "- a bullet that wraps past the edge of the screen\n"
+                         "run `git status` then **push** [the docs](https://example.org/a)\n\n"
+                         "the reply's own words")
+        screen.selection = ((3, last, 39), (1, first, 0))
+        self.assertIn("short one", screen.selected_text())
+
+    def test_part_of_a_line_is_the_words_shown_joined_where_they_wrapped(self):
+        screen = self.screen(("user", "alpha beta gamma delta epsilon"), width=24)
+        rows = self.rows(screen, 24)
+        drawn = [(n, text) for n, text, source in rows[1] if source]
+        self.assertEqual([text.rstrip() for _, text in drawn], ["❯ alpha beta", "  gamma delta", "  epsilon"])
+        screen.selection = ((1, drawn[0][0], 8), (1, drawn[1][0], 6))
+        self.assertEqual(screen.selected_text(), "beta gamma")
+        screen.selection = ((1, drawn[0][0], 0), (1, drawn[2][0], 5))
+        self.assertEqual(screen.selected_text(), "alpha beta gamma delta epsi")
+        long = "".join(chr(97 + n % 26) for n in range(30))
+        screen = self.screen(("user", long), width=24)
+        rows = [n for n, _, source in self.rows(screen, 24)[1] if source]
+        self.assertEqual(len(rows), 3)
+        screen.selection = ((1, rows[0], 0), (1, rows[-1], 3))
+        self.assertEqual(screen.selected_text(), long[:12 + 12 + 2])
+
+    def test_part_of_a_list_item_leaves_out_its_bullet_and_the_link_hint(self):
+        screen = self.screen(("claude", "- see [the docs](https://example.org/a) and more words"), width=60)
+        row = next(n for n, _, source in self.rows(screen, 60)[1] if source)
+        drawn = dict((n, text) for n, text, _ in self.rows(screen, 60)[1])[row]
+        screen.selection = ((1, row, 0), (1, row, drawn.index(" and") + 3))
+        self.assertEqual(screen.selected_text(), "see the docs and")
+
+    def test_only_what_the_screen_adds_copies_nothing_and_ctrl_c_still_quits(self):
+        from unittest import mock
+        from agi.ui import clipboard
+        screen = self.screen(("claude", "words"), ("codex", "more words"))
+        header = next(n for n, text, _ in self.rows(screen)[2] if text.startswith("● codex"))
+        screen.selection = ((2, header, 0), (2, header, 30))
+        copied = []
+        with mock.patch.object(clipboard, "copy", copied.append):
+            self.assertTrue(screen.key("\x03"))
+            self.assertIsNone(screen.selection)
+            self.assertFalse(screen.key("\x03"))
+        self.assertEqual(copied, [])
+
+    def test_ctrl_c_copies_a_selection_and_then_quits_as_before(self):
+        from unittest import mock
+        from agi.ui import clipboard
+        screen = self.screen(("user", "one\ntwo\nthree"))
+        rows = [n for n, _, source in self.rows(screen)[1] if source]
+        screen.selection = ((1, rows[0], 0), (1, rows[-1], 39))
+        copied = []
+        with mock.patch.object(clipboard, "copy", copied.append):
+            self.assertTrue(screen.key("\x03"))
+            self.assertEqual((copied, screen.notes[0][0], screen.ctrl_c_at), (["one\ntwo\nthree"], "Copied 3 lines", 0))
+            self.assertIsNone(screen.selection)
+            self.assertTrue(screen.key("\x03"))
+            self.assertFalse(screen.key("\x03"))
+        with mock.patch.object(clipboard, "copy", mock.Mock(side_effect=ValueError("no desktop display to copy to"))):
+            screen.selection = ((1, rows[0], 0), (1, rows[0], 4))
+            screen.key("\x03")
+        self.assertEqual(screen.notes[0][:2], ("Not copied: no desktop display to copy to", "error"))
+
+    def test_a_drag_selects_a_click_still_clicks_and_esc_clears(self):
+        import curses
+        screen = self.screen(("user", "first message here"), ("claude", "second message here"))
+        screen.rows_top, screen.shown_rows = 0, screen.body_rows(40, 20)
+        texts = ["".join(t for t, _ in segments) for segments, _, _ in screen.shown_rows]
+        y1 = next(n for n, text in enumerate(texts) if "first message" in text)
+        y2 = next(n for n, text in enumerate(texts) if "second message" in text)
+        clicks = []
+        screen.clicked = lambda y, x: clicks.append((y, x))
+        events = lambda *items: screen.mouse_events.extend((0, x, y, 0, button) for y, x, button in items)
+        screen.mouse_events = collections.deque()
+        events((y1, 2, curses.BUTTON1_PRESSED), (y1, 2, curses.BUTTON1_RELEASED))
+        screen.key(curses.KEY_MOUSE), screen.key(curses.KEY_MOUSE)
+        self.assertEqual((clicks, screen.selection), ([(y1, 2)], None))
+        events((y1, 8, curses.BUTTON1_PRESSED), (y2, 4, curses.REPORT_MOUSE_POSITION),
+               (y2, 7, curses.REPORT_MOUSE_POSITION), (y2, 7, curses.BUTTON1_RELEASED))
+        for _ in range(4):
+            screen.key(curses.KEY_MOUSE)
+        self.assertEqual(clicks, [(y1, 2)])
+        self.assertEqual(screen.selected_text(), "message here\n\nsecond")
+        screen.escape()
+        self.assertIsNone(screen.selection)
+        events((y1, 8, curses.BUTTON1_PRESSED), (99, 0, curses.REPORT_MOUSE_POSITION))
+        screen.key(curses.KEY_MOUSE), screen.key(curses.KEY_MOUSE)
+        self.assertEqual(screen.selected_text(), "message here\n\nsecond message here")
+        events((99, 0, curses.BUTTON1_RELEASED))
+        screen.key(curses.KEY_MOUSE)
+
+        events((y2, 4, curses.BUTTON1_RELEASED))
+        screen.key(curses.KEY_MOUSE)
+        self.assertEqual((clicks[-1], screen.selection), ((y2, 4), None))
+        events((y1, 8, curses.REPORT_MOUSE_POSITION), (y1, 12, curses.REPORT_MOUSE_POSITION))
+        screen.key(curses.KEY_MOUSE), screen.key(curses.KEY_MOUSE)
+        self.assertEqual(screen.selected_text(), "messa")
+
+    def test_ctrl_v_pastes_the_clipboard_s_text_into_the_draft(self):
+        from unittest import mock
+        from agi.ui import clipboard
+        screen = self.screen()
+        screen.images, screen.attaching, screen.interacted = [], 0, False
+        with mock.patch.object(clipboard, "read", lambda: ("text", "copied\r\nwords")):
+            screen.key("\x16")
+        self.assertEqual(screen.draft, "copied\nwords")
+        with mock.patch.object(clipboard, "read", lambda: None):
+            screen.key("\x16")
+        self.assertEqual((screen.draft, screen.notes[0][0]), ("copied\nwords", "The clipboard is empty"))
 
 
 def curses_key(name):
@@ -2504,6 +2654,83 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: self.row(screen, 1)))
         screen.pump(2.5)
         self.assertEqual(self.marks(screen), "")
+
+
+def private_display(test):
+    ""
+    import shutil
+    import importlib.util
+    if not shutil.which("Xvfb") or importlib.util.find_spec("gi") is None:
+        test.skipTest("needs Xvfb and python3-gi")
+    server = subprocess.Popen(["Xvfb", "-displayfd", "1", "-nolisten", "tcp", "-screen", "0", "320x200x24"],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    test.addCleanup(lambda: (server.kill(), server.wait(), server.stdout.close()))
+    if not select.select([server.stdout], [], [], 15)[0]:
+        test.fail("Xvfb didn't start")
+    return ":" + server.stdout.readline().decode().strip()
+
+
+class ClipboardTests(ScreenCase):
+    ""
+
+    def test_the_owner_keeps_the_text_until_something_else_is_copied(self):
+        from unittest import mock
+        from agi.ui import clipboard
+        display = private_display(self)
+        with mock.patch.dict(os.environ, {"DISPLAY": display}):
+            first = clipboard.copy("as written ✓\n  indented")
+            self.assertEqual(clipboard.read(), ("text", "as written ✓\n  indented"))
+            second = clipboard.copy("newer")
+            self.assertTrue(waited(lambda: not os.path.exists(f"/proc/{first}"), 10), "the old owner stayed")
+            self.assertEqual(clipboard.read(), ("text", "newer"))
+            self.assertTrue(os.path.exists(f"/proc/{second}"))
+        with mock.patch.dict(os.environ, {"DISPLAY": ":"}):
+            with self.assertRaisesRegex(ValueError, "no desktop display"):
+                clipboard.copy("nowhere")
+
+    def test_a_drag_copies_with_ctrl_c_and_the_text_outlives_the_screen(self):
+        from unittest import mock
+        from agi.ui import clipboard
+        display = private_display(self)
+        screen = self.open(rows=20, cols=60, DISPLAY=display)
+        screen.chat("say", "--from", "codex", "the zebra words wrap across the rows of this narrow screen, as long "
+                                              "messages do\n- second zebra line")
+        self.assertTrue(screen.until(lambda: "second zebra line" in screen.term.text()))
+
+        self.assertIn(b"\x1b[?1006;1000h", screen.raw)
+        self.assertGreater(screen.raw.find(b"\x1b[?1002h"), screen.raw.find(b"\x1b[?1006;1000h"))
+        lines = screen.term.text().splitlines()
+        top = next(n for n, line in enumerate(lines) if "the zebra" in line)
+        bottom = next(n for n, line in enumerate(lines) if "second zebra line" in line)
+        x = lines[top].index("the zebra")
+        mark = len(screen.raw)
+        for event in (f"0;{x + 1};{top + 1}M", f"32;{x + 5};{top + 2}M", f"32;50;{bottom + 1}M", f"0;50;{bottom + 1}m"):
+            screen.type(f"\x1b[<{event}", 0.1)
+
+        self.assertTrue(screen.until(lambda: re.search(rb"\x1b\[0(;\d+)*;7(;\d+)*m", screen.raw[mark:])))
+        self.assertNotIn("/reply", screen.term.text())
+        screen.type("\x03")
+        self.assertTrue(screen.until(lambda: "Copied 2 lines" in screen.term.text(), 20))
+        self.assertNotIn("ctrl+c again", screen.term.text())
+        os.kill(screen.pid, signal.SIGKILL)
+        os.waitpid(screen.pid, 0)
+        expected = "the zebra words wrap across the rows of this narrow screen, as long messages do\n- second zebra line"
+        with mock.patch.dict(os.environ, {"DISPLAY": display}):
+            self.assertEqual(clipboard.read(), ("text", expected))
+        other = ChatScreen(os.path.join(self.folder.name, "other"), rows=20, cols=60, DISPLAY=display)
+        self.others.append(other)
+        other.type("\x16")
+        self.assertTrue(other.until(lambda: "second zebra line" in other.term.text(), 20))
+        other.type("\r")
+        self.assertTrue(other.until(lambda: other.messages()))
+        self.assertEqual(other.messages()[-1]["text"], expected)
+
+
+def waited(condition, seconds):
+    end = time.time() + seconds
+    while time.time() < end and not condition():
+        time.sleep(0.05)
+    return condition()
 
 
 class LatencyTests(ScreenCase):
