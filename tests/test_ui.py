@@ -959,6 +959,10 @@ class DraftEditingTests(unittest.TestCase):
         for keys in ("\n", "b", "\n", "c", "\n"):
             screen.newline() if keys == "\n" else screen.insert(keys)
         self.assertEqual(screen.draft, "1a\n2b\n3c\n4")
+        for text, expected in (("1a\n2b", "1a\n2b\n3"), ("2b\n1a", "2b\n1a\n2"), ("notes\n1a\n2b\n3c", "notes\n1a\n2b\n3c\n4")):
+            screen = self.typed(text)
+            screen.newline()
+            self.assertEqual(screen.draft, expected, text)
 
     def test_a_new_line_on_a_lone_next_number_ends_the_answers(self):
         screen = self.typed("1a\n2b\n3")
@@ -966,7 +970,8 @@ class DraftEditingTests(unittest.TestCase):
         self.assertEqual((screen.draft, screen.cursor), ("1a\n2b\n", 6))
 
     def test_words_that_start_with_a_number_and_a_letter_are_not_answers(self):
-        for text in ("3d printing", "2b", "1am", "1st", "12ab", "see 1a", "1a\n3b"):
+        for text in ("3d printing", "2b", "1am", "1st", "12ab", "see 1a", "1a\n3b", "2b\n3d printing",
+                     "1a\n3b\n4c", "1a\nnotes\n2b"):
             screen = self.typed(text)
             screen.newline()
             self.assertEqual(screen.draft, text + "\n", text)
