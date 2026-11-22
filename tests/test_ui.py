@@ -2334,6 +2334,7 @@ class ChatScreenTests(ScreenCase):
         screen = self.open(60, **env)
         screen.type("hello\r")
         self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
+        self.assertLeftOnTheRule(screen, "sending…")
         start = time.time()
         screen.type("\x1b[5~")
         self.assertTrue(screen.until(lambda: "Esc to jump" in screen.term.text(), 3))
@@ -2598,10 +2599,16 @@ class ChatScreenTests(ScreenCase):
             screen.pump(2.0)
             self.assertLess(ticks() - before, 20, f"{mode}: busy while idle")
 
+    def assertLeftOnTheRule(self, screen, text):
+        line = next(line for line in screen.term.text().splitlines() if text in line)
+        chat = line.split("│", 1)[-1]
+        self.assertTrue(chat.startswith("─") and chat.index(text) <= 3, line)
+
     def test_two_press_hints_expire_without_typing(self):
         screen = self.open()
         screen.type("\x03")
         self.assertTrue(screen.until(lambda: "ctrl+c again to quit" in screen.term.text()))
+        self.assertLeftOnTheRule(screen, "ctrl+c again to quit")
         self.assertTrue(screen.until(lambda: "ctrl+c again to quit" not in screen.term.text(), 5))
 
     def test_quit_restores_the_terminal(self):

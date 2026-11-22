@@ -959,12 +959,23 @@ class Renderer:
                 x += text_width(text) + 3
             y += 1
         self._put(y, 0, "─" * width, self.attr["rule"])
-        if rule_note is not None:
-            text = fit(rule_note[0], width - (16 if self.sending else 4))
-            self._put(y, 1, f" {text} ", self.attr[rule_note[1]])
-            self.note_spots += [(y, *spot) for spot in self.note_links(text, 2)]
+
+
+        x = 1
+        status = []
         if self.sending:
-            self._put(y, max(0, width - 12), " sending… ", self.attr["sending"])
+            status.append(("sending…", self.attr["sending"]))
+        if time.time() - self.ctrl_c_at < QUIT_WINDOW:
+            status.append(("ctrl+c again to quit", self.attr["dim"]))
+        elif self.draft and time.time() - self.esc_at < QUIT_WINDOW:
+            status.append(("esc again to clear", self.attr["dim"]))
+        for text, attr in status:
+            self._put(y, x, f" {text} ", attr)
+            x += text_width(text) + 3
+        if rule_note is not None and x + 6 < width:
+            text = fit(rule_note[0], width - x - 3)
+            self._put(y, x, f" {text} ", self.attr[rule_note[1]])
+            self.note_spots += [(y, *spot) for spot in self.note_links(text, x + 1)]
         y += 1
         composer_top = y
         for number in range(shown):
@@ -980,10 +991,6 @@ class Renderer:
         chat_left, self.left, width = self.left, 0, full
         left, left_attr = self.footer()
         hints = "? for shortcuts · ctrl+j newline"
-        if time.time() - self.ctrl_c_at < QUIT_WINDOW:
-            hints = "ctrl+c again to quit"
-        elif self.draft and time.time() - self.esc_at < QUIT_WINDOW:
-            hints = "esc again to clear"
         self._put(y, 2, left, left_attr)
         if text_width(left) + text_width(hints) + 6 <= width:
             self._put(y, width - text_width(hints) - 1, hints, self.attr["dim"])
