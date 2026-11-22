@@ -2687,7 +2687,7 @@ class ChatScreenTests(ScreenCase):
         self.assertEqual(self.marks(screen), "")
 
 
-def private_display(test):
+def private_display(test, server_too=False):
     ""
     import shutil
     import importlib.util
@@ -2698,7 +2698,33 @@ def private_display(test):
     test.addCleanup(lambda: (server.kill(), server.wait(), server.stdout.close()))
     if not select.select([server.stdout], [], [], 15)[0]:
         test.fail("Xvfb didn't start")
-    return ":" + server.stdout.readline().decode().strip()
+    display = ":" + server.stdout.readline().decode().strip()
+    return (display, server) if server_too else display
+
+
+def ask_clipboard(display, target):
+    ""
+    script = (
+        "import sys, gi\n"
+        "gi.require_version('Gtk', '3.0')\n"
+        "from gi.repository import Gdk, Gtk\n"
+        "board = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)\n"
+        "if sys.argv[1] == 'TARGETS':\n"
+        "    found, targets = board.wait_for_targets()\n"
+        "    sys.stdout.buffer.write(' '.join(t.name() for t in targets).encode() if found else b'')\n"
+        "else:\n"
+        "    got = board.wait_for_contents(Gdk.Atom.intern(sys.argv[1], False))\n"
+        "    sys.stdout.buffer.write(b'+' + got.get_data() if got is not None and got.get_length() >= 0 else b'')\n")
+    done = subprocess.run([sys.executable, "-I", "-c", script, target], capture_output=True, timeout=30,
+                          env={**os.environ, "DISPLAY": display, "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1"})
+    if target == "TARGETS":
+        return done.stdout.decode().split() or None
+    return done.stdout[1:] if done.stdout else None
+
+
+def resident_kb(pid):
+    with open(f"/proc/{pid}/status") as status:
+        return int(next(line for line in status if line.startswith("VmRSS:")).split()[1])
 
 
 class ClipboardTests(ScreenCase):
@@ -2718,6 +2744,89 @@ class ClipboardTests(ScreenCase):
         with mock.patch.dict(os.environ, {"DISPLAY": ":"}):
             with self.assertRaisesRegex(ValueError, "no desktop display"):
                 clipboard.copy("nowhere")
+
+    def test_any_text_round_trips_in_every_form_it_offers(self):
+        from unittest import mock
+        from agi.ui import clipboard
+        display = private_display(self)
+        words = "emoji 🙂🎉, 日本語, café\n\ttabbed ✓"
+        with mock.patch.dict(os.environ, {"DISPLAY": display}):
+            clipboard.copy(words)
+            self.assertEqual(clipboard.read(), ("text", words))
+        listed = ask_clipboard(display, "TARGETS")
+        for name in ("TARGETS", "UTF8_STRING", "text/plain;charset=utf-8", "STRING", "TEXT"):
+            self.assertIn(name, listed)
+        self.assertEqual(ask_clipboard(display, "UTF8_STRING"), words.encode())
+        self.assertEqual(ask_clipboard(display, "text/plain;charset=utf-8"), words.encode())
+        self.assertEqual(ask_clipboard(display, "STRING"), "emoji ??, ???, café\n\ttabbed ?".encode("latin-1"))
+        self.assertEqual(ask_clipboard(display, "TEXT"), words.encode())
+        self.assertIsNone(ask_clipboard(display, "image/png"))
+        with mock.patch.dict(os.environ, {"DISPLAY": display}):
+            clipboard.copy("café")
+        self.assertEqual(ask_clipboard(display, "TEXT"), "café".encode("latin-1"))
+
+    def test_the_owner_ends_when_another_program_copies_or_the_display_goes(self):
+        from unittest import mock
+        from agi.ui import clipboard
+        display, server = private_display(self, server_too=True)
+        with mock.patch.dict(os.environ, {"DISPLAY": display}):
+            owner = clipboard.copy("ours")
+        taker = ("import gi\ngi.require_version('Gtk', '3.0')\nfrom gi.repository import Gdk, Gtk\n"
+                 "board = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)\nboard.set_text('theirs', -1)\n"
+                 "print(board.wait_for_text(), flush=True)\n")
+        took = subprocess.run([sys.executable, "-I", "-c", taker], capture_output=True, text=True, timeout=30,
+                              env={**os.environ, "DISPLAY": display, "GDK_BACKEND": "x11", "NO_AT_BRIDGE": "1"})
+        self.assertEqual(took.stdout.strip(), "theirs")
+
+        self.assertTrue(waited(lambda: not os.path.exists(f"/proc/{owner}"), 5), "the owner stayed")
+        with mock.patch.dict(os.environ, {"DISPLAY": display}):
+            owner = clipboard.copy("ours again")
+        server.kill()
+        self.assertTrue(waited(lambda: not os.path.exists(f"/proc/{owner}"), 5), "the owner outlived the display")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("DISPLAY", None)
+            with self.assertRaisesRegex(ValueError, "no desktop display to copy to .DISPLAY isn't set"):
+                clipboard.copy("nowhere")
+
+    def test_the_owner_stays_small(self):
+        from unittest import mock
+        from agi.ui import clipboard
+        if not os.path.exists(f"/proc/{os.getpid()}/status"):
+            self.skipTest("needs /proc")
+        display = private_display(self)
+        with mock.patch.dict(os.environ, {"DISPLAY": display}):
+            owner = clipboard.copy("a few words ✓")
+            self.assertEqual(clipboard.read(), ("text", "a few words ✓"))
+        self.assertLess(resident_kb(owner), 20 * 1024)
+
+    def test_text_bigger_than_one_request_is_refused_and_the_clipboard_kept(self):
+        from unittest import mock
+        from agi.ui import clipboard
+        display = private_display(self)
+        with mock.patch.dict(os.environ, {"DISPLAY": display}):
+            owner = clipboard.copy("kept")
+            with self.assertRaisesRegex(ValueError, "^too much text to copy at once$"):
+                clipboard.copy("x" * (16 << 20))
+            self.assertEqual(clipboard.read(), ("text", "kept"))
+            self.assertTrue(os.path.exists(f"/proc/{owner}"))
+
+    def test_the_event_structs_match_xlib_h(self):
+        import ctypes
+        from agi.ui import clipboard_owner as owner
+        if ctypes.sizeof(ctypes.c_long) != 8:
+            self.skipTest("the offsets below are for 64-bit Linux")
+
+
+        self.assertEqual(ctypes.sizeof(owner.XEvent), 24 * 8)
+        for struct, fields, size in (
+                (owner.SelectionRequestEvent, ("owner", "requestor", "selection", "target", "property", "time"), 80),
+                (owner.SelectionEvent, ("requestor", "selection", "target", "property", "time"), 72),
+                (owner.SelectionClearEvent, ("window", "selection", "time"), 56),
+                (owner.PropertyEvent, ("window", "atom", "time", "state"), 64)):
+            self.assertEqual([getattr(struct, name).offset for name in ("type", "serial", "send_event", "display")],
+                             [0, 8, 16, 24])
+            self.assertEqual([getattr(struct, name).offset for name in fields], list(range(32, 32 + 8 * len(fields), 8)))
+            self.assertEqual(ctypes.sizeof(struct), size)
 
     def test_a_drag_copies_with_ctrl_c_and_the_text_outlives_the_screen(self):
         from unittest import mock
