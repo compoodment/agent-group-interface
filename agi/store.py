@@ -2613,27 +2613,37 @@ def _watch_lost(events):
     return False
 
 
-def wait_for_change(after_id, timeout=25):
+def wait_for_change(after_id, timeout=25, *, wake_when=None):
     _integer(after_id, "after_id")
     if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout < 0:
         raise ValueError("timeout must be a finite non-negative number")
     _prepare()
+    def watching():
+        if wake_when is None:
+            return _inotify()
 
-    fd = _inotify()
+
+        return _inotify((CHAT_DIR, DATA_DIR), event_mask=0x00000FC6)
+
+    def wake_ready():
+        return (wake_when is not None and wake_when()) or bool(read_messages(after_id, limit=1))
+
+
+    fd = watching()
     deadline = time.monotonic() + timeout
     try:
 
         signature = _signature() if fd is None else None
-        if read_messages(after_id, limit=1):
+        if wake_ready():
             return True
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return bool(read_messages(after_id, limit=1))
+                return wake_ready()
             if fd is None:
                 time.sleep(min(0.5, remaining))
                 current = _signature()
-                if current == signature:
+                if current == signature and wake_when is None:
                     continue
                 signature = current
             else:
@@ -2642,7 +2652,7 @@ def wait_for_change(after_id, timeout=25):
                 except InterruptedError:
                     continue
                 if not ready:
-                    return bool(read_messages(after_id, limit=1))
+                    return wake_ready()
                 lost = False
                 try:
                     while True:
@@ -2655,9 +2665,9 @@ def wait_for_change(after_id, timeout=25):
                     pass
                 if lost:
                     os.close(fd)
-                    fd = _inotify()
+                    fd = watching()
                     signature = _signature() if fd is None else None
-            if read_messages(after_id, limit=1):
+            if wake_ready():
                 return True
     finally:
         if fd is not None:

@@ -11,7 +11,7 @@ TIMEOUT = 60
 
 
 def _path():
-    return store.DATA_DIR / "presence" / "claude-probe.json"
+    return store.DATA_DIR / ".claude-delivery-test.json"
 
 
 def _read():
@@ -49,6 +49,11 @@ def status():
     return _state(_read(), time.time())
 
 
+def pending_for(session):
+    current = status()
+    return current["state"] == "queued" and current["session"] == session
+
+
 def request():
     ""
     with store._locked(exclusive=True):
@@ -57,7 +62,6 @@ def request():
             raise ValueError("Join the Claude session before testing its delivery.")
         if status()["state"] in ("queued", "sent"):
             raise ValueError("A Claude delivery test is already pending.")
-        store._presence_directory()
         record = dict(id=uuid.uuid4().hex, session=current["session"], revision=current["revision"],
                       expires_at=time.time() + TIMEOUT, sent_at=None, confirmed_at=None)
         store._atomic_json(_path(), record)

@@ -1,11 +1,13 @@
 ""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -71,6 +73,25 @@ class UsabilityServicesTests(unittest.TestCase):
         membership.resume("claude")
         self.assertEqual(delivery_probe.status()["state"], "cancelled")
         self.assertIsNone(delivery_probe.take_pending("primary", pending["revision"]))
+
+    def test_probe_wakes_the_native_wait_without_appending_to_chat(self):
+        membership.observe("claude", "primary")
+        membership.request_join("claude", "primary")
+        listening = threading.Event()
+        select = store.select.select
+
+        def watch(*args):
+            listening.set()
+            return select(*args)
+
+        with (ThreadPoolExecutor(max_workers=1) as pool,
+              mock.patch.object(store.select, "select", side_effect=watch)):
+            future = pool.submit(store.wait_for_change, 0, 4,
+                                 wake_when=lambda: delivery_probe.pending_for("primary"))
+            self.assertTrue(listening.wait(2))
+            delivery_probe.request()
+            self.assertTrue(future.result(timeout=2))
+        self.assertEqual(store.read_messages(), [])
 
     def test_resume_command_targets_the_selected_provider_conversation(self):
         session = "11111111-1111-4111-8111-111111111111"
