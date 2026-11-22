@@ -100,7 +100,7 @@ class ChannelTest(unittest.TestCase):
         self.start()
         self.assertEqual(self.request("nope/nothing")["error"]["code"], -32601)
 
-    def relaunch_from_a_copy(self):
+    def relaunch_from_a_copy(self, run_from=None):
         ""
         import shutil
         self.proc.stdin.close()
@@ -110,8 +110,9 @@ class ChannelTest(unittest.TestCase):
         shutil.copytree(ROOT / "agi", copy / "agi", ignore=shutil.ignore_patterns("__pycache__"))
         for name in ("VERSION", "CHANGELOG.md"):
             shutil.copy(ROOT / name, copy / name)
-        env = dict(self.env, PYTHONPATH=str(copy), CHANNEL_CODE_CHECK_S="0.2", CHANNEL_SETTLE_CODE_S="0.4")
-        self.proc = subprocess.Popen([sys.executable, "-P", "-m", "agi.claude_channel"], cwd=copy, env=env,
+        start = run_from(copy) if run_from else copy
+        env = dict(self.env, PYTHONPATH=str(start), CHANNEL_CODE_CHECK_S="0.2", CHANNEL_SETTLE_CODE_S="0.4")
+        self.proc = subprocess.Popen([sys.executable, "-P", "-m", "agi.claude_channel"], cwd=start, env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      text=True)
         self.lines, self.raw, self.next_id = queue.Queue(), [], 1
@@ -145,6 +146,35 @@ class ChannelTest(unittest.TestCase):
         delivered = self.notification(ARRIVES)
         self.assertIn("after the restart", json.dumps(delivered))
         self.assertNotIn("before the change", json.dumps(delivered))
+
+    def test_an_update_that_moves_the_current_link_takes_over(self):
+
+
+
+        import shutil
+        prefix = Path(self.directory.name) / "install"
+
+        def install(copy):
+            (prefix / "versions").mkdir(parents=True)
+            shutil.copytree(copy, prefix / "versions" / "a")
+            shutil.copytree(copy, prefix / "versions" / "b")
+            new = prefix / "versions" / "b" / "agi" / "claude_channel.py"
+            new.write_text(new.read_text().replace(
+                'TOOLS = [\n', 'TOOLS = [\n    tool("chat_probe", "A tool only the new version has.", {}),\n', 1))
+            (prefix / "current").symlink_to("versions/a")
+            return prefix / "current"
+
+        self.relaunch_from_a_copy(install)
+        self.start()
+        pid = self.proc.pid
+        self.assertNotIn("chat_probe", self.tool_names())
+        (prefix / "current.new").symlink_to("versions/b")
+        os.replace(prefix / "current.new", prefix / "current")
+        deadline = time.time() + 20
+        while time.time() < deadline and "chat_probe" not in self.tool_names():
+            time.sleep(0.3)
+        self.assertIn("chat_probe", self.tool_names())
+        self.assertEqual(self.proc.pid, pid)
 
     def test_broken_new_code_keeps_the_running_version(self):
         source = self.relaunch_from_a_copy()

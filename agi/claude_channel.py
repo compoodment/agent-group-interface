@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from agi import reminders, store, updates
+from agi import __version__, reminders, store, updates
 from agi.mcp_stdio import MAX_REQUEST, StdioServer, tool
 
 REACH_EVERY = 30
@@ -327,6 +327,7 @@ def main():
     if os.environ.pop("AGI_CHANNEL_RESUMED", None):
         channel.initialized = True
         channel.resumed_from = int(os.environ.pop("AGI_CHANNEL_DELIVERED", "0") or 0)
+        log(f"now running {__version__} from {Path(__file__).resolve().parent.parent}")
         channel.on_initialized()
         channel.send(dict(jsonrpc="2.0", method="notifications/tools/list_changed"))
     channel.serve()
