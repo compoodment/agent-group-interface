@@ -33,10 +33,10 @@ class CardTests(unittest.TestCase):
 
     def test_a_fresh_chat_says_none_everywhere_and_keeps_the_rules(self):
         shown = self.card()
-        self.assertIn("Requests you hold: none", shown)
+        self.assertIn("You hold: nothing", shown)
         self.assertIn("Up to you next: no to-dos", shown)
         self.assertIn("codex holds: nothing", shown)
-        self.assertIn("Unread for you since #0: none", shown)
+        self.assertIn("New for you since #0: nothing", shown)
         self.assertIn("Rules that keep slipping:", shown)
 
     def test_it_shows_what_is_held_waiting_and_unread_and_only_for_that_agent(self):
@@ -72,7 +72,7 @@ class CardTests(unittest.TestCase):
         self.agi("say", "--from", "user", f"↪ #{question} 1a")
         answer = newest()
         shown = self.card()
-        self.assertIn(f"#{direction} first the site, then the release", shown)
+        self.assertIn(f"per #{direction}: first the site, then the release", shown)
         self.assertIn("next: render Install at four sizes", shown)
         self.assertIn(f"#{question} AGI: 1a (in #{answer})", shown)
         self.assertIn(f"codex holds:\n  #{request} @codex please take the release", shown)
@@ -84,6 +84,38 @@ class CardTests(unittest.TestCase):
         self.agi("say", "--from", "user", "↪ #1 the second")
         self.assertIn("user: ↪ #1 the second", self.card("codex"))
 
+
+    def test_next_leads_with_its_full_action_and_the_newer_direction_it_cites(self):
+
+
+        import time
+        newest = lambda: json.loads(self.agi("log", "--last", "1").splitlines()[-1])["id"]
+        self.agi("say", "--from", "user", "an old request from long ago")
+        old = newest()
+        self.agi("say", "--from", "user", "↪ #1 the release before the other project, please")
+        newer = newest()
+        action = (f"Verify the site against the release, then ask for the go; release before the other project "
+                  f"(#{newer}). Only then publish, and only after checking every install link resolves.")
+        self.agi("todo", "add", "--as", "claude", "--owner", "claude", "--source", str(old), "--project", "AGI",
+                 "--title", "A future dated one", "--next-action", "later", "--next-actor", "claude",
+                 "--due-at", str(int(time.time()) + 5 * 86400))
+        added = json.loads(self.agi("todo", "add", "--as", "claude", "--owner", "claude", "--source", str(old),
+                                    "--project", "AGI", "--title", "Ship the release", "--next-action", action,
+                                    "--next-actor", "claude"))
+        self.agi("todo", "next", "--as", "claude", str(added["id"]))
+        self.agi("say", "--from", "user", "please hand this over")
+        request = newest()
+        self.agi("take", "--as", "codex", str(request))
+        self.agi("release-task", "--as", "codex", str(request), "--to", "claude", "--note", "yours now",
+                 "--result", "half", "--check", "read it", "--skills", "none, because a test")
+        shown = self.card()
+        first = shown.index("Up to you next")
+        self.assertLess(shown.index("Ship the release", first), shown.index("A future dated one", first))
+        self.assertIn("· Next", shown)
+        self.assertIn("every install link resolves.", shown)
+        self.assertIn(f"per #{newer}: the release before the other project", shown)
+        self.assertNotIn(f"per #{old}:", shown.split("A future dated one")[0])
+        self.assertIn(f"handed to you: #{request} please hand this over", shown)
 
 if __name__ == "__main__":
     unittest.main()
