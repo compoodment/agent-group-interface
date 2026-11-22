@@ -306,7 +306,7 @@ def seed(data, count):
     ""
     folder = Path(data) / "chat"
     folder.mkdir(parents=True)
-    day = time.strftime("%Y-%m-%d")
+    day = "2026-01-05"
     words = "paste store cache wrap screen claim task review café 日本語 🙂 merged tests pass".split()
     with (folder / f"{day}.jsonl").open("w") as log:
         for number in range(1, count + 1):
