@@ -63,6 +63,25 @@ class BridgeTests(unittest.TestCase):
             membership.leave('codex')
             self.assertEqual(bridge.delivery_health()['state'], 'left')
 
+    def test_join_retries_only_an_unacknowledged_failed_wake_in_the_current_session(self):
+        message = self.user()['id']
+        self.controller.tick()
+        queued = bridge._state()['pending']
+        with mock.patch.object(bridge, 'running', return_value=True):
+            selected = bridge.resume()
+            self.assertEqual(bridge._state()['pending'], queued)
+            bridge._update(pending=dict(queued, phase='failed'), status='error')
+            self.assertEqual(bridge.resume()['revision'], selected['revision'])
+            retried = bridge._state()['pending']
+            self.assertEqual(retried, dict(queued, phase='prepared', attempts=0, retry_at=0))
+            self.assertEqual(store.get_ack('codex'), 0)
+            self.controller.tick()
+            self.assertEqual(self.calls[-1][1]['id'], queued['id'])
+            store.set_ack('codex', message)
+            bridge._update(pending=dict(queued, phase='failed'), status='error')
+            bridge.resume()
+            self.assertEqual(bridge._state()['pending']['phase'], 'failed')
+
     def test_silence_self_posts_and_control_records_never_wake_model(self):
         self.controller.tick();store.append_message('codex','self echo')
         store.append_message('codex','README.md','claim');store.append_message('codex','README.md','release')

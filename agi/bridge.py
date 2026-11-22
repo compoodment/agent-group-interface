@@ -498,7 +498,9 @@ def resume(session=None):
     ""
     with store._file_lock(_directory() / 'manager.lock'):
         if running():
-            return membership.resume('codex', session)
+            selected = membership.resume('codex', session)
+            _retry_pending(failed_revision=selected['revision'])
+            return selected
         previous = membership.status('codex')
         thread = session or previous['session']
         if thread is None:
@@ -538,11 +540,24 @@ def refresh():
         return _launch_locked(thread)
 
 
+def _retry_pending(*, failed_revision=None):
+
+    with store._locked(), store._file_lock(_directory() / 'state.lock'):
+        state = _state()
+        pending = state['pending']
+        if not pending or not _accepts(state, pending['id'], state['thread']):
+            return
+        if pending['kind'] == 'messages' and store._ack('codex') >= pending['through']:
+            return
+        if failed_revision is not None and (pending.get('revision') != failed_revision or
+                                            (pending['phase'] != 'failed' and state['status'] != 'error')):
+            return
+        state.update(pending=dict(pending, attempts=0, phase='prepared', retry_at=0), error='')
+        store._atomic_json(_directory() / 'codex.json', state)
+
+
 def retry():
-    state = _state()
-    pending = state['pending']
-    if pending and _accepts(state, pending['id'], state['thread']):
-        _update(pending=dict(pending, attempts=0, phase='prepared', retry_at=0), error='')
+    _retry_pending()
     return status()
 
 
