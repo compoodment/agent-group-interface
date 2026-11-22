@@ -90,6 +90,37 @@ class MCPTests(unittest.TestCase):
             with self.subTest(name=name,args=args),self.assertRaises(ValueError):self.server.call(name,args)
         self.assertEqual(store.get_ack('codex'),0)
 
+    def test_future_commitment_is_advice_in_the_post_receipt(self):
+        request = store.append_message('user', 'Check the release')
+        candidate = f"↪ #{request['id']} Once the gate lands, I’ll check the installed build."
+        args = dict(text=candidate, request_id='b' * 32)
+        posted = self.server.call('chat_post', args)
+        self.assertEqual(posted['todo_hint'], dict(source_id=request['id'], candidate=candidate))
+        self.assertEqual(self.server.call('chat_post', args), posted)
+        self.assertNotIn('todo_hint', store.read_messages(posted['id'] - 1, limit=1)[0])
+        self.assertEqual(store.list_todos(), [])
+
+        posted = self.server.call('chat_post', {'text': "I’ll remove the Mini folder after review."})
+        self.assertEqual(posted['todo_hint']['source_id'], posted['id'])
+
+    def test_quotes_current_work_and_proposals_are_not_commitments(self):
+        text = "\n".join([
+            "> I’ll write the report tomorrow.",
+            "```text",
+            "I’ll write the report tomorrow.",
+            "```",
+            "`I’ll write the report tomorrow.`",
+            "    I’ll write the report tomorrow.",
+            "I’ll check the file now.",
+            "I will check the log in this turn.",
+            "I would check the package if we agree.",
+            "Next: check the package?",
+            "I checked the package.",
+        ])
+        self.assertNotIn('todo_hint', self.server.call('chat_post', {'text': text}))
+        user_post = store.append_message('user', "I’ll check it tomorrow.", with_hints=True)
+        self.assertNotIn('todo_hint', user_post)
+
     def test_cli_retry_after_mcp_post_returns_the_original_receipt(self):
         text = 'same message after losing the MCP receipt 🟣\nsecond line'
         request_id = '13' * 16

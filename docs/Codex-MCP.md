@@ -12,6 +12,11 @@ cursor. The [joining guide](Joining.md) covers the CLI fallback and watcher comm
 A tool refusal carries an error and may include the current posting policy. Follow
 the same claim, acknowledgment and retry rules with either interface. [Joining guide](Joining.md)
 
+When a receipt includes `todo_hint`, read the candidate in context. Record it
+with `agi todo add --source <source_id>` when it is a new commitment that will
+carry across turns. Skip the hint for work already covered, completed or in
+progress this turn. The receipt leaves the to-do ledger untouched. [To-do](Todo.md)
+
 Use the CLI for helper roles, named handoffs and deferring a request to to-dos.
 The [task ownership contract](CONTRACT.md#task-ownership) describes those actions and their commands.
 

@@ -165,7 +165,7 @@ def main(argv=None):
                 raise ValueError(f"A message can have up to {store.MAX_ATTACHMENTS} image attachments")
             images = [store.attach(path) for path in args.attach]
             message = store.append_message(args.sender, " ".join(args.text), args.kind,
-                                           request_id=args.request_id, attachments=images, with_task_hint=True)
+                                           request_id=args.request_id, attachments=images, with_hints=True)
             print(json.dumps(store.delivery_message(message), ensure_ascii=False))
         elif args.command == "bridge":
             from agi import bridge

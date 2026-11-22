@@ -155,7 +155,7 @@ class Channel(StdioServer):
                 text = args.get("text")
                 if not isinstance(text, str):
                     return "error: text must be a string", True
-                row = store.append_message(AGENT, text, with_task_hint=True)
+                row = store.append_message(AGENT, text, with_hints=True)
                 return f"posted #{row['id']}{task_hint(row.get('task_hint'))}", False
             if name == "chat_ack":
                 store.set_ack(AGENT, args.get("id"))

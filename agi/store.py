@@ -46,6 +46,12 @@ TASK_KEY = re.compile(r"task:[1-9][0-9]*")
 REMINDER_ID = re.compile(r"[0-9a-f]{32}")
 MAX_REMINDER_NOTE = 500
 _REPLY_PREFIX = re.compile(r"^↪ #([0-9]{1,12})\s+")
+_PROMISE_PREFIX = re.compile(r"^(?:(?:↪ #\d+|@\w+|[-*]|\d+[.)])\s+)+")
+_PROMISE = re.compile(
+    r"^(?:(?:after|before|once|when|if|on the next)\b[^.?!]{1,160}?[, ]\s*)?"
+    r"(?:i['’]ll|we['’]ll|i will|we will|i['’]m going to)\s+\w", re.IGNORECASE,
+)
+_IMMEDIATE = re.compile(r"\b(?:now|right away|in this turn)\b", re.IGNORECASE)
 _GUARD_NOTICE = "Agent loop guard: "
 _RATE_NOTICE = "Agent rate guard: "
 _PAUSE_NOTICE = "Agent pause guard: "
@@ -954,7 +960,7 @@ def mentioned_agents(text):
     return result
 
 
-def _prose_lines(text):
+def _prose_lines(text, *, keep_inline_code=False):
     ""
     fence = None
     for line in text.splitlines():
@@ -968,7 +974,7 @@ def _prose_lines(text):
             continue
         if line.lstrip().startswith('>') or line.startswith(('    ', '\t')):
             continue
-        yield _without_inline_code(line)
+        yield line if keep_inline_code else _without_inline_code(line)
 
 
 def mentioned(text, names):
@@ -1024,20 +1030,41 @@ def _task_doing(value):
     return value.strip()
 
 
-def _with_task_hint(message, messages, include):
+def _task_hint(message, messages):
     target_id = message.get("reply_to")
-    if not include or target_id is None or message["sender"] not in AGENTS:
-        return message
+    if target_id is None:
+        return None
     summary = _summary(messages)
     key = f"task:{target_id}"
     claim = summary["tasks"].get(key)
     if claim is None or claim["kind"] != "claim" or claim["sender"] == message["sender"]:
-        return message
+        return None
     doing = summary["task_actions"].get(key, {}).get("doing")
-    return dict(message, task_hint={"id": target_id, "owner": claim["sender"], "doing": doing})
+    return {"id": target_id, "owner": claim["sender"], "doing": doing}
 
 
-def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_task_hint=False):
+def _todo_hint(message):
+    ""
+    for line in _prose_lines(message["text"], keep_inline_code=True):
+        prose = _without_inline_code(line.strip())
+        prose = _PROMISE_PREFIX.sub("", prose).strip("*_")
+        if _PROMISE.match(prose) and not _IMMEDIATE.search(prose):
+            return {"source_id": message.get("reply_to", message["id"]), "candidate": line.strip()}
+    return None
+
+
+def _with_receipt_hints(message, messages):
+    if message["kind"] != "msg" or message["sender"] not in AGENTS:
+        return message
+    receipt = dict(message)
+    if hint := _task_hint(message, messages):
+        receipt["task_hint"] = hint
+    if hint := _todo_hint(message):
+        receipt["todo_hint"] = hint
+    return receipt
+
+
+def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_hints=False):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
@@ -1084,7 +1111,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                         or existing.get("attachments", []) != images):
                     raise ValueError("request_id was already used for different message content")
                 _sync_committed_logs()
-                return _with_task_hint(_copy_message(existing), messages, with_task_hint)
+                receipt = _copy_message(existing)
+                return _with_receipt_hints(receipt, messages) if with_hints else receipt
         if task_id is not None and kind == "claim":
             source = _record_at(messages, task_id)
             if source is None or source["sender"] != USER or source["kind"] != "msg":
@@ -1128,7 +1156,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         for ref in images:
             _check_attachment_file(ref)
         record = _write_record(sender, text, kind, messages, request_id, attachments=images, doing=doing)
-        return _with_task_hint(record, messages, with_task_hint)
+        return _with_receipt_hints(record, messages) if with_hints else record
 
 
 def take_task(agent, msg_id, *, doing=None):

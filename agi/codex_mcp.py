@@ -9,7 +9,8 @@ TOOLS = [
     tool('chat_read', 'Read inbox after my ack, or history after an explicit id. Exact text and local image paths. No automatic ack.',
          dict(after=dict(type='integer', minimum=0), limit=dict(type='integer', minimum=1, maximum=1000),
               format=dict(type='string', enum=['compact', 'json']))),
-    tool('chat_post', 'Post as the configured agent; optionally claim/release a file. Posting policy applies.',
+    tool('chat_post', 'Post as the configured agent or claim/release a file. Posting policy applies. '
+         'For a todo_hint, check the quoted commitment and record a to-do only if it is new and carries across turns.',
          dict(text=dict(type='string', minLength=1), kind=dict(type='string', enum=['msg', 'claim', 'release']),
               request_id=dict(type='string', pattern='^[0-9a-f]{32}$')), ['text']),
     tool('chat_ack', 'Acknowledge only messages handled; never past an unhandled message.',
@@ -59,8 +60,8 @@ class Server(StdioServer):
             if args.get('kind', 'msg') not in ('msg', 'claim', 'release'):
                 raise ValueError('Only msg, claim and release can be posted')
             row = store.append_message(self.agent, args['text'], args.get('kind', 'msg'),
-                                       request_id=args.get('request_id'), with_task_hint=True)
-            return {key:row[key] for key in ('id','sender','kind','task_hint') if key in row}
+                                       request_id=args.get('request_id'), with_hints=True)
+            return {key:row[key] for key in ('id','sender','kind','task_hint','todo_hint') if key in row}
         if name == 'chat_ack':
             store.set_ack(self.agent, args['id'])
             return dict(acked=store.get_ack(self.agent))
