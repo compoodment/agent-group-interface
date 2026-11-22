@@ -6,15 +6,16 @@ import os
 import queue
 import re
 import threading
+import textwrap
 import time
 from collections import deque
 
-from agi import store, ui_state
+from agi import store, ui_state, updates
 from agi.ui import composer
 from agi.ui.composer import QUIT_WINDOW, Composer
 from agi.ui import sound
 from agi.ui.desktop import Desktop
-from agi.ui.render import Renderer
+from agi.ui.render import RAIL_WIDTH, Renderer
 from agi.ui.text import ME, TASK, clean, fit
 
 
@@ -108,6 +109,7 @@ class Screen(Renderer, Composer):
         self.scroll = 0
         self.unseen = {}
         self.notes = []
+        self.whatsnew = self.release_board = None
         self.help = False
         self.asked = False
         self.esc_at = self.ctrl_c_at = 0
@@ -266,6 +268,11 @@ class Screen(Renderer, Composer):
 
 
     def open_state(self):
+        try:
+            quiet = os.environ.get("AGI_RELEASE_NOTICE") == "0"
+            self.whatsnew = None if quiet else updates.unread_release(store.USER)
+        except (ValueError, OSError):
+            self.whatsnew = None
         try:
             marker = ui_state.get_read_marker()
             self.marked = self.seen = marker
@@ -504,6 +511,38 @@ class Screen(Renderer, Composer):
 
     def gates_visible(self):
         return self.notes == getattr(self, "gate_board", None)
+
+    def show_release(self):
+        ""
+        release = updates.current_release()
+        if release is None:
+            self.note("No release notes for this version.")
+            return
+        width = max(20, self.win.getmaxyx()[1] - (RAIL_WIDTH + 1 if self.rail_shown else 0) - 4)
+        rows = [(f"AGI {release['version']} · {release['date']} · Esc closes", "key")]
+        items = []
+        for line in release["markdown"].splitlines():
+            bare = line.strip()
+            if items and bare and items[-1] and not bare.startswith(("- ", "* ", "#")):
+                items[-1] += " " + bare
+            else:
+                items.append(bare)
+        for item in items:
+            if item.startswith("#"):
+                rows.append((item.lstrip("# "), "key"))
+                continue
+            rows += [(text, "dim") for text in textwrap.wrap(item, width, subsequent_indent="  ")] or [("", "dim")]
+        self.notes = self.release_board = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
+        self.acknowledge_release(release["version"])
+
+    def acknowledge_release(self, version=None):
+        version = version or (self.whatsnew or {}).get("version")
+        self.whatsnew = None
+        if version:
+            try:
+                updates.acknowledge_release(store.USER, version)
+            except (ValueError, OSError) as error:
+                self.note(f"Couldn't record that you've read it: {error}", "error")
 
     def show_gates(self):
         self.notes = self.gate_board = [("Checking integration gates…", "dim", composer.UNTIL_KEY)]

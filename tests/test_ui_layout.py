@@ -362,9 +362,9 @@ class TranscriptTests(ScreenCase):
         self.assertIn("zebra", screen.term.text())
         screen.type("my answer\r")
         self.assertTrue(screen.until(lambda: any(m["text"] == "my answer" for m in screen.messages())))
-        screen.pump(0.5)
+
+        self.assertTrue(screen.until(lambda: "❯ my answer" not in screen.term.text()))
         self.assertIn("zebra", screen.term.text())
-        self.assertNotIn("❯ my answer", screen.term.text())
 
 
 class LinkTests(ScreenCase):

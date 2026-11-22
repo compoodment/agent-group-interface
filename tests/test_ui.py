@@ -184,7 +184,7 @@ class ChatScreen:
     def __init__(self, data, rows=24, cols=80, background=None, **env):
         self.data = data
 
-        self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **{"AGI_SOUND_CMD": "agi-test-no-sound", **env})
+        self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **{"AGI_SOUND_CMD": "agi-test-no-sound", "AGI_RELEASE_NOTICE": "0", **env})
         if background is None:
             self.env.setdefault("AGI_THEME", "dark")
         else:
@@ -1981,6 +1981,43 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "#1 codex:" in screen.term.text()))
         quoted = next(line for line in screen.term.text().splitlines() if "#1 codex:" in line)
         self.assertNotIn("─", quoted)
+
+    def test_whats_new_shows_once_until_read_or_hidden(self):
+
+
+        from agi import updates
+        if updates.current_release() is None:
+            self.skipTest("this checkout's version has no dated changelog entry")
+        version = updates.current_release()["version"]
+        screen = self.open(AGI_RELEASE_NOTICE="1")
+        self.assertTrue(screen.until(lambda: f"new in AGI {version}" in screen.term.text()))
+        screen.type("/whatsnew\r")
+
+
+        self.assertTrue(screen.until(lambda: "Esc closes" in screen.term.text()
+                                     and f"new in AGI {version}" not in screen.term.text()))
+        screen.type("\x1b")
+        self.assertTrue(screen.until(lambda: "Esc closes" not in screen.term.text()))
+        screen.quit()
+        again = self.open(AGI_RELEASE_NOTICE="1")
+        again.pump(0.5)
+        self.assertNotIn(f"new in AGI {version}", again.term.text())
+        again.type("/whatsnew\r")
+        self.assertTrue(again.until(lambda: f"AGI {version} ·" in again.term.text()))
+
+    def test_esc_hides_the_new_version_line_for_good(self):
+        from agi import updates
+        if updates.current_release() is None:
+            self.skipTest("this checkout's version has no dated changelog entry")
+        version = updates.current_release()["version"]
+        screen = self.open(AGI_RELEASE_NOTICE="1")
+        self.assertTrue(screen.until(lambda: f"new in AGI {version}" in screen.term.text()))
+        screen.type("\x1b")
+        self.assertTrue(screen.until(lambda: f"new in AGI {version}" not in screen.term.text()))
+        screen.quit()
+        again = self.open(AGI_RELEASE_NOTICE="1")
+        again.pump(0.5)
+        self.assertNotIn(f"new in AGI {version}", again.term.text())
 
     def test_mentions_notify_the_desktop_only_when_unfocused(self):
         record = os.path.join(self.folder.name, "notified.txt")

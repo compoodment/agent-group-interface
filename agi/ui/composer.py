@@ -37,6 +37,7 @@ COMMAND_HELP = {
     "/todo": ("", "work promised for later: yours first, then each owner's"),
     "/gates": ("", "integration locks and waiting branches"),
     "/remind": ("N 30m [note]", "set a deadline or a gate reminder"), "/unremind": ("N", "cancel a task reminder"),
+    "/whatsnew": ("", "what's new in this version"),
     "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
 ARGUMENT_CHOICES = {
@@ -685,6 +686,8 @@ class Composer:
             self.note("Draft cleared · ↑ brings it back")
             self.esc_at = 0
             return
+        if getattr(self, "whatsnew", None) and not self.notes:
+            self.acknowledge_release()
         self.notes = []
         self.esc_at = now
 
@@ -1344,6 +1347,8 @@ class Composer:
                            "off": "Sound off"}[argument])
             elif command == "/find":
                 self.find(argument)
+            elif command == "/whatsnew":
+                self.show_release()
             elif command == "/claims":
                 self.note("; ".join(f"{path} → {who}" for path, who in sorted(self.claims.items()))
                           or "No active claims.", until_key=True)
