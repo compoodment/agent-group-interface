@@ -100,6 +100,9 @@ PASTE_START, PASTE_END = "[200~", "[201~"
 PASTE_IDLE = 2.0
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")
 CHIP_CHARS, CHIP_LINES = 1000, 12
+
+
+ANSWER = re.compile(r"([ \t]*)(\d{1,2})[a-zA-Z](?=[ \t,.;:!?)]|\Z)")
 LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])(?:[ \t]+|(?=\n|\Z))|([-*\u2022])[ \t]+)")
 HISTORY_KEYS = {curses.KEY_SR: -1, curses.KEY_SF: 1,
                 b"kUP": -1, b"kDN": 1, b"kUP3": -1, b"kDN3": 1, b"kUP5": -1, b"kDN5": 1}
@@ -539,6 +542,8 @@ class Composer:
         ""
         if self.busy():
             return
+        if self._answer_newline():
+            return
         found = LIST_ITEM.match(self.draft, self._line_bounds()[0])
         if not found or self.cursor < found.end():
             self.insert("\n")
@@ -551,6 +556,25 @@ class Composer:
             return
         indent, number, style, bullet = found.groups()
         self.insert("\n" + indent + (f"{int(number) + 1}{style}" if number else bullet) + " ")
+
+    def _answer_newline(self):
+        ""
+        start, end = self._line_bounds()
+        if self.cursor != end:
+            return False
+        above = self.draft[self.draft.rfind("\n", 0, start - 1) + 1:start - 1] if start else None
+        before = ANSWER.match(above) if above is not None else None
+        follows = lambda number: before and int(before.group(2)) + 1 == number
+        line = self.draft[start:end]
+        found = ANSWER.match(line)
+        if found and (found.group(2) == "1" or follows(int(found.group(2)))):
+            self.insert("\n" + found.group(1) + str(int(found.group(2)) + 1))
+            return True
+        lone = re.fullmatch(r"[ \t]*(\d{1,2})", line)
+        if lone and follows(int(lone.group(1))):
+            self.cut(start, end)
+            return True
+        return False
 
     def word_left(self):
         while self.cursor and self.draft[self.cursor - 1].isspace():

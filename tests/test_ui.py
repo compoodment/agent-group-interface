@@ -947,6 +947,33 @@ class DraftEditingTests(unittest.TestCase):
             screen.newline()
             self.assertEqual((screen.draft, screen.cursor), (expected, len(expected)))
 
+    def test_a_new_line_after_an_answer_starts_the_next_number(self):
+
+        for text, expected in (("1a", "1a\n2"), ("1b but bluer", "1b but bluer\n2"), ("1a\n2c", "1a\n2c\n3"),
+                               ("notes\n1A.", "notes\n1A.\n2"), ("  1a", "  1a\n  2")):
+            for press in (lambda s: s.key("\n"), lambda s: s.alt_keys()["\r"](), lambda s: s.newline()):
+                screen = self.typed(text)
+                press(screen)
+                self.assertEqual((screen.draft, screen.cursor), (expected, len(expected)), text)
+        screen = self.typed("1a")
+        for keys in ("\n", "b", "\n", "c", "\n"):
+            screen.newline() if keys == "\n" else screen.insert(keys)
+        self.assertEqual(screen.draft, "1a\n2b\n3c\n4")
+
+    def test_a_new_line_on_a_lone_next_number_ends_the_answers(self):
+        screen = self.typed("1a\n2b\n3")
+        screen.newline()
+        self.assertEqual((screen.draft, screen.cursor), ("1a\n2b\n", 6))
+
+    def test_words_that_start_with_a_number_and_a_letter_are_not_answers(self):
+        for text in ("3d printing", "2b", "1am", "1st", "12ab", "see 1a", "1a\n3b"):
+            screen = self.typed(text)
+            screen.newline()
+            self.assertEqual(screen.draft, text + "\n", text)
+        screen = self.typed("1a", cursor=1)
+        screen.newline()
+        self.assertEqual(screen.draft, "1\na")
+
     def test_a_new_line_elsewhere_is_plain(self):
         for text, cursor in (("4.5 apples", None), ("-5 degrees", None), ("*bold*", None), ("4. four", 1)):
             screen = self.typed(text, cursor)
