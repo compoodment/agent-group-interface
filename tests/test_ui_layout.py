@@ -171,6 +171,18 @@ class NarrowScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "new" not in next(
             (line for line in screen.term.text().splitlines() if "▼" in line), "")))
 
+    def test_the_shortcuts_hint_shows_once_at_any_width(self):
+
+        for cols, where in ((100, -1), (34, None)):
+            screen = self.open(0, rows=20, cols=cols)
+            self.assertTrue(screen.until(lambda: "Message clau" in screen.term.text()))
+            screen.pump(0.3)
+            lines = screen.term.text().splitlines()
+            self.assertEqual(sum("? for shortcuts" in line for line in lines), 1, (cols, lines))
+            if where is not None:
+                self.assertIn("? for shortcuts", lines[where])
+            screen.quit()
+
     def test_history_hint_is_cut_not_dropped(self):
         seed(self.data, 1200)
         log = next((Path(self.data) / "chat").glob("*.jsonl"))

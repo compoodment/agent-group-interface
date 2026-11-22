@@ -31,7 +31,8 @@ HELP = ["Enter send · Ctrl+J or Alt+Enter new line (continues 1. and - lists) �
         "Scroll/PgUp/PgDn · drag selects, Ctrl+C copies · Esc to latest · Ctrl+W word · Ctrl+C ×2",
         "Ctrl+V pastes text or an image; a dropped file attaches · Backspace at the start drops the last",
         "/reply N · /find · /custom 10 1 60 · /mode normal|wait · /pause · /export"]
-PLACEHOLDER = "Message claude and codex · @ to mention · ? for shortcuts"
+PLACEHOLDER = "Message claude and codex · @ to mention"
+SHORTCUTS_HINT = "? for shortcuts · ctrl+j newline"
 
 
 PARTICIPANTS = ("claude", "codex", "admin")
@@ -1001,13 +1002,16 @@ class Renderer:
             self._put(y, 0, prefix, self.attr["user"])
             self._put(y, 2, lines[index], 0)
             y += 1
+
+        footer_has_hint = text_width(self.footer()[0]) + text_width(SHORTCUTS_HINT) + 6 <= full
         if not self.draft:
-            self._put(composer_top, 2, fit(PLACEHOLDER, width - 3), self.attr["dim"])
+            placeholder = PLACEHOLDER if footer_has_hint else "? for shortcuts · " + PLACEHOLDER
+            self._put(composer_top, 2, fit(placeholder, width - 3), self.attr["dim"])
         self._put(y, 0, "─" * width, self.attr["rule"])
         y += 1
         chat_left, self.left, width = self.left, 0, full
         left, left_attr = self.footer()
-        hints = "? for shortcuts · ctrl+j newline"
+        hints = SHORTCUTS_HINT
         self._put(y, 2, left, left_attr)
         if text_width(left) + text_width(hints) + 6 <= width:
             self._put(y, width - text_width(hints) - 1, hints, self.attr["dim"])
