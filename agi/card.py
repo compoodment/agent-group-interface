@@ -36,7 +36,10 @@ def card(agent):
     ""
     other = next(name for name in store.AGENTS if name != agent)
     now = datetime.datetime.now()
-    lines = [f"AGI · where {agent} stands · {now.strftime('%a %d %b %H:%M')}"]
+
+
+    lines = [f"AGI · where {agent} stands · {now.strftime('%a %d %b %H:%M')}",
+             "Reference from AGI's records, not a new task: carry on with what you were doing; use this to check it."]
     cache = {}
 
     def message(message_id):
@@ -89,6 +92,17 @@ def card(agent):
         for task in held:
             doing = f" · doing: {_first_line(task['doing'], 40)}" if task.get("doing") else ""
             lines.append(f"  #{task['id']} {_first_line(task['text'], 60)}{doing}")
+
+
+    theirs = next((item for item in reversed(store.read_tail(200)) if item["sender"] == other and item["kind"] == "msg"),
+                  None)
+    if theirs:
+        ago = max(0, int((now - datetime.datetime.fromisoformat(theirs["ts"]).replace(tzinfo=None)).total_seconds() // 60))
+        words = re.sub(r"^↪ #[0-9]+\s*", "", theirs["text"])
+        lines.append(f"  {other}'s last update: #{theirs['id']}, {ago} min ago: {_first_line(words, 66)}")
+    their_next = next((item for item in store.list_todos() if item["next_actor"] == other and item.get("is_next")), None)
+    if their_next:
+        lines.append(f"  {other}'s Next: T{their_next['id']} {_first_line(their_next['title'], 60)}")
     handed = [task for task in tasks if task["state"] == "released" and task.get("handoff_to") == agent]
     for task in handed:
         lines.append(f"  handed to you: #{task['id']} {_first_line(task['text'], 60)}")

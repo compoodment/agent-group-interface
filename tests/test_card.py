@@ -53,7 +53,8 @@ class CardTests(unittest.TestCase):
         self.assertIn("Follow up the thing", shown)
         self.assertNotIn("Codex's own thing", shown)
         self.assertIn("codex: @claude a question for you", shown)
-        self.assertNotIn("nobody in particular", shown)
+        self.assertNotIn("nobody in particular", shown.split("Up to you next")[0])
+        self.assertIn("codex's last update: #", shown)
         self.assertIn("Codex's own thing", self.card("codex"))
 
     def test_it_adds_direction_next_actions_decisions_and_the_other_agents_claims(self):
@@ -116,6 +117,7 @@ class CardTests(unittest.TestCase):
         self.assertIn(f"per #{newer}: the release before the other project", shown)
         self.assertNotIn(f"per #{old}:", shown.split("A future dated one")[0])
         self.assertIn(f"handed to you: #{request} please hand this over", shown)
+        self.assertIn("not a new task: carry on with what you were doing", shown)
 
 if __name__ == "__main__":
     unittest.main()
