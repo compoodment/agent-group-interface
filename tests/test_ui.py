@@ -1115,8 +1115,11 @@ class JoinLeaveTests(unittest.TestCase):
         screen.presence = {"claude": {"state": "idle", "reachable": True, "member": member}, "codex": {}}
         self.assertEqual(screen.activity(80)[0][0], "○ claude left · /join claude")
         self.assertEqual(screen.activity(80)[1][0], "○ codex away")
-        member.update(joined=True, pending="s2", pending_reachable=True)
+        member.update(joined=True, pending="s2", pending_reachable=True, reachable=True)
         self.assertEqual(screen.activity(80)[0][0], "○ claude idle · another session wants to join: /join claude")
+        member.update(reachable=False, pending=None)
+        screen.presence["claude"]["reachable"] = False
+        self.assertEqual(screen.activity(80)[0][0], "○ claude connection stopped · /who")
 
 
 class CatchUpAndFindTests(unittest.TestCase):

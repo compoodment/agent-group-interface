@@ -804,6 +804,10 @@ class Renderer:
             member = info.get("member") or {}
             if member.get("session") and not member.get("joined"):
                 text, attr = f"○ {agent} left" + (f" · {task}" if task else "") + f" · /join {agent}", self.attr["dim"]
+            elif member.get("joined") and not member.get("reachable") and state != "working":
+
+                text, attr = (f"○ {agent} connection stopped" + (f" · {task}" if task else "") + " · /who",
+                              self.attr["error"] if "error" in self.attr else self.attr["dim"])
             if member.get("pending") and member.get("pending_reachable"):
                 text += f" · another session wants to join: /join {agent}"
             if info.get("note"):
