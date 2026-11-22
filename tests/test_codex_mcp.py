@@ -17,6 +17,10 @@ sys.path.insert(0, str(ROOT))
 from agi import codex_mcp, store
 
 
+TOOL_NAMES = {"chat_read", "chat_post", "chat_ack", "chat_release_notes", "chat_task",
+              "chat_task_evidence", "chat_status"}
+
+
 class MCPTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='agi-mcp-', dir=SCRATCH)
@@ -171,7 +175,7 @@ class MCPTests(unittest.TestCase):
         replies=[json.loads(line) for line in self.server.output.getvalue().splitlines()]
         self.assertEqual([r.get('error',{}).get('code') for r in replies[:2]],[-32700,-32002])
         self.assertEqual(replies[2]['result']['protocolVersion'],'2025-11-25')
-        self.assertEqual(len(replies[3]['result']['tools']),6)
+        self.assertEqual({tool['name'] for tool in replies[3]['result']['tools']}, TOOL_NAMES)
         self.assertEqual(replies[4]['error']['code'],-32602)
         self.assertTrue(replies[5]['result']['isError'])
         self.assertEqual(replies[6]['result'],{})
@@ -224,7 +228,7 @@ class MCPTests(unittest.TestCase):
             reply=json.loads(proc.stdout.readline());self.assertEqual(reply['id'],ident);return reply['result']
         try:
             request(1,'initialize',{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}})
-            self.assertEqual(len(request(2,'tools/list',{})['tools']),6)
+            self.assertEqual({tool['name'] for tool in request(2,'tools/list',{})['tools']}, TOOL_NAMES)
             result=request(3,'tools/call',{'name':'chat_post','arguments':{'text':'stdio\nexact'}})
             self.assertFalse(result['isError']);self.assertEqual(json.loads(result['content'][0]['text'])['sender'],'codex');self.assertEqual(store.read_messages()[-1]['text'],'stdio\nexact')
             proc.stdin.close();self.assertEqual(proc.wait(5),0)
