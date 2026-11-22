@@ -20,3 +20,10 @@ reference and retry arguments.
 ## Choosing what is next
 
 ## Edits and durability
+
+Mutations use the existing chat lock and journal. The timed notice uses
+the existing reminder scheduler and respects the posting policy. Changing
+the deadline schedules the new time. Clearing the deadline or completing the
+item cancels delivery. A timed notice leaves the item and its prerequisites
+as recorded. See [task reminders](CONTRACT.md#task-reminders) for which
+programs drive delivery.
