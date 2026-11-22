@@ -489,6 +489,20 @@ class ChipTests(unittest.TestCase):
             screen.submit(screen.draft)
         self.assertEqual(sent, ["line 1\n" + "x\n" * 11 + "x"])
 
+    def test_a_slow_image_helper_says_it_took_too_long_not_that_the_picture_is_bad(self):
+
+
+        import subprocess
+        from unittest import mock
+        from agi.ui import composer, pixbuf
+        self.assertGreaterEqual(pixbuf.TIMEOUT_S, 15)
+        slow = mock.Mock(side_effect=subprocess.TimeoutExpired("python3", pixbuf.TIMEOUT_S))
+        with mock.patch.object(pixbuf.subprocess, "run", slow):
+            with self.assertRaisesRegex(ValueError, "took too long"):
+                composer._attach_file("/tmp/drop.png")
+            with self.assertRaisesRegex(ValueError, "took too long"):
+                composer._attach_clipboard()
+
     def test_an_image_pasted_or_dropped_joins_the_draft_and_sends_with_it(self):
 
         import tempfile

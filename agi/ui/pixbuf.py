@@ -3,7 +3,8 @@ import os
 import subprocess
 import sys
 
-TIMEOUT_S = 4
+TIMEOUT_S = 15
+
 MAX_PIXELS = 16_000_000
 ADDRESS_SPACE = 1536 << 20
 
@@ -13,6 +14,8 @@ def _helper(*args, timeout=TIMEOUT_S):
         done = subprocess.run([sys.executable, "-m", "agi.ui.pixbuf", *map(str, args)], capture_output=True,
                               timeout=timeout, stdin=subprocess.DEVNULL,
                               cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    except subprocess.TimeoutExpired:
+        raise ValueError("reading the image took too long; try again") from None
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout if done.returncode == 0 and done.stdout else None
