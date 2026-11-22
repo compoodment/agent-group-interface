@@ -90,6 +90,61 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.dispatch_todo_answers(), [])
         self.assertEqual(store.list_todos(), [updated])
 
+    def test_following_checks_wait_for_a_claim_and_keep_the_exact_gate(self):
+        request = self.user('Check the candidate before closing this request')['id']
+        when = 1_796_000_000
+        commit, head = 'a' * 40, 'b' * 40
+
+        def following(title, **fields):
+            return store.add_todo('codex', request, 'AGI', title, 'codex', 'Inspect the candidate',
+                                  follow_request=True, **fields)
+
+        with self.assertRaisesRegex(ValueError, 'claimed by its owner'):
+            following('Timed replay', due_at=when)
+        store.take_task('codex', request)
+        timed = following('Timed replay', due_at=when)
+        with mock.patch.object(store.gate_reminders, 'validate_commit', return_value=commit):
+            gate = following('Exact revision', wait_for=f'gate:AGI:{commit}')
+        with self.assertRaisesRegex(ValueError, 'independent to-do'):
+            store.defer_task('codex', request, [timed['id']], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        store.release_task('codex', request, handoff_to='claude', result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        self.assertIsNone(store.next_reminder_deadline(when))
+        self.assertEqual(store.dispatch_due_reminders(when), [])
+        with mock.patch.object(store.gate_reminders, 'main_head') as resolve:
+            self.assertEqual(store.dispatch_todo_waiters(), [])
+            resolve.assert_not_called()
+
+        store.take_task('claude', request)
+        self.assertEqual({item['owner'] for item in store.list_todos()}, {'claude'})
+        notice, = store.dispatch_due_reminders(when)
+        self.assertEqual(notice['todo_check']['id'], timed['id'])
+        self.assertTrue(store.addressed_to(notice, 'claude'))
+        self.assertFalse(store.addressed_to(notice, 'codex'))
+        with (mock.patch.object(store.gate_reminders, 'main_head', return_value=head),
+              mock.patch.object(store.gate_reminders, 'is_ancestor', return_value=True) as reaches):
+            ready, = store.dispatch_todo_waiters()
+            reaches.assert_called_once_with('AGI', commit, head)
+            self.assertEqual(ready['todo_event']['id'], gate['id'])
+            self.assertEqual(ready['todo_event']['actor'], 'claude')
+        importlib.reload(store)
+        self.assertEqual(store.dispatch_due_reminders(when), [])
+        self.assertEqual(store.dispatch_todo_waiters(), [])
+
+    def test_finishing_request_cancels_linked_checks_without_touching_ordinary_todos(self):
+        request = self.user('Check before release')['id']
+        store.take_task('codex', request)
+        when = 1_796_000_000
+        following = store.add_todo('codex', request, 'AGI', 'Linked check', 'codex', 'Check it',
+                                   due_at=when, follow_request=True)
+        ordinary = store.add_todo('codex', request, 'AGI', 'Independent check', 'codex', 'Check later', due_at=when)
+        store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        importlib.reload(store)
+        self.assertEqual(store.list_todos(), [ordinary])
+        rows = {row['id']: row for row in store.list_todos(include_done=True)}
+        self.assertEqual(rows[following['id']]['result'], TASK_RESULT)
+        notice, = store.dispatch_due_reminders(when)
+        self.assertEqual(notice['todo_check']['id'], ordinary['id'])
+
     def test_todo_persists_source_deadline_and_outcome(self):
         item = self.add_item(due_at=1_796_000_000, reference='docs/Checklist.md')
         self.assertEqual(item['project'], 'Editor')

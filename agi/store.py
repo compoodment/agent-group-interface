@@ -682,6 +682,7 @@ def _summary(messages):
                     else:
                         actions.pop(text, None)
                     task_id = int(text[5:])
+                    _refresh_following_todos(result, task_id, message)
                     if message.get("done"):
                         for agent in AGENTS:
                             helpers.pop((task_id, agent), None)
@@ -693,6 +694,29 @@ def _summary(messages):
         return result
 
 
+def _refresh_following_todos(summary, task_id, event):
+    if event["kind"] != "claim" and not event.get("done"):
+        return
+    items = summary["todos"]
+    for number, item in items.items():
+        if not item.get("follow_request") or item["source_id"] != task_id or item["result"] is not None:
+            continue
+        if event.get("done"):
+            result = event.get("result") or f"Request #{task_id} completed"
+            changed = dict(item, result=result, next_actor=None)
+            changed.pop("wait_for", None)
+            summary["todo_checks"].pop(number, None)
+        elif item["owner"] != event["sender"]:
+            recipient = event["sender"] if item["next_actor"] == item["owner"] else item["next_actor"]
+            changed = dict(item, owner=event["sender"], next_actor=recipient)
+        else:
+            continue
+        if summary["next_todos"].get(item["owner"]) == number:
+            del summary["next_todos"][item["owner"]]
+        summary["todo_answers"].pop(number, None)
+        items[number] = dict(changed, revision=event["id"], updated_at=event["ts"])
+
+
 def _finish_deferred_tasks(summary, item, completion):
     ""
     for key, release in summary["tasks"].items():
@@ -700,8 +724,9 @@ def _finish_deferred_tasks(summary, item, completion):
         if (release.get("done") or item["id"] not in selected
                 or any(summary["todos"][number]["result"] is None for number in selected)):
             continue
-        summary["tasks"][key] = dict(release, id=completion["id"], ts=completion["ts"],
-                                     done=True, result=item["result"])
+        event = dict(release, id=completion["id"], ts=completion["ts"], done=True, result=item["result"])
+        summary["tasks"][key] = event
+        _refresh_following_todos(summary, int(key[5:]), event)
         for agent in AGENTS:
             summary["task_helpers"].pop((int(key[5:]), agent), None)
 
@@ -954,10 +979,12 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         if target is not None:
             message["reply_to"] = target["id"]
             if sender == USER:
+                summary = _summary(messages)
                 matches = [dict(id=item["id"], revision=item["revision"], owner=item["owner"])
-                           for item in _summary(messages)["todos"].values()
+                           for item in summary["todos"].values()
                            if item["source_id"] == target["id"] and item["next_actor"] == USER
-                           and item["result"] is None and item["owner"] in AGENTS]
+                           and item["result"] is None and item["owner"] in AGENTS
+                           and _todo_can_notify(item, summary)]
                 if matches:
                     message["todo_answer_targets"] = matches
     if request_id is not None:
@@ -1387,6 +1414,8 @@ def _release_task(agent, msg_id, *, evidence, done=False, note=None, handoff_to=
             item = summary["todos"].get(todo_id)
             if item is None or item["result"] is not None:
                 raise ValueError(f"No open to-do T{todo_id}")
+            if item.get("follow_request"):
+                raise ValueError(f"T{todo_id} follows a request. Use an independent to-do to defer a task.")
         return _write_record(agent, key, "release", messages, done=done, note=note,
                              handoff_to=handoff_to, deferred_todos=deferred_todos, **evidence)
 
@@ -1530,6 +1559,11 @@ def _write_todo(actor, item_id, revision, changes, request_id):
             source = _record_at(messages, changes["source_id"])
             if source is None or source["kind"] != "msg" or source["sender"] == "system":
                 raise ValueError("To-do source must be a participant's chat message")
+            if changes.get("follow_request"):
+                if summary["claims"].get(f"task:{source['id']}") != changes["owner"]:
+                    raise ValueError("A following to-do needs a source request claimed by its owner")
+                if changes.get("remind_next_actor"):
+                    raise ValueError("A following to-do sends its check to the current claimant")
             text = f"To-do added · {changes['title']}"
         else:
             item = items.get(item_id)
@@ -1539,6 +1573,9 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 raise ValueError(f"To-do #{item_id} is owned by {item['owner']}")
             if item["revision"] != revision or item["result"] is not None:
                 raise ValueError(f"To-do #{item_id} changed. Reload the list before editing.")
+            if item.get("follow_request") and (changes.get("remind_next_actor")
+                                               or changes.get("owner", item["owner"]) != item["owner"]):
+                raise ValueError("The linked request determines this to-do's owner and check recipient")
             text = f"To-do completed · {item['title']}" if "result" in changes else f"To-do updated · {item['title']}"
             if wait is None and not item.get("wait_for"):
                 raise ValueError(f"To-do #{item_id} has no prerequisite to clear")
@@ -1553,7 +1590,8 @@ def _write_todo(actor, item_id, revision, changes, request_id):
 
 
 def add_todo(actor, source_id, project, title, owner, next_action, *,
-             next_actor=None, due_at=None, reference=None, wait_for=None, request_id=None, remind_next_actor=False):
+             next_actor=None, due_at=None, reference=None, wait_for=None, request_id=None, remind_next_actor=False,
+             follow_request=False):
     ""
     changes = dict(source_id=source_id, project=project, title=title, owner=owner,
                    next_action=next_action, next_actor=next_actor, due_at=due_at, reference=reference)
@@ -1561,6 +1599,8 @@ def add_todo(actor, source_id, project, title, owner, next_action, *,
         changes["wait_for"] = wait_for
     if remind_next_actor is not False:
         changes["remind_next_actor"] = remind_next_actor
+    if follow_request is not False:
+        changes["follow_request"] = follow_request
     return _write_todo(actor, None, None, changes, request_id)
 
 
@@ -1879,6 +1919,11 @@ def cancel_reminder(actor, task_id, reminder_id=None):
         return _reminder_result(reminder_id, event)
 
 
+def _todo_can_notify(item, summary):
+    return (not item.get("follow_request")
+            or summary["claims"].get(f"task:{item['source_id']}") == item["owner"])
+
+
 def next_reminder_deadline(now=None):
     ""
     now = time.time() if now is None else _reminder_time(now)
@@ -1886,7 +1931,8 @@ def next_reminder_deadline(now=None):
         messages = _records()
         summary = _summary(messages)
         items = summary["todos"]
-        due = [items[item_id]["due_at"] for item_id in summary["todo_checks"] if todo.check_recipient(items[item_id])]
+        due = [items[item_id]["due_at"] for item_id in summary["todo_checks"]
+               if todo.check_recipient(items[item_id]) and _todo_can_notify(items[item_id], summary)]
         for reminder_id, event in summary["reminders"].items():
             task = summary["tasks"].get(f"task:{event['task_id']}")
             if (event.get("trigger", "time") != "time" or event["state"] != "scheduled"
@@ -1934,7 +1980,8 @@ def _deliver_due_todo_checks(messages, summary, now):
     items = summary["todos"]
     scheduled = summary["todo_checks"]
     due_ids = [item_id for item_id in scheduled
-               if items[item_id]["due_at"] <= now and todo.check_recipient(items[item_id])]
+               if items[item_id]["due_at"] <= now and todo.check_recipient(items[item_id])
+               and _todo_can_notify(items[item_id], summary)]
     delivered = []
     for item_id in sorted(due_ids, key=lambda item_id: (items[item_id]["due_at"], item_id)):
         item = items[item_id]
@@ -2041,11 +2088,14 @@ def dispatch_todo_answers():
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
-        pending = _summary(messages)["todo_answers"]
+        summary = _summary(messages)
+        pending = summary["todo_answers"]
         if not pending or _guard_state(messages)[0]["blocked"]:
             return []
         delivered = []
         for cue in sorted(pending.values(), key=lambda cue: (cue["answer"], cue["id"])):
+            if not _todo_can_notify(summary["todos"][cue["id"]], summary):
+                continue
             text = (f"@{cue['owner']} The user replied in #{cue['answer']}. "
                     f"Is T{cue['id']} still waiting on them?")
             record = _write_record("system", text, "msg", messages, todo_answer=cue)
@@ -2058,8 +2108,10 @@ def dispatch_todo_waiters():
     ""
     with _locked():
         records = _records()
-        items = _summary(records)["todos"]
-        candidates = [item for item in items.values() if item.get("wait_for") and item["result"] is None]
+        summary = _summary(records)
+        items = summary["todos"]
+        candidates = [item for item in items.values()
+                      if item.get("wait_for") and item["result"] is None and _todo_can_notify(item, summary)]
         if not candidates or _guard_state(records)[0]["blocked"]:
             return []
 
@@ -2087,14 +2139,15 @@ def dispatch_todo_waiters():
     with _locked(exclusive=True):
         _repair_tails()
         records = _records()
-        items = _summary(records)["todos"]
+        summary = _summary(records)
+        items = summary["todos"]
         if _guard_state(records)[0]["blocked"]:
             return []
         messages = list(records)
         delivered = []
         for captured in reached:
             item = items[captured["id"]]
-            if item["revision"] != captured["revision"]:
+            if item["revision"] != captured["revision"] or not _todo_can_notify(item, summary):
                 continue
             owner, number = item["owner"], item["id"]
             lines = [f"@{owner} T{number} is ready."]

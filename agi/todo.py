@@ -10,7 +10,7 @@ PARTICIPANTS = ("user", "claude", "codex")
 TEXT_LIMITS = {"project": 80, "title": 120, "next_action": 500, "reference": 1000, "result": 1000}
 INITIAL_FIELDS = frozenset(("project", "title", "owner", "next_action", "next_actor", "due_at", "reference"))
 OPTIONAL_FIELDS = {"remind_next_actor"}
-FIELDS = INITIAL_FIELDS | OPTIONAL_FIELDS | {"wait_for"}
+FIELDS = INITIAL_FIELDS | OPTIONAL_FIELDS | {"wait_for", "follow_request"}
 RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 
 
@@ -65,7 +65,7 @@ def validate_event(event):
         raise ValueError("A to-do event requires changes")
     if event["id"] is None:
         required = INITIAL_FIELDS | {"source_id"}
-        if event["revision"] is not None or not required <= changes.keys() <= required | OPTIONAL_FIELDS:
+        if event["revision"] is not None or not required <= changes.keys() <= required | OPTIONAL_FIELDS | {"follow_request"}:
             raise ValueError("Adding a to-do requires its source and all initial fields")
         positive_id(changes["source_id"], "Source ID")
     else:
@@ -85,6 +85,8 @@ def validate_event(event):
             raise ValueError("To-do deadline must be Unix seconds within the supported date range")
         if field == "remind_next_actor" and type(value) is not bool:
             raise ValueError("Routing the deadline to the next actor must be true or false")
+        if field == "follow_request" and value is not True:
+            raise ValueError("A request link must be selected when the to-do is created")
 
 
 def validate_check(check, message_id):

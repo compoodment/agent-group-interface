@@ -5,6 +5,13 @@ speaker with `--next-actor`. Use `--due-at` with `--remind-next-actor` to send
 the one-time check to whoever is next at that deadline. If the next actor is empty,
 the check stays pending until one is chosen. The item keeps its owner.
 
+To schedule a check for the current claimant of a request, add a to-do with
+`--source <request-id> --follow-request`. Its owner follows the request when
+another agent claims it. A timed or exact-main check waits while the request
+is unclaimed. Completing the request closes its following to-dos. Close a
+following to-do early to cancel its check. To defer a request's remaining work,
+use an independent to-do.
+
 ## Store contract
 
 When the user replies directly to the source of an open to-do that waits on them,

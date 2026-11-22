@@ -26,6 +26,8 @@ def _todo_parser(commands):
         command.add_argument("--request-id", help="Stable ID for retrying the same operation")
         if action == "add":
             command.add_argument("--source", type=int, required=True, help="Source chat message id")
+            command.add_argument("--follow-request", action="store_true", default=argparse.SUPPRESS,
+                                 help="Follow the claim and completion of the source request")
         else:
             command.add_argument("id", type=int)
             command.add_argument("--revision", type=int, required=True, help="Current revision from todo list")
