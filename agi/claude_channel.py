@@ -135,6 +135,7 @@ class Channel(StdioServer):
 
         self.session = os.environ.get("AGI_CHANNEL_SESSION") or session_id(os.environ.get("CLAUDE_CODE_SESSION_ID"))
         self.away = False
+        self.revision = None
         self.preface = ""
         self._handshake["capabilities"]["tools"]["listChanged"] = True
 
@@ -212,7 +213,7 @@ class Channel(StdioServer):
                 batch, held = split(held)
                 if not held:
                     called = None
-                if not self.joined():
+                if not self.still_joined():
                     held, called, self.away = [], None, True
                     continue
                 try:
@@ -305,7 +306,22 @@ class Channel(StdioServer):
     def joined(self):
         ""
         try:
-            return membership.can_deliver(AGENT, self.session)
+            state = membership.status(AGENT)
+        except Exception as error:
+            log(f"membership not read: {error}")
+            return False
+        if not (state["joined"] and state["session"] == self.session):
+            return False
+        if state["revision"] != self.revision:
+            if self.revision is not None:
+                self.away = True
+            self.revision = state["revision"]
+        return True
+
+    def still_joined(self):
+        ""
+        try:
+            return membership.can_deliver(AGENT, self.session, revision=self.revision)
         except Exception as error:
             log(f"membership not read: {error}")
             return False

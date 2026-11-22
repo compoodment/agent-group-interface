@@ -114,7 +114,6 @@ class Screen(Renderer, Composer):
         self.help = False
         self.asked = False
         self.esc_at = self.ctrl_c_at = 0
-        self.confirming = None
         self.pending = []
         self.pending_tail = []
         self.mouse_events = deque()

@@ -147,6 +147,27 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(self.registration("claude")["env"]["PYTHONPATH"], str(prefix / "current"))
         self.assertEqual(self.registration("codex")["command"], str(prefix / "current" / "bin" / "agi-mcp"))
 
+    def test_disconnect_removes_only_this_installs_registration(self):
+
+        code = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); from agi import connect; "
+                "print(connect.disconnect(sys.argv[1], sys.argv[2]))")
+        for client in ("claude", "codex"):
+            with self.subTest(client):
+                self.client(client)
+                self.assertEqual(self.run_connect(client).returncode, 0)
+
+                def disconnect(root):
+                    environment = dict(os.environ, PATH=f"{self.bin}:/usr/bin:/bin", HOME=str(self.home),
+                                       CALLS=str(self.calls))
+                    return subprocess.run([sys.executable, "-P", "-c", code, client, str(root)], env=environment,
+                                          capture_output=True, text=True, timeout=30).stdout.strip()
+
+                self.assertIn("belongs to another install", disconnect(self.folder / "elsewhere"))
+                self.assertIsNotNone(self.registration(client))
+                self.assertEqual(disconnect(ROOT), f"Removed AGI from {connect.CLIENTS[client]}.")
+                self.assertIsNone(self.registration(client))
+                self.assertIn("had no AGI registration", disconnect(ROOT))
+
     def test_a_plain_checkout_registers_itself(self):
         self.assertEqual(connect.stable_root(ROOT / "agi"), ROOT)
 

@@ -132,6 +132,25 @@ def connect(client, dry_run=False, run=subprocess.run, out=print):
     return 0
 
 
+def disconnect(client, root=None, run=subprocess.run):
+    ""
+    command = find(client)
+    if command is None:
+        return f"{CLIENTS[client]} isn't installed: nothing to remove."
+    current = registered(client, command, run)
+    if current is None:
+        return f"{CLIENTS[client]} had no AGI registration."
+    root = str(root or stable_root())
+    ours = (current["env"].get("PYTHONPATH") == root if client == "claude"
+            else current["command"].startswith(root.rstrip("/") + "/"))
+    if not ours:
+        return f"{CLIENTS[client]}'s AGI registration belongs to another install; left as it is."
+    removed = run(remove(client, command), stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if removed.returncode != 0:
+        return f"{CLIENTS[client]} refused to remove AGI: {(removed.stderr or removed.stdout).strip()}"
+    return f"Removed AGI from {CLIENTS[client]}."
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="agi connect", description="Link a client to this conversation.")
     parser.add_argument("client", choices=sorted(CLIENTS))

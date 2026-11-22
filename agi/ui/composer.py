@@ -109,6 +109,8 @@ class MenuChoice:
 
 class Composer:
     ""
+    confirming = None
+
     images = stash_images = ()
     attaching = 0
 
