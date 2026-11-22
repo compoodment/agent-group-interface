@@ -2084,6 +2084,21 @@ class ChatScreenTests(ScreenCase):
         screen.type("/decisions\r")
         self.assertTrue(screen.until(lambda: "#3 Editor · no answer yet · needs a look: #4" in screen.term.text()))
 
+    def test_a_check_on_a_request_follows_its_holder_and_can_be_cancelled(self):
+
+        screen = self.open()
+        screen.chat("say", "--from", "user", "please look at the build")
+        screen.chat("take", "--as", "claude", "1")
+        screen.type("/todo #1 30m look again\r")
+        self.assertTrue(screen.until(lambda: "checks #1 at" in screen.term.text()))
+        listed = json.loads(screen.chat("todo", "list").stdout)
+        check = next(item for item in listed if item["source_id"] == 1)
+        self.assertEqual((check["owner"], check["title"]), ("claude", "look again"))
+        screen.type("/todo #1 off\r")
+        self.assertTrue(screen.until(lambda: f"Cancelled T{check['id']}" in screen.term.text()))
+        screen.type("/todo #7 30m\r")
+        self.assertTrue(screen.until(lambda: "Nobody holds #7" in screen.term.text()))
+
     def test_mentions_notify_the_desktop_only_when_unfocused(self):
         record = os.path.join(self.folder.name, "notified.txt")
         fake = os.path.join(self.folder.name, "fake-notify")

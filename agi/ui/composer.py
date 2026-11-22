@@ -15,12 +15,12 @@ import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 
-from agi import store, todo as todo_state
+from agi import gate_reminders, store, todo as todo_state
 from agi.ui import clipboard, pixbuf, sound
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
 from agi.ui.text import (REPLY, cell_width, clean, clusters, duration, fit, held_over_a_day, helpers_tag,
-                         text_width, waiting_for)
+                         parse_duration, text_width, waiting_for)
 
 
 QUIT_WINDOW = 2
@@ -35,7 +35,7 @@ COMMAND_HELP = {
     "/sound": ("away | always | off", "a sound when you're mentioned"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
-    "/todo": ("", "work promised for later: yours first, then each owner's"),
+    "/todo": ("[#N 30m | #N gate PROJECT SHA | #N off]", "work promised for later, or a check on a request"),
     "/gates": ("", "integration locks and waiting branches"),
     "/whatsnew": ("", "what's new in this version"),
     "/decisions": ("", "your answers to marked questions"),
@@ -1114,6 +1114,33 @@ class Composer:
         self.leave_todo()
         return False
 
+    def request_check(self, argument):
+        ""
+        usage = "Usage: /todo #N 30m [note] · /todo #N gate PROJECT SHA [note] · /todo #N off"
+        parts = argument.split(maxsplit=2)
+        target = parts[0].removeprefix("#")
+        if len(parts) < 2 or not target.isascii() or not target.isdigit():
+            raise ValueError(usage)
+        request, rest = int(target), parts[1:]
+        if rest[0].lower() == "off":
+            job = (_cancel_check, request)
+        elif rest[0].lower() == "gate":
+            gate = rest[1].split(maxsplit=2) if len(rest) > 1 else []
+            if len(gate) < 2:
+                raise ValueError("Usage: /todo #N gate PROJECT SHA [note]")
+            job = (_add_check, request, gate[0], None, gate[1], gate[2] if len(gate) > 2 else None)
+        else:
+            delay = parse_duration(rest[0])
+            if not delay:
+                raise ValueError(usage)
+            job = (_add_check, request, "AGI", time.time() + delay, None, rest[1] if len(rest) > 1 else None)
+        if self.writer:
+            self.writer.submit("todo-check", *job)
+            self.note("Saving the check…")
+        else:
+            self.note(job[0](*job[1:]))
+        self.request_status()
+
     def next_todo_result(self, item, error):
         ""
         if error:
@@ -1322,6 +1349,8 @@ class Composer:
                 self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)
             elif command == "/tasks":
                 self.enter_rail() if self.rail_shown else self.show_board()
+            elif command == "/todo" and argument:
+                self.request_check(argument)
             elif command == "/todo":
                 self.enter_todo()
             elif command == "/gates":
@@ -1403,3 +1432,27 @@ def _attach_file(path):
     if not data:
         raise ValueError(f"{os.path.basename(path)} couldn't be read as an image")
     return store.attach(data)
+
+
+def _add_check(request, project, due_at, commit, note):
+    ""
+    holder = next((task["owner"] for task in store.list_tasks() if task["id"] == request and task["state"] == "claimed"),
+                  None)
+    if holder is None:
+        raise ValueError(f"Nobody holds #{request} now; a check follows whoever holds it")
+    wait = f"gate:{gate_reminders.project_id(project)}:{commit}" if commit else None
+    label = gate_reminders.project_id(project) if commit else project
+    item = store.add_todo(store.USER, request, label, note or f"Check on #{request}", holder,
+                          note or "See where it stands", next_actor=holder, due_at=due_at, wait_for=wait,
+                          follow_request=True)
+    when = f"when {commit[:7]} reaches {label} main" if commit else f"at {time.strftime('%H:%M', time.localtime(due_at))}"
+    return f"T{item['id']} checks #{request} {when}, with whoever holds it then"
+
+
+def _cancel_check(request):
+    open_checks = [item for item in store.list_todos() if item["source_id"] == request and item.get("follow_request")]
+    if not open_checks:
+        raise ValueError(f"No open check on #{request}")
+    for item in open_checks:
+        store.complete_todo(store.USER, item["id"], item["revision"], "Cancelled by exampleuser")
+    return "Cancelled " + ", ".join(f"T{item['id']}" for item in open_checks)
