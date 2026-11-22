@@ -210,6 +210,8 @@ def _copy_message(message):
         copied["todo_answer"] = dict(message["todo_answer"])
     if "task_helper" in copied:
         copied["task_helper"] = dict(message["task_helper"])
+    if "task_revocation" in copied:
+        copied["task_revocation"] = dict(message["task_revocation"])
     if "todo_next" in copied:
         copied["todo_next"] = dict(message["todo_next"])
     if "deferred_todos" in copied:
@@ -346,6 +348,14 @@ def _parse_record(line, location):
             _task_doing(message["doing"])
         if "doing_update" in message and (message["doing_update"] is not True or "doing" not in message):
             raise ValueError("An action update requires current action text")
+        if "task_revocation" in message:
+            event = message["task_revocation"]
+            if (message["sender"] != "system" or message["kind"] != "system"
+                    or not isinstance(event, dict) or set(event) != {"task_id", "claim_id", "owner"}
+                    or event["owner"] not in AGENTS
+                    or type(event["task_id"]) is not int or type(event["claim_id"]) is not int
+                    or not 0 < event["task_id"] < event["claim_id"] < message["id"]):
+                raise ValueError("Invalid user task claim release")
         if "handoff_to" in message:
             target = message["handoff_to"]
             if (message["kind"] != "release" or message["sender"] not in AGENTS
@@ -660,7 +670,16 @@ def _summary(messages):
                     result["noticed"] = True
                 elif text.startswith(_RATE_NOTICE):
                     result["rate_notices"].append(_timestamp(message, 0))
-            if kind in ("claim", "release"):
+            if (revoked := message.get("task_revocation")) is not None:
+                key = f"task:{revoked['task_id']}"
+                prior = result["tasks"].get(key, {})
+                if (prior.get("id") != revoked["claim_id"]
+                        or result["claims"].get(key) != revoked["owner"]):
+                    raise ValueError(f"Task claim changed before release: {key}")
+                del result["claims"][key]
+                actions.pop(key, None)
+                result["tasks"][key] = dict(message, kind="release", text=key)
+            elif kind in ("claim", "release"):
                 claims, tasks = result["claims"], result["tasks"]
                 task = TASK_KEY.fullmatch(text) is not None
                 if message.get("doing_update"):
@@ -967,7 +986,7 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
-                  check=None, skills=None, todo_answer=None):
+                  check=None, skills=None, todo_answer=None, task_revocation=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -1021,6 +1040,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["todo_answer"] = dict(todo_answer)
     if task_helper is not None:
         message["task_helper"] = task_helper
+    if task_revocation is not None:
+        message["task_revocation"] = task_revocation
     if todo_next is not None:
         message["todo_next"] = todo_next
     if decision_prompt is not None:
@@ -1282,6 +1303,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 doing = summary["task_actions"].get(text, {}).get("doing")
             if prior.get("handoff_to"):
                 assigned = {prior["handoff_to"]}
+            elif prior.get("task_revocation"):
+                assigned = set()
             else:
                 assigned = mentioned_agents(source["text"])
                 target = reply_target(source, lookup=lambda number: _record_at(messages, number))
@@ -1366,6 +1389,41 @@ def release_task(agent, msg_id, *, done=False, result=None, check=None, skills=N
     ""
     evidence = _task_evidence(result, check, skills)
     return _release_task(agent, msg_id, done=done, evidence=evidence, note=note, handoff_to=handoff_to)
+
+
+def task_claim(task_id):
+    ""
+    todo.positive_id(task_id, "Task ID")
+    key = f"task:{task_id}"
+    with _locked():
+        summary = _summary(_records())
+        owner = summary["claims"].get(key)
+        if owner is None:
+            return None
+        event = summary["tasks"][key]
+        return dict(claim_id=event["id"], owner=owner, since=event["ts"],
+                    doing=summary["task_actions"].get(key, {}).get("doing"))
+
+
+def release_task_claim(task_id, claim_id):
+    ""
+    todo.positive_id(task_id, "Task ID")
+    todo.positive_id(claim_id, "Claim ID")
+    key = f"task:{task_id}"
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        summary = _summary(messages)
+        owner = summary["claims"].get(key)
+        event = summary["tasks"].get(key, {})
+        previous = event.get("task_revocation")
+        if previous is not None and previous["claim_id"] == claim_id:
+            _sync_committed_logs()
+            return _copy_message(_record_at(messages, event["id"]))
+        if owner is None or event["id"] != claim_id:
+            raise ClaimConflict(f"The active claim for task #{task_id} changed.")
+        return _write_record("system", f"You released {owner}'s claim on task #{task_id}.", "system", messages,
+                             task_revocation=dict(task_id=task_id, claim_id=claim_id, owner=owner))
 
 
 def defer_task(agent, msg_id, todo_ids, *, result=None, check=None, skills=None, note=None):

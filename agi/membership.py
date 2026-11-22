@@ -1,0 +1,144 @@
+""
+
+import json
+import math
+import re
+import time
+import uuid
+
+from agi import store
+
+
+SESSION_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}")
+EMPTY = {"session": None, "joined": False, "pending": None, "revision": None}
+
+
+def _session(value):
+    if not isinstance(value, str) or not SESSION_ID.fullmatch(value):
+        raise ValueError("Invalid AGI session ID.")
+    return value
+
+
+def _path():
+    return store.DATA_DIR / "membership.json"
+
+
+def _read():
+    try:
+        data = json.loads(_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
+            or not isinstance(data.get("agents"), dict) or set(data["agents"]) - set(store.AGENTS)):
+        raise ValueError("Invalid AGI session membership.")
+    for entry in data["agents"].values():
+        if (not isinstance(entry, dict) or entry.keys() != EMPTY.keys()
+                or type(entry["joined"]) is not bool or (entry["joined"] and entry["session"] is None)
+                or (entry["pending"] is not None and entry["pending"] == entry["session"])):
+            raise ValueError("Invalid AGI session membership entry.")
+        for key in ("session", "pending"):
+            if entry[key] is not None:
+                _session(entry[key])
+        store._request_id(entry["revision"])
+    return data["agents"]
+
+
+def _lease_path(agent, session):
+    return store.DATA_DIR / "presence" / f"{agent}-session-{session}.json"
+
+
+def _reachable(agent, session):
+    return session is not None and store._live_contact(store._lease(_lease_path(agent, session)), time.time())
+
+
+def _status(agent, entry):
+    return dict(entry, reachable=_reachable(agent, entry["session"]),
+                pending_reachable=_reachable(agent, entry["pending"]))
+
+
+def status(agent):
+    store._agent(agent)
+    return _status(agent, _read().get(agent, EMPTY))
+
+
+def observe(agent, session, *, ttl=90):
+    store._agent(agent)
+    _session(session)
+    if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl <= 0:
+        raise ValueError("Session presence needs a finite positive lifetime.")
+    store._presence_directory()
+    now = time.time()
+    store._atomic_json(_lease_path(agent, session), dict(updated_at=now, expires_at=now + ttl))
+
+
+def _change(agents, agent, old, **fields):
+    entry = dict(old, **fields)
+    if (old["session"], old["joined"]) != (entry["session"], entry["joined"]):
+        entry["revision"] = uuid.uuid4().hex
+    if entry != old:
+        agents[agent] = entry
+        store._atomic_json(_path(), dict(version=1, agents=agents))
+    return _status(agent, entry)
+
+
+def request_join(agent, session):
+    store._agent(agent)
+    _session(session)
+    with store._locked(exclusive=True):
+        agents = _read()
+        entry = agents.get(agent, EMPTY)
+        if not _reachable(agent, session):
+            raise ValueError(f"This {agent} session has no live connection to AGI.")
+        if entry["session"] in (None, session):
+            return _change(agents, agent, entry, session=session, joined=True)
+        pending = entry["pending"]
+        if pending not in (None, session) and _reachable(agent, pending):
+            raise ValueError(f"Another {agent} session is already waiting to join.")
+        return _change(agents, agent, entry, pending=session)
+
+
+def resume(agent, session=None):
+    store._agent(agent)
+    with store._locked(exclusive=True):
+        agents = _read()
+        entry = agents.get(agent, EMPTY)
+        if session is None:
+            selected = entry["session"]
+            pending = entry["pending"]
+        else:
+            selected = _session(session)
+            if entry["pending"] != selected:
+                raise ValueError(f"The {agent} join request has changed.")
+            pending = None
+        if not _reachable(agent, selected):
+            raise ValueError(f"No selected {agent} session is connected. Join from that session.")
+        return _change(agents, agent, entry, session=selected, joined=True, pending=pending)
+
+
+def decline(agent, session):
+    store._agent(agent)
+    _session(session)
+    with store._locked(exclusive=True):
+        agents = _read()
+        entry = agents.get(agent, EMPTY)
+        if entry["pending"] != session:
+            raise ValueError(f"The {agent} join request has changed.")
+        return _change(agents, agent, entry, pending=None)
+
+
+def leave(agent, session=None):
+    store._agent(agent)
+    with store._locked(exclusive=True):
+        agents = _read()
+        entry = agents.get(agent, EMPTY)
+        if session is not None and _session(session) != entry["session"]:
+            raise ValueError(f"This {agent} session is not the joined one.")
+        return _change(agents, agent, entry, joined=False, pending=None)
+
+
+def can_deliver(agent, session, *, revision=None):
+    store._agent(agent)
+    _session(session)
+    entry = _read().get(agent, EMPTY)
+    return (entry["joined"] and entry["session"] == session
+            and (revision is None or entry["revision"] == revision))
