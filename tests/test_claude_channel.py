@@ -443,11 +443,16 @@ class ChannelTest(unittest.TestCase):
         call = lambda name, **args: self.request("tools/call", {"name": name, "arguments": args})["result"]
         ack = call("chat_ack", id=user["id"])["content"][0]["text"]
         self.assertIn(f"still holding #{user['id']}", ack)
-        done = call("chat_done", id=user["id"], result="did x")
+        bare = call("chat_done", id=user["id"], result="did x")
+        self.assertTrue(bare["isError"])
+        self.assertIn("check", bare["content"][0]["text"])
+        self.assertIn(f"still holding #{user['id']}", call("chat_ack", id=user["id"])["content"][0]["text"])
+        done = call("chat_done", id=user["id"], result="did x", check="test_x passes", skills="test-runs")
         self.assertFalse(done["isError"])
+        self.assertEqual(self.store.list_tasks()[0]["check"], "test_x passes")
         self.assertEqual(self.store.list_tasks()[0]["state"], "done")
         self.assertNotIn("holding", call("chat_ack", id=user["id"])["content"][0]["text"])
-        self.assertTrue(call("chat_done", id=99)["isError"])
+        self.assertTrue(call("chat_done", id=99, result="x", check="y", skills="z")["isError"])
         text = self.request("tools/call", {"name": "chat_read", "arguments": {}})["result"]["content"][0]["text"]
         self.assertIn("please do x", text)
 

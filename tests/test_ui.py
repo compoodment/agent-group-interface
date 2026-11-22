@@ -1717,11 +1717,13 @@ class ChatScreenTests(ScreenCase):
         screen = self.open()
         request = screen.chat("say", "--from", "user", "Verify the new build")["id"]
         screen.chat("take", "--as", "codex", str(request))
-        screen.chat("release-task", "--as", "codex", str(request), "--note", "Review café hash 検証 " * 6)
+        screen.chat("release-task", "--as", "codex", str(request), "--note", "Review café hash 検証 " * 6,
+                    "--result", "half done", "--check", "reviewed by hand", "--skills", "none, because a fixture")
         for number in range(3):
             task = screen.chat("say", "--from", "user", f"Later request {number}")["id"]
             screen.chat("take", "--as", "claude", str(task))
-            screen.chat("done", "--as", "claude", str(task))
+            screen.chat("done", "--as", "claude", str(task), "--result", "done", "--check", "a fixture",
+                        "--skills", "none, because a fixture")
         screen.resize(8, 30)
         screen.type("/tasks\r")
         self.assertTrue(screen.until(lambda: f"#{request} handoff · Review café" in screen.term.text()))
@@ -2353,7 +2355,8 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "No requests taken yet" in screen.term.text()))
         request = screen.chat("say", "--from", "user", "make the board")
         screen.chat("take", "--as", "claude", str(request["id"]))
-        screen.chat("done", "--as", "claude", str(request["id"]), "--result", "in abc123")
+        screen.chat("done", "--as", "claude", str(request["id"]), "--result", "in abc123", "--check", "abc123 gated",
+                    "--skills", "test-runs")
         self.assertTrue(screen.until(lambda: f"#{request['id']} claude done ✓" in screen.term.text()
                                      and "in abc123" in screen.term.text()))
 

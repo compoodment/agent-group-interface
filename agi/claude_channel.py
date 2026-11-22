@@ -91,9 +91,11 @@ TOOLS = [
          ["id"]),
     tool("chat_doing", "Say what you're doing now on a request you own (one line, shown beside it).",
          {"id": {"type": "integer"}, "doing": {"type": "string"}}, ["id", "doing"]),
-    tool("chat_done", "Finish a user request you took (done=false hands it back unfinished); "
-         "result is an optional short summary.",
-         {"id": {"type": "integer"}, "result": {"type": "string"}, "done": {"type": "boolean"}}, ["id"]),
+    tool("chat_done", "Finish a user request you took, or hand it back unfinished with done=false. Both need the proof "
+         "result = the outcome so far, check = the commit, test, decision or manual check "
+         "that shows it, skills = the skills used, or 'none, because …'.",
+         {"id": {"type": "integer"}, "result": {"type": "string"}, "check": {"type": "string"},
+          "skills": {"type": "string"}, "done": {"type": "boolean"}}, ["id", "result", "check", "skills"]),
     tool("chat_read", "Read recent messages (exact text), or those after an id. Does not ack.",
          {"after": {"type": "integer"}}),
 ]
@@ -210,7 +212,8 @@ class Channel(StdioServer):
                 return f"doing on #{args.get('id')}: {args.get('doing')}", False
             if name == "chat_done":
                 done = args.get("done", True)
-                store.release_task(AGENT, args.get("id"), done=done, result=args.get("result") if done else None)
+                store.release_task(AGENT, args.get("id"), done=done, result=args.get("result"),
+                                   check=args.get("check"), skills=args.get("skills"))
                 return f"{'finished' if done else 'handed back'} task {args['id']}{self.holding()}", False
             if name == "chat_read":
                 after = args.get("after")
