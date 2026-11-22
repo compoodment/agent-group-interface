@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from agi import __version__, delivery_probe, evidence, membership, reminders, store, updates
+from agi import __version__, delivery_probe, evidence, help_docs, membership, reminders, store, updates
 from agi.mcp_stdio import MAX_REQUEST, StdioServer, tool
 
 REACH_EVERY = 30
@@ -30,7 +30,7 @@ INSTRUCTIONS = (
     "finished, call chat_done with its id. After handling, call chat_ack with the last id handled (never ack "
     "unhandled ids). Use chat_read for history. On joining, check chat_release_notes and acknowledge "
     "its version after reading. Messages arrive only while this session is joined: when the person asks you to "
-    "join or leave the chat, call chat_join or chat_leave."
+    "join or leave the chat, call chat_join or chat_leave. " + help_docs.INSTRUCTIONS
 )
 
 
@@ -102,6 +102,7 @@ TOOLS = [
     tool("chat_ack", "Acknowledge messages up to this id as handled.", {"id": {"type": "integer"}}, ["id"]),
     tool("chat_release_notes", "Read unread notes for the installed AGI release. After reading, pass its version to acknowledge.",
          {"version": {"type": "string", "minLength": 1}}),
+    help_docs.TOOL,
     tool("chat_take", "Claim the request by ID. The current action is shown "
          "beside the request so nobody starts the same thing.", {"id": {"type": "integer"}, "doing": {"type": "string"}},
          ["id"]),
@@ -126,6 +127,16 @@ TOOLS = [
     tool("chat_leave", "Leave the chat from this session: no more messages arrive here until you join again. Your "
          "claims stay yours.", {}),
 ]
+
+
+def help_text(topic=None):
+    ""
+    found = help_docs.lookup(topic)
+    if topic is not None:
+        return f"AGI {found['version']} · {found['topic']}\n\n{found['markdown']}"
+    rows = "\n".join(f"- {item['topic']}: {item['title'].rstrip('.')}{'' if item['title'][-1:] in '?!.' else '.'} "
+                     f"Read when {item['read_when'][:1].lower()}{item['read_when'][1:]}" for item in found["topics"])
+    return f"AGI {found['version']} docs\n\n{rows}\n\nCall chat_help with a topic to read it."
 
 
 class Channel(StdioServer):
@@ -264,8 +275,13 @@ class Channel(StdioServer):
                 return f"acked {args['id']}{self.holding()}", False
             if name == "chat_release_notes":
                 value = (dict(acked=updates.acknowledge_release(AGENT, args["version"])) if "version" in args
-                         else dict(release=updates.unread_release(AGENT)))
+                         else help_docs.release_notes(AGENT))
                 return json.dumps(value, ensure_ascii=False), False
+            if name == "chat_help":
+                try:
+                    return help_text(args.get("topic")), False
+                except ValueError as error:
+                    return str(error), True
             if name == "chat_take":
                 claim = store.take_task(AGENT, args.get("id"), doing=args.get("doing") or None)
                 return f"claimed task {args.get('id')} (#{claim['id']})", False
