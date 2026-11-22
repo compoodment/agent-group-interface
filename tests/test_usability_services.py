@@ -93,6 +93,18 @@ class UsabilityServicesTests(unittest.TestCase):
             self.assertTrue(future.result(timeout=2))
         self.assertEqual(store.read_messages(), [])
 
+    def test_confirmed_probe_does_not_carry_over_to_a_new_join(self):
+        membership.observe("claude", "primary")
+        membership.request_join("claude", "primary")
+        probe = delivery_probe.request()
+        delivery_probe.take_pending("primary", probe["revision"])
+        self.assertEqual(delivery_probe.confirm("primary", probe["id"])["state"], "confirmed")
+        membership.leave("claude")
+        membership.resume("claude")
+        self.assertEqual(delivery_probe.status()["state"], "cancelled")
+        with self.assertRaisesRegex(ValueError, "matching"):
+            delivery_probe.confirm("primary", probe["id"])
+
     def test_resume_command_targets_the_selected_provider_conversation(self):
         session = "11111111-1111-4111-8111-111111111111"
         self.assertIsNone(membership.resume_command("claude"))

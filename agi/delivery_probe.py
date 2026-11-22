@@ -34,10 +34,10 @@ def _read():
 def _state(record, now):
     if record is None:
         return {"state": "idle"}
-    if record["confirmed_at"] is not None:
-        label = "confirmed"
-    elif not membership.can_deliver("claude", record["session"], revision=record["revision"]):
+    if not membership.can_deliver("claude", record["session"], revision=record["revision"]):
         label = "cancelled"
+    elif record["confirmed_at"] is not None:
+        label = "confirmed"
     elif now >= record["expires_at"]:
         label = "expired"
     else:
