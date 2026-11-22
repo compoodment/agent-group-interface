@@ -1,6 +1,7 @@
 ""
 
 from functools import lru_cache
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 PROJECTS_ROOT = Path("/srv/workspace/Projects")
 REPOSITORIES = {
-    "AGI": PROJECTS_ROOT / "AGI" / "repo",
+    "AGI": Path(os.environ.get("AGI_GATE_REPO") or PROJECTS_ROOT / "AGI" / "repo").expanduser(),
 
     "Editor": PROJECTS_ROOT / "Editor" / "repo",
 }
