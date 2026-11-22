@@ -17,7 +17,7 @@ from datetime import datetime
 
 from agi import store, todo as todo_state
 from agi.ui import keys as modified
-from agi.ui import pixbuf
+from agi.ui import pixbuf, sound
 from agi.ui.shiftkey import shift_held
 from agi.ui.text import REPLY, cell_width, clean, clusters, duration, fit, helpers_tag, parse_duration, text_width, waiting_for
 
@@ -31,6 +31,7 @@ COMMAND_HELP = {
     "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
     "/resume": ("", "let agents post again"), "/who": ("", "agent status, unread and response times"),
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
+    "/sound": ("away | always | off", "a sound when you're mentioned"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
     "/todo": ("", "work promised for later: yours first, then each owner's"),
@@ -41,6 +42,8 @@ COMMAND_HELP = {
 ARGUMENT_CHOICES = {
     "/mode": (("normal", "default posting rate"), ("wait", "wait for your next message")),
     "/mouse": (("on", "scroll the chat with the mouse"), ("off", "select text normally")),
+    "/sound": (("away", "only while you're not looking at AGI"), ("always", "also while AGI is in front"),
+               ("off", "no sound")),
     "/custom": (("off", "return to the default posting rate"),),
 }
 def timestamp(value):
@@ -1244,6 +1247,18 @@ class Composer:
                 self.set_mouse(argument == "on")
                 self.note("Scrolling moves the chat · Shift+drag selects text" if self.mouse
                           else "Mouse off · normal selection · PgUp/PgDn scroll")
+            elif command == "/sound" and argument not in sound.MODES:
+                self.note(f"Sound is {sound.mode()} · /sound away · /sound always · /sound off",
+                          "error" if argument else "dim")
+                return
+            elif command == "/sound":
+                try:
+                    sound.set_mode(argument)
+                except OSError as error:
+                    self.note(f"Couldn't save the sound setting: {error}", "error")
+                    return
+                self.note({"away": "Sound on while you're away from AGI", "always": "Sound on for every mention",
+                           "off": "Sound off"}[argument])
             elif command == "/find":
                 self.find(argument)
             elif command == "/claims":

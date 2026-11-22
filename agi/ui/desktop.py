@@ -8,6 +8,7 @@ import subprocess
 import threading
 
 from agi import store
+from agi.ui import sound
 
 
 class Desktop:
@@ -38,6 +39,8 @@ class Desktop:
                 return False
         threading.Thread(target=subprocess.run, args=([command, "-a", "AGI", "--", title, body],), daemon=True,
                          kwargs={"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}).start()
+        if sound.mode() != "off":
+            sound.play()
         return True
 
     def _someone_focused(self):

@@ -12,6 +12,7 @@ from collections import deque
 from agi import store, ui_state
 from agi.ui import composer
 from agi.ui.composer import QUIT_WINDOW, Composer
+from agi.ui import sound
 from agi.ui.desktop import Desktop
 from agi.ui.render import Renderer
 from agi.ui.text import ME, TASK, clean, fit
@@ -180,7 +181,7 @@ class Screen(Renderer, Composer):
             new = store.read_tail(HISTORY)
         else:
             new = store.read_messages(self.last_id)
-        ring, notify = False, []
+        ring, notify, mentioned = False, [], False
 
 
 
@@ -192,8 +193,10 @@ class Screen(Renderer, Composer):
                     self.unseen[message["sender"]] = self.unseen.get(message["sender"], 0) + 1
                 if self.addressed_to_me(message) or self._is_refusal(message):
                     ring = True
-                if self.addressed_to_me(message) and not self.focused:
-                    notify.append(message)
+                if self.addressed_to_me(message):
+                    mentioned = True
+                    if not self.focused:
+                        notify.append(message)
                 if not self.focused and message["kind"] == "msg":
                     self.away += 1
         if new:
@@ -207,6 +210,8 @@ class Screen(Renderer, Composer):
             curses.beep()
         if notify:
             self.desktop_notify(notify)
+        elif mentioned and self.focused and sound.mode() == "always":
+            sound.play()
 
     def _view_anchor(self):
         ""

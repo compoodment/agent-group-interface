@@ -183,7 +183,8 @@ class ChatScreen:
 
     def __init__(self, data, rows=24, cols=80, background=None, **env):
         self.data = data
-        self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **env)
+
+        self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **{"AGI_SOUND_CMD": "agi-test-no-sound", **env})
         if background is None:
             self.env.setdefault("AGI_THEME", "dark")
         else:
@@ -1805,6 +1806,45 @@ class ChatScreenTests(ScreenCase):
         screen.pump(0.3)
         self.assertNotIn("second ping", Path(record).read_text())
         self.assertNotIn("[O", screen.term.text())
+
+    def test_the_mention_sound_plays_while_away_always_or_never_as_sound_says(self):
+
+
+
+        tone = os.path.join(self.folder.name, "tone.oga")
+        Path(tone).write_bytes(b"")
+        played = os.path.join(self.folder.name, "played.txt")
+        player = os.path.join(self.folder.name, "fake-player")
+        Path(player).write_text(f"#!/bin/sh\necho \"$1\" >> {played}\n")
+        os.chmod(player, 0o755)
+        quiet = os.path.join(self.folder.name, "fake-notify")
+        Path(quiet).write_text("#!/bin/sh\n")
+        os.chmod(quiet, 0o755)
+        count = lambda: len(Path(played).read_text().split()) if os.path.exists(played) else 0
+        screen = self.open(AGI_NOTIFY_CMD=quiet, AGI_SOUND_CMD=player, AGI_SOUND_FILE=tone)
+        screen.type("\x1b[I")
+        screen.chat("say", "--from", "codex", "@user first")
+        self.assertTrue(screen.until(lambda: "first" in screen.term.text()))
+        screen.pump(0.3)
+        self.assertEqual(count(), 0)
+        screen.type("\x1b[O")
+        screen.chat("say", "--from", "codex", "@user second")
+        self.assertTrue(screen.until(lambda: count() == 1))
+        self.assertEqual(Path(played).read_text().split(), [tone])
+        screen.type("\x1b[I")
+        screen.type("/sound always\r")
+        self.assertTrue(screen.until(lambda: "Sound on for every mention" in screen.term.text()))
+        screen.chat("say", "--from", "codex", "@user third")
+        self.assertTrue(screen.until(lambda: count() == 2))
+        screen.type("/sound off\r")
+        self.assertTrue(screen.until(lambda: "Sound off" in screen.term.text()))
+        screen.quit()
+        again = self.open(AGI_NOTIFY_CMD=quiet, AGI_SOUND_CMD=player, AGI_SOUND_FILE=tone)
+        again.type("\x1b[O")
+        again.chat("say", "--from", "claude", "@user fourth")
+        self.assertTrue(again.until(lambda: "fourth" in again.term.text()))
+        again.pump(0.3)
+        self.assertEqual(count(), 2)
 
     def test_modified_key_reports_are_requested_decoded_and_restored(self):
         screen = self.open()
