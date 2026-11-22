@@ -540,6 +540,21 @@ class ChipTests(unittest.TestCase):
         self.assertEqual(sent, [("", [ref, ref])])
         self.assertEqual(screen.images, [])
 
+    def test_several_files_dropped_at_once_on_one_line_are_all_attached(self):
+
+
+        from agi.ui.composer import image_files
+        with tempfile.TemporaryDirectory() as folder:
+            one, two = os.path.join(folder, "a shot.png"), os.path.join(folder, "b.png")
+            for path in (one, two):
+                open(path, "wb").close()
+            self.assertEqual(image_files(f"'{one}' '{two}' "), [one, two])
+            self.assertEqual(image_files(f"{one}\n{two}\n"), [one, two])
+            self.assertEqual(image_files(f"'{one}'"), [one])
+            self.assertEqual(image_files(f"'{one}' is the one"), [])
+            self.assertEqual(image_files(f"'{one}"), [one])
+            self.assertEqual(image_files(f"'{one}' '{two}"), [])
+
     def test_pasted_text_that_looks_like_a_label_is_not_expanded_again(self):
         screen = self.screen()
         first = "a" * 1001 + "[Pasted text #2 · 1001 chars]"
@@ -1284,6 +1299,13 @@ class TaskTests(unittest.TestCase):
         screen.request_status = lambda: None
         screen.enter_todo()
         screen.todo_key(curses.KEY_DOWN)
+        with mock.patch.object(store, "set_next_todo") as typed:
+
+            self.assertFalse(screen.todo_key("n"))
+        typed.assert_not_called()
+        screen.enter_todo()
+        screen.todo_key(curses.KEY_DOWN)
+        self.assertTrue(screen.todo_key("\r"))
         with mock.patch.object(store, "set_next_todo", return_value={"id": 1, "owner": "codex"}) as picked:
             self.assertTrue(screen.todo_key("n"))
         picked.assert_called_once_with(store.USER, 1)
@@ -1295,7 +1317,6 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(screen.todo_view(80, 10)[-1], ("Marking T1 next…", "dim"))
         screen.next_todo_result(None, ValueError("Only the owner or exampleuser can change the next to-do"))
         self.assertEqual(screen.todo_view(80, 10)[-1][1], "error")
-        self.assertTrue(screen.todo_key("\r"))
         screen.next_todo_result({"id": 1, "owner": "claude"}, None)
         self.assertEqual(screen.todo_view(80, 10)[-1], ("T1 is claude's next", "dim"))
 
@@ -1981,6 +2002,10 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "#1 codex:" in screen.term.text()))
         quoted = next(line for line in screen.term.text().splitlines() if "#1 codex:" in line)
         self.assertNotIn("─", quoted)
+        screen.type("yes, ")
+        self.assertTrue(screen.until(lambda: "yes," in screen.term.text()))
+        screen.pump(0.3)
+        self.assertIn("#1 codex:", screen.term.text())
 
     def test_whats_new_shows_once_until_read_or_hidden(self):
 

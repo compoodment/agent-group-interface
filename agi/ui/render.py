@@ -851,7 +851,9 @@ class Renderer:
             self._show()
             return
         now = time.monotonic()
-        self.notes = [n for n in self.notes if n[2] is None or n[2] > now]
+
+        self.notes = [n for n in self.notes if (n[2] is None or n[2] > now)
+                      and (n[1] != "quote" or self.draft.startswith("/reply"))]
         full = width
         self.rail_shown = width >= RAIL_FROM
         self.left = 0
@@ -1097,13 +1099,15 @@ class Renderer:
             scrolls, report = len(rows) > room, bool(opened.get("reference"))
             more = f"↓ {below} more · " if below else ""
             hint = more + " · ".join((["↑ ↓ scroll"] if scrolls else []) + [f"Enter goes to #{opened['source_id']}"]
-                                     + (["o opens the report"] if report else []) + ["Esc back"])
+                                     + (["o opens the report"] if report else [])
+                                     + (["n makes it next"] if opened["result"] is None else []) + ["Esc back"])
             if text_width(hint) > width - 2:
                 hint = more + " · ".join((["↑↓"] if scrolls else []) + [f"Enter #{opened['source_id']}"]
-                                         + (["o report"] if report else []) + ["Esc"])
+                                         + (["o report"] if report else [])
+                                         + (["n next"] if opened["result"] is None else []) + ["Esc"])
             said = self.todo_said or (hint, "dim")
             return rule + [(fit(text, width - 2), style) for text, style in shown] + [(fit(said[0], width - 2), said[1])]
-        hint = self.todo_said or ("↑ ↓ choose · Enter opens it · n makes it next · Esc back to typing", "dim")
+        hint = self.todo_said or ("↑ ↓ choose · Enter opens it · Esc back to typing", "dim")
         lines = [(("› " if todo and todo["id"] == self.todo_focus else "") + text,
                   "menu_on" if todo and todo["id"] == self.todo_focus else style) for text, style, todo in entries]
         room = max(1, want - 1)

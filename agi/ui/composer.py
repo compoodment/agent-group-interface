@@ -606,7 +606,7 @@ class Composer:
         target = targets[(numbers.index(current) + 1) % len(targets)] if current in numbers else targets[0]
         self.draft = f"/reply #{target['id']}\n"
         self.cursor = len(self.draft)
-        self.note(f"#{target['id']} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}", "quote")
+        self.note(f"#{target['id']} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}", "quote", sticky=True)
 
     def open_link(self, target):
         ""
@@ -634,7 +634,7 @@ class Composer:
         self.cursor, self.history_pos = len(self.draft), None
         target = self.by_id.get(message_id)
         if target:
-            self.note(f"#{message_id} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}", "quote")
+            self.note(f"#{message_id} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}", "quote", sticky=True)
 
     def set_highlight(self, words):
         if words != self.highlight:
@@ -1083,7 +1083,9 @@ class Composer:
             here = ids.index(self.todo_focus) if self.todo_focus in ids else 0
             self.todo_focus = ids[(here + (1 if key == curses.KEY_DOWN else -1)) % len(ids)]
             return True
-        if key == "n" and self.todo_focus in ids and not (opened and opened["result"] is not None):
+        if key == "n" and opened and opened["result"] is None and self.todo_open in ids:
+
+
 
             if self.writer:
                 self.writer.submit("todo-next", store.set_next_todo, store.USER, self.todo_focus)
@@ -1399,15 +1401,29 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".ti
 def image_files(text):
     ""
     from urllib.parse import unquote, urlparse
+    import shlex
+
+    def image(word):
+        word = word.strip()
+        if word.startswith("file://"):
+            word = unquote(urlparse(word).path)
+        path = os.path.expanduser(word)
+        return path if word and path.lower().endswith(IMAGE_SUFFIXES) and os.path.isfile(path) else None
+
     paths = []
     for line in text.strip().splitlines():
-        line = line.strip().strip("'\"")
-        if line.startswith("file://"):
-            line = unquote(urlparse(line).path)
-        path = os.path.expanduser(line)
-        if not line or not path.lower().endswith(IMAGE_SUFFIXES) or not os.path.isfile(path):
+        whole = image(line.strip().strip("'\""))
+        if whole:
+            paths.append(whole)
+            continue
+        try:
+            words = shlex.split(line)
+        except ValueError:
             return []
-        paths.append(path)
+        found = [image(word) for word in words]
+        if not words or not all(found):
+            return []
+        paths += found
     return paths[:store.MAX_ATTACHMENTS]
 
 
