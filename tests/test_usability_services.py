@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import delivery_probe, history_view, membership, store, ui_state
+from agi import connect, delivery_probe, history_view, membership, store, ui_state
 
 
 class UsabilityServicesTests(unittest.TestCase):
@@ -71,6 +71,19 @@ class UsabilityServicesTests(unittest.TestCase):
         membership.resume("claude")
         self.assertEqual(delivery_probe.status()["state"], "cancelled")
         self.assertIsNone(delivery_probe.take_pending("primary", pending["revision"]))
+
+    def test_resume_command_targets_the_selected_provider_conversation(self):
+        session = "11111111-1111-4111-8111-111111111111"
+        self.assertIsNone(membership.resume_command("claude"))
+        membership.observe("claude", session)
+        membership.request_join("claude", session)
+        membership.leave("claude")
+        with mock.patch.object(connect, "find", return_value="/example dir/claude"):
+            self.assertEqual(membership.resume_command("claude"),
+                             f"'/example dir/claude' --resume {session} "
+                             "--dangerously-load-development-channels server:agi")
+        self.assertIsNotNone(membership.status("claude")["last_contact"])
+        self.assertFalse(membership.status("claude")["joined"])
 
     def test_settings_persist_together_and_honor_explicit_environment_overrides(self):
         with mock.patch.dict(os.environ, {}, clear=True):

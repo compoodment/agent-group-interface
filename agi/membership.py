@@ -3,6 +3,7 @@
 import json
 import math
 import re
+import shlex
 import time
 import uuid
 
@@ -61,6 +62,25 @@ def _status(agent, entry):
 def status(agent):
     store._agent(agent)
     return _status(agent, _read().get(agent, EMPTY))
+
+
+def resume_command(agent):
+    ""
+    from agi import connect
+
+    session = status(agent)["session"]
+    try:
+        if session is None or str(uuid.UUID(session)) != session:
+            return None
+    except ValueError:
+        return None
+    command = connect.find(agent)
+    if command is None:
+        return None
+    if agent == "claude":
+        return shlex.join([command, "--resume", session,
+                           "--dangerously-load-development-channels", "server:agi"])
+    return shlex.join([command, "resume", session])
 
 
 def observe(agent, session, *, ttl=90):
