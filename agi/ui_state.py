@@ -126,6 +126,14 @@ class ReadingPosition:
             self._record = record
 
 
+CHIP_FIRST = 0xF0000
+
+
+def is_chip(character):
+    ""
+    return len(character) == 1 and CHIP_FIRST <= ord(character) <= 0xFFFFD
+
+
 def _payload(draft, cursor, chips, chip_count, *, attachments=None):
     if not isinstance(draft, str):
         raise ValueError('Draft must be text')
@@ -137,6 +145,8 @@ def _payload(draft, cursor, chips, chip_count, *, attachments=None):
     if not isinstance(chips, dict) or any(not isinstance(k, str) or not isinstance(v, str)
                                           for k, v in chips.items()):
         raise ValueError('Draft chips must map keys to text')
+    if any(not is_chip(key) for key in chips):
+        raise ValueError('unsupported paste-chip format')
     payload = {'draft': draft, 'cursor': cursor, 'chips': dict(chips), 'chip_count': chip_count}
     images = store._attachments(attachments)
     if images:
@@ -210,7 +220,8 @@ class DraftSession:
                 continue
             except (ValueError, TypeError, KeyError, OSError) as error:
                 lock.close()
-                self.warnings.append(f'Saved draft {path.name} could not be read; preserved ({type(error).__name__})')
+                detail = str(error) if isinstance(error, ValueError) else type(error).__name__
+                self.warnings.append(f'Saved draft {path.name} could not be read; preserved ({detail})')
                 continue
             if pending is not None:
                 try:
@@ -236,15 +247,6 @@ class DraftSession:
             self._lock = store._file_lock(self.path.with_suffix('.lock'), nonblocking=True)
         self.session_id = self.path.stem
         self._last_payload = _payload(**self.restored) if self.restored else None
-
-    def adopt_restored_representation(self, draft, cursor, chips, chip_count, *, attachments=None):
-        ""
-        payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)
-        with self._mutex:
-            if self._lock is None or self.restored is None or not (draft or payload.get('attachments')):
-                raise ValueError('Draft representation can only be adopted after restoring a draft')
-            self._last_payload = payload
-            self.restored = None
 
     def save(self, draft, cursor, chips=None, chip_count=0, *, attachments=None):
         payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)

@@ -21,6 +21,7 @@ from agi import (__version__, backup, connect, delivery_probe, gate_reminders, i
 from agi.ui import clipboard, pixbuf, sound, when
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
+from agi.ui_state import CHIP_FIRST, is_chip
 from agi.ui.text import (REPLY, cell_width, clean, clusters, duration, fit, held_over_a_day, helpers_tag,
                          parse_duration, text_width, waiting_for)
 
@@ -99,12 +100,6 @@ PASTE_START, PASTE_END = "[200~", "[201~"
 PASTE_IDLE = 2.0
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")
 CHIP_CHARS, CHIP_LINES = 1000, 12
-CHIP_FIRST = 0xF0000
-
-
-
-def is_chip(ch):
-    return len(ch) == 1 and CHIP_FIRST <= ord(ch) <= 0xFFFFD
 LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])(?:[ \t]+|(?=\n|\Z))|([-*\u2022])[ \t]+)")
 HISTORY_KEYS = {curses.KEY_SR: -1, curses.KEY_SF: 1,
                 b"kUP": -1, b"kDN": 1, b"kUP3": -1, b"kDN3": 1, b"kUP5": -1, b"kDN5": 1}
