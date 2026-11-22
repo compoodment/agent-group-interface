@@ -196,7 +196,12 @@ class ChannelTest(unittest.TestCase):
         self.request("tools/call", {"name": "chat_ack", "arguments": {"id": user["id"]}})
         presence = self.store.get_presence()["claude"]
         self.assertEqual((presence["state"], presence["reachable"]), ("working", True))
-        last = self.store.wake_timing("claude")["last"]
+
+
+        deadline = time.monotonic() + ARRIVES
+        while (last := self.store.wake_timing("claude")["last"]) is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIsNotNone(last, "no wake receipt")
         self.assertEqual(last["id"], user["id"])
         self.assertIsNotNone(last["wake_s"])
         self.assertIsNotNone(last["ack_s"])
