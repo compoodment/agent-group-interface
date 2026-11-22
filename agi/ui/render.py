@@ -22,6 +22,7 @@ INLINE = re.compile(r"(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|(?<![\w*])\*[^*\s][
 
 LINK = re.compile(r"\[([^\[\]\n]+)\]\(((?:https?://|/|~/)[^)\s]+)\)")
 ITALIC = getattr(curses, "A_ITALIC", curses.A_DIM)
+STYLE_BITS = curses.A_BOLD | curses.A_UNDERLINE | ITALIC
 COMPOSER_ROWS = 5
 FRAME_START = b"\x1b[?2026h\x1b[?25l"
 FRAME_END = b"\x1b[?25h\x1b[?2026l"
@@ -754,11 +755,13 @@ class Renderer:
 
     def _put_selected(self, y, row, cells):
         ""
-        segments, _, band = row
+        segments, _, _ = row
         start, end = cells
         for characters, attr, column, size in _clusters(segments):
             if column >= segments.lead and column + size > start and column < end:
-                self._put(y, column, characters, self._band_attr(attr, band) | curses.A_REVERSE)
+
+
+                self._put(y, column, characters, attr & STYLE_BITS | curses.A_REVERSE)
 
     def activity(self, width):
         if not self.presence:
@@ -867,6 +870,13 @@ class Renderer:
 
 
 
+        rule_note = None
+        if (not options and not self.help and self.todo_focus is None and len(self.notes) == 1
+                and not (self.notes == self.board or self.gates_visible())):
+            rule_note, want = self.notes[0][:2], 0
+
+
+
         if self.view is not None:
             count = sum(self.unseen.values())
             waiting = f" · {count} new" if count else ""
@@ -949,6 +959,10 @@ class Renderer:
                 x += text_width(text) + 3
             y += 1
         self._put(y, 0, "─" * width, self.attr["rule"])
+        if rule_note is not None:
+            text = fit(rule_note[0], width - (16 if self.sending else 4))
+            self._put(y, 1, f" {text} ", self.attr[rule_note[1]])
+            self.note_spots += [(y, *spot) for spot in self.note_links(text, 2)]
         if self.sending:
             self._put(y, max(0, width - 12), " sending… ", self.attr["sending"])
         y += 1

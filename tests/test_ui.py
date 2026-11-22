@@ -698,6 +698,22 @@ class SelectionTests(unittest.TestCase):
         screen.selection = ((3, last, 39), (1, first, 0))
         self.assertIn("short one", screen.selected_text())
 
+    def test_a_selection_is_one_colour_even_over_coloured_words(self):
+
+        import curses
+        screen = self.screen(("claude", "run `git status` **now**"))
+        screen.attr["code"] = 6 << 8
+        rows = self.rows(screen)
+        offset = next(n for n, _, source in rows[1] if source)
+        block = next(block for message, block in screen.blocks_backward(40) if message["id"] == 1)
+        drawn = []
+        screen._put = lambda y, x, text, attr=0: drawn.append((text, attr))
+        screen._put_selected(0, block[offset], (0, 40))
+        self.assertIn("git status", "".join(text for text, _ in drawn))
+        self.assertEqual({attr & curses.A_COLOR for _, attr in drawn}, {0}, drawn)
+        self.assertTrue(all(attr & curses.A_REVERSE for _, attr in drawn))
+        self.assertTrue(any(attr & curses.A_BOLD for _, attr in drawn))
+
     def test_part_of_a_line_is_the_words_shown_joined_where_they_wrapped(self):
         screen = self.screen(("user", "alpha beta gamma delta epsilon"), width=24)
         rows = self.rows(screen, 24)
@@ -1940,6 +1956,21 @@ class ChatScreenTests(ScreenCase):
         screen.type("\x1b")
         self.assertTrue(screen.until(lambda: "History view" not in screen.term.text()))
 
+    def test_a_note_goes_on_the_rule_and_moves_nothing_above_it(self):
+
+
+        screen = self.open()
+        screen.chat("say", "--from", "codex", "steady line")
+        self.assertTrue(screen.until(lambda: "steady line" in screen.term.text()))
+        before = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(before) if "steady line" in line)
+        screen.type("/mouse on\r")
+        self.assertTrue(screen.until(lambda: "Scrolling moves the chat" in screen.term.text()))
+        after = screen.term.text().splitlines()
+        self.assertIn("steady line", after[row])
+        noted = next(line for line in after if "Scrolling moves the chat" in line)
+        self.assertIn("─", noted)
+
     def test_mentions_notify_the_desktop_only_when_unfocused(self):
         record = os.path.join(self.folder.name, "notified.txt")
         fake = os.path.join(self.folder.name, "fake-notify")
@@ -2398,9 +2429,9 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "NEEDLE" in screen.term.text()))
         screen.type("\x1b")
         screen.chat("say", "--from", "codex", "the unique zebra token")
-        for n in range(8):
+        for n in range(12):
             screen.chat("say", "--from", "user", f"more {n}")
-        screen.until(lambda: "more 7" in screen.term.text())
+        screen.until(lambda: "more 11" in screen.term.text())
         screen.type("/find zebra\r")
         self.assertTrue(screen.until(lambda: "Found #" in screen.term.text()))
         rows = [row.split("│", 1)[-1] for row in screen.term.text().splitlines()]
