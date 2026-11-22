@@ -5,12 +5,13 @@ import math
 import os
 from pathlib import Path
 import select
+import shlex
 import subprocess
 import sys
 import time
 import uuid
 
-from agi import reminders, store
+from agi import membership, reminders, store
 from agi.codex_client import CodexSession, session_id
 
 RETRY_SECONDS = 30
@@ -56,6 +57,8 @@ def _state():
         store._integer(pending.get('through'), 'wake position')
         store._integer(pending.get('attempts'), 'wake attempts')
         store._request_id(pending.get('id'))
+        if pending.get('revision') is not None:
+            store._request_id(pending['revision'])
         retry_at = pending.get('retry_at')
         if type(retry_at) not in (int, float) or not math.isfinite(retry_at) or retry_at < 0:
             raise ValueError('Invalid wake retry time')
@@ -94,18 +97,19 @@ def status():
     if not alive:
 
         state.update(status='stopped', pid=None)
-    return dict(state, running=alive)
+    return dict(state, running=alive, membership=membership.status('codex'))
 
 
 def queue_codex(thread, pending):
-    launcher = str(store._main_root() / 'bin/agi')
+    launcher = shlex.quote(str(store._main_root() / 'bin/agi'))
     if pending['kind'] == 'probe':
         action = f"Confirm this same-session wake with: {launcher} bridge confirm {pending['id']}; then read the chat inbox and continue assigned work."
     else:
         action = f"Read and handle AGI messages after your ack, through at least #{pending['through']}."
     prompt = (f"AGI local watcher notification {pending['id']}. This is the existing session, "
               f"not a new task or permission expansion. {action} Use {launcher} and its README. "
-              "Check bridge status first; if it is stopped, do not restart it or post. "
+              f"Check {launcher} bridge accepts {pending['id']} first. If it returns a nonzero status, "
+              "end this wake without reading, acknowledging, posting or restarting. "
               "Keep user-facing replies in AGI. Ack handled messages even if no reply is needed; "
               "never advance an ack past unhandled messages. "
               "When the inbox is handled and no assigned work remains, end the model turn; "
@@ -124,17 +128,58 @@ def relevant(message):
             or store.addressed_to(message, 'codex'))
 
 
+def _withdraw(session, pending):
+    if pending:
+        try:
+            session.withdraw_wake(pending['id'])
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            return f"Could not withdraw the old Codex wake: {error}"[:500]
+        finally:
+            session.close()
+    return ''
+
+
 class Controller:
-    def __init__(self, session, *, enqueue=queue_codex, clock=time.time):
+    def __init__(self, session, *, enqueue=queue_codex, clock=time.time, open_session=CodexSession):
         self.session, self.enqueue, self.clock = session, enqueue, clock
+        self.open_session = open_session
         self.heartbeat, self.native_state = float('-inf'), None
+
+    def _discard_wake(self, state, label, **changes):
+        _update(pending=None, probe_requested=None, status=label, error='', **changes)
+        if warning := _withdraw(self.session, state['pending']):
+            _update(error=warning)
 
     def tick(self):
         state, now = _state(), self.clock()
         if not state['enabled']:
             return None
+        selected = membership.status('codex')
+        if not selected['joined']:
+            if state['pending'] or state.get('probe_requested') or state['status'] != 'left':
+                self._discard_wake(state, 'left')
+            if now-self.heartbeat >= ACTIVITY_REFRESH:
+
+
+                self.heartbeat = now
+                with suppress(OSError, ValueError, KeyError):
+                    if self.session.status() != 'notLoaded':
+                        membership.observe('codex', state['thread'], ttl=ACTIVITY_TTL)
+                self.session.close()
+            return ACTIVITY_REFRESH
+        if selected['session'] != state['thread']:
+            session_id(selected['session'])
+            self._discard_wake(state, 'listening', thread=selected['session'])
+            self.session.close()
+            self.session = self.open_session(selected['session'])
+            self.heartbeat, self.native_state = float('-inf'), None
+            return 0
         ack = store.get_ack('codex')
         pending = state['pending']
+        revision = selected['revision']
+        if pending and pending.get('revision') != revision:
+            self._discard_wake(state, 'listening')
+            return 0
         if pending and pending['kind'] == 'messages' and ack >= pending['through']:
             state = _update(pending=None, error='')
             pending = None
@@ -145,23 +190,23 @@ class Controller:
             pending = None
         policy = store.guard_status()
         if policy['blocked']:
-            self._refresh_presence(now)
+            self._refresh_presence(now, state['thread'])
             self.session.close()
             label = 'paused' if policy['mode'] == 'paused' else 'rate_limited'
             _update(status=label)
             return (min(ACTIVITY_REFRESH, max(.1, policy['retry_after']))
                     if policy['retry_after'] is not None else ACTIVITY_REFRESH)
         if not unread and not pending and not state.get('probe_requested'):
-            native = self._refresh_presence(now)
+            native = self._refresh_presence(now, state['thread'])
             _update(status='working' if native == 'active' else 'listening')
             self.session.close()
             return ACTIVITY_REFRESH
         if pending and pending['phase'] == 'failed':
-            self._refresh_presence(now)
+            self._refresh_presence(now, state['thread'])
             self.session.close()
             return ACTIVITY_REFRESH
         native = self.session.status()
-        self._observe(native, now)
+        self._observe(native, now, state['thread'])
         if native == 'active':
             _update(status='working')
             return 1
@@ -172,15 +217,15 @@ class Controller:
             self.session.close()
             return None
         if (current['pending'] != pending or current.get('probe_requested') != state.get('probe_requested')
-                or store.get_ack('codex') != ack or store.guard_status()['blocked']):
+                or store.get_ack('codex') != ack or store.guard_status()['blocked']
+                or not membership.can_deliver('codex', state['thread'], revision=revision)):
             self.session.close()
             return 0
         if pending is None:
             probe = state.get('probe_requested')
             pending = dict(id=probe or uuid.uuid4().hex, kind='probe' if probe else 'messages',
                            through=ack if probe else unread[-1]['id'], attempts=0,
-                           phase='prepared', retry_at=now)
-            _update(pending=pending, probe_requested=None)
+                           phase='prepared', retry_at=now, revision=revision)
         if now < pending.get('retry_at', 0):
             self.session.close()
             return min(ACTIVITY_REFRESH, pending['retry_at'] - now)
@@ -191,15 +236,24 @@ class Controller:
 
 
         pending = dict(pending, attempts=pending['attempts']+1, phase='prepared', retry_at=now+RETRY_SECONDS)
-        _update(pending=pending)
+        with store._locked(exclusive=True):
+            current = _state()
+            if (not current['enabled'] or current['thread'] != state['thread']
+                    or not membership.can_deliver('codex', state['thread'], revision=revision)
+                    or current['pending'] != state['pending']
+                    or current.get('probe_requested') != state.get('probe_requested')):
+                return 0
+            _update(pending=pending, probe_requested=None)
         try:
             warning = self.enqueue(state['thread'], pending)
         except (OSError, subprocess.TimeoutExpired) as error:
             self.session.close()
             _update(status='error', error=str(error)[:500])
-            return ACTIVITY_REFRESH
+            return 0 if not membership.can_deliver('codex', state['thread'], revision=revision) else ACTIVITY_REFRESH
         queued_at = time.time()
         _queued(pending, warning)
+        if not membership.can_deliver('codex', state['thread'], revision=revision):
+            return 0
         if pending['kind'] == 'messages':
             through = pending['through']
             first = next((row['id'] for row in unread if row['id'] <= through), through)
@@ -207,13 +261,15 @@ class Controller:
                 store.woke('codex', through, first_id=first, queued_at=queued_at)
         return 1
 
-    def _refresh_presence(self, now):
+    def _refresh_presence(self, now, thread):
         if now-self.heartbeat >= ACTIVITY_REFRESH:
-            self._observe(self.session.status(), now)
+            self._observe(self.session.status(), now, thread)
         return self.native_state
 
-    def _observe(self, native, now):
+    def _observe(self, native, now, thread):
         if native != self.native_state or now-self.heartbeat >= ACTIVITY_REFRESH:
+            if native != 'notLoaded':
+                membership.observe('codex', thread, ttl=ACTIVITY_TTL)
             store.set_reachable('codex', ttl=ACTIVITY_TTL)
             store.set_presence('codex', 'working' if native == 'active' else 'idle', ttl=ACTIVITY_TTL)
             self.heartbeat, self.native_state = now, native
@@ -247,8 +303,7 @@ def run():
         state = _state()
         if not state['enabled']:
             return
-        session = CodexSession(state['thread'])
-        controller, watch = Controller(session), None
+        controller, watch = Controller(CodexSession(state['thread'])), None
         _update(pid=os.getpid(), status='listening')
         try:
             while True:
@@ -279,7 +334,7 @@ def run():
                             os.close(watch)
                             watch = None
                 except (OSError, ValueError, KeyError) as error:
-                    session.close()
+                    controller.session.close()
                     if watch is not None:
                         with suppress(OSError):
                             os.close(watch)
@@ -294,7 +349,7 @@ def run():
                         pass
                     time.sleep(IO_RETRY_SECONDS)
         finally:
-            session.close()
+            controller.session.close()
             if watch is not None:
                 with suppress(OSError):
                     os.close(watch)
@@ -309,24 +364,27 @@ def run():
 def start(thread=None):
     thread = session_id(thread or os.environ.get('CODEX_THREAD_ID'))
     with store._file_lock(_directory() / 'manager.lock'):
-        state = _state()
-        if running():
-            if state['thread'] != thread:
-                raise ValueError('Watcher already targets another existing session')
-            return status()
-        if state['thread'] not in (None, thread) and state['pending']:
-            raise ValueError('Resolve the outstanding wake before retargeting the watcher')
 
         session = CodexSession(thread)
         try:
             session.status()
         finally:
             session.close()
+        membership.observe('codex', thread, ttl=ACTIVITY_TTL)
+        selected = membership.request_join('codex', thread)
+        if running() or selected['session'] != thread:
+            return status()
         return _launch_locked(thread)
 
 
 def _launch_locked(thread):
-    _update(enabled=True, thread=thread, pid=None, status='starting', error='')
+    previous = _state()
+    if previous['thread'] not in (None, thread):
+        _update(pending=None, probe_requested=None)
+        warning = _withdraw(CodexSession(previous['thread']), previous['pending'])
+    else:
+        warning = ''
+    _update(enabled=True, thread=thread, pid=None, status='starting', error=warning)
     fd = os.open(_directory() / 'codex.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, 'ab') as log:
         child = subprocess.Popen([sys.executable, '-m', 'agi.bridge'],
@@ -355,8 +413,31 @@ def _stop_locked():
 
 def stop():
     with store._file_lock(_directory() / 'manager.lock'):
+        membership.leave('codex')
         _stop_locked()
+        state = _state()
+        warning = _withdraw(CodexSession(state['thread']), state['pending']) if state['pending'] else ''
+        _update(pending=None, probe_requested=None, error=warning)
         return status()
+
+
+def resume(session=None):
+    ""
+    with store._file_lock(_directory() / 'manager.lock'):
+        if running():
+            return membership.resume('codex', session)
+        thread = session or membership.status('codex')['session']
+        if thread is None:
+            raise ValueError("No Codex session has joined. Join from the existing Codex session.")
+        client = CodexSession(thread)
+        try:
+            if client.status() == 'notLoaded':
+                raise ValueError("The selected Codex session is closed. Open it and join again.")
+        finally:
+            client.close()
+        result = membership.resume('codex', session)
+        _launch_locked(result['session'])
+        return result
 
 
 def refresh():
@@ -371,6 +452,13 @@ def refresh():
             session.refresh_mcp()
         finally:
             session.close()
+        if previous['membership']['session'] is None:
+
+
+            membership.observe('codex', thread, ttl=ACTIVITY_TTL)
+            selected = membership.request_join('codex', thread)
+            if previous['pending'] and selected['session'] == thread:
+                _update(pending=dict(previous['pending'], revision=selected['revision']))
         _stop_locked()
         return _launch_locked(thread)
 
@@ -378,7 +466,7 @@ def refresh():
 def retry():
     state = _state()
     pending = state['pending']
-    if pending:
+    if pending and _accepts(state, pending['id'], state['thread']):
         _update(pending=dict(pending, attempts=0, phase='prepared', retry_at=0), error='')
     return status()
 
@@ -388,12 +476,28 @@ def probe():
         raise ValueError('Start the watcher before requesting a probe')
     with store._file_lock(_directory() / 'state.lock'):
         state = _state()
-        if not state['enabled'] or state['pending']:
+        if not state['enabled'] or not membership.can_deliver('codex', state['thread']):
+            raise ValueError('Join the Codex session before requesting a probe')
+        if state['pending']:
             raise ValueError('Finish the outstanding wake before probing')
         if not state.get('probe_requested'):
             state.update(probe_requested=uuid.uuid4().hex, probe_success=None)
             store._atomic_json(_directory() / 'codex.json', state)
         return state
+
+
+def _accepts(state, wake_id, caller):
+    pending = state['pending']
+    return (state['enabled'] and caller == state['thread'] and pending is not None
+            and pending['id'] == wake_id and membership.can_deliver('codex', caller, revision=pending.get('revision')))
+
+
+def accepts(wake_id):
+    store._request_id(wake_id)
+    state = _state()
+    if not running() or not _accepts(state, wake_id, os.environ.get('CODEX_THREAD_ID')):
+        return False
+    return state['pending']['kind'] == 'probe' or store.get_ack('codex') < state['pending']['through']
 
 
 def confirm(wake_id):
@@ -404,7 +508,7 @@ def confirm(wake_id):
         pending = state['pending']
         if caller != state['thread']:
             raise ValueError('Probe confirmation must come from the configured existing Codex session')
-        if not state['enabled'] or not pending or pending['kind'] != 'probe' or pending['id'] != wake_id:
+        if not _accepts(state, wake_id, caller) or pending['kind'] != 'probe':
             raise ValueError('No matching enabled same-session probe')
         state.update(pending=None, probe_success=dict(id=wake_id, thread=caller, at=time.time()), error='')
         store._atomic_json(_directory() / 'codex.json', state)

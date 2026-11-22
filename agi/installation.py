@@ -74,11 +74,12 @@ def _copy_runtime(source, target):
                 raise ValueError(f"Unexpected symbolic link in the AGI runtime: {name}")
         return skipped
 
-    if (source / "agi").is_symlink():
-        raise ValueError("Unexpected symbolic link in the AGI runtime.")
-    shutil.copytree(source / "agi", target / "agi", ignore=ignore)
+    for directory in ("agi", "docs"):
+        if (source / directory).is_symlink():
+            raise ValueError(f"Unexpected symbolic link in the AGI release: {directory}")
+        shutil.copytree(source / directory, target / directory, ignore=ignore)
     (target / "bin").mkdir()
-    for name in ("VERSION", "CHANGELOG.md", *(f"bin/{command}" for command in LAUNCHERS)):
+    for name in ("VERSION", "README.md", "CHANGELOG.md", *(f"bin/{command}" for command in LAUNCHERS)):
         path = source / name
         if not path.is_file() or path.is_symlink():
             raise ValueError(f"AGI release is missing {name}.")

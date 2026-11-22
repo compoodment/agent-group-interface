@@ -27,7 +27,7 @@ class NativeFixture:
         self.path = socket_path
         self.active = self.root / 'native-active'
         self.queue_log = self.root / 'queue.jsonl'
-        self.errors, self.reads = [], []
+        self.errors, self.reads, self.deleted = [], [], []
         self.refreshes = 0
         self.stopped = threading.Event()
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -106,6 +106,18 @@ with (root / 'queue.jsonl').open('a') as output:
             elif request['method'] == 'config/mcpServer/reload' and request['params'] == {}:
                 self.refreshes += 1
                 result = {}
+            elif request['method'] == 'thread/queue/list':
+                if request['params']['threadId'] != self.thread:
+                    raise ValueError('wrong queue session')
+                rows = [dict(id=str(number), input=[dict(type='text', text=args[args.index('--message') + 1])])
+                        for number, args in enumerate(self.queues(), 1) if str(number) not in self.deleted]
+                rows.append(dict(id='unrelated', input=[dict(type='text', text='A manually queued message.')]))
+                result = dict(data=rows, nextCursor=None)
+            elif request['method'] == 'thread/queue/delete':
+                if request['params']['threadId'] != self.thread:
+                    raise ValueError('wrong queue session')
+                self.deleted.append(request['params']['queuedSubmissionId'])
+                result = dict(deleted=True)
             else: raise ValueError('unexpected native method')
             data = json.dumps(dict(id=request['id'],result=result)).encode()
             head = bytes((129,len(data))) if len(data)<126 else bytes((129,126))+struct.pack('!H',len(data))

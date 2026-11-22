@@ -127,7 +127,8 @@ class CodexSession:
         expected = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
         if lines[0] != 'HTTP/1.1 101 Switching Protocols' or fields.get('sec-websocket-accept') != expected:
             raise OSError('Codex local WebSocket handshake was rejected')
-        self._request('initialize', dict(clientInfo=dict(name='agi_bridge', version='1')))
+        self._request('initialize', dict(clientInfo=dict(name='agi_bridge', version='1'),
+                                         capabilities=dict(experimentalApi=True)))
         self._send(json.dumps(dict(method='initialized')).encode())
 
     def status(self):
@@ -149,3 +150,27 @@ class CodexSession:
         ""
         self.status()
         return self._request('config/mcpServer/reload', {})
+
+    def withdraw_wake(self, wake_id):
+        ""
+        if self.sock is None:
+            self._connect()
+        matches, cursors = [], set()
+        params = dict(threadId=self.thread, limit=50)
+        marker = f"AGI local watcher notification {wake_id}. This is the existing session,"
+        while True:
+            page = self._request('thread/queue/list', params)
+            for item in page['data']:
+                user_input = item['input']
+                if (len(user_input) == 1 and user_input[0].get('type') == 'text'
+                        and user_input[0].get('text', '').startswith(marker)):
+                    matches.append(item['id'])
+            cursor = page.get('nextCursor')
+            if cursor is None:
+                break
+            if cursor in cursors:
+                raise OSError('Codex repeated a queue cursor')
+            cursors.add(cursor)
+            params['cursor'] = cursor
+        for queued_id in matches:
+            self._request('thread/queue/delete', dict(threadId=self.thread, queuedSubmissionId=queued_id))

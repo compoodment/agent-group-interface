@@ -112,6 +112,9 @@ def _parser():
     connect = commands.add_parser("connect", help="Register AGI with an installed agent")
     connect.add_argument("provider", choices=("claude", "codex"))
     connect.add_argument("--dry-run", action="store_true", help="Show the registration command")
+    session = commands.add_parser("session", help="See, resume or pause an agent session")
+    session.add_argument("action", choices=("status", "join", "leave"))
+    session.add_argument("agent", choices=store.AGENTS)
     say = commands.add_parser("say", help="Append a message")
     say.add_argument("--from", dest="sender", choices=(store.USER,) + store.AGENTS, required=True)
     say.add_argument("--kind", choices=("msg", "claim", "release"), default="msg")
@@ -205,7 +208,7 @@ def _parser():
     whatsnew.add_argument("--ack", metavar="VERSION", help="Acknowledge this version after reading the notes")
     _decision_parser(commands)
     bridge = commands.add_parser("bridge", help="Manage the same-session Codex watcher")
-    bridge.add_argument("action", choices=("start", "status", "stop", "refresh", "retry", "probe", "confirm"))
+    bridge.add_argument("action", choices=("start", "status", "stop", "refresh", "retry", "probe", "confirm", "accepts"))
     bridge.add_argument("wake_id", nargs="?")
     bridge.add_argument("--thread")
     return parser
@@ -233,6 +236,15 @@ def main(argv=None):
         elif args.command == "connect":
             from agi import connect
             return connect.main([args.provider] + (["--dry-run"] if args.dry_run else []))
+        elif args.command == "session":
+            from agi import bridge, membership
+            if args.action == "join":
+                value = bridge.resume() if args.agent == "codex" else membership.resume(args.agent)
+            elif args.action == "leave":
+                value = membership.leave(args.agent)
+            else:
+                value = membership.status(args.agent)
+            print(json.dumps(value, ensure_ascii=False))
         elif args.command == "say":
             if args.attach and args.kind != "msg":
                 raise ValueError("Attachments require a participant message")
@@ -248,13 +260,15 @@ def main(argv=None):
                 if args.wake_id is not None:
                     raise ValueError("Start requires --thread, not a wake id")
                 value = bridge.start(args.thread)
-            elif args.action == "confirm":
+            elif args.action in ("confirm", "accepts"):
                 if args.thread is not None:
-                    raise ValueError("Confirm accepts a wake id, not --thread")
+                    raise ValueError(f"{args.action} accepts a wake id, not --thread")
+                if args.action == "accepts":
+                    return 0 if bridge.accepts(args.wake_id) else 2
                 value = bridge.confirm(args.wake_id)
             else:
                 if args.thread is not None or args.wake_id is not None:
-                    raise ValueError("Only start accepts --thread; only confirm accepts a wake id")
+                    raise ValueError("Only start accepts --thread. Confirm and accepts take a wake id.")
                 value = getattr(bridge, args.action)()
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "take":

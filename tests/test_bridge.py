@@ -17,7 +17,7 @@ import unittest
 from unittest import mock
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import bridge, reminders, store
+from agi import bridge, membership, reminders, store
 from agi.codex_client import CodexSession, MAX_MESSAGE, session_id
 
 THREAD = '11111111-1111-4111-8111-111111111111'
@@ -29,6 +29,8 @@ class BridgeTests(unittest.TestCase):
         self.folder=tempfile.TemporaryDirectory(prefix='agi-bridge-',dir=SCRATCH)
         self.env=mock.patch.dict(os.environ,AGI_DATA=self.folder.name,CODEX_THREAD_ID=THREAD,AGI_CODEX_SOCKET=str(Path(self.folder.name)/'absent.sock'));self.env.start();importlib.reload(store)
         bridge._update(enabled=True,thread=THREAD)
+        membership.observe('codex', THREAD)
+        membership.request_join('codex', THREAD)
         self.now=1000.;self.calls=[];self.native=mock.Mock();self.native.status.return_value='idle'
         self.controller=bridge.Controller(self.native,enqueue=self.enqueue,clock=lambda:self.now)
 
@@ -120,6 +122,66 @@ class BridgeTests(unittest.TestCase):
         self.assertIsNone(self.controller.tick())
         self.assertEqual(self.calls, [])
         self.assertIsNone(bridge._state()['pending'])
+
+    def test_leave_during_native_status_cancels_before_submission(self):
+        message = self.user()
+
+        def leave():
+            membership.leave('codex')
+            return 'idle'
+
+        self.native.status.side_effect = leave
+        self.assertEqual(self.controller.tick(), 0)
+        self.controller.tick()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(bridge._state()['status'], 'left')
+        self.assertEqual(store.read_messages(store.get_ack('codex')), [message])
+
+    def test_leave_mid_submission_reconciles_the_old_wake_even_after_quick_rejoin(self):
+        message = self.user()
+        submitted = []
+
+        def interrupted(_thread, pending):
+            submitted.append(pending['id'])
+            membership.leave('codex')
+            membership.resume('codex')
+            raise OSError('Return lost after queue accepted it')
+
+        self.controller.enqueue = interrupted
+        self.assertEqual(self.controller.tick(), 0)
+        with mock.patch.object(bridge, 'running', return_value=True):
+            self.assertFalse(bridge.accepts(submitted[0]))
+        self.controller.enqueue = self.enqueue
+        self.assertEqual(self.controller.tick(), 0)
+        self.native.withdraw_wake.assert_called_once_with(submitted[0])
+        self.controller.tick()
+        fresh = self.calls[0][1]
+        self.assertNotEqual(fresh['id'], submitted[0])
+        self.assertEqual(fresh['through'], message['id'])
+        self.assertEqual(store.get_ack('codex'), 0)
+        with mock.patch.object(bridge, 'running', return_value=True):
+            self.assertTrue(bridge.accepts(fresh['id']))
+            store.set_ack('codex', message['id'])
+            self.assertFalse(bridge.accepts(fresh['id']))
+
+    def test_confirmed_transfer_switches_threads_and_withdraws_only_old_wake(self):
+        self.user()
+        self.controller.tick()
+        first = self.calls[0][1]['id']
+        next_thread = '22222222-2222-4222-8222-222222222222'
+        replacement = mock.Mock()
+        replacement.status.return_value = 'idle'
+        self.controller.open_session = mock.Mock(return_value=replacement)
+        membership.observe('codex', next_thread)
+        membership.request_join('codex', next_thread)
+        self.assertEqual(bridge.status()['thread'], THREAD)
+        membership.resume('codex', next_thread)
+        self.assertEqual(self.controller.tick(), 0)
+        self.native.withdraw_wake.assert_called_once_with(first)
+        self.controller.open_session.assert_called_once_with(next_thread)
+        self.controller.tick()
+        self.assertEqual([thread for thread, _ in self.calls], [THREAD, next_thread])
+        self.assertEqual(store.get_ack('codex'), 0)
 
     def test_pause_during_native_status_preserves_the_unread_wake(self):
         message = self.user()
@@ -475,7 +537,7 @@ class ProcessDeliveryTests(unittest.TestCase):
             bridge.stop()
             self.assertFalse(bridge.refresh()['running'])
             request.assert_called_once()
-            self.assertEqual(bridge.status()['pending'], before)
+            self.assertIsNone(bridge.status()['pending'])
 
     def test_mcp_refresh_validates_the_same_existing_session(self):
         client = bridge.CodexSession(THREAD)
@@ -498,6 +560,22 @@ class ProcessDeliveryTests(unittest.TestCase):
         self.assertIsNone(bridge.status()['pending'])
         self.assertEqual(store.get_ack('codex'),0)
         self.assertEqual(self.native.errors,[])
+
+    def test_real_leave_withdraws_the_exact_native_item_and_keeps_acks(self):
+        first = store.append_message('user', 'Pending review')
+        bridge.start(THREAD)
+        self.until(lambda: (bridge.status()['pending'] or {}).get('phase') == 'queued')
+        old = bridge.status()['pending']['id']
+        self.cli('bridge', 'accepts', old)
+        self.cli('session', 'leave', 'codex')
+        self.cli('bridge', 'accepts', old, code=2)
+        self.until(lambda: self.native.deleted == ['1'])
+        self.assertFalse(bridge.status()['membership']['joined'])
+        self.assertTrue(bridge.running())
+        self.assertIsNone(bridge.status()['pending'])
+        self.assertEqual(store.get_ack('codex'), 0)
+        self.assertEqual(self.cli('wait', '--as', 'codex', '--timeout', '0'), [first])
+        self.assertEqual(self.native.errors, [])
 
 
 class TransportTests(unittest.TestCase):
