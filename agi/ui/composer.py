@@ -1434,6 +1434,19 @@ def _attach_file(path):
     return store.attach(data)
 
 
+def _open_checks(request):
+    return [item for item in store.list_todos() if item["source_id"] == request and item.get("follow_request")]
+
+
+def _one_check(request):
+    ""
+    checks = _open_checks(request)
+    if len(checks) > 1:
+        numbers = ", ".join(f"T{item['id']}" for item in checks)
+        raise ValueError(f"#{request} has several checks ({numbers}); change them in /todo")
+    return checks[0] if checks else None
+
+
 def _add_check(request, project, due_at, commit, note):
     ""
     holder = next((task["owner"] for task in store.list_tasks() if task["id"] == request and task["state"] == "claimed"),
@@ -1442,17 +1455,27 @@ def _add_check(request, project, due_at, commit, note):
         raise ValueError(f"Nobody holds #{request} now; a check follows whoever holds it")
     wait = f"gate:{gate_reminders.project_id(project)}:{commit}" if commit else None
     label = gate_reminders.project_id(project) if commit else project
+    when = f"when {commit[:7]} reaches {label} main" if commit else f"at {time.strftime('%H:%M', time.localtime(due_at))}"
+    existing = _one_check(request)
+    if existing is not None:
+        changes = {}
+        if due_at != existing.get("due_at"):
+            changes["due_at"] = due_at
+        if wait != existing.get("wait_for"):
+            changes["wait_for"] = wait
+        if note:
+            changes.update(title=note, next_action=note)
+        item = store.update_todo(store.USER, existing["id"], existing["revision"], **changes)
+        return f"T{item['id']} now checks #{request} {when}"
     item = store.add_todo(store.USER, request, label, note or f"Check on #{request}", holder,
                           note or "See where it stands", next_actor=holder, due_at=due_at, wait_for=wait,
                           follow_request=True)
-    when = f"when {commit[:7]} reaches {label} main" if commit else f"at {time.strftime('%H:%M', time.localtime(due_at))}"
     return f"T{item['id']} checks #{request} {when}, with whoever holds it then"
 
 
 def _cancel_check(request):
-    open_checks = [item for item in store.list_todos() if item["source_id"] == request and item.get("follow_request")]
-    if not open_checks:
+    check = _one_check(request)
+    if check is None:
         raise ValueError(f"No open check on #{request}")
-    for item in open_checks:
-        store.complete_todo(store.USER, item["id"], item["revision"], "Cancelled by exampleuser")
-    return "Cancelled " + ", ".join(f"T{item['id']}" for item in open_checks)
+    store.complete_todo(store.USER, check["id"], check["revision"], "Cancelled")
+    return f"Cancelled T{check['id']}"

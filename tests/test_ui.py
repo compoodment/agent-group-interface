@@ -2094,6 +2094,17 @@ class ChatScreenTests(ScreenCase):
         listed = json.loads(screen.chat("todo", "list").stdout)
         check = next(item for item in listed if item["source_id"] == 1)
         self.assertEqual((check["owner"], check["title"]), ("claude", "look again"))
+        screen.type("/todo #1 45m\r")
+        self.assertTrue(screen.until(lambda: f"T{check['id']} now checks #1 at" in screen.term.text()))
+        self.assertEqual(sum(item["source_id"] == 1 for item in json.loads(screen.chat("todo", "list").stdout)), 1)
+        screen.chat("todo", "add", "--as", "claude", "--owner", "claude", "--source", "1", "--project", "AGI",
+                    "--title", "Another check", "--next-action", "x", "--next-actor", "claude", "--follow-request")
+        screen.type("/todo #1 off\r")
+        self.assertTrue(screen.until(lambda: "several checks" in screen.term.text()))
+        self.assertEqual(sum(item["source_id"] == 1 for item in json.loads(screen.chat("todo", "list").stdout)), 2)
+        other = next(item for item in json.loads(screen.chat("todo", "list").stdout) if item["id"] != check["id"])
+        screen.chat("todo", "done", "--as", "claude", "--revision", str(other["revision"]), "--result", "x",
+                    str(other["id"]))
         screen.type("/todo #1 off\r")
         self.assertTrue(screen.until(lambda: f"Cancelled T{check['id']}" in screen.term.text()))
         screen.type("/todo #7 30m\r")
