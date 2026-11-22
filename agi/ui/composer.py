@@ -1454,7 +1454,8 @@ def _add_check(request, project, due_at, commit, note):
     if holder is None:
         raise ValueError(f"Nobody holds #{request} now; a check follows whoever holds it")
     wait = f"gate:{gate_reminders.project_id(project)}:{commit}" if commit else None
-    label = gate_reminders.project_id(project) if commit else project
+
+    label = gate_reminders.display_name(gate_reminders.project_id(project)) if commit else project
     when = f"when {commit[:7]} reaches {label} main" if commit else f"at {time.strftime('%H:%M', time.localtime(due_at))}"
     existing = _one_check(request)
     if existing is not None:
