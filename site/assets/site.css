@@ -43,7 +43,7 @@ h1, h2, h3 { font-family: "Outfit", system-ui, sans-serif; font-weight: 600; lin
 
 
 .brand, .foot-brand { display: inline-flex; align-items: center; gap: var(--s2); text-decoration: none; }
-.brand svg, .foot-brand svg { display: block; flex: none; position: relative; top: -1px; }
+.brand svg, .foot-brand svg { display: block; flex: none; }
 .word { font: 600 24px/1 "Outfit", system-ui, sans-serif; letter-spacing: .01em; }
 
 
@@ -105,6 +105,7 @@ h1, h2, h3 { font-family: "Outfit", system-ui, sans-serif; font-weight: 600; lin
   background: linear-gradient(var(--rule), var(--rule)) top center / calc(100% - 2 * var(--gutter)) 1px no-repeat; }
 .foot p { margin: 0; }
 .foot .word { font-size: 20px; }
+.names { line-height: 1; }
 .names .tag { color: var(--neutral); margin-left: var(--s3); }
 .foot-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s5); color: var(--neutral); }
 .foot-links a { color: var(--ink); display: inline-block; padding: var(--s2) 0; min-height: 40px; }
@@ -120,6 +121,7 @@ h1, h2, h3 { font-family: "Outfit", system-ui, sans-serif; font-weight: 600; lin
   body { font-size: 16px; }
   .top { min-height: 0; }
   .foot-brand { align-items: flex-start; }
+  .foot-brand svg { margin-top: -4px; }
   .names .tag { display: block; margin: var(--s1) 0 0; }
   .top nav .wide-only { display: none; }
 }
