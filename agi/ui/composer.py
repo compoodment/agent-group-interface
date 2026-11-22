@@ -107,16 +107,20 @@ ANSWER = re.compile(r"([ \t]*)(\d{1,2})[a-zA-Z](?=[ \t,.;:!?)]|\Z)")
 
 def answer_run(lines):
     ""
-    numbers = []
+    last = expected = None
     for line in reversed(lines):
         found = ANSWER.match(line)
         if not found:
-            break
-        numbers.append(int(found.group(2)))
-    numbers.reverse()
-    while numbers and numbers[0] != 1:
-        numbers.pop(0)
-    return numbers[-1] if numbers and numbers == list(range(1, len(numbers) + 1)) else 0
+            return 0
+        number = int(found.group(2))
+        if last is None:
+            last = number
+        elif number != expected:
+            return 0
+        if number == 1:
+            return last
+        expected = number - 1
+    return 0
 
 
 LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])(?:[ \t]+|(?=\n|\Z))|([-*\u2022])[ \t]+)")

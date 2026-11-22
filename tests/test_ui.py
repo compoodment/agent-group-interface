@@ -959,7 +959,8 @@ class DraftEditingTests(unittest.TestCase):
         for keys in ("\n", "b", "\n", "c", "\n"):
             screen.newline() if keys == "\n" else screen.insert(keys)
         self.assertEqual(screen.draft, "1a\n2b\n3c\n4")
-        for text, expected in (("1a\n2b", "1a\n2b\n3"), ("2b\n1a", "2b\n1a\n2"), ("notes\n1a\n2b\n3c", "notes\n1a\n2b\n3c\n4")):
+        for text, expected in (("1a\n2b", "1a\n2b\n3"), ("2b\n1a", "2b\n1a\n2"), ("notes\n1a\n2b\n3c", "notes\n1a\n2b\n3c\n4"),
+                               ("1a\n2b\n1c\n2a", "1a\n2b\n1c\n2a\n3")):
             screen = self.typed(text)
             screen.newline()
             self.assertEqual(screen.draft, expected, text)
