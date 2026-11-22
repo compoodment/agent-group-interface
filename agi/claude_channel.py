@@ -62,7 +62,11 @@ def session_id(given):
 def block(message):
     ""
     tag = "" if message["kind"] == "msg" else f"/{message['kind']}"
-    lines = [f"#{message['id']} {message['sender']}{tag}:", message["text"]]
+    text = message["text"]
+    if (revoked := message.get("task_revocation")) and revoked.get("owner") == AGENT:
+        text = (f"The person took #{revoked['task_id']} back from you: you no longer hold it. "
+                "Stop working on it unless they ask again.")
+    lines = [f"#{message['id']} {message['sender']}{tag}:", text]
     for ref in message.get("attachments", ()):
         lines.append(f"Image attachment {ref['width']} × {ref['height']}  {store.attachment_path(ref)}")
     return "\n".join(lines)
@@ -80,7 +84,13 @@ def split(batch):
 
 def urgent(message):
     ""
-    return message["sender"] == "user" or store.addressed_to(message, AGENT)
+    return (message["sender"] == "user" or store.addressed_to(message, AGENT)
+            or taken_back(message))
+
+
+def taken_back(message):
+    ""
+    return (message.get("task_revocation") or {}).get("owner") == AGENT
 
 
 TOOLS = [
@@ -187,8 +197,9 @@ class Channel(StdioServer):
             for message in rows:
                 delivered = self.delivered = max(delivered, message["id"])
                 reminder = any(key in message for key in ("task_reminder_ids", "todo_ready", "todo_check", "todo_answer"))
-                if (message["sender"] != AGENT and (message["kind"] == "msg" or message.get("todo_ready"))
-                        and (not reminder or urgent(message))):
+                if taken_back(message) or (message["sender"] != AGENT
+                                           and (message["kind"] == "msg" or message.get("todo_ready"))
+                                           and (not reminder or urgent(message))):
                     fresh.append(message)
             now = time.monotonic()
             if fresh:

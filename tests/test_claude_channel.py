@@ -143,6 +143,18 @@ class ChannelTest(unittest.TestCase):
         self.store.append_message("user", "@claude back after the reboot?")
         self.assertIn("back after the reboot", json.dumps(self.notification(ARRIVES)))
 
+    def test_claude_hears_at_once_when_the_person_takes_a_request_back(self):
+
+        self.start()
+        request = self.store.append_message("user", "please look at the footer")
+        self.call("chat_take", id=request["id"])
+        while self.notification(2):
+            pass
+        claim = self.store.task_claim(request["id"])
+        self.store.release_task_claim(request["id"], claim["claim_id"])
+        delivered = json.dumps(self.notification(ARRIVES))
+        self.assertIn(f"The person took #{request['id']} back from you", delivered)
+
     def test_leaving_stops_delivery_and_rejoining_brings_the_missed_ones(self):
         self.start()
         self.assertIn("left", self.call("chat_leave"))
