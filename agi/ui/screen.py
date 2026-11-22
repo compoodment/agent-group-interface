@@ -146,7 +146,8 @@ class Screen(Renderer, Composer):
         light = os.environ.get("AGI_THEME") == "light"
         palette = {"user": 28 if rich and light else curses.COLOR_GREEN,
                    "claude": (166 if light else 173) if rich else curses.COLOR_YELLOW,
-                   "codex": (91 if light else 140) if rich else curses.COLOR_MAGENTA,
+
+                   "codex": (26 if light else 69) if rich else curses.COLOR_BLUE,
                    "error": curses.COLOR_RED,
 
                    "admin": (136 if light else 178) if rich else curses.COLOR_CYAN}
@@ -166,7 +167,7 @@ class Screen(Renderer, Composer):
             self.attr["user_band"] = curses.color_pair(9) | curses.A_BOLD
 
         soft = {"claude": (137 if light else 180) if rich else curses.COLOR_YELLOW,
-                "codex": (97 if light else 146) if rich else curses.COLOR_MAGENTA,
+                "codex": (26 if light else 69) if rich else curses.COLOR_BLUE,
                 "admin": (94 if light else 143) if rich else curses.COLOR_CYAN}
         for number, (name, color) in enumerate(soft.items(), 12):
             curses.init_pair(number, color, -1)

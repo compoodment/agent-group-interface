@@ -2778,7 +2778,7 @@ class ChatScreenTests(ScreenCase):
 
 
         last = screen.raw.rindex("✓".encode())
-        for at, colour in ((last, b"38;5;178"), (screen.raw.rindex("✓".encode(), 0, last), b"38;5;140")):
+        for at, colour in ((last, b"38;5;178"), (screen.raw.rindex("✓".encode(), 0, last), b"38;5;69")):
             recent = b" ".join(regex.findall(rb"\x1b\[([0-9;]*)m", screen.raw[:at])[-3:])
             self.assertIn(colour, recent, at)
 
