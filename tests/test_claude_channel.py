@@ -398,6 +398,23 @@ class ChannelTest(unittest.TestCase):
         self.assertNotIn(f"@codex T{items['codex']['id']} is due.", notification["params"]["content"])
         self.assertIsNone(self.notification(1.2))
 
+    def test_an_answer_cue_wakes_only_the_to_dos_owner(self):
+
+        items = {}
+        for owner in ("codex", "claude"):
+            question = self.store.append_message(owner, f"{owner}'s question: 1a or 1b?")
+            items[owner] = self.store.add_todo(owner, question["id"], "AGI", f"{owner}'s choice", owner,
+                                               "Wait for exampleuser's pick.", next_actor="user")
+            self.store.append_message("user", f"↪ #{question['id']} 1a")
+        self.store.set_ack("claude", self.store.last_id())
+        self.start()
+        self.store.dispatch_todo_answers()
+        notification = self.notification(ARRIVES)
+        self.assertIsNotNone(notification)
+        self.assertIn(f"T{items['claude']['id']}", notification["params"]["content"])
+        self.assertNotIn(f"T{items['codex']['id']}", notification["params"]["content"])
+        self.assertIsNone(self.notification(1.2))
+
     def test_code_and_quoted_mentions_do_not_wake(self):
         self.start()
         self.store.append_message("codex", "a code example: `@all` and `@claude`")
