@@ -960,7 +960,10 @@ class DraftEditingTests(unittest.TestCase):
             screen.newline() if keys == "\n" else screen.insert(keys)
         self.assertEqual(screen.draft, "1a\n2b\n3c\n4")
         for text, expected in (("1a\n2b", "1a\n2b\n3"), ("2b\n1a", "2b\n1a\n2"), ("notes\n1a\n2b\n3c", "notes\n1a\n2b\n3c\n4"),
-                               ("1a\n2b\n1c\n2a", "1a\n2b\n1c\n2a\n3")):
+                               ("1a\n2b\n1c\n2a", "1a\n2b\n1c\n2a\n3"),
+                               ("4a", "4a\n5"), ("4a\n5b", "4a\n5b\n6"), ("/reply #9\n4a", "/reply #9\n4a\n5"),
+                               ("4a\n5b with a note", "4a\n5b with a note\n6"),
+                               ("1a\n3b", "1a\n3b\n4"), ("1a\nnotes\n2b", "1a\nnotes\n2b\n3")):
             screen = self.typed(text)
             screen.newline()
             self.assertEqual(screen.draft, expected, text)
@@ -971,8 +974,8 @@ class DraftEditingTests(unittest.TestCase):
         self.assertEqual((screen.draft, screen.cursor), ("1a\n2b\n", 6))
 
     def test_words_that_start_with_a_number_and_a_letter_are_not_answers(self):
-        for text in ("3d printing", "2b", "1am", "1st", "12ab", "see 1a", "1a\n3b", "2b\n3d printing",
-                     "1a\n3b\n4c", "1a\nnotes\n2b"):
+        for text in ("3d printing", "1am", "1st", "12ab", "see 1a", "notes\n4d printing", "1a\nnotes\n3d printing",
+                     "2b\n4d printing"):
             screen = self.typed(text)
             screen.newline()
             self.assertEqual(screen.draft, text + "\n", text)

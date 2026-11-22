@@ -107,20 +107,17 @@ ANSWER = re.compile(r"([ \t]*)(\d{1,2})[a-zA-Z](?=[ \t,.;:!?)]|\Z)")
 
 def answer_run(lines):
     ""
-    last = expected = None
+    last = expected = top = None
     for line in reversed(lines):
         found = ANSWER.match(line)
-        if not found:
-            return 0
+        if not found or (expected is not None and int(found.group(2)) != expected):
+            break
         number = int(found.group(2))
-        if last is None:
-            last = number
-        elif number != expected:
-            return 0
+        last = number if last is None else last
         if number == 1:
             return last
-        expected = number - 1
-    return 0
+        top, expected = (line, found), number - 1
+    return last if top and top[0].rstrip() == top[1].group(0) else 0
 
 
 LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])(?:[ \t]+|(?=\n|\Z))|([-*\u2022])[ \t]+)")
@@ -586,7 +583,7 @@ class Composer:
         follows = lambda number: run and run + 1 == number
         line = self.draft[start:end]
         found = ANSWER.match(line)
-        if found and (found.group(2) == "1" or follows(int(found.group(2)))):
+        if found and (found.group(2) == "1" or follows(int(found.group(2))) or line.rstrip() == found.group(0)):
             self.insert("\n" + found.group(1) + str(int(found.group(2)) + 1))
             return True
         lone = re.fullmatch(r"[ \t]*(\d{1,2})", line)
