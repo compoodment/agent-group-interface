@@ -124,7 +124,8 @@ def queue_codex(thread, pending):
 
 
 def relevant(message):
-    return ((message['kind'] == 'msg' and message['sender'] == store.USER)
+    return (message.get('task_revocation', {}).get('owner') == 'codex'
+            or (message['kind'] == 'msg' and message['sender'] == store.USER)
             or store.addressed_to(message, 'codex'))
 
 

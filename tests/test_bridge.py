@@ -85,6 +85,19 @@ class BridgeTests(unittest.TestCase):
         self.controller.tick()
         self.assertEqual(len(self.calls), 1)
 
+    def test_claim_release_wakes_only_the_previous_owner(self):
+        own = self.user('Codex review')
+        peer = self.user('Claude review')
+        own_claim = store.take_task('codex', own['id'])
+        peer_claim = store.take_task('claude', peer['id'])
+        store.set_ack('codex', store.last_id())
+        store.release_task_claim(peer['id'], peer_claim['id'])
+        self.controller.tick()
+        self.assertEqual(self.calls, [])
+        released = store.release_task_claim(own['id'], own_claim['id'])
+        self.controller.tick()
+        self.assertEqual(self.calls[0][1]['through'], released['id'])
+
     def test_active_turn_prevents_queue_and_ack_clears_one_wake(self):
         message=self.user();self.native.status.return_value='active';self.controller.tick()
         self.assertEqual(self.calls,[])
