@@ -12,7 +12,7 @@ import threading
 import time
 import tty
 
-from agi import admin_mentions, gates, reminders, store
+from agi import admin_view, gates, reminders, store
 from agi.ui import keys as modified
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
 from agi.ui.text import clean, fit
@@ -57,7 +57,7 @@ def read_acks():
     ""
     acks = {}
     for name, read in (*((agent, functools.partial(store.get_ack, agent)) for agent in store.AGENTS),
-                       ("admin", admin_mentions.get_ack)):
+                       ("admin", admin_view.get_ack)):
         try:
             value = read()
         except (OSError, ValueError, RecursionError):

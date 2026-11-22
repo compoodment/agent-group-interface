@@ -9,7 +9,7 @@ import textwrap
 import time
 from datetime import datetime
 
-from agi import __version__, admin_mentions, store
+from agi import __version__, admin_view, store
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
 from agi.ui.text import ISO, ME, MENTION, REPLY, TASK, clean, duration, fit, helpers_tag, text_width, waiting_for, wrap
 
@@ -223,7 +223,7 @@ class Renderer:
             number = message["id"]
             row = []
             names = recipients(message["sender"], message["kind"], message["text"])
-            if ADMIN not in names and "reply_to" in message and admin_mentions.addressed_to_admin(message, lookup=self.by_id.get):
+            if ADMIN not in names and "reply_to" in message and admin_view.addressed_to_admin(message, lookup=self.by_id.get):
                 names += (ADMIN,)
             for name in names:
                 if self.acks.get(name, 0) >= number:
