@@ -73,8 +73,8 @@ class ReleaseNotesTests(unittest.TestCase):
             self.assertFalse(error, result)
             return json.loads(result)
 
-        expected = {"release": updates.current_release()}
-        self.assertEqual(codex.call("chat_release_notes", {}), dict(expected, docs=help_docs.lookup()))
+        expected = {"release": updates.current_release(), "docs": help_docs.lookup()}
+        self.assertEqual(codex.call("chat_release_notes", {}), expected)
         self.assertEqual(claude_notes({}), expected)
         self.assertEqual(codex.call("chat_release_notes", {"version": VERSION}), {"acked": VERSION})
         self.assertEqual(claude_notes({}), expected)
