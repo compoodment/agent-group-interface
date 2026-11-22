@@ -422,7 +422,8 @@ def _parse_record(line, location):
             if message["kind"] != "system" or message["sender"] != "system":
                 raise ValueError("To-do events require a system record")
             if event["id"] is None:
-                if event["changes"]["source_id"] >= message["id"]:
+                source_id = event["changes"]["source_id"]
+                if source_id is not None and source_id >= message["id"]:
                     raise ValueError("To-do source must precede its record")
             elif not event["id"] <= event["revision"] < message["id"]:
                 raise ValueError("To-do revision must precede its record")
@@ -1614,11 +1615,13 @@ def _write_todo(actor, item_id, revision, changes, request_id):
         summary = _summary(messages)
         items = summary["todos"]
         if item_id is None:
-            source = _record_at(messages, changes["source_id"])
-            if source is None or source["kind"] != "msg" or source["sender"] == "system":
-                raise ValueError("To-do source must be a participant's chat message")
+            source_id = changes["source_id"]
+            if source_id is not None:
+                source = _record_at(messages, source_id)
+                if source is None or source["kind"] != "msg" or source["sender"] == "system":
+                    raise ValueError("To-do source must be a participant's chat message")
             if changes.get("follow_request"):
-                if summary["claims"].get(f"task:{source['id']}") != changes["owner"]:
+                if summary["claims"].get(f"task:{source_id}") != changes["owner"]:
                     raise ValueError("A following to-do needs a source request claimed by its owner")
                 if changes.get("remind_next_actor"):
                     raise ValueError("A following to-do sends its check to the current claimant")
@@ -1651,6 +1654,7 @@ def add_todo(actor, source_id, project, title, owner, next_action, *,
              next_actor=None, due_at=None, reference=None, wait_for=None, request_id=None, remind_next_actor=False,
              follow_request=False):
     ""
+    todo.positive_id(source_id, "Source ID")
     changes = dict(source_id=source_id, project=project, title=title, owner=owner,
                    next_action=next_action, next_actor=next_actor, due_at=due_at, reference=reference)
     if wait_for is not None:
@@ -1660,6 +1664,15 @@ def add_todo(actor, source_id, project, title, owner, next_action, *,
     if follow_request is not False:
         changes["follow_request"] = follow_request
     return _write_todo(actor, None, None, changes, request_id)
+
+
+def add_personal_todo(title, *, due_at=None, request_id=None):
+    ""
+    if isinstance(title, str):
+        title = title.strip()
+    changes = dict(source_id=None, project="AGI", title=title, owner=USER,
+                   next_action=title, next_actor=USER, due_at=due_at, reference=None)
+    return _write_todo(USER, None, None, changes, request_id)
 
 
 def update_todo(actor, todo_id, revision, *, request_id=None, **changes):
@@ -2044,7 +2057,10 @@ def _deliver_due_todo_checks(messages, summary, now):
     for item_id in sorted(due_ids, key=lambda item_id: (items[item_id]["due_at"], item_id)):
         item = items[item_id]
         lines = [f"@{todo.check_recipient(item)} T{item_id} is due."]
-        for detail in (item["title"], item["next_action"]):
+        details = (item["title"], item["next_action"])
+        if item["source_id"] is None and details[0] == details[1]:
+            details = details[:1]
+        for detail in details:
             lines.extend("> " + line for line in detail.splitlines())
         check = todo.check_receipt(item, scheduled[item_id])
         record = _write_record("system", "\n".join(lines), "msg", messages, todo_check=check)

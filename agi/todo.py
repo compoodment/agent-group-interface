@@ -67,7 +67,13 @@ def validate_event(event):
         required = INITIAL_FIELDS | {"source_id"}
         if event["revision"] is not None or not required <= changes.keys() <= required | OPTIONAL_FIELDS | {"follow_request"}:
             raise ValueError("Adding a to-do requires its source and all initial fields")
-        positive_id(changes["source_id"], "Source ID")
+        if changes["source_id"] is None:
+            if (event["actor"], changes["owner"], changes["next_actor"]) != ("user", "user", "user"):
+                raise ValueError("Only the user can add a personal to-do")
+            if changes.get("follow_request"):
+                raise ValueError("A following to-do needs a source request")
+        else:
+            positive_id(changes["source_id"], "Source ID")
     else:
         positive_id(event["id"], "To-do ID")
         positive_id(event["revision"], "To-do revision")
