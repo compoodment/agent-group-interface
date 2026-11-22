@@ -1,13 +1,16 @@
 ""
 import json
 import os
+import select
+import subprocess
 import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from agi import reminders, store, updates
-from agi.mcp_stdio import StdioServer, tool
+from agi.mcp_stdio import MAX_REQUEST, StdioServer, tool
 
 REACH_EVERY = 30
 AGENT = "claude"
@@ -15,6 +18,8 @@ QUIET = float(os.environ.get("CHANNEL_QUIET_S", 45))
 HOLD = float(os.environ.get("CHANNEL_HOLD_S", 120))
 SETTLE = float(os.environ.get("CHANNEL_SETTLE_S", 0.5))
 SETTLE_MAX = 2.0
+CODE_CHECK_S = float(os.environ.get("CHANNEL_CODE_CHECK_S", 5))
+SETTLE_CODE = float(os.environ.get("CHANNEL_SETTLE_CODE_S", 5))
 EVENT_CHARS = 16000
 INSTRUCTIONS = (
     'AGI messages arrive as <channel source="agi" first_id=".." last_id=".." senders="..">: each message '
@@ -99,6 +104,8 @@ class Channel(StdioServer):
         self.started = False
         self.reached = 0.0
         self.stopping = threading.Event()
+        self.delivered = self.resumed_from = 0
+        self._handshake["capabilities"]["tools"]["listChanged"] = True
 
     def notify(self, batch):
         meta = {"first_id": str(batch[0]["id"]), "last_id": str(batch[-1]["id"]),
@@ -114,6 +121,7 @@ class Channel(StdioServer):
         except Exception as error:
             log(f"cannot read ack: {error}")
             delivered = 0
+        delivered = self.delivered = max(delivered, self.resumed_from)
         held, first, last, called = [], 0.0, 0.0, None
 
         def due():
@@ -138,7 +146,7 @@ class Channel(StdioServer):
                 continue
             fresh = []
             for message in rows:
-                delivered = max(delivered, message["id"])
+                delivered = self.delivered = max(delivered, message["id"])
                 reminder = any(key in message for key in ("task_reminder_ids", "todo_ready", "todo_check"))
                 if (message["sender"] != AGENT and (message["kind"] == "msg" or message.get("todo_ready"))
                         and (not reminder or urgent(message))):
@@ -224,13 +232,94 @@ class Channel(StdioServer):
 
     def serve(self, stdin=None):
         try:
-            super().serve(stdin)
+            if stdin is None:
+                self._serve_restarting()
+            else:
+                super().serve(stdin)
         finally:
             self.stopping.set()
 
 
+
+
+
+
+
+    def _serve_restarting(self):
+        fd, buffer = sys.stdin.fileno(), b""
+        stamp, changed_at = code_stamp(), None
+        while True:
+            while b"\n" not in buffer:
+                ready, _, _ = select.select([fd], [], [], CODE_CHECK_S)
+                if ready:
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        return
+                    buffer += chunk
+                    if len(buffer) > MAX_REQUEST:
+                        self.error(None, -32700, 'Request too large')
+                        return
+                    continue
+                if buffer:
+                    continue
+                now_stamp = code_stamp()
+                if now_stamp != stamp:
+                    stamp, changed_at = now_stamp, time.monotonic()
+                elif changed_at is not None and time.monotonic() - changed_at >= SETTLE_CODE:
+                    changed_at = None
+                    if imports_cleanly():
+                        self._restart()
+                    log("new code doesn't import; staying on the running version")
+            raw, buffer = buffer.split(b"\n", 1)
+            if not raw.strip():
+                continue
+            try:
+                message = json.loads(raw.decode("utf-8"))
+            except (ValueError, RecursionError):
+                self.error(None, -32700, 'Parse error')
+                continue
+            self.handle(message)
+
+    def _restart(self):
+        with self._write_lock:
+            log("code changed on main: restarting in place")
+            sys.stdout.flush()
+            env = dict(os.environ, AGI_CHANNEL_RESUMED="1", AGI_CHANNEL_DELIVERED=str(self.delivered))
+            os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], env)
+
+
+def code_stamp():
+    ""
+    root = Path(__file__).resolve().parent
+    stamps = []
+    for path in sorted(root.rglob("*.py")):
+        try:
+            info = path.stat()
+        except OSError:
+            continue
+        stamps.append((str(path), info.st_mtime_ns, info.st_size))
+    return tuple(stamps)
+
+
+def imports_cleanly():
+    ""
+    root = Path(__file__).resolve().parent.parent
+    try:
+        return subprocess.run([sys.executable, "-P", "-c", "import agi.claude_channel"], cwd=root, timeout=30,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def main():
-    Channel().serve()
+    channel = Channel()
+    if os.environ.pop("AGI_CHANNEL_RESUMED", None):
+        channel.initialized = True
+        channel.resumed_from = int(os.environ.pop("AGI_CHANNEL_DELIVERED", "0") or 0)
+        channel.on_initialized()
+        channel.send(dict(jsonrpc="2.0", method="notifications/tools/list_changed"))
+    channel.serve()
 
 
 if __name__ == "__main__":

@@ -100,6 +100,68 @@ class ChannelTest(unittest.TestCase):
         self.start()
         self.assertEqual(self.request("nope/nothing")["error"]["code"], -32601)
 
+    def relaunch_from_a_copy(self):
+        ""
+        import shutil
+        self.proc.stdin.close()
+        self.proc.wait(5)
+        self.proc.stdout.close()
+        copy = Path(self.directory.name) / "code"
+        shutil.copytree(ROOT / "agi", copy / "agi", ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("VERSION", "CHANGELOG.md"):
+            shutil.copy(ROOT / name, copy / name)
+        env = dict(self.env, PYTHONPATH=str(copy), CHANNEL_CODE_CHECK_S="0.2", CHANNEL_SETTLE_CODE_S="0.4")
+        self.proc = subprocess.Popen([sys.executable, "-P", "-m", "agi.claude_channel"], cwd=copy, env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True)
+        self.lines, self.raw, self.next_id = queue.Queue(), [], 1
+        threading.Thread(target=self.pump, daemon=True).start()
+        return copy / "agi" / "claude_channel.py"
+
+    def tool_names(self):
+        return {tool["name"] for tool in self.request("tools/list")["result"]["tools"]}
+
+    def test_new_code_on_disk_takes_over_the_same_connection(self):
+
+
+        source = self.relaunch_from_a_copy()
+        self.start()
+        pid = self.proc.pid
+        self.store.append_message("user", "@claude before the change")
+        self.assertIsNotNone(self.notification(ARRIVES))
+        self.assertNotIn("chat_probe", self.tool_names())
+        code = source.read_text()
+        source.write_text(code.replace('TOOLS = [\n', 'TOOLS = [\n    tool("chat_probe", "A tool only the new code has.", {}),\n', 1))
+        deadline = time.time() + 20
+        while time.time() < deadline and "chat_probe" not in self.tool_names():
+            time.sleep(0.3)
+        self.assertIn("chat_probe", self.tool_names())
+        self.assertEqual(self.proc.pid, pid)
+        self.assertTrue(any("tools/list_changed" in line for line in self.raw))
+        result = self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "after the change"}})["result"]
+        self.assertFalse(result["isError"])
+        self.assertEqual([m["text"] for m in self.store.read_messages()].count("after the change"), 1)
+        self.store.append_message("user", "@claude after the restart")
+        delivered = self.notification(ARRIVES)
+        self.assertIn("after the restart", json.dumps(delivered))
+        self.assertNotIn("before the change", json.dumps(delivered))
+
+    def test_broken_new_code_keeps_the_running_version(self):
+        source = self.relaunch_from_a_copy()
+        self.start()
+        source.write_text(source.read_text() + "\nthis is not python\n")
+        time.sleep(2)
+        result = self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "still here"}})["result"]
+        self.assertFalse(result["isError"])
+        self.assertIsNone(self.proc.poll())
+
+    def test_a_client_that_leaves_wins_over_a_reload(self):
+        source = self.relaunch_from_a_copy()
+        self.start()
+        source.write_text(source.read_text() + "\n# changed\n")
+        self.proc.stdin.close()
+        self.assertEqual(self.proc.wait(10), 0)
+
     def test_reply_appends_as_claude(self):
         self.start()
         result = self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "hi there"}})["result"]
