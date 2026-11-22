@@ -102,6 +102,9 @@ class MCPTests(unittest.TestCase):
 
         posted = self.server.call('chat_post', {'text': "I’ll remove the Mini folder after review."})
         self.assertEqual(posted['todo_hint']['source_id'], posted['id'])
+        candidate = "The page is live now. I’ll check the phone layout later."
+        posted = self.server.call('chat_post', {'text': candidate})
+        self.assertEqual(posted['todo_hint']['candidate'], candidate)
 
     def test_quotes_current_work_and_proposals_are_not_commitments(self):
         text = "\n".join([
@@ -113,6 +116,8 @@ class MCPTests(unittest.TestCase):
             "    I’ll write the report tomorrow.",
             "I’ll check the file now.",
             "I will check the log in this turn.",
+            'The message was "The page is live. I’ll check the phone layout later."',
+            'The message was “The page is live. I’ll check the phone layout later.”',
             "I would check the package if we agree.",
             "Next: check the package?",
             "I checked the package.",

@@ -52,6 +52,8 @@ _PROMISE = re.compile(
     r"(?:i['’]ll|we['’]ll|i will|we will|i['’]m going to)\s+\w", re.IGNORECASE,
 )
 _IMMEDIATE = re.compile(r"\b(?:now|right away|in this turn)\b", re.IGNORECASE)
+_QUOTED_PROSE = re.compile(r'"(?:[^"\\]|\\.)*(?:"|$)|“[^”]*(?:”|$)')
+_SENTENCE_GAP = re.compile(r"(?<=[.!?])\s+")
 _GUARD_NOTICE = "Agent loop guard: "
 _RATE_NOTICE = "Agent rate guard: "
 _PAUSE_NOTICE = "Agent pause guard: "
@@ -1046,10 +1048,11 @@ def _task_hint(message, messages):
 def _todo_hint(message):
     ""
     for line in _prose_lines(message["text"], keep_inline_code=True):
-        prose = _without_inline_code(line.strip())
-        prose = _PROMISE_PREFIX.sub("", prose).strip("*_")
-        if _PROMISE.match(prose) and not _IMMEDIATE.search(prose):
-            return {"source_id": message.get("reply_to", message["id"]), "candidate": line.strip()}
+        prose = _QUOTED_PROSE.sub(" ", _without_inline_code(line))
+        for sentence in _SENTENCE_GAP.split(prose):
+            sentence = _PROMISE_PREFIX.sub("", sentence.strip()).strip("*_")
+            if _PROMISE.match(sentence) and not _IMMEDIATE.search(sentence):
+                return {"source_id": message.get("reply_to", message["id"]), "candidate": line.strip()}
     return None
 
 
