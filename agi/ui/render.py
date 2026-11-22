@@ -145,6 +145,7 @@ def _rows(body, meta=None, band=False):
 
 class Renderer:
     ""
+    notes_first = 0
 
     left, rail_shown, gate_snapshot = 0, False, None
     drawn_rows, drawn_body = None, None
@@ -480,7 +481,9 @@ class Renderer:
                     and previous["id"] <= self.new_after < message["id"]):
                 day = [self._date_rule(message, width)] if previous["ts"][:10] != message["ts"][:10] else []
 
-                separator = [([], None, False), *day, self._rule("new", self.attr["user"], width), ([], None, False)]
+                separator = [([], None, False), *day,
+                             self._rule("new", LinkAttr(self.attr["user"], ("catchup", 0)), width),
+                             ([], None, False)]
             elif previous is None or previous["ts"][:10] != message["ts"][:10]:
                 separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
             elif self._continues(previous, message):
@@ -627,6 +630,9 @@ class Renderer:
             column += text_width(text)
             if x < column:
                 target = getattr(attr, "target", None)
+                if isinstance(target, tuple) and target[0] == "catchup":
+                    self.show_catchup()
+                    return True
                 if isinstance(target, tuple):
                     self.open_todo(target[1]) if target[0] == "todo" else self.go_to(target[1])
                     return True
@@ -668,6 +674,7 @@ class Renderer:
         ""
         view, top = self.jumped_from.pop()
         self.view = view
+        self.interacted = False
         if top is None or not self.jump_to(top):
             self.scroll = 0
         self.note("Back where you were" + (" · Tab again" if self.jumped_from else ""))
@@ -922,7 +929,11 @@ class Renderer:
             board_visible = (self.notes == self.board or self.gates_visible()
                              or self.notes == getattr(self, "release_board", None)
                              or self.notes == getattr(self, "decision_board", None))
-            visible = self.notes[:want] if board_visible else self.notes[len(self.notes) - want:]
+            first = 0 if board_visible else max(0, len(self.notes) - want)
+            if self.pick is not None and want > 0:
+                first = min(max(first, self.pick - want + 1), self.pick)
+            visible = self.notes[first:first + want]
+            self.notes_first = first
             if self.notes == getattr(self, "release_board", None) and len(self.notes) > want > 1:
                 visible = visible[:want - 1] + [(f"… {len(self.notes) - want + 1} more lines: a taller window shows "
                                                  "them, or CHANGELOG.md", "dim", None)]
@@ -969,8 +980,9 @@ class Renderer:
             self.hint_spot = (body, x, x + text_width(hint))
         y = body + bool(hint)
         self.note_spots = []
-        for text, kind in note_rows:
-            self._put(y, 2, text, self.attr[kind])
+        for number, (text, kind) in enumerate(note_rows):
+            chosen = self.pick is not None and self.pick == self.notes_first + number
+            self._put(y, 2, text, self.attr["menu_on"] if chosen else self.attr[kind])
             self.note_spots += [(y, *spot) for spot in self.note_links(text, 2)]
             y += 1
         if activity:
@@ -990,6 +1002,8 @@ class Renderer:
             status.append(("ctrl+c again to quit", self.attr["dim"]))
         elif self.draft and time.time() - self.esc_at < QUIT_WINDOW:
             status.append(("esc again to clear", self.attr["dim"]))
+        elif self.esc_hint():
+            status.append((self.esc_hint(), self.attr["dim"]))
         for text, attr in status:
             self._put(y, x, f" {text} ", attr)
             x += text_width(text) + 3
@@ -1086,6 +1100,30 @@ class Renderer:
         self.rail_sorted = (self.task_list, held + handoffs + ended)
         return self.rail_sorted[1]
 
+    def esc_hint(self):
+        ""
+        if getattr(self, "confirming", None):
+            return None
+        if getattr(self, "selection", None):
+            return "esc clears the selection"
+        if getattr(self, "todo_open", None) is not None:
+            return "esc back to the list"
+        if getattr(self, "todo_focus", None) is not None or getattr(self, "rail_focus", None) is not None:
+            return "esc back to typing"
+        return None
+
+    STALE_CONTACT = 30 * 60
+
+    def out_of_touch(self, task):
+        ""
+        if task["state"] != "claimed":
+            return None
+        member = (getattr(self, "presence", {}).get(task["owner"]) or {}).get("member") or {}
+        contact = member.get("last_contact")
+        if member.get("reachable") or not contact or time.time() - contact < self.STALE_CONTACT:
+            return None
+        return duration(time.time() - contact)
+
     def rail_task(self, task, who, attr):
         ""
         action, words = ("task", task["id"]), rail_words(task["text"])
@@ -1094,8 +1132,15 @@ class Renderer:
             header = (header[0], self.attr["menu_on"], action)
 
         doing = " ".join(clean(task.get("doing") or "").split()) if task["state"] == "claimed" else ""
+        quiet = self.out_of_touch(task)
+        if quiet:
+            words_rows = [(fit(f"  away {quiet}: /unclaim", RAIL_WIDTH - 1), self.attr.get(store.USER, attr),
+                           action)]
+        else:
+            words_rows = []
         if task["id"] != self.rail_open:
-            return [header] + ([("  ▸ " + doing, attr, action)] if doing else []) + [("  " + words, self.attr["dim"], action)]
+            return ([header] + ([("  ▸ " + doing, attr, action)] if doing else []) + words_rows
+                    + [("  " + words, self.attr["dim"], action)])
         lines = lambda text, lead: ["".join(piece for piece, _ in row)
                                     for row in wrap([(lead, 0)], "  ", [(text, 0)], RAIL_WIDTH - 1)]
         rows = [(line, attr, action) for line in lines(doing, "  ▸ ")[:3]] if doing else []
@@ -1125,7 +1170,7 @@ class Renderer:
                                          + (["n next"] if opened["result"] is None else []) + ["Esc"])
             said = self.todo_said or (hint, "dim")
             return rule + [(fit(text, width - 2), style) for text, style in shown] + [(fit(said[0], width - 2), said[1])]
-        hint = self.todo_said or ("↑ ↓ choose · Enter opens it · Esc back to typing", "dim")
+        hint = self.todo_said or ("↑ ↓ choose · Enter opens it · Ctrl+A adds one · Esc back to typing", "dim")
         lines = [(("› " if todo and todo["id"] == self.todo_focus else "") + text,
                   "menu_on" if todo and todo["id"] == self.todo_focus else style) for text, style, todo in entries]
         room = max(1, want - 1)

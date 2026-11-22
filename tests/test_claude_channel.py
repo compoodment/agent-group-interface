@@ -103,7 +103,7 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(result["protocolVersion"], "2025-06-18")
         names = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
         self.assertEqual(names, {"chat_reply", "chat_ack", "chat_release_notes", "chat_take", "chat_doing", "chat_done",
-                                 "chat_read", "chat_join", "chat_leave"})
+                                 "chat_read", "chat_join", "chat_leave", "chat_confirm_delivery", "chat_evidence"})
         self.assertEqual(self.request("ping")["result"], {})
 
     def test_nothing_arrives_until_the_session_joins(self):
@@ -175,6 +175,39 @@ class ChannelTest(unittest.TestCase):
         self.call("chat_leave")
         self.store.append_message("user", "@claude anything?")
         self.assertIsNone(self.notification(3))
+
+    def test_a_delivery_test_reaches_the_joined_session_and_comes_back_confirmed(self):
+
+        from agi import delivery_probe
+        self.start()
+        before = self.store.get_ack("claude")
+        delivery_probe.request()
+        notice = self.notification(ARRIVES)
+        probe = notice["params"]["meta"]["delivery_test"]
+        self.assertIn("AGI delivery test", notice["params"]["content"])
+        self.assertIn("confirmed", self.call("chat_confirm_delivery", id=probe))
+        self.assertEqual(delivery_probe.status()["state"], "confirmed")
+        self.assertEqual(self.store.get_ack("claude"), before)
+        self.assertEqual([m for m in self.store.read_messages(0) if m["kind"] == "msg"], [])
+
+    def test_evidence_suggests_the_skills_recorded_since_the_claim(self):
+
+        from agi import skills
+        self.start()
+        request = self.store.append_message("user", "@claude please tidy the footer")
+        self.call("chat_take", id=request["id"])
+        found = self.call("chat_evidence", id=request["id"])
+        self.assertIn("skills: none recorded since the claim", found)
+        self.assertIn("Review both", found)
+        shelf = Path(self.directory.name) / "skills-shelf"
+        (shelf / "clean-ui").mkdir(parents=True)
+        (shelf / "clean-ui" / "SKILL.md").write_text("# Clean UI\n")
+        os.environ["AGI_SKILLS_DIR"] = str(shelf)
+        try:
+            skills.read("claude", "clean-ui")
+        finally:
+            os.environ.pop("AGI_SKILLS_DIR")
+        self.assertIn("skills: clean-ui", self.call("chat_evidence", id=request["id"]))
 
     def test_leaving_stops_delivery_and_rejoining_brings_the_missed_ones(self):
         self.start()
@@ -541,7 +574,7 @@ class ChannelTest(unittest.TestCase):
         wait = claude_channel.store.wait_for_change
         with mock.patch.object(claude_channel.store, "set_reachable", side_effect=OSError("drive busy")), \
                 mock.patch.object(claude_channel.store, "wait_for_change",
-                                  lambda after, timeout: wait(after, timeout=min(timeout, 0.2))):
+                                  lambda after, timeout, **kw: wait(after, timeout=min(timeout, 0.2), **kw)):
             watcher = threading.Thread(target=channel.watch, daemon=True)
             watcher.start()
             try:

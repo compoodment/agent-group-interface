@@ -132,6 +132,20 @@ def connect(client, dry_run=False, run=subprocess.run, out=print):
     return 0
 
 
+def state(client, run=subprocess.run):
+    ""
+    command = find(client)
+    if command is None:
+        return "missing", None
+    current = registered(client, command, run)
+    if current is None:
+        return "none", None
+    config = wanted(client, stable_root(), store.DATA_DIR.absolute())
+    if matches(current, config):
+        return "this", None
+    return "other", current["env"].get("AGI_DATA")
+
+
 def disconnect(client, root=None, run=subprocess.run):
     ""
     command = find(client)

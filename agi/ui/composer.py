@@ -9,14 +9,16 @@ import select
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import unicodedata
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 
-from agi import gate_reminders, membership, store, todo as todo_state
-from agi.ui import clipboard, pixbuf, sound
+from agi import (__version__, backup, connect, delivery_probe, gate_reminders, installation, membership, store,
+                 todo as todo_state, ui_state)
+from agi.ui import clipboard, pixbuf, sound, when
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
 from agi.ui.text import (REPLY, cell_width, clean, clusters, duration, fit, held_over_a_day, helpers_tag,
@@ -26,21 +28,28 @@ from agi.ui.text import (REPLY, cell_width, clean, clusters, duration, fit, held
 QUIT_WINDOW = 2
 MENU_ROWS = 6
 COMMAND_HELP = {
-    "/reply": ("N text", "answer message N · Tab picks a reply"), "/find": ("words", "search older messages"),
+    "/reply": ("N text", "answer message N · Tab picks a reply"),
+    "/find": ("words [from:codex]", "search messages: the newest, and a list of older ones"),
+    "/catchup": ("", "what's waiting for you since you last read"),
     "/export": ("[A-B]", "save the chat as Markdown"),
     "/custom": ("N M [D]", "set a custom posting rate or reset with off"),
     "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
-    "/resume": ("", "let agents post again"), "/who": ("", "agent status, unread and response times"),
+    "/resume": ("", "let agents post again"), "/who": ("", "agent status and response times · /who test claude checks delivery"),
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
     "/sound": ("away | always | off", "a sound when you're mentioned"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
+    "/connect": ("", "set up Claude Code or Codex for this chat"),
     "/join": ("claude | codex", "deliver the chat to that agent again"),
     "/leave": ("claude | codex", "stop delivering to that agent; its claims stay"),
     "/unclaim": ("#N", "take an agent's claim off request N"),
-    "/todo": ("[#N 30m | #N gate PROJECT SHA | #N off]", "work promised for later, or a check on a request"),
+    "/todo": ("[add what when | #N 30m | #N gate PROJECT SHA | #N off]",
+              "to-dos, one of your own, or a check on a request"),
     "/gates": ("", "integration locks and waiting branches"),
     "/whatsnew": ("", "what's new in this version"),
+    "/settings": ("", "sound, notifications, mouse, agents' posting"),
+    "/update": ("", "check for a newer AGI and install it"),
+    "/backup": ("", "save a copy of this chat as a ZIP"),
     "/decisions": ("", "your answers to marked questions"),
     "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
@@ -50,6 +59,8 @@ ARGUMENT_CHOICES = {
     "/sound": (("away", "only while you're not looking at AGI"), ("always", "also while AGI is in front"),
                ("off", "no sound")),
     "/custom": (("off", "return to the default posting rate"),),
+    "/connect": (("claude", "Claude Code"), ("codex", "Codex")),
+    "/who": (("test claude", "check that messages reach Claude's session"),),
     "/join": (("claude", "Claude's session"), ("codex", "Codex's session")),
     "/leave": (("claude", "Claude's session"), ("codex", "Codex's session")),
 }
@@ -110,6 +121,14 @@ class MenuChoice:
 class Composer:
     ""
     confirming = None
+    pick = None
+    pick_from = 0
+    background = None
+    row_actions = {}
+    notify_on = True
+    kept_draft = None
+    command_place = None
+    restart_with = None
 
     images = stash_images = ()
     attaching = 0
@@ -257,8 +276,8 @@ class Composer:
                         self.pending = []
                         return False
                     continue
-                self.escape()
                 self.interacted = True
+                self.escape()
                 index += 1
                 continue
             if not self.key(key):
@@ -672,10 +691,11 @@ class Composer:
         self.notes = []
 
 
-    def ask(self, question, yes, no=None):
+    def ask(self, question, yes, no=None, keep=False):
         ""
         self.confirming = (yes, no)
-        self.note(f"{question} · Enter yes · Esc no", "user", sticky=True)
+        row = (f"{question} · Enter yes · Esc no", "user", None)
+        self.notes = self.notes + [row] if keep else [row]
 
     def answer(self, yes):
         action = self.confirming[0 if yes else 1]
@@ -683,6 +703,214 @@ class Composer:
         self.notes = []
         if action:
             action()
+
+    def linked_rows(self):
+        ""
+        from agi.ui.render import Renderer
+        rows = []
+        for index, (text, _, _) in enumerate(self.notes):
+            if index < self.pick_from:
+                continue
+            if index in self.row_actions:
+                rows.append((index, "action", index))
+                continue
+            spots = Renderer.note_links(text, 0)
+            if spots:
+                rows.append((index, spots[0][2], spots[0][3]))
+        return rows
+
+    def here(self):
+        return (self.view, self.row_owners[0] if self.scroll and getattr(self, "row_owners", None) else None)
+
+    def keep_place(self):
+        ""
+        here, self.command_place = self.command_place or self.here(), None
+        if not self.jumped_from or self.jumped_from[-1] != here:
+            self.jumped_from = (self.jumped_from + [here])[-20:]
+
+    def start_pick(self, first=0):
+        ""
+        self.pick_from = first
+        rows = self.linked_rows()
+        self.pick = rows[0][0] if rows else None
+
+    def pick_key(self, key):
+        ""
+        rows = self.linked_rows()
+        indexes = [index for index, _, _ in rows]
+        if self.draft or self.pick not in indexes:
+            return False
+        if key in (curses.KEY_UP, curses.KEY_DOWN):
+            here = indexes.index(self.pick)
+            self.pick = indexes[max(0, min(len(indexes) - 1, here + (1 if key == curses.KEY_DOWN else -1)))]
+            return True
+        if key in ("\r", curses.KEY_ENTER):
+            _, kind, number = rows[indexes.index(self.pick)]
+            if kind == "action":
+                self.row_actions[number]()
+            elif kind == "todo":
+                self.open_todo(number)
+            else:
+                back = list(self.jumped_from)
+                self.go_to(number)
+                self.jumped_from = back
+            return True
+        return False
+
+
+
+    def show_settings(self, chosen=None):
+        try:
+            saved = ui_state.user_settings()
+        except (OSError, ValueError):
+            saved = {"notifications": self.notify_on, "mouse": self.mouse}
+        policy = (self.guard or {}).get("mode") or "normal"
+        rows = [("Settings · ↑↓ choose · Enter changes · Esc closes", "key", None),
+                (f"Sound when you're mentioned: {sound.mode()}", "dim", self.cycle_sound),
+                (f"Desktop notifications: {'on' if saved['notifications'] else 'off'}", "dim",
+                 lambda: self.toggle_setting("notifications")),
+                (f"Mouse scrolls the chat: {'on' if saved['mouse'] else 'off (select text normally)'}", "dim",
+                 lambda: self.toggle_setting("mouse")),
+                (f"Agents' posting: {policy}", "dim", self.cycle_policy),
+                (f"Chat folder: {str(store.DATA_DIR).replace(os.path.expanduser('~'), '~', 1)}", "dim", None)]
+        self.notes = [(text, kind, UNTIL_KEY) for text, kind, _ in rows]
+        self.row_actions = {index: action for index, (_, _, action) in enumerate(rows) if action}
+        self.start_pick(1)
+        if chosen is not None:
+            self.pick = chosen
+
+    def settings_changed(self):
+        self.show_settings(self.pick)
+
+    def cycle_sound(self):
+        modes = sound.MODES
+        sound.set_mode(modes[(modes.index(sound.mode()) + 1) % len(modes)])
+        self.settings_changed()
+
+    def toggle_setting(self, name):
+        try:
+            now = ui_state.set_user_setting(name, not ui_state.user_settings()[name])
+        except (OSError, ValueError) as error:
+            self.note(f"Not changed: {error}", "error")
+            return
+        if name == "mouse":
+            self.set_mouse(now["mouse"])
+        else:
+            self.notify_on = now["notifications"]
+        self.settings_changed()
+
+    def cycle_policy(self):
+        policy = (self.guard or {}).get("mode") or "normal"
+        command = {"normal": ("/mode", "wait"), "wait": ("/pause", ""), "paused": ("/resume", "")}.get(policy,
+                                                                                                    ("/mode", "normal"))
+        if self.set_mode(*command):
+            self.settings_changed()
+
+    def in_background(self, work, then):
+        def run():
+            try:
+                result = work()
+            except Exception as error:
+                result = error
+            self.background = (then, result)
+        threading.Thread(target=run, daemon=True).start()
+
+    def take_background(self):
+        ""
+        if self.background is None:
+            return False
+        then, result = self.background
+        self.background = None
+        then(result)
+        return True
+
+    def update_check(self):
+        self.note("Checking for a newer AGI…", sticky=True)
+        self.in_background(installation.check_update, self.update_found)
+
+    def update_found(self, offer):
+        if isinstance(offer, Exception):
+            self.note(f"Couldn't check for an update: {offer}", "error", sticky=True)
+            return
+        if offer is None:
+            self.note(f"AGI {__version__} is the newest release.")
+            return
+        lines = [line for line in installation.update_notes(offer).splitlines() if line.strip()][:12]
+        self.notes = ([(f"AGI {offer.version} is out · what's new:", "key", UNTIL_KEY)]
+                      + [("  " + line, "dim", UNTIL_KEY) for line in lines])
+        self.ask(f"Install AGI {offer.version}? Your chat stays as it is", lambda: self.update_apply(offer), keep=True)
+
+    def update_apply(self, offer):
+        self.note(f"Installing AGI {offer.version}: download, check, switch…", sticky=True)
+        self.in_background(lambda: installation.apply_update(offer), lambda result: self.update_done(offer, result))
+
+    def update_done(self, offer, launcher):
+        if isinstance(launcher, Exception):
+            self.note(f"Not installed: {launcher} · AGI {__version__} stays as it was", "error", sticky=True)
+            return
+        self.ask(f"AGI {offer.version} is installed. Restart now? Your draft and your place stay",
+                 lambda: self.restart_into(launcher))
+
+    def restart_into(self, launcher):
+        ""
+        self.restart_with = str(launcher)
+        self.running = False
+
+    def backup_saved(self, path):
+        if isinstance(path, Exception):
+            self.note(f"Backup not saved: {path}", "error", sticky=True)
+            return
+        folder = os.path.dirname(str(path)).replace(os.path.expanduser("~"), "~", 1)
+        self.note(f"Backup saved · {os.path.basename(str(path))} · in {folder}", sticky=True)
+
+    def start_todo_add(self):
+        ""
+        if self.todo_focus is not None:
+            self.leave_todo()
+        kept = self.draft.strip() and not self.draft.startswith("/todo add")
+        if kept:
+            self.kept_draft = (self.draft, dict(self.chips))
+            self.chips = {}
+        self.draft, self.cursor = "/todo add ", len("/todo add ")
+        if kept:
+            self.note("Your message is kept · it comes back after the to-do")
+
+    def add_own_todo(self, text):
+        ""
+        if not text:
+            self.note("Usage: /todo add what [when] · e.g. /todo add check the release tomorrow 9:00", "error")
+            return False
+        try:
+            title, due = when.parse(text)
+        except ValueError as error:
+            self.note(f"{error} · e.g. 30m · 2h · tomorrow 9:00 · fri 17:00 · 2026-11-25", "error")
+            return False
+
+        def save():
+            try:
+                todo = store.add_personal_todo(title, due_at=due.timestamp() if due else None)
+            except (OSError, ValueError) as error:
+                self.note(f"To-do not added: {error}", "error")
+                return
+            self.note(f"Added T{todo['id']} for you" + (f" · due {when.say(due)}" if due else "") + " · /todo lists it")
+            self.request_status()
+
+        def then(action):
+            def run():
+                if action:
+                    action()
+                self.restore_kept_draft()
+            return run
+
+        self.ask(f"Add a to-do for you: \u201c{title}\u201d" + (f" · due {when.say(due)}" if due else " · no due time")
+                 + "?", then(save), then(None))
+        return True
+
+    def restore_kept_draft(self):
+        ""
+        if self.kept_draft and not self.draft.strip():
+            (self.draft, self.chips), self.kept_draft = self.kept_draft, None
+            self.cursor = len(self.draft)
 
     def membership_command(self, command, agent):
         if agent not in store.AGENTS:
@@ -755,6 +983,8 @@ class Composer:
         if self.confirming:
             self.answer(False)
             return
+        if self.notes and self.notes[0][2] is UNTIL_KEY and not self.draft:
+            self.interacted = False
         if self.selection:
             self.selection = self.press = None
             return
@@ -902,6 +1132,13 @@ class Composer:
                 self.interacted = True
                 word()
                 return True
+        if key == "/" and not self.draft:
+            self.command_place = self.here()
+        if self.pick is not None and key not in (curses.KEY_MOUSE, curses.KEY_RESIZE) and self.pick_key(key):
+            return True
+        if key == "\x01" and getattr(self, "board_kind", None) == "todo" and self.notes and self.notes == self.board:
+            self.start_todo_add()
+            return True
         if key != curses.KEY_RESIZE:
             self.interacted = True
         if key == curses.KEY_MOUSE:
@@ -919,6 +1156,8 @@ class Composer:
                 self.rail_clicked(("task", self.rail_focus))
                 return True
             self.leave_rail()
+        self.pick = None
+        self.row_actions = {}
         if key not in ("\x03",) and self.notes and self.notes[0][2] is not None:
             self.notes = []
         if key == "\x03":
@@ -1084,7 +1323,165 @@ class Composer:
             ago = "not yet" if spoke is None else self._ago(spoke)
             timing, kind = self._timing(agent)
             rows.append((f"{agent}: {state} · {unread} unread · spoke {ago}{timing}", kind))
+            connection = self.connection_row(agent)
+            if connection:
+                rows.append(connection)
         return rows
+
+    def connection_row(self, agent):
+        ""
+        if agent == "codex":
+            return self.codex_row()
+        member = self.presence.get(agent, {}).get("member") or {}
+        if member.get("session") and not member.get("joined"):
+            return (f"  left the chat · /join {agent} brings it back", "dim")
+        if member.get("joined") and not member.get("reachable"):
+            contact = member.get("last_contact")
+            since = f" · last contact {duration(time.time() - contact)} ago" if contact else ""
+            fix = ("in Claude: /mcp → agi → Reconnect" if agent == "claude" else "reopen Codex")
+            try:
+                command = membership.resume_command(agent)
+            except (OSError, ValueError):
+                command = None
+            return (f"  connection stopped{since} · {fix}" + (f" · if its window is closed: {command}" if command
+                                                               else ""), "error")
+        if agent != "claude" or not member.get("joined"):
+            return None
+        try:
+            test = delivery_probe.status()
+        except (OSError, ValueError):
+            return None
+        state = test.get("state")
+        if state == "confirmed" and test.get("session") == member.get("session"):
+            return (f"  delivery confirmed {duration(time.time() - test['confirmed_at'])} ago", "dim")
+        if state in ("queued", "sent"):
+            return ("  delivery test sent · waiting for Claude to answer it", "dim")
+        if state == "expired":
+            return ("  delivery test expired: messages may not reach Claude · is it started with the channel flag?",
+                    "error")
+        return ("  delivery unverified · /who test claude checks it", "dim")
+
+
+    def show_setup(self, quiet=False):
+        ""
+        def read():
+            states = {client: connect.state(client) for client in ("claude", "codex")}
+            members = {agent: membership.status(agent) for agent in ("claude", "codex")}
+            return states, members
+        if not quiet:
+            self.note("Checking Claude Code and Codex…", sticky=True)
+        self.in_background(read, lambda result: self.setup_shown(result, quiet))
+
+    def setup_shown(self, result, quiet):
+        if isinstance(result, Exception):
+            if not quiet:
+                self.note(f"Couldn't read the setup: {result}", "error")
+            return
+        states, members = result
+        ever = {agent: member["session"] is not None for agent, member in members.items()}
+        joined = {agent: member["joined"] for agent, member in members.items()}
+        if quiet and any(ever.values()):
+            return
+        names = {"claude": "Claude Code", "codex": "Codex"}
+        rows = [("No agent has joined this chat yet." if not any(ever.values()) else "Agents for this chat", "key")]
+        for client, (kind, folder) in states.items():
+            name = names[client]
+            if kind == "missing":
+                line = f"{name}: not installed here"
+            elif kind == "none":
+                line = f"{name}: not set up · /connect {client}"
+            elif kind == "other":
+                line = f"{name}: set up for another chat ({folder}) · /connect {client} moves it here"
+            elif joined[client]:
+                line = f"{name}: set up ✓ · joined ✓"
+            elif ever[client]:
+                line = f"{name}: set up ✓ · left the chat · /join {client}"
+            else:
+                line = f"{name}: set up ✓ · " + ("start it with the channel flag (/connect claude shows how) and say "
+                                                  "\"join the chat\"" if client == "claude" else
+                                                  "start or reopen it and say \"join the chat\"")
+            rows.append((line, "dim"))
+        self.notes = [(text, kind, UNTIL_KEY) for text, kind in rows]
+
+    def connect_client(self, client):
+        ""
+        def check():
+            return connect.state(client)
+
+        def checked(result):
+            if isinstance(result, Exception):
+                self.note(f"Couldn't read {client}'s setup: {result}", "error")
+                return
+            kind, folder = result
+            if kind == "missing":
+                self.note(f"{client} isn't installed here, or not on your PATH", "error")
+            elif kind == "other":
+                self.ask(f"{client} is set up for another chat ({folder}). Point it at this one instead?",
+                         lambda: run(result))
+            else:
+                run(result)
+
+        def run(seen):
+            lines = []
+
+            def write():
+                if connect.state(client) != seen:
+                    return "changed"
+                return connect.connect(client, out=lines.append)
+            self.note(f"Connecting {client}…", sticky=True)
+            self.in_background(write, lambda code: self.connected(client, code, lines))
+        self.in_background(check, checked)
+
+    def connected(self, client, code, lines):
+        if code == "changed":
+            self.note(f"{client}'s setup changed since you looked, so nothing was written · /connect shows it now",
+                      "error", sticky=True)
+            return
+        if isinstance(code, Exception) or code != 0:
+            self.note(" ".join(lines) or f"Not connected: {code}", "error", sticky=True)
+            return
+        text = "\n".join(lines)
+        self.notes = [(" ".join(line.split()), "key" if n == 0 else "dim", UNTIL_KEY)
+                      for n, line in enumerate(text.splitlines()) if line.strip()]
+
+    def codex_row(self):
+        ""
+        from agi import bridge
+        try:
+            health = bridge.delivery_health()
+        except (OSError, ValueError):
+            return None
+        state, through = health["state"], health.get("through")
+        contact = health.get("last_contact")
+        since = f" · last contact {duration(time.time() - contact)} ago" if contact else ""
+        if state == "unselected":
+            return ("  not joined yet · start Codex and say \"join the chat\"", "dim")
+        if state == "left":
+            return ("  left the chat · /join codex brings it back", "dim")
+        if state == "stopped":
+            return ("  its watcher stopped · /join codex restarts it (its Codex window must be open)", "error")
+        if state == "unreachable":
+            try:
+                command = membership.resume_command("codex")
+            except (OSError, ValueError):
+                command = None
+            return (f"  connection stopped{since} · reopen the saved Codex session"
+                    + (f": {command}" if command else ""), "error")
+        if state == "failed":
+            return (f"  the wake{f' for #{through}' if through else ''} failed · /join codex tries again", "error")
+        if state == "queued":
+            return (f"  woken{f' for #{through}' if through else ''} · waiting for its session to handle it", "dim")
+        return None
+
+    def delivery_test(self):
+        ""
+        try:
+            delivery_probe.request()
+        except (OSError, ValueError) as error:
+            self.note(f"Not tested: {error}", "error")
+            return False
+        self.note("Delivery test sent to Claude's session · /who shows when it answers")
+        return True
 
     def show_board(self, kind="tasks"):
         ""
@@ -1180,6 +1577,9 @@ class Composer:
         if self.todo_focus not in ids and self.todo_focus != self.todo_open:
             self.todo_focus = ids[0] if ids else None
         opened = everything.get(self.todo_open)
+        if key == "\x01":
+            self.start_todo_add()
+            return True
         if key in (curses.KEY_UP, curses.KEY_DOWN) and opened:
             self.todo_scroll = max(0, self.todo_scroll + (1 if key == curses.KEY_DOWN else -1))
             return True
@@ -1421,6 +1821,10 @@ class Composer:
                 return
             elif command == "/mouse":
                 self.set_mouse(argument == "on")
+                try:
+                    ui_state.set_user_setting("mouse", argument == "on")
+                except (OSError, ValueError):
+                    pass
                 self.note("Scrolling moves the chat · drag selects, Ctrl+C copies" if self.mouse
                           else "Mouse off · normal selection · PgUp/PgDn scroll")
             elif command == "/sound" and argument not in sound.MODES:
@@ -1436,7 +1840,23 @@ class Composer:
                 self.note({"away": "Sound on while you're away from AGI", "always": "Sound on for every mention",
                            "off": "Sound off"}[argument])
             elif command == "/find":
-                self.find(argument)
+                if "from:" in argument:
+                    self.show_found(argument)
+                else:
+                    self.keep_place()
+                    self.find(argument)
+                    if argument or self.found:
+                        self.show_found(argument or self.found[0], before=self.found[1] if self.found else None,
+                                        below=True)
+            elif command == "/catchup":
+                self.show_catchup()
+            elif command == "/settings":
+                self.show_settings()
+            elif command == "/update":
+                self.update_check()
+            elif command == "/backup":
+                self.note("Saving a backup…", sticky=True)
+                self.in_background(backup.create, self.backup_saved)
             elif command == "/whatsnew":
                 self.show_release()
             elif command == "/decisions":
@@ -1452,17 +1872,27 @@ class Composer:
                 self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)
             elif command == "/tasks":
                 self.enter_rail() if self.rail_shown else self.show_board()
+            elif command == "/todo" and (argument == "add" or argument.startswith("add ")):
+                if not self.add_own_todo(argument[3:].strip()):
+                    return
             elif command == "/todo" and argument:
                 self.request_check(argument)
             elif command == "/todo":
                 self.enter_todo()
             elif command == "/gates":
                 self.show_gates()
+            elif command == "/connect" and argument in ("claude", "codex"):
+                self.connect_client(argument)
+            elif command == "/connect":
+                self.show_setup()
             elif command in ("/join", "/leave"):
                 if not self.membership_command(command, argument):
                     return
             elif command == "/unclaim":
                 if not self.unclaim(argument):
+                    return
+            elif command == "/who" and argument == "test claude":
+                if not self.delivery_test():
                     return
             elif command == "/who":
                 self.notes = [(text, kind, UNTIL_KEY) for text, kind in self.who()]
@@ -1480,6 +1910,8 @@ class Composer:
             return
         if text not in self.history[-1:] and text.startswith("/"):
             self.history.append(text)
+        if text.startswith("/"):
+            self.interacted = False
         self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
         self.chips, self.stash_chips = {}, {}
         self.notes = [n for n in self.notes if n[1] != "error"]

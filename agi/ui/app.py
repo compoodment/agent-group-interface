@@ -148,8 +148,15 @@ def _run(win, screen_box):
     screen = Screen(win)
     screen_box.append(screen)
     screen.refresh_data(initial=True)
-    screen.set_mouse(os.environ.get("AGI_MOUSE") != "0")
+    try:
+        settings = ui_state.user_settings()
+    except (OSError, ValueError):
+        settings = {"mouse": os.environ.get("AGI_MOUSE") != "0", "notifications": True}
+    screen.set_mouse(settings["mouse"])
+    screen.notify_on = settings["notifications"]
     screen.open_state()
+    if os.environ.get("AGI_SETUP_NOTICE") != "0":
+        screen.show_setup(quiet=True)
     try:
         position = _open_reading_position(screen)
         _loop(win, screen)
@@ -268,6 +275,7 @@ def _loop(win, screen):
             _drain(writes_read)
             if screen.apply_writes():
                 dirty = True
+        dirty |= screen.take_background()
         if status_read in ready:
             _drain(status_read)
             dirty |= screen.apply_status(status.result)
@@ -351,4 +359,7 @@ def main():
         sys.stdout.flush()
         if screen_box:
             _goodbye(screen_box[0])
+    launcher = screen_box[0].restart_with if screen_box else None
+    if launcher and not screen_box[0].unsaved:
+        os.execv(launcher, [launcher])
     return 0

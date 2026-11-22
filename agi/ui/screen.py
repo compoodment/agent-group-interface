@@ -13,7 +13,7 @@ from collections import deque
 from agi import store, ui_state, updates
 from agi.ui import composer
 from agi.ui.composer import QUIT_WINDOW, Composer
-from agi.ui import sound
+from agi.ui import pixbuf, sound
 from agi.ui.desktop import Desktop
 from agi.ui.render import RAIL_WIDTH, Renderer
 from agi.ui.text import ME, TASK, clean, fit
@@ -56,6 +56,8 @@ class Writer(threading.Thread):
 
 
 class Screen(Renderer, Composer):
+    image_note_shown = False
+
     def __init__(self, win):
         self.win = win
         self.messages = deque()
@@ -197,8 +199,7 @@ class Screen(Renderer, Composer):
                     self.unseen[message["id"]] = message["sender"]
                 addressed = self.addressed_to_me(message)
                 if addressed or self._is_refusal(message):
-                    ring = (message, "mentions you" if self.mentions_me(message) else
-                            "answers your message" if addressed else "a guard refused a post")
+                    ring = (message, self.why_addressed(message) or "a guard refused a post")
                 if addressed:
                     mentioned = ring
                     if not self.focused:
@@ -265,10 +266,29 @@ class Screen(Renderer, Composer):
     def _is_refusal(message):
         return message["sender"] == "system" and message["text"].startswith(("Agent loop guard", "Agent rate guard"))
 
+    def why_addressed(self, message):
+        ""
+        if self.mentions_me(message):
+            return "mentions you"
+        return "answers your message" if self.addressed_to_me(message) else None
+
+    def image_support_missing(self, kind):
+        ""
+        if kind == "attach":
+            self.attaching = max(0, self.attaching - 1)
+        else:
+            self.notes = [note for note in self.notes if note[0] != "Reading the clipboard…"]
+        if not self.image_note_shown:
+            self.image_note_shown = True
+            self.note(pixbuf.MISSING_NOTE, "error")
+
     def desktop_notify(self, messages):
         ""
+        if not self.notify_on:
+            return
         latest = messages[-1]
-        title = f"{latest['sender']} mentioned you" + (f" (+{len(messages) - 1} more)" if len(messages) > 1 else "")
+        verb = "replied to" if self.why_addressed(latest) == "answers your message" else "mentioned"
+        title = f"{latest['sender']} {verb} you" + (f" (+{len(messages) - 1} more)" if len(messages) > 1 else "")
         self.desktop.notify(title, fit(" ".join(clean(latest["text"]).split()), 200), latest)
 
 
@@ -373,6 +393,9 @@ class Screen(Renderer, Composer):
             if kind == "todo-check":
                 self.note(f"Not saved · {error}" if error else result, "error" if error else "dim")
                 continue
+            if isinstance(error, pixbuf.ImageSupportMissing) and kind in ("attach", "clipboard"):
+                self.image_support_missing(kind)
+                continue
             if kind == "attach":
                 self.attached(result, error)
                 continue
@@ -430,7 +453,8 @@ class Screen(Renderer, Composer):
 
     def capture_seen(self):
         ""
-        if self.interacted and self.view is None and not self.scroll:
+
+        if self.interacted and self.view is None and not self.scroll and not self.draft.startswith("/"):
             self.seen = max(self.seen, self.last_id)
         self.interacted = False
 
@@ -577,6 +601,67 @@ class Screen(Renderer, Composer):
                 plain = re.sub(r"\*\*|`", "", " ".join(clean(question["text"]).split()))
                 rows.append(("  " + plain[:200], "dim"))
         self.notes = self.decision_board = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
+
+    def show_found(self, query, before=None, below=False):
+        ""
+        from agi import history_view
+        try:
+            result = history_view.find(query, before=before, limit=8)
+        except (OSError, ValueError) as error:
+            if not below:
+                self.note(str(error), "error")
+            return
+        hits = result["messages"]
+        if not hits:
+            if not below:
+                self.note(f"No messages match {query!r}", "error")
+            return
+        if not below:
+            self.keep_place()
+        if below:
+            rows = [(f"Older matches{' (more with /find)' if result['more'] else ''} · click a # to jump, Tab "
+                     "returns", "key")]
+        else:
+            rows = [(f"Found {len(hits)}{'+' if result['more'] else ''} for {query!r} · newest first · click a # "
+                     "to jump, Tab returns · Esc closes", "key")]
+        for hit in hits:
+            when = hit["ts"][11:16]
+            plain = re.sub(r"\*\*|`", "", " ".join(clean(hit["text"]).split()))
+            rows.append((f"#{hit['id']} {hit['sender']} {when} · {plain[:160]}", "dim"))
+        found = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
+        above = [(text, kind, composer.UNTIL_KEY) for text, kind, _ in self.notes] if below else []
+        self.notes = above + found
+        self.start_pick(len(above))
+
+    def show_catchup(self):
+        ""
+        from agi import history_view
+        after = self.new_after if self.new_after is not None else self.marked
+        try:
+            view = history_view.catch_up(after or 0)
+        except (OSError, ValueError) as error:
+            self.note(f"Catch-up unavailable: {error}", "error")
+            return
+        link = {"decision": "#", "message": "#", "task": "#", "todo": "T"}
+        rows = [("Since you last read · click a # or T to open it · Tab returns · Esc closes", "key")]
+        for title, key, kind in (("Waiting for you", "waiting", "user"), ("Finished", "finished", "dim"),
+                                 ("In hand", "active", "dim")):
+            items = view[key]
+            if not items:
+                continue
+            rows.append((f"{title} ({len(items)})", kind))
+            for item in items[:8]:
+                plain = re.sub(r"\*\*|`", "", " ".join(clean(item["text"]).split()))
+                rows.append((f"  {link.get(item['kind'], '#')}{item['id']} · {plain[:150]}", "dim"))
+            if len(items) > 8:
+                rows.append((f"  and {len(items) - 8} more", "dim"))
+        if len(rows) == 1:
+            rows.append(("Nothing is waiting for you.", "dim"))
+        rows.append((f"{view['other_unread']} other unread message{'s' if view['other_unread'] != 1 else ''} stay "
+                     "unread below the new line.", "dim"))
+        self.notes = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
+        self.keep_place()
+        self.start_pick()
 
     def show_gates(self):
         self.notes = self.gate_board = [("Checking integration gates…", "dim", composer.UNTIL_KEY)]

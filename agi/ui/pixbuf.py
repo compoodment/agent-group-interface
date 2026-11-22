@@ -6,7 +6,29 @@ import sys
 TIMEOUT_S = 15
 
 MAX_PIXELS = 16_000_000
+NO_GTK = 3
+MISSING_NOTE = ("Ctrl+V needs GTK 3 for Python (python3-gi) for pictures and the clipboard; your terminal's own "
+                "paste (often Ctrl+Shift+V) still works for text.")
 ADDRESS_SPACE = 1536 << 20
+
+
+class ImageSupportMissing(ValueError):
+    ""
+
+    def __init__(self):
+        super().__init__(MISSING_NOTE)
+
+
+def load_gtk(*namespaces):
+    ""
+    try:
+        import gi
+        for name, version in namespaces:
+            gi.require_version(name, version)
+        import importlib
+        return [importlib.import_module("gi.repository." + name) for name, _ in namespaces]
+    except (ImportError, ValueError):
+        raise ImageSupportMissing from None
 
 
 def _helper(*args, timeout=TIMEOUT_S):
@@ -18,6 +40,8 @@ def _helper(*args, timeout=TIMEOUT_S):
         raise ValueError("reading the image took too long; try again") from None
     except (OSError, subprocess.SubprocessError):
         return None
+    if done.returncode == NO_GTK:
+        raise ImageSupportMissing
     return done.stdout if done.returncode == 0 and done.stdout else None
 
 
@@ -33,10 +57,7 @@ def _png(pixbuf):
 def _main(command, *args):
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (ADDRESS_SPACE, ADDRESS_SPACE))
-    import gi
-    gi.require_version("Gdk", "3.0")
-    gi.require_version("GdkPixbuf", "2.0")
-    from gi.repository import GdkPixbuf
+    _, GdkPixbuf = load_gtk(("Gdk", "3.0"), ("GdkPixbuf", "2.0"))
     info, width, height = GdkPixbuf.Pixbuf.get_file_info(args[0])
     if info is None or width * height > MAX_PIXELS:
         return b""
@@ -50,5 +71,7 @@ def _main(command, *args):
 if __name__ == "__main__":
     try:
         sys.stdout.buffer.write(_main(*sys.argv[1:]))
+    except ImageSupportMissing:
+        sys.exit(NO_GTK)
     except Exception:
         sys.exit(1)

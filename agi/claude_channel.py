@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from agi import __version__, membership, reminders, store, updates
+from agi import __version__, delivery_probe, evidence, membership, reminders, store, updates
 from agi.mcp_stdio import MAX_REQUEST, StdioServer, tool
 
 REACH_EVERY = 30
@@ -109,13 +109,20 @@ TOOLS = [
          {"id": {"type": "integer"}, "doing": {"type": "string"}}, ["id", "doing"]),
     tool("chat_done", "Finish a user request you took, or hand it back unfinished with done=false. Both need the proof "
          "result = the outcome so far, check = the commit, test, decision or manual check "
-         "that shows it, skills = the skills used, or 'none, because …'.",
+         "that shows it, skills = the skills used, or 'none, because …'. chat_evidence lists the skills recorded since "
+         "the claim.",
          {"id": {"type": "integer"}, "result": {"type": "string"}, "check": {"type": "string"},
           "skills": {"type": "string"}, "done": {"type": "boolean"}}, ["id", "result", "check", "skills"]),
     tool("chat_read", "Read recent messages (exact text), or those after an id. Does not ack.",
          {"after": {"type": "integer"}}),
     tool("chat_join", "Join the chat from this session: messages start arriving here. If another Claude session is "
          "joined, the person is asked in AGI to move Claude to this one.", {}),
+    tool("chat_evidence", "Before chat_done: the skills actually recorded since you took request id (from skill-load "
+         "receipts), and with gate_commit or report the check that shows it. Review them, then pass them to "
+         "chat_done.", {"id": {"type": "integer"}, "gate_commit": {"type": "string"}, "report": {"type": "string"}},
+         ["id"]),
+    tool("chat_confirm_delivery", "Confirm an AGI delivery test: call it with the id the test message gave. It doesn't post "
+         "anything or change your ack.", {"id": {"type": "string"}}, ["id"]),
     tool("chat_leave", "Leave the chat from this session: no more messages arrive here until you join again. Your "
          "claims stay yours.", {}),
 ]
@@ -176,7 +183,8 @@ class Channel(StdioServer):
                         log(f"reachability not renewed: {error}")
                 self.reached = now
             try:
-                store.wait_for_change(delivered, timeout=reminders.wait_limit(min(wait, 25.0)))
+                store.wait_for_change(delivered, timeout=reminders.wait_limit(min(wait, 25.0)),
+                                      wake_when=lambda: delivery_probe.pending_for(self.session))
                 rows = store.read_messages(delivered)
             except Exception as error:
                 log(f"store error: {error}")
@@ -189,6 +197,7 @@ class Channel(StdioServer):
                 self.nudge(rows)
                 continue
             self.nudged = False
+            self.answer_probe()
             if self.away:
                 self.away = False
                 delivered = self.delivered = self.ack()
@@ -276,6 +285,15 @@ class Channel(StdioServer):
                     return ("joined: messages arrive here now" +
                             (f"; {waiting} waiting since your last ack" if waiting else "")), False
                 return "asked to join: another Claude session is joined, so the person decides in AGI", False
+            if name == "chat_evidence":
+                found = evidence.suggest(AGENT, args.get("id"), gate_commit=args.get("gate_commit"),
+                                         report=args.get("report"))
+                skills = ", ".join(found["skills"]) or "none recorded since the claim"
+                check = found["check"] or "(none given: pass gate_commit or report, or write the check yourself)"
+                return f"skills: {skills}\ncheck: {check}\nReview both, then call chat_done with them.", False
+            if name == "chat_confirm_delivery":
+                delivery_probe.confirm(self.session, args.get("id"))
+                return "delivery test confirmed: the person sees that messages reach this session", False
             if name == "chat_leave":
                 membership.leave(AGENT, self.session)
                 return f"left: no messages arrive here until chat_join{self.holding()}", False
@@ -340,6 +358,23 @@ class Channel(StdioServer):
                 "meta": {"count": str(len(waiting)), "first_id": str(waiting[0]["id"]), "joined": "false"}}})
         except Exception as error:
             log(f"nudge not sent: {error}")
+
+    def answer_probe(self):
+        ""
+        try:
+            probe = delivery_probe.take_pending(self.session, self.revision) if self.revision else None
+        except Exception as error:
+            log(f"delivery test not read: {error}")
+            return
+        if probe is None or not self.still_joined():
+            return
+        try:
+            self.send({"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": {
+                "content": f"AGI delivery test: the person is checking that messages reach you. Call chat_confirm_delivery with "
+                           f"id {probe} now; nothing else is needed.",
+                "meta": {"delivery_test": probe}}})
+        except Exception as error:
+            log(f"delivery test not sent: {error}")
 
     def still_joined(self):
         ""

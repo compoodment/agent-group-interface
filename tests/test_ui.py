@@ -184,7 +184,7 @@ class ChatScreen:
     def __init__(self, data, rows=24, cols=80, background=None, **env):
         self.data = data
 
-        self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **{"AGI_SOUND_CMD": "agi-test-no-sound", "AGI_RELEASE_NOTICE": "0", "AGI_GATES": "0", **env})
+        self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **{"AGI_SOUND_CMD": "agi-test-no-sound", "AGI_RELEASE_NOTICE": "0", "AGI_SETUP_NOTICE": "0", "AGI_GATES": "0", **env})
         if background is None:
             self.env.setdefault("AGI_THEME", "dark")
         else:
@@ -1141,6 +1141,500 @@ class JoinLeaveTests(unittest.TestCase):
         self.assertEqual(screen.activity(80)[0][0], "○ claude idle · another session wants to join: /join claude")
 
 
+class CatchUpAndFindTests(unittest.TestCase):
+    ""
+
+    def screen(self):
+        screen = JoinLeaveTests.screen(self)
+        screen.new_after, screen.marked, screen.found = 100, 100, None
+        return screen
+
+    def test_catchup_lists_what_waits_for_you_then_the_rest_and_counts_other_unread(self):
+        from unittest import mock
+        from agi import history_view
+        screen = self.screen()
+        view = {"waiting": [{"kind": "decision", "id": 120, "text": "**1a** or 1b?"},
+                            {"kind": "todo", "id": 115, "text": "Check the release"}],
+                "finished": [{"kind": "task", "id": 110, "text": "Site merged"}],
+                "active": [], "other_unread": 41}
+        asked = []
+        with mock.patch.object(history_view, "catch_up", lambda after: asked.append(after) or view):
+            JoinLeaveTests.run_command(self, screen, "/catchup")
+        rows = [row[0] for row in screen.notes]
+        self.assertEqual(asked, [100])
+        self.assertEqual(rows[1], "Waiting for you (2)")
+        self.assertIn("  #120 · 1a or 1b?", rows)
+        self.assertIn("  T115 · Check the release", rows)
+        self.assertIn("Finished (1)", rows)
+        self.assertNotIn("In hand (0)", rows)
+        self.assertEqual(rows[-1], "41 other unread messages stay unread below the new line.")
+        self.assertEqual(screen.marked, 100)
+        self.assertEqual(rows[screen.pick], "  #120 · 1a or 1b?")
+        opened = []
+        screen.open_todo, screen.go_to = (lambda n: opened.append(("todo", n))), (lambda n: opened.append(("msg", n)))
+        screen.interacted = False
+        screen.key(curses_key("KEY_DOWN"))
+        screen.key("\r")
+        self.assertEqual(opened, [("todo", 115)])
+        self.assertFalse(screen.interacted)
+
+    def test_find_from_a_sender_lists_without_jumping(self):
+        from unittest import mock
+        from agi import history_view
+        screen = self.screen()
+        hits = {"messages": [{"id": 90, "sender": "codex", "ts": "2026-11-22T11:25:00+01:00", "text": "the needle"}],
+                "more": False}
+        with mock.patch.object(history_view, "find", lambda query, before=None, limit=8: hits), \
+                mock.patch.object(screen, "find", side_effect=AssertionError("no jump with from:"), create=True):
+            JoinLeaveTests.run_command(self, screen, "/find needle from:codex")
+        self.assertIn("#90 codex 11:25 · the needle", [row[0] for row in screen.notes])
+
+        self.assertEqual(screen.jumped_from[-1], (None, None))
+        screen.go_to = lambda number: screen.jumped_from.append(("hit", number))
+        screen.key("\r")
+        self.assertEqual(screen.jumped_from[-1], (None, None))
+
+    def test_the_place_is_the_one_before_the_command_menu_took_a_row(self):
+
+        screen = self.screen()
+        screen.view, screen.scroll, screen.row_owners, screen.draft = None, 6, [24, 24, 25], ""
+        screen.key("/")
+        screen.row_owners = [25, 25, 26]
+        screen.keep_place()
+        self.assertEqual(screen.jumped_from[-1], (None, 24))
+        self.assertIsNone(screen.command_place)
+
+    def test_tab_back_to_the_latest_is_not_reading(self):
+
+        screen = self.screen()
+        screen.jumped_from, screen.view, screen.interacted = [(None, None)], None, True
+        screen.jump_to = lambda *a: False
+        screen.go_back()
+        self.assertFalse(screen.interacted)
+
+
+class OwnTodoTests(unittest.TestCase):
+    ""
+
+    def test_the_forms_it_reads(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from datetime import datetime, timezone
+        from agi.ui import when
+        now = datetime(2026, 11, 22, 15, 0, tzinfo=timezone.utc)
+        cases = {
+            "check the release 30m": ("check the release", datetime(2026, 11, 22, 15, 30, tzinfo=timezone.utc)),
+            "call back in 2h": ("call back", datetime(2026, 11, 22, 17, 0, tzinfo=timezone.utc)),
+            "check the release tomorrow 9:00": ("check the release", datetime(2026, 11, 23, 9, 0, tzinfo=timezone.utc)),
+            "review at 9:00": ("review", datetime(2026, 11, 23, 9, 0, tzinfo=timezone.utc)),
+            "review 17:30": ("review", datetime(2026, 11, 22, 17, 30, tzinfo=timezone.utc)),
+            "ship it fri 17:00": ("ship it", datetime(2026, 11, 27, 17, 0, tzinfo=timezone.utc)),
+            "ship it sunday 9": ("ship it", datetime(2026, 11, 29, 9, 0, tzinfo=timezone.utc)),
+            "taxes 2026-12-01": ("taxes", datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)),
+            "read the docs": ("read the docs", None),
+            "sunset 9": ("sunset 9", None),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text):
+                self.assertEqual(when.parse(text, now, zone=timezone.utc), expected)
+        for bad in ("lunch 25:00", "trip 2026-13-40", "tomorrow 9:00", "check 999999999999999d"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                when.parse(bad, now, zone=timezone.utc)
+
+    def test_a_date_across_the_clock_change_keeps_its_own_offset(self):
+
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from agi.ui import when
+        amsterdam = ZoneInfo("Europe/Amsterdam")
+        november = datetime(2026, 11, 22, 15, 0, tzinfo=amsterdam)
+        _, due = when.parse("Check the report 2027-04-01 9:00", november, zone=amsterdam)
+        self.assertEqual(datetime.fromtimestamp(due.timestamp(), amsterdam).strftime("%H:%M %z"), "09:00 +0200")
+        with self.assertRaises(ValueError):
+            when.parse("night job 2027-03-28 2:30", november, zone=amsterdam)
+
+    def test_ctrl_a_in_the_todo_list_starts_an_add_and_letters_still_start_a_message(self):
+
+        screen = JoinLeaveTests.screen(self)
+        screen.todo_focus, screen.todo_open, screen.todo_scroll, screen.todo_said = 1, None, 0, None
+        screen.todo_all = [{"id": 1, "result": None}]
+        screen.todo_entries = lambda: [(None, None, {"id": 1, "result": None})]
+        screen.leave_todo = lambda: setattr(screen, "todo_focus", None)
+        self.assertTrue(screen.todo_key("\x01"))
+        self.assertEqual((screen.draft, screen.todo_focus), ("/todo add ", None))
+        screen.todo_focus, screen.draft = 1, ""
+        self.assertFalse(screen.todo_key("a"))
+
+        screen.todo_focus, screen.board_kind, screen.cursor = None, "todo", 9
+        screen.draft, screen.chips = "half done", {}
+        screen.notes = screen.board = [("No to-dos yet.", "dim", None)]
+        screen.key("\x01")
+        self.assertEqual(screen.draft, "/todo add ")
+        self.assertIn("Your message is kept", screen.notes[0][0])
+
+    def test_a_kept_message_comes_back_after_the_todo_is_saved_or_cancelled(self):
+
+        from unittest import mock
+        from agi import store
+        for answer in ("\r", "esc"):
+            with self.subTest(answer):
+                screen, added = JoinLeaveTests.screen(self), []
+                screen.board_kind, screen.todo_focus = "todo", None
+                screen.draft, screen.cursor, screen.chips = "half done", 9, {}
+                screen.notes = screen.board = [("No to-dos yet.", "dim", None)]
+                screen.key("\x01")
+                screen.draft = "/todo add water the plants 2h"
+                with mock.patch.object(store, "add_personal_todo",
+                                       lambda title, due_at=None: added.append(title) or {"id": 9}):
+                    JoinLeaveTests.run_command(self, screen, screen.draft)
+                    screen.escape() if answer == "esc" else screen.key("\r")
+                self.assertEqual(added, ["water the plants"] if answer == "\r" else [])
+                self.assertEqual(screen.draft, "half done")
+
+    def test_add_asks_with_the_time_then_saves_on_enter(self):
+        from unittest import mock
+        from agi import store
+        screen, added = JoinLeaveTests.screen(self), []
+        with mock.patch.object(store, "add_personal_todo",
+                               lambda title, due_at=None: added.append((title, due_at)) or {"id": 7001}):
+            JoinLeaveTests.run_command(self, screen, "/todo add water the plants 2h")
+            self.assertIn("Add a to-do for you: \u201cwater the plants\u201d · due ", screen.notes[0][0])
+            self.assertEqual(added, [])
+            screen.key("\r")
+        self.assertEqual(added[0][0], "water the plants")
+        self.assertIsNotNone(added[0][1])
+        self.assertIn("Added T7001 for you", screen.notes[0][0])
+
+
+class UpdateAndBackupTests(unittest.TestCase):
+    ""
+
+    def screen(self):
+        screen = JoinLeaveTests.screen(self)
+
+        screen.in_background = lambda work, then: setattr(screen, "background", (then, self.attempt(work)))
+        return screen
+
+    def settle(self, screen):
+        while screen.take_background():
+            pass
+
+    @staticmethod
+    def attempt(work):
+        try:
+            return work()
+        except Exception as error:
+            return error
+
+    def test_an_update_shows_whats_new_asks_installs_then_asks_to_restart(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from agi import installation
+        screen, applied = self.screen(), []
+        offer = SimpleNamespace(version="0.1.0-alpha.5")
+        with mock.patch.object(installation, "check_update", lambda: offer), \
+                mock.patch.object(installation, "update_notes", lambda release: "- Join and leave\n- /catchup"), \
+                mock.patch.object(installation, "apply_update",
+                                  lambda release: applied.append(release.version) or "/home/example/.local/bin/agi"):
+            JoinLeaveTests.run_command(self, screen, "/update")
+            self.settle(screen)
+            rows = [row[0] for row in screen.notes]
+            self.assertEqual(rows[0], "AGI 0.1.0-alpha.5 is out · what's new:")
+            self.assertIn("  - Join and leave", rows)
+            self.assertIn("Install AGI 0.1.0-alpha.5?", rows[-1])
+            self.assertEqual(applied, [])
+            screen.key("\r")
+            self.settle(screen)
+            self.assertEqual(applied, ["0.1.0-alpha.5"])
+            self.assertIn("Restart now?", screen.notes[-1][0])
+            self.assertTrue(screen.running)
+            screen.key("\r")
+        self.assertEqual((screen.restart_with, screen.running), ("/home/example/.local/bin/agi", False))
+
+    def test_no_update_and_a_failed_check_say_so(self):
+        from unittest import mock
+        from agi import installation
+        screen = self.screen()
+        with mock.patch.object(installation, "check_update", lambda: None):
+            JoinLeaveTests.run_command(self, screen, "/update")
+            self.settle(screen)
+        self.assertIn("is the newest release", screen.notes[0][0])
+        with mock.patch.object(installation, "check_update", side_effect=ValueError("GitHub unreachable")):
+            JoinLeaveTests.run_command(self, screen, "/update")
+            self.settle(screen)
+        self.assertIn("Couldn't check for an update: GitHub unreachable", screen.notes[0][0])
+
+    def test_backup_says_where_the_zip_went(self):
+        from unittest import mock
+        from agi import backup
+        screen = self.screen()
+        with mock.patch.object(backup, "create", lambda: "/home/example/.local/state/agi-backups/agi-20261122.zip"):
+            JoinLeaveTests.run_command(self, screen, "/backup")
+            self.settle(screen)
+        self.assertIn("Backup saved · agi-20261122.zip · in", screen.notes[0][0])
+
+
+class NotifyAndImageSupportTests(unittest.TestCase):
+    ""
+
+    def screen(self, *records):
+        screen = SelectionTests.screen(self, *records)
+        screen.notify_on = True
+        screen.notified = []
+        screen.desktop = type("Desktop", (), {"notify": lambda me, title, body, message:
+                                              screen.notified.append((title, body, message["id"]))})()
+        return screen
+
+    def test_a_reply_and_a_mention_have_different_titles(self):
+        screen = self.screen(("user", "question"), ("codex", "elsewhere"), ("codex", "answer"), ("codex", "hey @user"))
+        screen.messages[2]["reply_to"] = 1
+        screen.messages[1]["reply_to"] = 2
+        screen.desktop_notify([screen.by_id[3]])
+        screen.desktop_notify([screen.by_id[4]])
+        screen.desktop_notify([screen.by_id[3], screen.by_id[4]])
+        self.assertEqual([title for title, _, _ in screen.notified],
+                         ["codex replied to you", "codex mentioned you", "codex mentioned you (+1 more)"])
+        self.assertEqual(screen.why_addressed(screen.by_id[3]), "answers your message")
+        self.assertIsNone(screen.why_addressed(screen.by_id[2]))
+
+    def helper_exit(self, hide):
+        import subprocess
+        import sys
+        code = ("import sys; sys.modules.update(dict.fromkeys(%r)); sys.argv=['x','file','/nonexistent']; "
+                "import runpy; runpy.run_module('agi.ui.pixbuf', run_name='__main__')" % hide)
+        return subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True).returncode
+
+    def test_the_helper_exits_with_its_own_code_only_when_gi_is_missing(self):
+        from agi.ui import pixbuf
+        self.assertEqual(self.helper_exit(["gi"]), pixbuf.NO_GTK)
+        self.assertEqual(self.helper_exit([]), 0 if self.has_gi() else pixbuf.NO_GTK)
+
+    @staticmethod
+    def has_gi():
+        try:
+            import gi
+            gi.require_version("GdkPixbuf", "2.0")
+            return True
+        except (ImportError, ValueError):
+            return False
+
+    def test_load_gtk_and_the_callers_raise_image_support_missing(self):
+        import subprocess
+        from unittest import mock
+        from agi.ui import clipboard, pixbuf
+        with mock.patch.dict("sys.modules", {"gi": None}):
+            with self.assertRaises(pixbuf.ImageSupportMissing):
+                pixbuf.load_gtk(("Gdk", "3.0"))
+        done = lambda code: subprocess.CompletedProcess([], code, b"", b"")
+        with mock.patch.object(subprocess, "run", lambda *a, **k: done(pixbuf.NO_GTK)):
+            with self.assertRaises(pixbuf.ImageSupportMissing):
+                pixbuf.file_png("x.png")
+            with self.assertRaises(pixbuf.ImageSupportMissing):
+                clipboard.read()
+        with mock.patch.object(subprocess, "run", lambda *a, **k: done(1)):
+            self.assertIsNone(pixbuf.file_png("x.png"))
+            self.assertIsNone(clipboard.read())
+
+    def test_the_note_appears_once_and_not_for_other_failures(self):
+        import queue
+        from agi.ui import pixbuf
+        screen = SelectionTests.screen(self)
+        screen.writer = type("Writer", (), {"done": queue.Queue()})()
+        screen.attaching = 2
+        screen.writer.done.put(("attach", None, ValueError("a.png couldn't be read as an image")))
+        screen.apply_writes()
+        self.assertEqual([note[0] for note in screen.notes], ["Not attached: a.png couldn't be read as an image"])
+        screen.writer.done.put(("clipboard", None, None))
+        screen.apply_writes()
+        self.assertEqual([note[0] for note in screen.notes][-1], "The clipboard is empty")
+        screen.notes.clear()
+        for kind in ("clipboard", "attach", "clipboard"):
+            screen.writer.done.put((kind, None, pixbuf.ImageSupportMissing()))
+        screen.apply_writes()
+        self.assertEqual([note[0] for note in screen.notes], [pixbuf.MISSING_NOTE])
+        self.assertEqual(screen.attaching, 0)
+
+
+class SettingsTests(unittest.TestCase):
+    ""
+
+    def test_enter_changes_the_chosen_setting_and_keeps_the_list_open_on_it(self):
+        from unittest import mock
+        from agi import ui_state
+        from agi.ui import sound
+        screen = JoinLeaveTests.screen(self)
+        screen.mouse, screen.guard = True, {"mode": "normal"}
+        screen.set_mouse = lambda on: setattr(screen, "mouse", on)
+        saved = {"notifications": True, "mouse": True}
+
+        def remember(name, enabled):
+            saved[name] = enabled
+            return dict(saved)
+        state = {"sound": "away"}
+        with mock.patch.object(ui_state, "user_settings", lambda: dict(saved)), \
+                mock.patch.object(ui_state, "set_user_setting", remember), \
+                mock.patch.object(sound, "mode", lambda: state["sound"]), \
+                mock.patch.object(sound, "set_mode", lambda value: state.update(sound=value)):
+            JoinLeaveTests.run_command(self, screen, "/settings")
+            rows = [row[0] for row in screen.notes]
+            self.assertIn("Sound when you're mentioned: away", rows)
+            self.assertIn("Desktop notifications: on", rows)
+            self.assertTrue(any(row.startswith("Chat folder: ") for row in rows))
+            self.assertEqual(rows[screen.pick], "Sound when you're mentioned: away")
+            screen.key("\r")
+            self.assertEqual(state["sound"], "always")
+            screen.key(curses_key("KEY_DOWN"))
+            screen.key(curses_key("KEY_DOWN"))
+            self.assertTrue(screen.notes[screen.pick][0].startswith("Mouse scrolls the chat: on"))
+            screen.key("\r")
+        self.assertEqual((saved["mouse"], screen.mouse), (False, False))
+        self.assertTrue(screen.notes[screen.pick][0].startswith("Mouse scrolls the chat: off"))
+
+
+class StaleClaimTests(unittest.TestCase):
+    ""
+
+    def test_the_rail_shows_how_long_and_the_command_and_releases_nothing(self):
+        import sys
+        import time as clock
+        sys.path.insert(0, str(ROOT))
+        from agi import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.attr = {"claude": 1, "codex": 2, "dim": 3, "user": 4, "menu_on": 5}
+        screen.rail_focus = screen.rail_open = None
+        screen._since = lambda ts: "5m"
+        task = {"id": 800, "owner": "codex", "state": "claimed", "text": "Run the gate", "event_ts": "x"}
+        screen.presence = {"codex": {"member": {"reachable": False, "last_contact": clock.time() - 41 * 60}}}
+        rows = [row[0] for row in screen.rail_task(task, "codex", 2)]
+        self.assertIn("  away 41m: /unclaim", rows)
+        self.assertTrue(all(len(row) <= 25 for row in rows))
+        screen.presence["codex"]["member"]["last_contact"] = clock.time() - 5 * 60
+        self.assertFalse(any("away" in row[0] for row in screen.rail_task(task, "codex", 2)))
+        screen.presence["codex"]["member"].update(reachable=True, last_contact=clock.time() - 99 * 60)
+        self.assertFalse(any("away" in row[0] for row in screen.rail_task(task, "codex", 2)))
+
+
+class ConnectionRowTests(unittest.TestCase):
+    ""
+
+    def test_codex_states_each_say_the_one_fix(self):
+        from unittest import mock
+        from agi import bridge
+        screen = JoinLeaveTests.screen(self)
+        cases = {"left": "/join codex brings it back", "stopped": "/join codex restarts it",
+                 "failed": "the wake for #812 failed", "queued": "woken for #812", "ready": None}
+        for state, expected in cases.items():
+            with self.subTest(state), mock.patch.object(bridge, "delivery_health",
+                                                        lambda: {"state": state, "last_contact": None, "through": 812}):
+                row = screen.connection_row("codex")
+                self.assertIsNone(row) if expected is None else self.assertIn(expected, row[0])
+
+    def test_claude_is_unverified_until_a_test_comes_back(self):
+        import time as clock
+        from unittest import mock
+        from agi import delivery_probe
+        screen = JoinLeaveTests.screen(self)
+        screen.presence = {"claude": {"member": {"session": "s1", "joined": True, "reachable": True}}}
+        with mock.patch.object(delivery_probe, "status", lambda: {"state": "idle"}):
+            self.assertIn("delivery unverified · /who test claude", screen.connection_row("claude")[0])
+        with mock.patch.object(delivery_probe, "status",
+                               lambda: {"state": "confirmed", "session": "s1", "confirmed_at": clock.time() - 120}):
+            self.assertIn("delivery confirmed 2m ago", screen.connection_row("claude")[0])
+        screen.presence["claude"]["member"].update(reachable=False, last_contact=clock.time() - 300)
+        self.assertIn("connection stopped · last contact 5m ago", screen.connection_row("claude")[0])
+
+
+class SetupTests(unittest.TestCase):
+    ""
+
+    attempt = staticmethod(UpdateAndBackupTests.attempt)
+
+    def screen(self):
+        return UpdateAndBackupTests.screen(self)
+
+    def test_the_list_says_what_each_client_needs(self):
+        from unittest import mock
+        from agi import connect, membership
+        screen = self.screen()
+        states = {"claude": ("this", None), "codex": ("other", "/elsewhere/chat")}
+        with mock.patch.object(connect, "state", lambda client: states[client]), \
+                mock.patch.object(membership, "status", lambda agent: {"session": None, "joined": False}):
+            screen.show_setup(quiet=True)
+            UpdateAndBackupTests.settle(self, screen)
+        rows = [row[0] for row in screen.notes]
+        self.assertEqual(rows[0], "No agent has joined this chat yet.")
+        self.assertIn('Claude Code: set up ✓ · start it with the channel flag', rows[1])
+        self.assertEqual(rows[2], "Codex: set up for another chat (/elsewhere/chat) · /connect codex moves it here")
+
+    def test_quiet_at_start_once_an_agent_has_joined(self):
+        from unittest import mock
+        from agi import connect, membership
+        screen = self.screen()
+        with mock.patch.object(connect, "state", lambda client: ("this", None)), \
+                mock.patch.object(membership, "status",
+                                  lambda agent: {"session": "s1" if agent == "claude" else None, "joined": False}):
+            screen.show_setup(quiet=True)
+            UpdateAndBackupTests.settle(self, screen)
+        self.assertEqual(screen.notes, [])
+
+    def test_moving_a_registration_from_another_chat_asks_first(self):
+        from unittest import mock
+        from agi import connect
+        screen, connected = self.screen(), []
+        with mock.patch.object(connect, "state", lambda client: ("other", "/elsewhere/chat")), \
+                mock.patch.object(connect, "connect",
+                                  lambda client, out: connected.append(client) or out("Connected: Codex") or 0):
+            JoinLeaveTests.run_command(self, screen, "/connect codex")
+            UpdateAndBackupTests.settle(self, screen)
+            self.assertIn("set up for another chat (/elsewhere/chat). Point it at this one instead?",
+                          screen.notes[-1][0])
+            self.assertEqual(connected, [])
+            screen.key("\r")
+            UpdateAndBackupTests.settle(self, screen)
+        self.assertEqual(connected, ["codex"])
+        self.assertEqual(screen.notes[0][0], "Connected: Codex")
+
+    def test_a_left_agent_isnt_ticked_and_a_changed_setup_isnt_overwritten(self):
+
+        from unittest import mock
+        from agi import connect, membership
+        screen = self.screen()
+        with mock.patch.object(connect, "state", lambda client: ("this", None)), \
+                mock.patch.object(membership, "status", lambda agent: {"session": "s1", "joined": False}):
+            JoinLeaveTests.run_command(self, screen, "/connect")
+            UpdateAndBackupTests.settle(self, screen)
+        self.assertIn("Claude Code: set up ✓ · left the chat · /join claude", [row[0] for row in screen.notes])
+        seen = iter([("other", "/a"), ("other", "/b")])
+        connected = []
+        with mock.patch.object(connect, "state", lambda client: next(seen)), \
+                mock.patch.object(connect, "connect", lambda client, out: connected.append(client) or 0):
+            JoinLeaveTests.run_command(self, screen, "/connect codex")
+            UpdateAndBackupTests.settle(self, screen)
+            screen.key("\r")
+            UpdateAndBackupTests.settle(self, screen)
+        self.assertEqual(connected, [])
+        self.assertIn("setup changed since you looked, so nothing was written", screen.notes[0][0])
+
+
+class EscHintTests(unittest.TestCase):
+    ""
+
+    def test_each_state_names_its_esc(self):
+        screen = JoinLeaveTests.screen(self)
+        screen.selection = screen.todo_open = screen.todo_focus = screen.rail_focus = None
+        self.assertIsNone(screen.esc_hint())
+        screen.rail_focus = 12
+        self.assertEqual(screen.esc_hint(), "esc back to typing")
+        screen.todo_open = 4
+        self.assertEqual(screen.esc_hint(), "esc back to the list")
+        screen.selection = ((0, 0), (0, 3))
+        self.assertEqual(screen.esc_hint(), "esc clears the selection")
+        screen.confirming = (None, None)
+        self.assertIsNone(screen.esc_hint())
+
+
 class TaskTests(unittest.TestCase):
     ""
 
@@ -1977,6 +2471,44 @@ class ChatScreenTests(ScreenCase):
         screen.type("/find long message row 21\r")
         self.assertTrue(screen.until(lambda: "Found #" in screen.term.text()
                                      and "long message row 21" in screen.term.text()))
+
+    def test_find_lists_older_hits_and_arrows_open_one_then_tab_returns(self):
+
+
+        seed(self.data, 40)
+        log = next((Path(self.data) / "chat").glob("*.jsonl"))
+        lines = log.read_text().splitlines()
+        for number, words in ((3, "an old needle three"), (12, "a needle twelve"), (35, "the newest needle")):
+            lines[number - 1] = json.dumps(dict(json.loads(lines[number - 1]), text=words))
+        log.write_text("\n".join(lines) + "\n")
+        screen = self.open()
+        self.assertTrue(screen.until(lambda: "#40" in screen.term.text()))
+        screen.type("/find needle\r")
+        self.assertTrue(screen.until(lambda: "the newest needle" in screen.term.text()
+                                     and "#12 " in screen.term.text() and "#3 " in screen.term.text()))
+        screen.type("\x1b[B")
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "an old needle three" in screen.term.text()))
+        screen.type("\t")
+        self.assertTrue(screen.until(lambda: "#40" in screen.term.text()
+                                     and "an old needle three" not in screen.term.text()))
+
+    def test_typing_catchup_at_the_live_bottom_leaves_the_read_marker(self):
+
+
+        seed(self.data, 48)
+        ui = Path(self.data) / "ui"
+        ui.mkdir(mode=0o700, exist_ok=True)
+        (ui / "read.json").write_text(json.dumps({"version": 1, "read_through": 10}))
+        screen = self.open()
+        self.assertTrue(screen.until(lambda: "#48" in screen.term.text()))
+        screen.type("/catchup\r")
+        self.assertTrue(screen.until(lambda: "other unread" in screen.term.text()))
+        screen.pump(1.5)
+        self.assertEqual(json.loads((ui / "read.json").read_text())["read_through"], 10)
+        screen.type("\x1b")
+        screen.pump(1.5)
+        self.assertEqual(json.loads((ui / "read.json").read_text())["read_through"], 10)
 
     def test_find_jumps_to_an_older_message(self):
         seed(self.data, 31)

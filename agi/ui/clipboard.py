@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 from agi.ui import clipboard_owner
-from agi.ui.pixbuf import ADDRESS_SPACE, TIMEOUT_S
+from agi.ui.pixbuf import ADDRESS_SPACE, NO_GTK, TIMEOUT_S, ImageSupportMissing, load_gtk
 
 
 def _helper(arguments, data=b"", timeout=TIMEOUT_S):
@@ -34,6 +34,8 @@ def read():
         if "too long" in str(error):
             raise
         return None
+    if done.returncode == NO_GTK:
+        raise ImageSupportMissing
     if done.returncode != 0 or not done.stdout:
         return None
     kind, data = done.stdout[:1], done.stdout[1:]
@@ -48,10 +50,7 @@ def _gtk():
     os.environ["NO_AT_BRIDGE"] = "1"
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (ADDRESS_SPACE, ADDRESS_SPACE))
-    import gi
-    gi.require_version("Gdk", "3.0")
-    gi.require_version("Gtk", "3.0")
-    from gi.repository import Gdk, Gtk
+    Gdk, Gtk = load_gtk(("Gdk", "3.0"), ("Gtk", "3.0"))
     if not Gtk.init_check([])[0] or Gdk.Display.get_default() is None:
         raise ValueError("no desktop display to read from")
     return Gdk, Gtk
@@ -72,5 +71,7 @@ def _read():
 if __name__ == "__main__":
     try:
         sys.stdout.buffer.write(_read() if sys.argv[1:] == ["read"] else b"")
+    except ImageSupportMissing:
+        sys.exit(NO_GTK)
     except Exception:
         sys.exit(1)
