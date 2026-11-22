@@ -54,6 +54,13 @@ class CardTests(unittest.TestCase):
         self.assertNotIn("nobody in particular", shown)
         self.assertIn("Codex's own thing", self.card("codex"))
 
+    def test_a_reply_to_an_older_message_counts_as_unread(self):
+
+        self.agi("say", "--from", "codex", "which one?")
+        self.agi("ack", "--as", "codex", "1")
+        self.agi("say", "--from", "user", "↪ #1 the second")
+        self.assertIn("user: ↪ #1 the second", self.card("codex"))
+
 
 if __name__ == "__main__":
     unittest.main()

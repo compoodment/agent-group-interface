@@ -42,8 +42,15 @@ def card(agent):
     ack = store.get_ack(agent) or 0
     messages = store.read_messages(ack)
     by_id = {message["id"]: message for message in messages}
+
+    def lookup(message_id):
+        if message_id not in by_id:
+            older = store.read_messages(message_id - 1, limit=1) if message_id > 0 else []
+            by_id[message_id] = older[0] if older and older[0]["id"] == message_id else None
+        return by_id[message_id]
+
     unread = [message for message in messages if message["sender"] != agent
-              and store.addressed_to(message, agent, lookup=by_id.get)]
+              and store.addressed_to(message, agent, lookup=lookup)]
     lines.append(f"Unread for you since #{ack} ({len(unread)}):" if unread else f"Unread for you since #{ack}: none")
     for message in unread[-UNREAD_SHOWN:]:
         lines.append(f"  #{message['id']} {message['sender']}: {_first_line(message['text'], 60)}")
