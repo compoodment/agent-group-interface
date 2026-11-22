@@ -19,7 +19,8 @@ from agi import store, todo as todo_state
 from agi.ui import clipboard, pixbuf, sound
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
-from agi.ui.text import REPLY, cell_width, clean, clusters, duration, fit, helpers_tag, parse_duration, text_width, waiting_for
+from agi.ui.text import (REPLY, cell_width, clean, clusters, duration, fit, held_over_a_day, helpers_tag,
+                         parse_duration, text_width, waiting_for)
 
 
 QUIT_WINDOW = 2
@@ -1187,7 +1188,8 @@ class Composer:
                     about = f"Reminder set · {about}"
             if task["state"] == "claimed":
                 doing = fit(" ".join(clean(task.get("doing") or "").split()), 48)
-                held.append(" · ".join(part for part in (f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since}",
+                stale = " · over a day" if held_over_a_day(task) else ""
+                held.append(" · ".join(part for part in (f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since}{stale}",
                                                          f"▸ {doing}" if doing else "", about) if part))
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to") or gate is not None
                                                   or due is not None):

@@ -12,8 +12,8 @@ from datetime import datetime
 
 from agi import __version__, admin_view, store
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
-from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, helpers_tag, text_width,
-                         waiting_for, wrap)
+from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
+                         helpers_tag, text_width, waiting_for, wrap)
 
 
 LINK_ROOT = os.path.realpath(os.path.expanduser(os.environ.get("AGI_LINK_ROOT", "~")))
@@ -1065,7 +1065,9 @@ class Renderer:
         dim = self.attr["dim"]
         for task in self.task_list:
             if task["state"] == "claimed":
-                held.append((task, task["owner"], self.attr.get(task["owner"], 0)))
+
+                stale = held_over_a_day(task)
+                held.append((task, task["owner"], self.attr.get(store.USER if stale else task["owner"], 0)))
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to")
                                                   or task.get("reminder_gate") is not None
                                                   or task.get("reminder_due") is not None):

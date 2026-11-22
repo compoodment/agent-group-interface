@@ -1438,6 +1438,23 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(rows[0].startswith("#7 claude +codex on it"), rows)
         self.assertTrue(rows[1].startswith("#3 codex done ✓"), rows)
 
+    def test_a_claim_held_over_a_day_takes_the_attention_colour(self):
+
+        import collections
+        from datetime import datetime, timedelta
+        screen = self.screen()
+        screen.attr = collections.defaultdict(int, {"user": 11, "claude": 22, "codex": 33, "dim": 44})
+        fresh = datetime.now().astimezone().isoformat()
+        old = (datetime.now().astimezone() - timedelta(hours=26)).isoformat()
+        screen.task_list = [{"id": 9, "text": "today's", "state": "claimed", "owner": "codex", "event_ts": fresh},
+                            {"id": 4, "text": "forgotten", "state": "claimed", "owner": "claude", "event_ts": old}]
+        screen.rail_sorted = (None, [])
+        colours = {task["id"]: attr for task, _, attr in screen.rail_tasks()}
+        self.assertEqual(colours, {9: 33, 4: 11})
+        rows = [text for text, _ in screen.task_rows()]
+        self.assertIn("· over a day", next(row for row in rows if row.startswith("#4 ")))
+        self.assertNotIn("over a day", next(row for row in rows if row.startswith("#9 ")))
+
     def test_a_claim_shows_what_its_owner_is_doing_now(self):
 
 

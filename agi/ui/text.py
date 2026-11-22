@@ -3,6 +3,7 @@
 import re
 import unicodedata
 from collections import namedtuple
+from datetime import datetime
 
 
 MENTION = re.compile(r"(?<![\w.])(@[\w-]+)")
@@ -220,3 +221,12 @@ def waiting_for(task):
     if task.get("deferred_todos"):
         return "waits " + " ".join(f"T{number}" for number in task["deferred_todos"])
     return "no owner"
+
+
+def held_over_a_day(task):
+    ""
+    try:
+        claimed = datetime.fromisoformat(task["event_ts"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (datetime.now(claimed.tzinfo) - claimed).total_seconds() > 86400
