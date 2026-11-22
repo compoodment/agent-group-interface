@@ -234,3 +234,5 @@ state off its input/render thread, since those are full integrity scans.
 - After a lossless UI migration of a restored draft, call
   `DraftSession.adopt_restored_representation(draft, cursor, chips, chip_count, *, attachments=None)` once before saving.
   This keeps its pending intent through cursor moves. The next save or send persists the new form.
+
+## Search, preferences and connection diagnostics

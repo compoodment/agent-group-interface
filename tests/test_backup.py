@@ -12,7 +12,7 @@ from unittest import mock
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import backup, cli, store, ui_state
+from agi import backup, cli, membership, store, ui_state
 
 
 class BackupTests(unittest.TestCase):
@@ -40,6 +40,10 @@ class BackupTests(unittest.TestCase):
         latest = ui_state.DraftSession()
         self.addCleanup(latest.close)
         latest.save("Latest draft", 12, {}, 0)
+        item = store.add_personal_todo("Review the recovered example")
+        membership.observe("claude", "selected-session")
+        membership.request_join("claude", "selected-session")
+        ui_state.set_user_setting("notifications", False)
         receipt = self.data / "admin-mentions/cursor.json"
         receipt.parent.mkdir()
         receipt.write_text('{"version":1,"read_through":1}')
@@ -64,7 +68,13 @@ class BackupTests(unittest.TestCase):
         with self.use_conversation(recovered):
             self.assertEqual(ui_state.get_read_marker(), self.first)
             self.assertEqual(store.get_ack("codex"), self.first)
-            self.assertEqual([row["id"] for row in store.read_messages(self.first)], [self.next])
+            self.assertEqual([row["id"] for row in store.read_messages(self.first) if row["kind"] == "msg"],
+                             [self.next])
+            self.assertEqual(store.list_todos()[0]["id"], item["id"])
+            self.assertIsNone(store.list_todos()[0]["source_id"])
+            self.assertEqual(membership.status("claude")["session"], "selected-session")
+            self.assertFalse(membership.status("claude")["reachable"])
+            self.assertFalse(json.loads((recovered / "ui/settings.json").read_text())["notifications"])
             draft = ui_state.DraftSession()
             try:
                 self.assertEqual(draft.restored["draft"], "Latest draft")
