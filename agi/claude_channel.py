@@ -1,10 +1,11 @@
 ""
+import json
 import os
 import sys
 import threading
 import time
 
-from agi import reminders, store
+from agi import reminders, store, updates
 from agi.mcp_stdio import StdioServer, tool
 
 REACH_EVERY = 30
@@ -21,7 +22,8 @@ INSTRUCTIONS = (
     'last_id is the last message carried. Reply with chat_reply only when mentioned (@claude, @all) or genuinely useful. '
     "Before starting a user request, call chat_take with its id; if it fails, leave it to the owner. When it's "
     "finished, call chat_done with its id. After handling, call chat_ack with the last id handled (never ack "
-    "unhandled ids). Use chat_read for history."
+    "unhandled ids). Use chat_read for history. On joining, check chat_release_notes and acknowledge "
+    "its version after reading."
 )
 
 
@@ -72,6 +74,8 @@ def urgent(message):
 TOOLS = [
     tool("chat_reply", "Post a message to AGI as claude.", {"text": {"type": "string"}}, ["text"]),
     tool("chat_ack", "Acknowledge messages up to this id as handled.", {"id": {"type": "integer"}}, ["id"]),
+    tool("chat_release_notes", "Read unread notes for the installed AGI release. After reading, pass its version to acknowledge.",
+         {"version": {"type": "string", "minLength": 1}}),
     tool("chat_take", "Claim the request by ID. The current action is shown "
          "beside the request so nobody starts the same thing.", {"id": {"type": "integer"}, "doing": {"type": "string"}},
          ["id"]),
@@ -169,6 +173,10 @@ class Channel(StdioServer):
             if name == "chat_ack":
                 store.set_ack(AGENT, args.get("id"))
                 return f"acked {args['id']}{self.holding()}", False
+            if name == "chat_release_notes":
+                value = (dict(acked=updates.acknowledge_release(AGENT, args["version"])) if "version" in args
+                         else dict(release=updates.unread_release(AGENT)))
+                return json.dumps(value, ensure_ascii=False), False
             if name == "chat_take":
                 claim = store.take_task(AGENT, args.get("id"), doing=args.get("doing") or None)
                 return f"claimed task {args.get('id')} (#{claim['id']})", False

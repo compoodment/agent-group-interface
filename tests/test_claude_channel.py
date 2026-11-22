@@ -93,7 +93,7 @@ class ChannelTest(unittest.TestCase):
         self.assertIn("tools", result["capabilities"])
         self.assertEqual(result["protocolVersion"], "2025-06-18")
         names = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(names, {"chat_reply", "chat_ack", "chat_take", "chat_doing", "chat_done", "chat_read"})
+        self.assertEqual(names, {"chat_reply", "chat_ack", "chat_release_notes", "chat_take", "chat_doing", "chat_done", "chat_read"})
         self.assertEqual(self.request("ping")["result"], {})
 
     def test_unknown_method_is_error(self):

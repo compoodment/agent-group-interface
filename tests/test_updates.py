@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import errno
+import json
 import os
 from pathlib import Path
 import sys
@@ -11,7 +12,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import store, updates
+from agi import claude_channel, cli, codex_mcp, store, updates
 
 
 VERSION = "0.1.0-alpha.3"
@@ -62,6 +63,39 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIsNone(updates.unread_release("user"))
         self.assertEqual(updates.current_release()["version"], VERSION)
         self.assertEqual(list(store.CURSOR_DIR.iterdir()), [])
+
+    def test_provider_tools_acknowledge_only_the_current_reader(self):
+        codex = codex_mcp.Server("codex")
+        claude = claude_channel.Channel()
+        def claude_notes(args):
+            result, error = claude.call_tool("chat_release_notes", args)
+            self.assertFalse(error, result)
+            return json.loads(result)
+
+        expected = {"release": updates.current_release()}
+        self.assertEqual(codex.call("chat_release_notes", {}), expected)
+        self.assertEqual(claude_notes({}), expected)
+        self.assertEqual(codex.call("chat_release_notes", {"version": VERSION}), {"acked": VERSION})
+        self.assertEqual(claude_notes({}), expected)
+        self.assertEqual(claude_notes({"version": VERSION}), {"acked": VERSION})
+        self.assertEqual(codex.call("chat_release_notes", {}), {"release": None})
+        self.assertEqual(claude_notes({}), {"release": None})
+        self.assertEqual(store.get_ack("claude"), 0)
+        self.assertEqual(store.get_ack("codex"), 0)
+
+    def test_cli_can_read_and_acknowledge_the_release_separately(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        def run(*arguments):
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(cli.main(["whatsnew", "--as", "codex", *arguments]), 0)
+            return json.loads(output.getvalue())
+
+        self.assertEqual(run(), {"release": updates.current_release()})
+        self.assertEqual(run("--ack", VERSION), {"acked": VERSION})
+        self.assertEqual(run(), {"release": None})
+        self.assertEqual(store.get_ack("codex"), 0)
 
     def test_a_stale_ack_does_not_hide_a_new_release(self):
         updates.acknowledge_release("codex", VERSION)

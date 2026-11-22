@@ -149,7 +149,7 @@ class MCPTests(unittest.TestCase):
         replies=[json.loads(line) for line in self.server.output.getvalue().splitlines()]
         self.assertEqual([r.get('error',{}).get('code') for r in replies[:2]],[-32700,-32002])
         self.assertEqual(replies[2]['result']['protocolVersion'],'2025-11-25')
-        self.assertEqual(len(replies[3]['result']['tools']),5)
+        self.assertEqual(len(replies[3]['result']['tools']),6)
         self.assertEqual(replies[4]['error']['code'],-32602)
         self.assertTrue(replies[5]['result']['isError'])
         self.assertEqual(replies[6]['result'],{})
@@ -202,7 +202,7 @@ class MCPTests(unittest.TestCase):
             reply=json.loads(proc.stdout.readline());self.assertEqual(reply['id'],ident);return reply['result']
         try:
             request(1,'initialize',{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'fixture','version':'1'}})
-            self.assertEqual(len(request(2,'tools/list',{})['tools']),5)
+            self.assertEqual(len(request(2,'tools/list',{})['tools']),6)
             result=request(3,'tools/call',{'name':'chat_post','arguments':{'text':'stdio\nexact'}})
             self.assertFalse(result['isError']);self.assertEqual(json.loads(result['content'][0]['text'])['sender'],'codex');self.assertEqual(store.read_messages()[-1]['text'],'stdio\nexact')
             proc.stdin.close();self.assertEqual(proc.wait(5),0)

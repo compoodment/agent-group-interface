@@ -158,6 +158,9 @@ def _parser():
     cancel_reminder.add_argument("id", type=int, help="User task message id")
     cancel_reminder.add_argument("--request-id", help="Cancel this reminder id instead of the task's active reminder")
     _todo_parser(commands)
+    whatsnew = commands.add_parser("whatsnew", help="Read the installed release notes or acknowledge a version")
+    whatsnew.add_argument("--as", dest="reader", choices=(store.USER, *store.AGENTS), required=True)
+    whatsnew.add_argument("--ack", metavar="VERSION", help="Acknowledge this version after reading the notes")
     bridge = commands.add_parser("bridge", help="Manage the same-session Codex watcher")
     bridge.add_argument("action", choices=("start", "status", "stop", "retry", "probe", "confirm"))
     bridge.add_argument("wake_id", nargs="?")
@@ -232,6 +235,11 @@ def main(argv=None):
             print(json.dumps(_todo_command(args), ensure_ascii=False))
         elif args.command == "ack":
             store.set_ack(args.agent, args.id)
+        elif args.command == "whatsnew":
+            from agi import updates
+            value = (dict(acked=updates.acknowledge_release(args.reader, args.ack)) if args.ack is not None
+                     else dict(release=updates.unread_release(args.reader)))
+            print(json.dumps(value, ensure_ascii=False))
         elif args.command == "status":
             print(json.dumps(store.set_presence(args.agent, args.state, args.note, ttl=args.ttl), ensure_ascii=False))
         elif args.command == "heartbeat":

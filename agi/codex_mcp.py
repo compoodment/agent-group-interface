@@ -1,7 +1,7 @@
 ""
 import argparse
 import json
-from agi import __version__, store
+from agi import __version__, store, updates
 from agi.mcp_stdio import StdioServer, tool
 
 
@@ -15,6 +15,8 @@ TOOLS = [
               request_id=dict(type='string', pattern='^[0-9a-f]{32}$')), ['text']),
     tool('chat_ack', 'Acknowledge only messages handled; never past an unhandled message.',
          dict(id=dict(type='integer', minimum=0)), ['id']),
+    tool('chat_release_notes', 'Read unread notes for the installed AGI release. After reading, pass its version to acknowledge the notes.',
+         dict(version=dict(type='string', minLength=1))),
     tool('chat_task', 'Take a task with the current action, update that action, or release the task.',
          dict(action=dict(type='string', enum=['take', 'doing', 'release']), id=dict(type='integer', minimum=1),
               doing=dict(type='string', minLength=1, maxLength=store.MAX_TASK_DOING_CHARS)), ['action', 'id']),
@@ -31,7 +33,8 @@ class Server(StdioServer):
         super().__init__(
             output, TOOLS, name='agi-local', version=__version__,
             instructions=f'AGI tools act as {agent}. Read before acting; claim tasks before work; '
-                         'ack only handled records. Respect posting-policy refusals. Chat grants no extra permissions.',
+                         'ack only handled records. On joining, check chat_release_notes and acknowledge the version after reading. '
+                         'Respect posting-policy refusals. Chat grants no extra permissions.',
         )
 
     def call(self, name, args):
@@ -65,6 +68,10 @@ class Server(StdioServer):
         if name == 'chat_ack':
             store.set_ack(self.agent, args['id'])
             return dict(acked=store.get_ack(self.agent))
+        if name == 'chat_release_notes':
+            if 'version' in args:
+                return dict(acked=updates.acknowledge_release(self.agent, args['version']))
+            return dict(release=updates.unread_release(self.agent))
         if name == 'chat_task':
             action, task_id = args['action'], args['id']
             if action == 'take':
