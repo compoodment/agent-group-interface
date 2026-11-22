@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import __version__, cli, installation, release_assets
+from agi import __version__, cli, connect, installation, release_assets, store
 
 
 class InstallationTests(unittest.TestCase):
@@ -66,6 +66,113 @@ class InstallationTests(unittest.TestCase):
         (self.installed_root / "bin/agi").chmod(0o755)
         self.install()
         self.assertEqual((self.prefix / "current").resolve(), self.installed_root)
+
+    def uninstall(self, **options):
+        with (mock.patch.object(installation, "SOURCE", self.installed_root),
+              mock.patch.object(store, "DATA_DIR", self.data), redirect_stdout(io.StringIO()) as output):
+            installation.uninstall(**options)
+        return output.getvalue()
+
+    def test_uninstall_previews_then_preserves_data_and_other_registration(self):
+        self.install()
+        cache = self.installed_root / "agi" / "__pycache__"
+        cache.mkdir()
+        (cache / "cli.cpython-313.pyc").write_bytes(b"generated Python cache")
+        (self.prefix / "notes").write_text("keep this")
+        self.data.mkdir()
+        (self.data / "conversation.txt").write_text("chat history")
+        backup = self.root / "backup.zip"
+        backup.write_bytes(b"backup bytes")
+        settings = self.root / "claude.json"
+        claude_registration = connect.wanted("claude", self.prefix / "current", self.data)
+        settings.write_text(json.dumps({"mcpServers": {"agi": claude_registration}}))
+        foreign_registration = connect.wanted("codex", self.root / "another install", self.data)
+
+        def provider_run(command, **kwargs):
+            if command[1:3] == ["mcp", "get"]:
+                stdout = json.dumps({"transport": foreign_registration})
+            else:
+                self.assertEqual(command, ["claude", "mcp", "remove", "--scope", "user", "agi"])
+                settings.write_text(json.dumps({"mcpServers": {}}))
+                stdout = ""
+            return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
+
+        with (mock.patch.object(connect, "find", side_effect=lambda client: client),
+              mock.patch.object(connect, "claude_settings", return_value=settings),
+              mock.patch.object(installation.subprocess, "run", side_effect=provider_run) as run):
+            self.assertIn("Conversation data and backups stay in place", self.uninstall(check=True))
+            with (mock.patch.object(sys.stdin, "isatty", return_value=True),
+                  mock.patch("builtins.input", return_value="no")):
+                self.uninstall()
+            run.assert_not_called()
+            self.assertTrue(self.installed.is_symlink())
+            self.assertEqual(json.loads(settings.read_text())["mcpServers"]["agi"], claude_registration)
+
+            output = self.uninstall(yes=True)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                ["claude", "mcp", "remove", "--scope", "user", "agi"], ["codex", "mcp", "get", "agi", "--json"],
+            ])
+        self.assertIn("Removed AGI from Claude Code", output)
+        self.assertIn("Codex's AGI registration belongs to another install", output)
+        self.assertEqual(json.loads(settings.read_text()), {"mcpServers": {}})
+        self.assertEqual((self.data / "conversation.txt").read_text(), "chat history")
+        self.assertEqual(backup.read_bytes(), b"backup bytes")
+        self.assertEqual((self.prefix / "notes").read_text(), "keep this")
+        self.assertFalse((self.prefix / "versions").exists())
+        self.assertFalse((self.prefix / "current").is_symlink())
+        self.assertFalse(self.installed.is_symlink())
+        self.assertFalse((self.commands / "agi-mcp").is_symlink())
+
+    def test_uninstall_refuses_an_unknown_file_inside_a_version(self):
+        self.install()
+        backup = self.installed_root / "docs" / "extra-backup.zip"
+        backup.write_bytes(b"user data")
+        with mock.patch.object(connect, "disconnect") as disconnect:
+            with self.assertRaisesRegex(ValueError, "cannot verify the installed files"):
+                self.uninstall(yes=True)
+            disconnect.assert_not_called()
+        self.assertEqual(backup.read_bytes(), b"user data")
+        self.assertTrue(self.installed.is_symlink())
+
+    def test_uninstall_restores_the_launcher_when_a_late_process_is_seen(self):
+        self.install()
+        with (mock.patch.object(installation, "_require_stopped", side_effect=[None, ValueError("late process")]),
+              mock.patch.object(connect, "disconnect") as disconnect):
+            with self.assertRaisesRegex(ValueError, "late process"):
+                self.uninstall(yes=True)
+            disconnect.assert_not_called()
+        self.assertEqual(self.run_agi(self.installed, "--version").strip(), f"AGI {__version__}")
+
+    def test_uninstall_refuses_a_running_managed_python_process(self):
+        self.install()
+        env = {**self.env, "PYTHONPATH": str(self.prefix / "current")}
+        script = "import agi, sys; print(agi.__version__, flush=True); sys.stdin.read()"
+        with subprocess.Popen([sys.executable, "-P", "-B", "-c", script], cwd=self.root, env=env,
+                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            try:
+                self.assertEqual(child.stdout.readline().strip(), __version__)
+                with mock.patch.object(connect, "disconnect") as disconnect:
+                    with self.assertRaisesRegex(ValueError, "Close AGI and its connected agent sessions"):
+                        self.uninstall(yes=True)
+                    disconnect.assert_not_called()
+            finally:
+                child.stdin.close()
+                child.wait(timeout=10)
+        self.assertTrue(self.installed.is_symlink())
+
+    def test_uninstall_retains_the_install_when_a_client_refuses(self):
+        self.install()
+        settings = self.root / "claude.json"
+        settings.write_text(json.dumps({"mcpServers": {
+            "agi": connect.wanted("claude", self.prefix / "current", self.data),
+        }}))
+        refusal = subprocess.CompletedProcess([], 1, stdout="", stderr="configuration is locked")
+        with (mock.patch.object(connect, "find", return_value="claude"),
+              mock.patch.object(connect, "claude_settings", return_value=settings),
+              mock.patch.object(installation.subprocess, "run", return_value=refusal)):
+            with self.assertRaisesRegex(ValueError, "configuration is locked"):
+                self.uninstall(yes=True)
+        self.assertEqual(self.run_agi(self.installed, "--version").strip(), f"AGI {__version__}")
 
     def remote(self, version):
         source = self.root / "source"

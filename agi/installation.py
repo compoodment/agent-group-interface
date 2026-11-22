@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -23,15 +24,19 @@ def _default_prefix():
     return (xdg if xdg.is_absolute() else Path.home() / ".local/share") / "agi"
 
 
-def _read_receipt(root):
-    if not (root / RECEIPT).is_file():
+def _receipt(root):
+    if (root / RECEIPT).is_symlink() or not (root / RECEIPT).is_file():
         raise ValueError(f"Missing AGI install record in {root}.")
     data = json.loads((root / RECEIPT).read_text(encoding="utf-8"))
     if (not isinstance(data, dict) or type(data.get("format")) is not int or data["format"] != 1
             or data.get("version") != root.name or not isinstance(data.get("bin_dir"), str)
             or not Path(data["bin_dir"]).is_absolute()):
         raise ValueError(f"Invalid AGI install record in {root}.")
-    return Path(data["bin_dir"])
+    return data
+
+
+def _read_receipt(root):
+    return Path(_receipt(root)["bin_dir"])
 
 
 def _current(prefix):
@@ -111,6 +116,32 @@ def _sync_tree(root):
         store._sync_directory(directory)
 
 
+def _runtime_inventory(root):
+    ""
+    def walk_error(error):
+        raise error
+
+    paths = []
+    device = root.stat().st_dev
+    for folder, directories, files in os.walk(root, onerror=walk_error):
+        for name in directories + files:
+            path = Path(folder) / name
+            details = path.lstat()
+            if (details.st_dev != device or not (stat.S_ISDIR(details.st_mode) or stat.S_ISREG(details.st_mode))
+                    or (stat.S_ISDIR(details.st_mode) and path.is_mount())):
+                raise ValueError(f"Unexpected file in the managed AGI version: {path}")
+            relative = path.relative_to(root)
+            if relative == Path(RECEIPT):
+                continue
+
+            if name == "__pycache__" and stat.S_ISDIR(details.st_mode):
+                continue
+            if relative.parent.name == "__pycache__" and name.endswith(".pyc") and stat.S_ISREG(details.st_mode):
+                continue
+            paths.append(relative.as_posix())
+    return sorted(paths)
+
+
 def _same_runtime(one, two):
     def files(root):
         return {path.relative_to(root) for path in root.rglob("*")
@@ -158,6 +189,7 @@ def _activate(source, prefix, bin_dir, version, expected=None):
             else:
                 store._atomic_json(staged / RECEIPT, {
                     "format": 1, "version": version, "bin_dir": str(bin_dir),
+                    "paths": _runtime_inventory(staged),
                 })
                 _sync_tree(staged)
                 staged.rename(target)
@@ -196,19 +228,19 @@ def install(prefix=None, bin_dir=None):
         print("Run agi to open the chat.")
 
 
-def _managed_install():
+def _managed_install(command, checkout_hint=""):
     prefix = SOURCE.parent.parent
     if SOURCE.parent.name != "versions" or not (SOURCE / RECEIPT).is_file():
-        raise ValueError("Run agi update from a managed install. From a checkout, update the checkout.")
+        raise ValueError(f"Run agi {command} from a managed install.{checkout_hint}")
     bin_dir = _read_receipt(SOURCE)
     if _current(prefix) != SOURCE:
-        raise ValueError("Run the current agi command to update this installation.")
+        raise ValueError(f"Run the current agi command to {command} this installation.")
     return prefix, bin_dir
 
 
 def check_update(requested=None):
     ""
-    _managed_install()
+    _managed_install("update", " From a checkout, update the checkout.")
     return release_assets.find(__version__, requested)
 
 
@@ -218,7 +250,7 @@ def update_notes(release):
 
 def apply_update(release):
     ""
-    prefix, bin_dir = _managed_install()
+    prefix, bin_dir = _managed_install("update")
     if release_assets.version_key(release.version) <= release_assets.version_key(__version__):
         raise ValueError("The selected release is already installed or older.")
     with tempfile.TemporaryDirectory(prefix=".download-", dir=prefix) as scratch:
@@ -248,3 +280,117 @@ def update(*, check=False, yes=False, requested=None):
             return
     apply_update(release)
     print(f"Installed AGI {release.version}. Reopen the chat screen when convenient to use it.")
+
+
+def _uninstall_paths(prefix, bin_dir):
+    if bin_dir.resolve() != bin_dir:
+        raise ValueError(f"The AGI command directory now points somewhere else: {bin_dir}")
+    _check_placement(prefix, bin_dir)
+    versions = prefix / "versions"
+    if versions.is_mount():
+        raise ValueError(f"AGI cannot remove a mounted versions folder: {versions}")
+    for version in sorted(versions.iterdir()):
+        if (version.is_symlink() or version.is_mount() or not version.is_dir()
+                or not release_assets.VERSION.fullmatch(version.name)):
+            raise ValueError(f"AGI cannot remove this unrecognized version folder: {version}")
+        receipt = _receipt(version)
+        if Path(receipt["bin_dir"]) != bin_dir or receipt.get("paths") != _runtime_inventory(version):
+            raise ValueError(f"AGI cannot verify the installed files in {version}.")
+    return versions
+
+
+def _require_stopped(prefix, bin_dir):
+    ""
+    root = os.fsencode(prefix)
+    launchers = {os.fsencode(bin_dir / name) for name in LAUNCHERS}
+    for process in Path("/proc").iterdir():
+        if not process.name.isdecimal() or int(process.name) == os.getpid():
+            continue
+        try:
+            if process.stat().st_uid != os.getuid():
+                continue
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        paths = []
+        with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+            paths.extend((process / "cmdline").read_bytes().split(b"\0"))
+        with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+            paths.append(os.fsencode(os.readlink(process / "cwd")))
+        with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+            for setting in (process / "environ").read_bytes().split(b"\0"):
+                if setting.startswith(b"PYTHONPATH="):
+                    paths.extend(setting.removeprefix(b"PYTHONPATH=").split(b":"))
+        if any(path in launchers or path == root or path.startswith(root + b"/") for path in paths):
+            raise ValueError("Close AGI and its connected agent sessions before uninstalling. "
+                             "Move any terminals out of the install folder.")
+
+
+def _disconnect(command, **kwargs):
+    try:
+        result = subprocess.run(command, timeout=15, **kwargs)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"{Path(command[0]).name} did not respond. Try uninstalling again.") from error
+    if command[1:3] == ["mcp", "remove"] and result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(f"{Path(command[0]).name} could not remove its AGI registration"
+                         + (f": {detail}" if detail else "."))
+    return result
+
+
+def uninstall(*, check=False, yes=False):
+    ""
+    from agi import connect
+
+    prefix, bin_dir = _managed_install("uninstall")
+    _uninstall_paths(prefix, bin_dir)
+    print(f"Remove the managed AGI versions in {prefix / 'versions'}.")
+    print(f"Remove {bin_dir / 'agi'} and {bin_dir / 'agi-mcp'}.")
+    print("Remove only Claude Code and Codex registrations for this installation.")
+    print("Conversation data and backups stay in place.")
+    if check:
+        return
+    if not yes:
+        if not sys.stdin.isatty():
+            raise ValueError("Run agi uninstall in a terminal or pass --yes to remove this installation.")
+        with suppress(EOFError):
+            yes = input("Uninstall AGI? [y/N] ").strip().lower() in ("y", "yes")
+        if not yes:
+            return
+    lock = prefix / "install.lock"
+    if lock.is_symlink():
+        raise ValueError(f"AGI cannot use a symbolic link for its install lock: {lock}")
+    with store._file_lock(lock):
+        if _managed_install("uninstall") != (prefix, bin_dir):
+            raise ValueError("The AGI installation changed before removal. Run agi uninstall again.")
+        versions = _uninstall_paths(prefix, bin_dir)
+        _require_stopped(prefix, bin_dir)
+
+
+        with tempfile.TemporaryDirectory(prefix=".uninstall-", dir=prefix) as retired:
+            retired = Path(retired)
+            pointer = prefix / "current"
+            held_pointer = retired / "current"
+            retired_versions = retired / "versions"
+            pointer.rename(held_pointer)
+            try:
+                _require_stopped(prefix, bin_dir)
+                for client in connect.CLIENTS:
+                    print(connect.disconnect(client, root=pointer, run=_disconnect))
+                _require_stopped(prefix, bin_dir)
+                _uninstall_paths(prefix, bin_dir)
+                versions.rename(retired_versions)
+            except BaseException:
+                if retired_versions.is_dir():
+                    retired_versions.rename(versions)
+                held_pointer.rename(pointer)
+                store._sync_directory(prefix)
+                raise
+            store._sync_directory(prefix)
+            for name in LAUNCHERS:
+                launcher = bin_dir / name
+                if launcher.is_symlink() and launcher.readlink() == pointer / "bin" / name:
+                    launcher.unlink()
+            if bin_dir.is_dir():
+                store._sync_directory(bin_dir)
+            store._sync_directory(prefix)
+    print("Uninstalled AGI.")
