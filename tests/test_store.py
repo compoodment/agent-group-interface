@@ -1282,6 +1282,7 @@ class StoreTests(StoreFixture):
         for ttl in [0,-1,float('nan'),float('inf'),True]:
             with self.assertRaises(ValueError):store.set_presence('codex','working',ttl=ttl)
         with self.assertRaises(ValueError):store.set_presence('codex','working','x'*201)
+        with self.assertRaises(ValueError):store.set_presence('codex','listening')
 
     def test_repeated_unacked_wait_preserves_working_since(self):
         active = store.set_presence('codex', 'working', 'native turn')
@@ -1350,7 +1351,7 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.get_presence()['codex']['state'],'idle')
         self.assertEqual(store.get_ack('codex'),0)
 
-    def test_autonomy_rate_window_and_user_does_not_reset(self):
+    def test_custom_rate_window_and_user_does_not_reset(self):
         class PolicyClock(datetime):
             @classmethod
             def now(cls, tz=None):
@@ -1358,7 +1359,7 @@ class StoreTests(StoreFixture):
 
         with (mock.patch.object(store.time, 'time', return_value=1_800_000_000) as clock,
               mock.patch.object(store, 'datetime', PolicyClock)):
-            store.set_autonomy(3600)
+            store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=3600)
             for index in range(store.RATE_LIMIT):
                 store.append_message(store.AGENTS[index % 2], str(index))
             status = store.guard_status()
@@ -1380,21 +1381,21 @@ class StoreTests(StoreFixture):
             self.assertFalse(store.guard_status()['blocked'])
             store.append_message('codex', 'resumed without user')
 
-    def test_autonomy_expiry_disable_and_malformed(self):
+    def test_custom_expiry_disable_and_malformed(self):
         start=time.time()
-        store.set_autonomy(30)
+        store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=30)
         for i in range(10):store.append_message('codex',str(i))
         with mock.patch.object(store.time,'time',return_value=start+31):
             self.assertEqual(store.guard_status()['mode'],'normal')
             self.assertTrue(store.guard_status()['blocked'])
-        store.set_autonomy(100)
-        store.set_autonomy(0)
+        store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=100)
+        store.set_policy("normal")
         self.assertEqual(store.guard_status()['mode'],'normal')
         for text in ['null','[]','{','{"expires_at":"forever"}']:
             (store.DATA_DIR/'policy.json').write_text(text)
             self.assertEqual(store.guard_status()['mode'],'wait')
-        for value in [-1,86401,True,float('inf'),float('nan')]:
-            with self.assertRaises(ValueError):store.set_autonomy(value)
+        for value in [0,-1,86401,True,float('inf'),float('nan')]:
+            with self.assertRaises(ValueError):store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=value)
 
     def test_watch_rearms_after_chat_directory_replacement(self):
         installed=threading.Event()
@@ -1538,11 +1539,11 @@ class StoreTests(StoreFixture):
 
     def test_history_inspection_is_bounded_and_does_not_ack(self):
         for number in range(5):self.user('message '+str(number))
-        recent=store.read_recent(2)
+        recent=store.read_tail(2)
         self.assertEqual([m['id'] for m in recent],[4,5])
         recent[0]['text']='external mutation'
-        self.assertEqual(store.read_recent(2)[0]['text'],'message 3')
-        self.assertEqual(store.read_recent(0),[])
+        self.assertEqual(store.read_tail(2)[0]['text'],'message 3')
+        self.assertEqual(store.read_tail(0),[])
         launcher=Path(store.__file__).resolve().parents[1]/'bin/agi'
         for args,expected in [(['log','--last','2'],[4,5]),(['show','2'],[2])]:
             result=subprocess.run([str(launcher),*args],capture_output=True,text=True)
@@ -1876,8 +1877,17 @@ class PolicyTests(StoreFixture):
         self.assertEqual(len([m for m in store.read_messages() if m['kind']=='msg']),5)
         self.assertEqual(len([m for m in store.read_messages() if m['text'].startswith(store._RATE_NOTICE)]),1)
 
-    def test_in_progress_ui_aliases_return_canonical_modes(self):
-        self.assertEqual(store.set_policy('auto',limit=10,window_s=60,duration_s=60)['mode'],'custom')
-        self.assertEqual(store.set_policy('quiet')['mode'],'paused')
+    def test_policy_requires_current_mode_names(self):
+        for mode in ('auto', 'quiet'):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                store.set_policy(mode)
+
+    def test_cli_rejects_removed_runtime_aliases_without_writing_state(self):
+        launcher = Path(store.__file__).resolve().parents[1] / 'bin/agi'
+        before = sorted(Path(self.directory.name).rglob('*'))
+        for args in (['auto', '--seconds', '60'], ['status', '--as', 'codex', 'listening']):
+            result = subprocess.run([str(launcher), *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(sorted(Path(self.directory.name).rglob('*')), before)
 
 if __name__ == '__main__':unittest.main()

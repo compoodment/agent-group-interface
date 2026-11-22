@@ -887,7 +887,6 @@ def set_policy(mode, *, limit=None, window_s=None, duration_s=None):
     ""
     if not isinstance(mode, str):
         raise ValueError('Policy mode must be a string')
-    mode = {'auto': 'custom', 'quiet': 'paused'}.get(mode, mode)
     if mode not in ('normal', 'custom', 'wait', 'paused'):
         raise ValueError("Policy mode must be normal, custom, wait or paused")
     if mode == 'custom':
@@ -931,13 +930,6 @@ def resume_policy():
             policy = _policy()
         policy['start_after_id'] = messages[-1]['id'] if messages else 0
         return _save_policy(policy, messages)
-
-
-def set_autonomy(seconds):
-    ""
-    if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0 <= seconds <= 86400:
-        raise ValueError('Autonomy duration must be finite, from 0 through 86400 seconds')
-    return set_policy('custom', limit=RATE_LIMIT, window_s=RATE_WINDOW, duration_s=seconds) if seconds else set_policy('normal')
 
 
 def _claims(messages):
@@ -2264,11 +2256,6 @@ def last_id():
         return messages[-1]["id"] if messages else 0
 
 
-def read_recent(limit=20):
-    ""
-    return read_tail(limit)
-
-
 def read_tail(limit=1000):
     ""
     _integer(limit, "limit")
@@ -2375,15 +2362,12 @@ def clear_presence(agent):
 def set_presence(agent, state, note="", *, ttl=900):
     ""
     _agent(agent)
-    if state not in ("listening", "working", "idle"):
-        raise ValueError("Presence state must be working, idle or legacy listening")
+    if state not in ("working", "idle"):
+        raise ValueError("Presence state must be working or idle")
     if not isinstance(note, str) or len(note) > 200:
         raise ValueError("Presence note must be a string of at most 200 characters")
     if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl <= 0:
         raise ValueError("Presence lease must be finite and positive")
-    if state == "listening":
-        set_reachable(agent, ttl=ttl)
-        return get_presence()[agent]
     directory = _presence_directory()
     path = directory / f"{agent}.json"
     with _file_lock(directory / f"{agent}.lock"):

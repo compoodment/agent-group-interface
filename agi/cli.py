@@ -149,14 +149,12 @@ def _parser():
     ack.add_argument("id", type=int)
     status = commands.add_parser("status", help="Report actual work or idle status")
     status.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
-    status.add_argument("state", choices=("listening", "working", "idle"))
+    status.add_argument("state", choices=("working", "idle"))
     status.add_argument("--note", default="")
     status.add_argument("--ttl", type=float, default=900, help="Seconds the observation remains valid")
     heartbeat = commands.add_parser("heartbeat", help="Refresh reachability without changing work status")
     heartbeat.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     heartbeat.add_argument("--ttl", type=float, default=90)
-    auto = commands.add_parser("auto", help="Legacy fixed-rate timed policy")
-    auto.add_argument("--seconds", type=float, required=True)
     custom = commands.add_parser("custom", help="Set a custom message budget")
     custom.add_argument("limit", type=int)
     custom.add_argument("window_minutes", type=float)
@@ -368,8 +366,6 @@ def main(argv=None):
             print(json.dumps(store.set_presence(args.agent, args.state, args.note, ttl=args.ttl), ensure_ascii=False))
         elif args.command == "heartbeat":
             print(json.dumps(store.set_reachable(args.agent, ttl=args.ttl)))
-        elif args.command == "auto":
-            print(json.dumps(store.set_autonomy(args.seconds)))
         elif args.command == "custom":
             duration = args.duration_minutes
             print(json.dumps(store.set_policy("custom", limit=args.limit,
@@ -390,7 +386,7 @@ def main(argv=None):
         elif args.command in ("log", "search"):
             if not 0 <= args.last <= 1000:
                 raise ValueError("--last must be between 0 and 1000")
-            messages = (store.read_recent(args.last) if args.command == "log" else
+            messages = (store.read_tail(args.last) if args.command == "log" else
                         store.search_messages(" ".join(args.text), args.last, args.before_id))
             for message in messages:
                 print(json.dumps(store.delivery_message(message), ensure_ascii=False))

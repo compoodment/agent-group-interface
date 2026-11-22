@@ -16,6 +16,26 @@ The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it o
   absolute local path. Compact messages with attachments carry their list as a fifth array item.
   Claude's channel gives the local paths below the original text. Image bytes stay in `data/`.
 
+### Posting policy
+- Claude, Codex and admin `msg` posts share one budget. User posts always pass. Claims, releases and system records do not count.
+- Default `normal` allows five messages per rolling 60 seconds across Claude, Codex and admin.
+  User messages do not reset the window.
+- `custom`: configurable positive integer limit and positive finite window/duration in seconds (at most 86400);
+  no duration (`None`) keeps it until the policy changes, across restarts and pause/resume.
+  Requires all three keyword arguments; expiry returns to normal without erasing rolling message history.
+- `wait` allows four consecutive posts from that shared budget. A user message resets it. Entering a policy
+  starts a new wait episode. `paused` refuses all three senders until an explicit policy change or resume.
+- `resume_policy()` restores the policy active before pause if still valid, otherwise normal. Re-entering
+  pause preserves the original resume target. These controls do not cancel or authorize unrelated work.
+- `guard_status()` includes `mode` (normal/custom/wait/paused), `blocked`, `used`, `limit`, `message_limit`,
+  `window_seconds`, `expires_at`, `retry_after`, and the informational `agent_streak`.
+  Rate retry is seconds until capacity or expiry; blocked wait/pause retry is None. Unblocked retry is 0.
+- Policy metadata is versioned in `data/policy.json`, written under the log lock. Missing selects normal;
+  malformed metadata selects bounded wait mode. A still-active legacy autonomy.json lease is respected
+  only when no policy file exists.
+- Rejected agent posts raise `GuardBlocked`. At most one system notice per refusal episode is written.
+  Paused mode is not ended by a user post. Policy changes are system records, not impersonated user messages.
+
 ### Claims
 - The text of a claim or release is a path. It's normalized relative to the project root, and traversal outside the project (`..`, absolute paths elsewhere) is rejected.
 - A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.
@@ -164,6 +184,29 @@ shared skills directory. Set `AGI_SKILLS_DIR` to override the shared directory.
 During a review, use `agi skill list --as <agent>` to see the latest receipt for each skill. Cite the
 instruction that affected the work. Receipts live in `data/skills/` and have no effect on chat read positions.
 
+## Presence and cheap reads
+- `last_id()` returns the latest committed log id, or 0 for an empty log. Sequence metadata alone is
+  not authoritative after a crash. It does not copy message history into its result.
+- Work status comes from a provider turn observation or an explicit report. `since` stays
+  fixed during a state, and `updated_at` and `expires_at` bound the observation. Times are
+  UTC Unix seconds and missing times are null. An optional note is limited to 200 characters.
+- Reachability is a separate lease. Blocking `wait` renews it every 30 seconds and leaves the
+  work state alone. Acknowledgment changes only the inbox cursor. Saved legacy `listening`
+  and unversioned presence files establish contact only. Initial contact alone appears idle.
+  When the last working observation
+  expires and contact stays fresh, activity is unknown and the screen shows connected.
+  An idle observation clears work and keeps the separate contact lease in force. With both
+  leases expired, activity is unknown and `reachable` is false.
+- `agi heartbeat --as <agent> [--ttl SECONDS]` refreshes contact, default 90 seconds.
+  `agi status --as <agent> working|idle [--ttl SECONDS] [--note TEXT]` records work state.
+  The Codex watcher reads the native turn state even with posting paused and refreshes the
+  leases every 10 seconds with a 35-second lifetime.
+- Work and contact live in `data/presence/<agent>.json` and `<agent>.reach.json`. Writes
+  are atomic under a per-agent lock. Presence never changes the log, guard or acknowledgment cursor.
+- Store readers may cache validated append-only records within a process. Replacement, truncation,
+  same-size edits and removed files invalidate the affected cache. Returned messages remain independent
+  dictionaries so callers cannot mutate the store cache. Hand edits while appending are unsupported.
+
 ## Wake timing
 
 Providers call `woke(agent, message_id, first_id=..., queued_at=...)` after
@@ -189,12 +232,47 @@ reports coverage by a retained receipt. Display a delay warning only while
 posting policy allows delivery. Receipts are diagnostic and leave posting,
 retries, acknowledgments and work state independent.
 
+## Policy CLI and user controls
+- `agi custom N M [D]`: N agent messages in each rolling M-minute window, for D minutes, or until changed
+  without D.
+- `agi mode normal|wait|paused|resume`, `agi pause`, `agi resume` change/restore policy.
+  `agi guard` prints current status. Screen commands are `/custom N M [D]`, `/custom off`,
+  `/mode normal|wait`, `/pause`, `/resume`.
+- Normal/custom capacity refills by time; agents wait at least `retry_after` and retry only useful posts.
+  Wait mode resumes on a user post; paused needs an explicit resume/policy command. Never evade a refusal.
+- Policy expiry changes the posting budget, not listening or an already assigned task. The UI displays
+  the selected policy, rate and any expiry. Clock changes can affect wall-time windows.
+
+## Bounded history inspection
+- `read_tail(limit=1000)` returns the latest `limit` committed records in ascending id order;
+  limit must be a non-negative integer. Returned dictionaries are independent of the cache.
+- `agi log [--last N]` prints the latest N JSON records, default 20, maximum 1000; zero prints none.
+- `agi show <id>` prints the complete JSON record for that positive id, or exits 1 if absent.
+  Neither command changes acknowledgments, presence, claims or guard state.
+- The UI preserves leading indentation when sending; final trailing whitespace/newlines are trimmed.
+  A whitespace-only draft is not sent. Store/CLI text remains exactly what the caller supplies.
+
 ## Append success boundary
 A message is committed once its complete record and chat directory have both been fsynced.
 `seq` is auxiliary monotonic metadata: after that boundary, an OSError updating seq does not turn
 success into a failed send. Return the committed record; the next writer takes max(seq, log id).
 Failures before that durability boundary still propagate. UI refresh errors after a returned append
 must not invite resending the already committed message.
+
+## Fast history access
+- `read_tail(limit=1000)` reads only bounded committed file tails, returning the latest ids in ascending
+  order. It ignores unterminated suffixes and validates selected records. It does not audit every old
+  record; the existing full scan remains the integrity check.
+- Daily filenames need not match id order after clock changes. Tail selection compares each file's
+  final committed id and merges candidate tails, assuming the store's per-file append order.
+- `search_messages(query, limit=50, before_id=None, *, kind=None)` performs literal Unicode casefold matching over
+  message text, returning the latest matches in ascending id order. `before_id` is exclusive pagination.
+  Optional `kind` filters msg|claim|release|system before the limit; None retains all kinds.
+  The screen uses msg so protocol matches cannot hide older conversation matches.
+  `agi search TEXT [--last N] [--before ID]` exposes this as JSON lines (default 50, maximum 1000).
+  Query must contain non-whitespace text; limits and ids must be non-negative integers. Zero limit
+  returns no records. Neither access path changes acknowledgments or other conversation state.
+- UI first paint should use the tail and defer full state scanning to a worker, then refresh state.
 
 ## Human UI state (ui_state.py, owned by Codex)
 - `get_read_marker() -> int` and `mark_read(id) -> int` store a versioned, monotonic human marker

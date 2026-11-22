@@ -31,7 +31,7 @@ def run(path, name, count):
     assert len(messages) == count
     tail_module = load(path, name + '_tail')
     started = time.perf_counter()
-    tail = tail_module.read_recent(min(1000, count))
+    tail = tail_module.read_tail(min(1000, count))
     tail_ms = (time.perf_counter() - started) * 1000
     assert len(tail) == min(1000, count) and tail[-1]['id'] == count
     return {'cold_tail_ms': round(tail_ms, 3), 'cold_ms': round(cold * 1000, 3),
