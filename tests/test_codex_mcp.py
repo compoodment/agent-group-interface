@@ -53,7 +53,21 @@ class MCPTests(unittest.TestCase):
         self.server.call('chat_task',{'action':'doing','id':request['id'],'doing':'Verifying the download'})
         self.assertEqual(store.list_tasks()[0]['doing'], 'Verifying the download')
         with self.assertRaises(store.ClaimConflict):store.take_task('claude',request['id'])
-        self.server.call('chat_task',{'action':'release','id':request['id']})
+        args = dict(action='release', id=request['id'], result='Checked the candidate', check='Manual download check')
+        with self.assertRaisesRegex(ValueError, 'requires skills'):
+            self.server.call('chat_task', args)
+        with self.assertRaisesRegex(ValueError, 'because'):
+            self.server.call('chat_task', dict(args, skills='none'))
+        with self.assertRaisesRegex(ValueError, 'record the task'):
+            self.server.call('chat_post', dict(text=f"task:{request['id']}", kind='release'))
+        self.assertEqual(store.list_tasks()[0]['owner'], 'codex')
+        proof = dict(args, skills='none, because this is a synthetic download')
+        release = self.server.call('chat_task', proof)
+        self.assertEqual(self.server.call('chat_task', proof), release)
+        self.assertEqual(release['check'], args['check'])
+        self.server.call('chat_task', dict(action='take', id=request['id']))
+        completion = self.server.call('chat_task', dict(proof, action='done', skills='release-readiness'))
+        self.assertTrue(completion['done'])
         self.server.call('chat_post',{'text':'agi','kind':'claim'})
         with self.assertRaises(store.ClaimConflict):store.append_message('claude','agi/ui','claim')
         self.server.call('chat_post',{'text':'agi','kind':'release'})
@@ -76,7 +90,8 @@ class MCPTests(unittest.TestCase):
         updated = self.server.call('chat_post', args)
         self.assertEqual(updated['id'], posted['id'])
         self.assertEqual(updated['task_hint']['doing'], 'Verifying the old URLs')
-        store.release_task('claude', task_id)
+        store.release_task('claude', task_id, result='Checked the request',
+                           check='Read the fixture', skills='none, because this is a synthetic request')
         self.assertNotIn('task_hint', self.server.call('chat_post', dict(text=f'↪ #{task_id} The links work.')))
 
     def test_validation_idempotency_and_future_ack(self):

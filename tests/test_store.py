@@ -19,6 +19,11 @@ from agi import store
 SCRATCH = os.environ.get('AGI_SCRATCH', '/var/tmp')
 
 
+TASK_RESULT = "Reviewed the fixture"
+TASK_CHECK = "Replayed the fixture"
+TASK_SKILLS = "none, because this is a synthetic fixture"
+
+
 class StoreFixture(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='agi-test-', dir=SCRATCH)
@@ -483,7 +488,7 @@ class StoreTests(StoreFixture):
                 request = store.append_message('user', text)
                 claim = store.take_task('codex', request['id'])
                 self.assertEqual(claim['sender'], 'codex')
-                store.release_task('codex', request['id'])
+                store.release_task('codex', request['id'], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertEqual(store.mentioned_agents('@ClAuDe please act'), {'claude'})
         self.assertEqual(store.mentioned_agents('@all please act'), {'claude', 'codex'})
         self.assertEqual(store.mentioned_agents('`@claude` example; @codex act'), {'codex'})
@@ -548,25 +553,25 @@ class StoreTests(StoreFixture):
         self.assertEqual((row["event_id"], row["event_ts"]), (claim["id"], claim["ts"]))
         self.assertEqual(store.set_task_doing("claude", task, updated["doing"])["id"], updated["id"])
         self.assertEqual(store.take_task("claude", task)["doing"], updated["doing"])
-        store.release_task("claude", task, handoff_to="codex")
+        store.release_task("claude", task, handoff_to="codex", result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertNotIn("doing", store.list_tasks()[0])
         store.take_task("codex", task, doing="Checking the links")
-        store.release_task("codex", task, done=True)
+        store.release_task("codex", task, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertNotIn("doing", store.list_tasks()[0])
 
     def test_task_handoff_stays_open_and_completion_closes_it(self):
         request = self.user("repair this")
         task = request["id"]
         store.take_task("codex", task)
-        release = store.release_task("codex", task)
+        release = store.release_task("codex", task, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertEqual(store.list_tasks()[0]["state"], "released")
         self.assertIsNone(store.list_tasks()[0]["owner"])
         self.assertNotIn("note", store.list_tasks()[0])
         self.assertNotIn("done", release)
         store.take_task("claude", task)
         with self.assertRaises(store.ClaimConflict):
-            store.release_task("codex", task, done=True)
-        completion = store.release_task("claude", task, done=True, result="fixed in abc123")
+            store.release_task("codex", task, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        completion = store.release_task("claude", task, done=True, result="fixed in abc123", check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertEqual(completion["kind"], "release")
         self.assertTrue(completion["done"])
         self.assertEqual(store.list_tasks(), [{
@@ -574,12 +579,13 @@ class StoreTests(StoreFixture):
             "owner": "claude", "result": "fixed in abc123", "event_id": completion["id"],
             "event_ts": completion["ts"],
             "helpers": [], "helper_todos": {},
+            "check": TASK_CHECK, "skills": TASK_SKILLS,
         }])
         self.assertEqual(store.active_claims(), {})
-        self.assertEqual(store.release_task("claude", task, done=True, result="fixed in abc123"), completion)
+        self.assertEqual(store.release_task("claude", task, done=True, result="fixed in abc123", check=TASK_CHECK, skills=TASK_SKILLS), completion)
         self.assertEqual(store.last_id(), completion["id"])
         with self.assertRaises(store.ClaimConflict):
-            store.release_task("claude", task, done=True, result="different")
+            store.release_task("claude", task, done=True, result="different", check=TASK_CHECK, skills=TASK_SKILLS)
         with self.assertRaises(store.ClaimConflict):
             store.take_task("codex", task)
 
@@ -600,7 +606,7 @@ class StoreTests(StoreFixture):
             with self.subTest(source=source, body=body):
                 task = self.user(f'↪ #{source} {body}')['id']
                 store.take_task('codex', task)
-                store.release_task('codex', task)
+                store.release_task('codex', task, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
                 store.take_task('claude', task)
         task = self.user(f'↪ #{admin} @codex please review.')['id']
         with self.assertRaisesRegex(store.ClaimConflict, 'addressed to codex'):
@@ -611,11 +617,11 @@ class StoreTests(StoreFixture):
         task = self.user(f'↪ #{question} Proceed.')['id']
         store.take_task('claude', task)
         with self.assertRaises(store.ClaimConflict):
-            store.release_task('codex', task, handoff_to='claude')
+            store.release_task('codex', task, handoff_to='claude', result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         with self.assertRaises(ValueError):
-            store.release_task('claude', task, done=True, handoff_to='codex')
-        receipt = store.release_task('claude', task, handoff_to='codex', note='Check the candidate.')
-        self.assertEqual(store.release_task('claude', task, handoff_to='codex', note='Check the candidate.'), receipt)
+            store.release_task('claude', task, done=True, handoff_to='codex', result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        receipt = store.release_task('claude', task, handoff_to='codex', note='Check the candidate.', result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        self.assertEqual(store.release_task('claude', task, handoff_to='codex', note='Check the candidate.', result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS), receipt)
         importlib.reload(store)
         self.assertEqual(store.list_tasks()[0]['handoff_to'], 'codex')
         with self.assertRaisesRegex(store.ClaimConflict, 'addressed to codex'):
@@ -634,8 +640,8 @@ class StoreTests(StoreFixture):
         store.join_task('claude', task, todo_id=proof['id'])
         self.assertEqual(store.list_tasks()[0]['state'], 'claimed')
         selected = [proof['id'], review['id']]
-        release = store.defer_task('codex', task, selected)
-        self.assertEqual(store.defer_task('codex', task, list(reversed(selected))), release)
+        release = store.defer_task('codex', task, selected, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        self.assertEqual(store.defer_task('codex', task, list(reversed(selected)), result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS), release)
         self.assertEqual(store.active_claims(), {})
         row, = store.list_tasks()
         self.assertEqual((row['state'], row['deferred_todos']), ('released', sorted(selected)))
@@ -656,7 +662,7 @@ class StoreTests(StoreFixture):
         task = self.user()['id']
         store.take_task('codex', task)
         item = store.add_todo('codex', task, 'AGI', 'Remaining', 'codex', 'Check the output.')
-        store.defer_task('codex', task, [item['id']])
+        store.defer_task('codex', task, [item['id']], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         store.take_task('codex', task)
         store.complete_todo('codex', item['id'], item['revision'], 'Check passed.')
         self.assertEqual(store.list_tasks()[0]['state'], 'claimed')
@@ -667,13 +673,13 @@ class StoreTests(StoreFixture):
         store.take_task('codex', task)
         item = store.add_todo('codex', task, 'AGI', 'Remaining', 'codex', 'Check the output.')
         with self.assertRaises(store.ClaimConflict):
-            store.defer_task('claude', task, [item['id']])
+            store.defer_task('claude', task, [item['id']], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         for numbers in ([], [item['id'], item['id']], [99999]):
             with self.subTest(numbers=numbers), self.assertRaises(ValueError):
-                store.defer_task('codex', task, numbers)
+                store.defer_task('codex', task, numbers, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         store.complete_todo('codex', item['id'], item['revision'], 'Check passed.')
         with self.assertRaisesRegex(ValueError, 'No open to-do'):
-            store.defer_task('codex', task, [item['id']])
+            store.defer_task('codex', task, [item['id']], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertEqual(store.active_claims(), {f'task:{task}': 'codex'})
 
     def test_helper_keeps_one_driver_and_can_link_owned_work(self):
@@ -686,7 +692,7 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.active_claims(), {f'task:{task}': 'claude'})
         self.assertEqual(store.guard_status()['agent_streak'], before['agent_streak'])
         with self.assertRaises(store.ClaimConflict):
-            store.release_task('codex', task, done=True)
+            store.release_task('codex', task, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         store.complete_todo('codex', item['id'], item['revision'], 'Store tested.')
         importlib.reload(store)
         row, = store.list_tasks()
@@ -706,12 +712,12 @@ class StoreTests(StoreFixture):
         with self.assertRaisesRegex(store.ClaimConflict, 'already drives'):
             store.join_task('claude', task)
         store.join_task('codex', task)
-        store.release_task('claude', task, note='Codex will take over.')
+        store.release_task('claude', task, note='Codex will take over.', result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertEqual(store.list_tasks()[0]['helpers'], ['codex'])
         store.take_task('codex', task)
         self.assertEqual(store.list_tasks()[0]['helpers'], [])
         store.join_task('claude', task)
-        store.release_task('codex', task, done=True)
+        store.release_task('codex', task, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertEqual(store.list_tasks()[0]['helpers'], [])
 
     def test_helper_rejects_unrelated_or_other_owner_todo(self):
@@ -739,7 +745,7 @@ class StoreTests(StoreFixture):
 
         def complete():
             start.wait(timeout=5)
-            store.release_task('claude', task, done=True)
+            store.release_task('claude', task, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
             futures = [executor.submit(action) for action in (join, complete)]
@@ -762,7 +768,8 @@ class StoreTests(StoreFixture):
         store.take_task("codex", task)
         cli = Path(__file__).resolve().parents[1] / "bin" / "agi"
         result = subprocess.run(
-            [str(cli), "release-task", "--as", "codex", str(task), "--note",
+            [str(cli), "release-task", "--as", "codex", str(task), "--result", TASK_RESULT,
+             "--check", TASK_CHECK, "--skills", TASK_SKILLS, "--note",
              "Windows rehearsal remains; run the installed candidate next."],
             check=True, capture_output=True, text=True, env=os.environ.copy())
         release = json.loads(result.stdout)
@@ -770,11 +777,11 @@ class StoreTests(StoreFixture):
         row = store.list_tasks()[0]
         self.assertEqual(row["state"], "released")
         self.assertEqual(row["note"], release["note"])
-        self.assertNotIn("result", release)
-        self.assertEqual(store.release_task("codex", task, note=release["note"]), release)
+        self.assertEqual((row["result"], row["check"], row["skills"]), (TASK_RESULT, TASK_CHECK, TASK_SKILLS))
+        self.assertEqual(store.release_task("codex", task, note=release["note"], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS), release)
 
         store.take_task("claude", task)
-        completion = store.release_task("claude", task, done=True, result="verified on candidate")
+        completion = store.release_task("claude", task, done=True, result="verified on candidate", check=TASK_CHECK, skills=TASK_SKILLS)
         row = store.list_tasks()[0]
         self.assertEqual(row["state"], "done")
         self.assertEqual(row["result"], "verified on candidate")
@@ -786,11 +793,11 @@ class StoreTests(StoreFixture):
         task = request["id"]
         store.take_task("codex", task)
         with self.assertRaises(store.ClaimConflict):
-            store.release_task("claude", task, note="continue")
+            store.release_task("claude", task, note="continue", result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         with self.assertRaisesRegex(ValueError, "cannot accompany completion"):
-            store.release_task("codex", task, done=True, result="finished", note="continue")
+            store.release_task("codex", task, done=True, result="finished", note="continue", check=TASK_CHECK, skills=TASK_SKILLS)
         with self.assertRaisesRegex(ValueError, "at most"):
-            store.release_task("codex", task, note="あ" * (store.MAX_HANDOFF_NOTE_CHARS + 1))
+            store.release_task("codex", task, note="あ" * (store.MAX_HANDOFF_NOTE_CHARS + 1), result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         release = dict(self.user(), sender="codex", text=f"task:{task}", kind="release", note="continue")
         self.assertEqual(store._parse_record(json.dumps(release), "fixture"), release)
         for invalid in (dict(sender="user"), dict(text="README.md"), dict(note=" "), dict(done=True)):
@@ -803,8 +810,8 @@ class StoreTests(StoreFixture):
         store.take_task("codex", first)
         store.take_task("claude", second)
         store.set_policy("paused")
-        self.assertEqual(store.release_task("codex", first)["kind"], "release")
-        self.assertEqual(store.release_task("claude", second, note="Try later")["note"], "Try later")
+        self.assertEqual(store.release_task("codex", first, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)["kind"], "release")
+        self.assertEqual(store.release_task("claude", second, note="Try later", result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)["note"], "Try later")
         self.assertTrue(store.guard_status()["blocked"])
         self.assertEqual(store.active_claims(), {})
     def test_task_reminder_reschedule_cancel_and_done_suppression(self):
@@ -824,7 +831,7 @@ class StoreTests(StoreFixture):
 
         second = store.schedule_reminder("user", task_id, now + 50)
         self.assertNotEqual(second["id"], first["id"])
-        store.release_task("codex", task_id, done=True, result="verified")
+        store.release_task("codex", task_id, done=True, result="verified", check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertIsNone(store.next_reminder_deadline(now=now + 51))
         self.assertEqual(store.dispatch_due_reminders(now=now + 51), [])
         self.assertEqual(store.cancel_reminder("user", task_id, second["id"])["state"], "suppressed")
@@ -895,7 +902,7 @@ class StoreTests(StoreFixture):
             store.schedule_reminder("claude", task_id, now)
         reminder = store.schedule_reminder("user", task_id, now,
                                            "Please ask @codex and @all to continue.\n@claude too.")
-        store.release_task("codex", task_id, note="Claude can take this.")
+        store.release_task("codex", task_id, note="Claude can take this.", result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertEqual(store.dispatch_due_reminders(now=now), [])
         with self.assertRaises(store.ClaimConflict):
             store.schedule_reminder("user", task_id, now + 60)
@@ -954,7 +961,7 @@ class StoreTests(StoreFixture):
             head.assert_called_once_with("AGI")
             ancestor.assert_called_once_with("AGI", commit, "b" * 40)
 
-        store.release_task("codex", task_id, note="Gate finished while this was unclaimed.")
+        store.release_task("codex", task_id, note="Gate finished while this was unclaimed.", result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         store.take_task("claude", task_id)
         with mock.patch.object(store.gate_reminders, "main_head", return_value="c" * 40) as head, \
              mock.patch.object(store.gate_reminders, "is_ancestor", return_value=True) as ancestor:
@@ -1014,7 +1021,7 @@ class StoreTests(StoreFixture):
         store.take_task("codex", other_task)
         with mock.patch.object(store.gate_reminders, "validate_commit"):
             store.schedule_gate_reminder("user", other_task, "Editor", "f" * 40)
-        store.release_task("codex", other_task, done=True, result="finished")
+        store.release_task("codex", other_task, done=True, result="finished", check=TASK_CHECK, skills=TASK_SKILLS)
         with mock.patch.object(store.gate_reminders, "main_head") as head:
             self.assertEqual(store.dispatch_gate_reminders(), [])
             head.assert_not_called()

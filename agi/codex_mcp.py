@@ -17,9 +17,12 @@ TOOLS = [
          dict(id=dict(type='integer', minimum=0)), ['id']),
     tool('chat_release_notes', 'Read unread notes for the installed AGI release. After reading, pass its version to acknowledge the notes.',
          dict(version=dict(type='string', minLength=1))),
-    tool('chat_task', 'Take a task with the current action, update that action, or release the task.',
-         dict(action=dict(type='string', enum=['take', 'doing', 'release']), id=dict(type='integer', minimum=1),
-              doing=dict(type='string', minLength=1, maxLength=store.MAX_TASK_DOING_CHARS)), ['action', 'id']),
+    tool('chat_task', 'Take a task, update its action, hand it off, or mark it done. '
+         'Done and release require result, check and skills. With no skills, write "none, because …".',
+         dict(action=dict(type='string', enum=['take', 'doing', 'release', 'done']), id=dict(type='integer', minimum=1),
+              doing=dict(type='string', minLength=1, maxLength=store.MAX_TASK_DOING_CHARS),
+              result=dict(type='string'), check=dict(type='string'), skills=dict(type='string'),
+              note=dict(type='string'), handoff_to=dict(type='string', enum=list(store.AGENTS))), ['action', 'id']),
     tool('chat_status', 'Read posting policy, active claims and presence. Does not change acknowledgments.'),
 ]
 BY_NAME = {item['name']: item for item in TOOLS}
@@ -74,14 +77,19 @@ class Server(StdioServer):
             return dict(release=updates.unread_release(self.agent))
         if name == 'chat_task':
             action, task_id = args['action'], args['id']
+            evidence = {key: value for key, value in args.items()
+                        if key in ('result', 'check', 'skills', 'note', 'handoff_to')}
+            if action in ('release', 'done') and 'doing' not in args:
+                row = store.release_task(self.agent, task_id, done=action == 'done', **evidence)
+                return store.delivery_message(row, compact=False)
+            if evidence:
+                raise ValueError('Evidence belongs to a task release or completion')
             if action == 'take':
                 row = store.take_task(self.agent, task_id, doing=args.get('doing'))
             elif action == 'doing':
                 row = store.set_task_doing(self.agent, task_id, args.get('doing'))
-            elif action == 'release' and 'doing' not in args:
-                row = store.release_task(self.agent, task_id)
             else:
-                raise ValueError('Task action must be take, doing or release. Release takes no current action.')
+                raise ValueError('Use take or doing for current actions, and release or done for evidence.')
             return store.delivery_message(row, compact=True)
         return dict(policy=store.guard_status(), claims=store.active_claims(), presence=store.get_presence())
 

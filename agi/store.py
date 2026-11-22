@@ -324,6 +324,11 @@ def _parse_record(line, location):
                 raise ValueError("Completion requires an agent task release")
             if "result" in message and (not isinstance(message["result"], str) or not message["result"].strip()):
                 raise ValueError("Task result must contain text")
+        if "check" in message or "skills" in message:
+            if (message["kind"] != "release" or message["sender"] not in AGENTS
+                    or not TASK_KEY.fullmatch(message["text"])):
+                raise ValueError("Evidence requires an agent task release")
+            _task_evidence(message.get("result"), message.get("check"), message.get("skills"))
         if "note" in message:
             if (message["kind"] != "release" or message["sender"] not in AGENTS
                     or not TASK_KEY.fullmatch(message["text"]) or "done" in message
@@ -903,7 +908,8 @@ def _overlaps(first, second):
 def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
-                  todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None):
+                  todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
+                  check=None, skills=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -920,8 +926,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["attachments"] = attachments
     if done:
         message["done"] = True
-        if result is not None:
-            message["result"] = result
+    if check is not None:
+        message.update(result=result, check=check, skills=skills)
     if note is not None:
         message["note"] = note
     if doing is not None:
@@ -1168,6 +1174,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             if sender == USER:
                 raise ValueError("Task ownership is for agents; use a file path for a user claim")
             _agent(sender)
+            if kind == "release":
+                raise ValueError("Use done or release-task to record the task's result, check and skills")
         else:
             text = _normalize_claim(text)
             if kind == "claim" and text.startswith("task:"):
@@ -1270,12 +1278,25 @@ def _require_claim(claims, text, sender):
         raise ClaimConflict(f"{text} is held by {holder}" if holder else f"No active claim for {text}")
 
 
-def release_task(agent, msg_id, *, done=False, result=None, note=None, handoff_to=None):
+def _task_evidence(result, check, skills):
+    values = {"result": result, "check": check, "skills": skills}
+    for name, value in values.items():
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Task release requires {name}")
+    values = {name: value.strip() for name, value in values.items()}
+    if re.match(r"none\b", values["skills"], re.IGNORECASE) and not re.fullmatch(
+            r"none,\s+because\s+\S.*", values["skills"], re.IGNORECASE | re.DOTALL):
+        raise ValueError("Give the reason as 'none, because …' when no skills apply")
+    return values
+
+
+def release_task(agent, msg_id, *, done=False, result=None, check=None, skills=None, note=None, handoff_to=None):
     ""
-    return _release_task(agent, msg_id, done=done, result=result, note=note, handoff_to=handoff_to)
+    evidence = _task_evidence(result, check, skills)
+    return _release_task(agent, msg_id, done=done, evidence=evidence, note=note, handoff_to=handoff_to)
 
 
-def defer_task(agent, msg_id, todo_ids, *, note=None):
+def defer_task(agent, msg_id, todo_ids, *, result=None, check=None, skills=None, note=None):
     ""
     if not isinstance(todo_ids, (list, tuple)) or not todo_ids:
         raise ValueError("Choose at least one open to-do for the remaining task work")
@@ -1283,18 +1304,17 @@ def defer_task(agent, msg_id, todo_ids, *, note=None):
         todo.positive_id(todo_id, "To-do ID")
     if len(set(todo_ids)) != len(todo_ids):
         raise ValueError("Each deferred to-do may be selected once")
-    return _release_task(agent, msg_id, note=note, deferred_todos=sorted(todo_ids))
+    evidence = _task_evidence(result, check, skills)
+    return _release_task(agent, msg_id, evidence=evidence, note=note, deferred_todos=sorted(todo_ids))
 
 
-def _release_task(agent, msg_id, *, done=False, result=None, note=None, handoff_to=None, deferred_todos=None):
+def _release_task(agent, msg_id, *, evidence, done=False, note=None, handoff_to=None, deferred_todos=None):
     _agent(agent)
     _integer(msg_id, "task id")
     if msg_id == 0:
         raise ValueError("Task id must be positive")
     if type(done) is not bool:
         raise ValueError("Task completion must be a boolean")
-    if result is not None and (not done or not isinstance(result, str) or not result.strip()):
-        raise ValueError("A completion result must contain text")
     if note is not None and (done or not isinstance(note, str) or not note.strip()):
         raise ValueError("A handoff note must contain text and cannot accompany completion")
     if note is not None:
@@ -1304,30 +1324,26 @@ def _release_task(agent, msg_id, *, done=False, result=None, note=None, handoff_
     if handoff_to is not None and (handoff_to not in AGENTS or handoff_to == agent or done):
         raise ValueError("A named handoff must release the request to the other agent")
     key = f"task:{msg_id}"
-    if not done and note is None and handoff_to is None and deferred_todos is None:
-        return append_message(agent, key, kind="release")
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
         summary = _summary(messages)
         prior = summary["tasks"].get(key, {})
-        if (not done and prior.get("kind") == "release" and not prior.get("done")
-                and prior["sender"] == agent and prior.get("note") == note and prior.get("handoff_to") == handoff_to
-                and prior.get("deferred_todos") == deferred_todos):
+        if (prior.get("kind") == "release" and prior["sender"] == agent and prior.get("done", False) == done
+                and prior.get("note") == note and prior.get("handoff_to") == handoff_to
+                and prior.get("deferred_todos") == deferred_todos
+                and all(prior.get(name) == text for name, text in evidence.items())):
             _sync_committed_logs()
             return _copy_message(prior)
-        if done and prior.get("done"):
-            if prior["sender"] == agent and prior.get("result") == result:
-                _sync_committed_logs()
-                return _copy_message(prior)
+        if prior.get("done"):
             raise ClaimConflict(f"Task {msg_id} was completed by {prior['sender']}")
         _require_claim(summary["claims"], key, agent)
         for todo_id in deferred_todos or ():
             item = summary["todos"].get(todo_id)
             if item is None or item["result"] is not None:
                 raise ValueError(f"No open to-do T{todo_id}")
-        return _write_record(agent, key, "release", messages, done=done, result=result, note=note,
-                             handoff_to=handoff_to, deferred_todos=deferred_todos)
+        return _write_record(agent, key, "release", messages, done=done, note=note,
+                             handoff_to=handoff_to, deferred_todos=deferred_todos, **evidence)
 
 
 def _set_task_helper(agent, msg_id, action, todo_id=None):
@@ -1398,8 +1414,10 @@ def list_tasks():
             state = "done" if event.get("done") else {"claim": "claimed", "release": "released"}[event["kind"]]
             row = dict(id=msg_id, text=source["text"], ts=source["ts"], state=state,
                        owner=event["sender"] if state != "released" else None,
-                       result=event.get("result") if state == "done" else None, event_id=event["id"],
+                       result=event.get("result"), event_id=event["id"],
                        event_ts=event["ts"])
+            if "check" in event and (state != "done" or not event.get("deferred_todos")):
+                row.update(check=event["check"], skills=event["skills"])
             if key in summary["task_actions"]:
                 row["doing"] = summary["task_actions"][key]["doing"]
             roles = {agent: summary["task_helpers"][(msg_id, agent)]["task_helper"]["todo_id"]

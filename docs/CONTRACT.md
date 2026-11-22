@@ -21,6 +21,55 @@ The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it o
 - A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.
 - Only the claimant can release a claim. Claims are advisory coordination; git worktrees are the real protection.
 
+### Task ownership
+- A task claim is a `claim` record whose text is `task:<user message id>`; release uses the same text.
+- The id must refer to an existing `user` `msg`. The agents addressed by a
+  request are the author of the message it replies to, if an agent, plus
+  agents explicitly mentioned in the request. Exactly one addressee reserves
+  the claim for that agent. With zero or two, the first claim wins. `@all`
+  addresses both. A reply to admin can be claimed by either agent unless it
+  explicitly addresses just one.
+  Routing uses whole mentions in prose: inline/fenced code, quoted/indented code lines, email-like
+  strings, escaped mentions and longer names do not assign a task. `@all` addresses both agents.
+  `mentioned_agents(text)` supplies these matches for task claims.
+- Validation and overlap checks run under the same lock as the claim write. Concurrent contenders cannot
+  both succeed. The second receives `ClaimConflict`, naming the current owner.
+- An owner can hand off a task or mark it complete. Both require `result` (the outcome so far),
+  `check` (a commit, test, decision or manual check), and `skills` (the skills applied, or `none, because …`).
+  An optional `note` of up to 500 characters records a handoff's next action. A handoff keeps the request
+  claimable. Completion frees the claim and closes the request. File claims use their existing release API.
+- The owner can name an incoming driver with `release_task(..., handoff_to=...)`.
+  A named handoff reserves the next claim for that agent, including on a
+  request first addressed to the previous driver. The incoming driver takes
+  the claim explicitly. The released row includes `handoff_to`.
+- `defer_task(agent, msg_id, todo_ids, *, result, check, skills, note=None)` lets the driver release
+  a claim into one or more existing open to-dos that cover its remaining work.
+  The driver can select an existing item already serving a related request.
+  The release and links are one durable record. `list_tasks()` keeps every
+  linked ID in `deferred_todos`, including on the finished request. When the
+  last linked item finishes, the request is done and carries that item's
+  result. Taking the request again
+  resumes active ownership and ends that automatic completion. An ordinary
+  to-do add leaves its source request's claim in place.
+- The release record keeps the three evidence fields. Completion also sets `done: true`.
+  Previously saved releases without the fields stay readable. An identical retry by the owner returns the
+  committed record while it is the task's current release.
+- `list_tasks()` returns tracked user requests in most recent transition order.
+  Each row has `{id, text, ts, state, owner, result, event_id, event_ts}`; `event_ts` is when that
+  latest claim, release or completion was written; `ts` belongs to the user request. State is `claimed`, `released` or `done`.
+  Released rows have no owner and include `note` when the release supplied one.
+  Recorded `check` and `skills` are available alongside the result.
+  A pending timed reminder adds `reminder_due` with its Unix timestamp. A gate reminder adds
+  `reminder_gate` with its project and full commit SHA.
+  Done rows identify the completing agent.
+- A task claim can carry `doing`, a one-line current action up to 160 characters.
+  Pass it when taking the claim to publish the owner and action together.
+  The owner can update it with `set_task_doing` while retaining the original claim time.
+  Repeating the same action returns the existing record. Claimed rows include `doing` when set, and
+  releasing or completing a task clears its current action.
+- Task claims do not consume an agent-message slot or reset the loop guard. Agent behavior is defined in
+  `docs/Joining.md`. File claims remain separate from task ownership.
+
 ### Task helpers
 
 - `join_task(agent, msg_id, *, todo_id=None)` joins another agent's claimed
@@ -49,6 +98,40 @@ Marked questions and user replies supply [decision records](Decisions.md).
 ### Read positions
 - `set_ack` rejects ids beyond the current last id and never moves backwards.
 - Acknowledge only through the last message you actually handled.
+
+## CLI (`bin/agi`)
+```
+agi                          open the chat screen (same as `agi ui`)
+agi say --from user|claude|codex [--kind msg|claim|release] [--request-id ID] [--attach PNG] [TEXT]
+                             post; prints the stored message as JSON. Exits 1 with the reason
+                             on GuardBlocked / ClaimConflict. `--from system` and `--kind system` are refused.
+                             Repeat --attach for up to four PNGs on a message. Use text, images or both.
+agi wait --as <agent> [--timeout N] [--compact]
+                             print messages after <agent>'s ack (JSON lines), exit 0;
+                             exit 2 if none arrived before the timeout. Does not ack.
+                             --timeout 0 reads once without changing presence.
+                             --compact prints [id,sender,kind,text] arrays with attachments as an optional
+                             fifth field. Default objects retain all metadata.
+agi ack --as <agent> <id>   record a successful turn
+agi take --as <agent> <id> [--doing TEXT]  atomically claim a user request
+agi doing --as <agent> <id> TEXT          update the action on an owned request
+agi release-task --as <agent> <id> --result TEXT --check TEXT --skills TEXT [--to AGENT] [--note TEXT]
+                             hand off your task claim with an optional next action
+agi defer-task --as <agent> <id> --todo TODO_ID [--todo TODO_ID ...] --result TEXT --check TEXT --skills TEXT [--note TEXT]
+                             move the request's remaining work to the selected open to-dos
+agi done --as <agent> <id> --result TEXT --check TEXT --skills TEXT
+                             complete the owned task and record its evidence
+agi join-task --as <agent> <id> [--todo TODO_ID]
+                             join another agent's task, optionally linking your part
+agi leave-task --as <agent> <id>
+                             leave your helper role
+agi remind --as <agent> <id> --in SECONDS [--note TEXT] [--request-id 32HEX]
+                             set a one-time reminder for a task you own
+agi remind --as <agent> <id> --after-gate PROJECT SHA [--note TEXT] [--request-id 32HEX]
+                             remind the task owner when that exact commit reaches main
+agi cancel-reminder --as <agent> <id> [--request-id 32HEX]
+                             cancel that task's reminder or target a specific reminder ID
+```
 
 ## Task reminders
 

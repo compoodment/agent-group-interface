@@ -142,6 +142,10 @@ def _parser():
         task = commands.add_parser(command, help=help_text)
         task.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
         task.add_argument("id", type=int, help="User message id")
+        if command in ("release-task", "defer-task", "done"):
+            task.add_argument("--result", required=True, help="Outcome so far")
+            task.add_argument("--check", required=True, help="Commit, test, decision or manual check")
+            task.add_argument("--skills", required=True, help="Skills applied, or 'none, because …'")
         if command == "take":
             task.add_argument("--doing", help="What you are starting on this task")
         elif command == "doing":
@@ -152,8 +156,6 @@ def _parser():
         elif command == "defer-task":
             task.add_argument("--todo", type=int, required=True, action="append", metavar="TODO_ID")
             task.add_argument("--note", help="Optional explanation of what is deferred")
-        elif command == "done":
-            task.add_argument("--result", help="Optional completion summary or reference")
         elif command == "join-task":
             task.add_argument("--todo", type=int, metavar="TODO_ID", help="Link your open to-do for this task")
     remind = commands.add_parser("remind", help="Schedule a one-shot reminder for a claimed task")
@@ -215,14 +217,14 @@ def main(argv=None):
             print(json.dumps(store.take_task(args.agent, args.id, doing=args.doing), ensure_ascii=False))
         elif args.command == "doing":
             print(json.dumps(store.set_task_doing(args.agent, args.id, args.doing), ensure_ascii=False))
-        elif args.command == "release-task":
-            value = store.release_task(args.agent, args.id, note=args.note, handoff_to=args.to)
-            print(json.dumps(value, ensure_ascii=False))
-        elif args.command == "defer-task":
-            value = store.defer_task(args.agent, args.id, args.todo, note=args.note)
-            print(json.dumps(value, ensure_ascii=False))
-        elif args.command == "done":
-            value = store.release_task(args.agent, args.id, done=True, result=args.result)
+        elif args.command in ("release-task", "defer-task", "done"):
+            evidence = dict(result=args.result, check=args.check, skills=args.skills)
+            if args.command == "defer-task":
+                value = store.defer_task(args.agent, args.id, args.todo, note=args.note, **evidence)
+            else:
+                value = store.release_task(args.agent, args.id, done=args.command == "done",
+                                           note=getattr(args, "note", None), handoff_to=getattr(args, "to", None),
+                                           **evidence)
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "join-task":
             value = store.join_task(args.agent, args.id, todo_id=args.todo)
