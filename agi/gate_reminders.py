@@ -10,8 +10,21 @@ FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 PROJECTS_ROOT = Path("/srv/workspace/Projects")
 REPOSITORIES = {
     "AGI": PROJECTS_ROOT / "AGI" / "repo",
+
     "Editor": PROJECTS_ROOT / "Editor" / "repo",
 }
+
+
+def display_name(project):
+    return "Editor" if project == "Editor" else project
+
+
+def project_id(label):
+    if isinstance(label, str):
+        for project in REPOSITORIES:
+            if label.casefold() == project.casefold():
+                return project
+    raise ValueError("Project must be AGI or Editor")
 
 
 def _project_name(project):
@@ -24,7 +37,7 @@ def _repository(project):
     _project_name(project)
     repo = REPOSITORIES[project]
     if not repo.is_dir():
-        raise ValueError(f"The local {project} repository is unavailable")
+        raise ValueError(f"The local {display_name(project)} repository is unavailable")
     return repo
 
 
@@ -44,7 +57,7 @@ def validate_commit(project, commit):
         result = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--end-of-options",
                                  f"{commit}^{{commit}}"], capture_output=True, text=True, timeout=5, check=True)
     except (OSError, subprocess.SubprocessError) as error:
-        raise ValueError(f"Commit is not available in the local {project} repository") from error
+        raise ValueError(f"Commit is not available in the local {display_name(project)} repository") from error
     if result.stdout.strip() != commit:
         raise ValueError("Commit must identify the exact full revision")
     return commit
@@ -64,10 +77,10 @@ def main_head(project):
         result = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "refs/heads/main^{commit}"],
                                 capture_output=True, text=True, timeout=5, check=True)
     except (OSError, subprocess.SubprocessError) as error:
-        raise OSError(f"Could not read {project} main") from error
+        raise OSError(f"Could not read {display_name(project)} main") from error
     head = result.stdout.strip()
     if FULL_COMMIT.fullmatch(head) is None:
-        raise OSError(f"Invalid {project} main revision")
+        raise OSError(f"Invalid {display_name(project)} main revision")
     return head
 
 

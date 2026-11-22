@@ -1209,7 +1209,8 @@ def list_tasks():
                      for reminder_id, event in summary["reminders"].items()
                      if event.get("trigger", "time") == "time" and event["state"] == "scheduled"
                      and reminder_id not in summary["reminded"]}
-        gate_waits = {event["task_id"]: {"project": event["project"], "commit": event["commit"]}
+        gate_waits = {event["task_id"]: {"project": gate_reminders.display_name(event["project"]),
+                                          "commit": event["commit"]}
                       for reminder_id, event in summary["reminders"].items()
                       if event.get("trigger") == "gate" and event["state"] == "scheduled"
                       and reminder_id not in summary["reminded"]}
@@ -1401,7 +1402,7 @@ def _reminder_result(reminder_id, event):
                   due_at=event.get("due_at"), note=event.get("note"),
                   event_id=event.get("event_id"), event_ts=event.get("event_ts"))
     if event.get("trigger") == "gate":
-        result.update(trigger="gate", project=event["project"], commit=event["commit"])
+        result.update(trigger="gate", project=gate_reminders.display_name(event["project"]), commit=event["commit"])
     return result
 
 
@@ -1488,6 +1489,7 @@ def schedule_gate_reminder(actor, task_id, project, commit, note=None, *, remind
         if not isinstance(note, str) or not note.strip() or len(note.strip()) > MAX_REMINDER_NOTE:
             raise ValueError(f"Reminder note must contain at most {MAX_REMINDER_NOTE} characters")
         note = note.strip()
+    project = gate_reminders.project_id(project)
     gate_reminders.validate_commit(project, commit)
     with _locked(exclusive=True):
         _repair_tails()
@@ -1632,7 +1634,8 @@ def _deliver_reminder_batch(messages, summary, due_by_owner):
         lines = [f"@{owner} Reminder: {len(reminders)} task reminder(s) are due."]
         for reminder_id, event in reminders:
             if event.get("trigger") == "gate":
-                lines.append(f"Task #{event['task_id']} is waiting for {event['project']} main to include commit {event['commit']}.")
+                project = gate_reminders.display_name(event["project"])
+                lines.append(f"Task #{event['task_id']} is waiting for {project} main to include commit {event['commit']}.")
             else:
                 lines.append(f"Task #{event['task_id']} is due.")
             if event.get("note"):

@@ -3,6 +3,8 @@
 import math
 import re
 
+from agi.gate_reminders import display_name
+
 
 PARTICIPANTS = ("user", "claude", "codex")
 TEXT_LIMITS = {"project": 80, "title": 120, "next_action": 500, "reference": 1000, "result": 1000}
@@ -63,7 +65,7 @@ def validate_next(event):
 
 def public_item(item, next_todos):
     is_next = item["result"] is None and next_todos.get(item["owner"]) == item["id"]
-    return dict(item, is_next=is_next)
+    return dict(item, project=display_name(item["project"]), is_next=is_next)
 
 
 def apply_event(items, record):

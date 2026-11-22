@@ -41,6 +41,7 @@ class TodoTests(StoreFixture):
 
     def test_todo_persists_source_deadline_and_outcome(self):
         item = self.add_item(due_at=1_796_000_000, reference='docs/Checklist.md')
+        self.assertEqual(item['project'], 'Editor')
         self.assertEqual(item['created_at'], item['updated_at'])
         self.assertIsNone(item['next_actor'])
         updated = store.update_todo('claude', item['id'], item['revision'],
@@ -712,12 +713,15 @@ class StoreTests(StoreFixture):
             head.assert_not_called()
             with mock.patch.object(store.gate_reminders, "validate_commit"):
                 reminder = store.schedule_gate_reminder("user", task_id, "Editor", "d" * 40)
+            row, = store.list_tasks()
+            self.assertEqual(row["reminder_gate"]["project"], "Editor")
             store.set_policy("paused")
             self.assertEqual(store.dispatch_gate_reminders(), [])
             head.assert_not_called()
             store.resume_policy()
             with mock.patch.object(store.gate_reminders, "is_ancestor", return_value=True):
-                self.assertEqual(len(store.dispatch_gate_reminders()), 1)
+                delivered, = store.dispatch_gate_reminders()
+                self.assertIn("Editor main", delivered["text"])
         self.assertEqual(reminder["project"], "Editor")
 
     def test_gate_reminder_cancel_done_and_timed_reminder_conflicts(self):
