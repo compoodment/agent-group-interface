@@ -43,6 +43,26 @@ class BridgeTests(unittest.TestCase):
     def user(self,text='please respond'):
         return store.append_message('user',text)
 
+    def test_delivery_health_distinguishes_watcher_and_ack_states(self):
+        self.assertEqual(bridge.delivery_health()['state'], 'stopped')
+        with mock.patch.object(bridge, 'running', return_value=True):
+            self.assertEqual(bridge.delivery_health()['state'], 'ready')
+            message = self.user()['id']
+            self.controller.tick()
+            self.assertEqual(bridge.delivery_health()['state'], 'queued')
+            self.assertEqual(bridge.delivery_health()['through'], message)
+            pending = bridge.status()['pending']
+            bridge._update(pending=dict(pending, phase='failed'), status='error')
+            self.assertEqual(bridge.delivery_health()['state'], 'failed')
+            store.set_ack('codex', message)
+            self.assertEqual(bridge.delivery_health()['state'], 'ready')
+            with mock.patch.object(membership.time, 'time', return_value=time.time() + 120):
+                health = bridge.delivery_health()
+                self.assertEqual(health['state'], 'unreachable')
+                self.assertIsNotNone(health['last_contact'])
+            membership.leave('codex')
+            self.assertEqual(bridge.delivery_health()['state'], 'left')
+
     def test_silence_self_posts_and_control_records_never_wake_model(self):
         self.controller.tick();store.append_message('codex','self echo')
         store.append_message('codex','README.md','claim');store.append_message('codex','README.md','release')

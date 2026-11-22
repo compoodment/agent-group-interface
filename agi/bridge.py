@@ -109,6 +109,33 @@ def status():
     return dict(state, running=alive, membership=membership.status('codex'))
 
 
+def delivery_health():
+    ""
+    bridge = status()
+    selected = bridge['membership']
+    through = None
+    if not selected['session']:
+        state = 'unselected'
+    elif not selected['joined']:
+        state = 'left'
+    elif not bridge['running'] or not bridge['enabled']:
+        state = 'stopped'
+    elif not selected['reachable']:
+        state = 'unreachable'
+    else:
+        state = 'ready'
+        pending = bridge['pending']
+        if bridge['thread'] == selected['session'] and pending and pending.get('revision') == selected['revision']:
+            if pending['kind'] == 'probe' or store.get_ack('codex') < pending['through']:
+                if pending['phase'] == 'failed' or bridge['status'] == 'error':
+                    state = 'failed'
+                elif pending['phase'] == 'queued':
+                    state = 'queued'
+                if pending['kind'] == 'messages' and state in ('queued', 'failed'):
+                    through = pending['through']
+    return dict(state=state, last_contact=selected['last_contact'], through=through)
+
+
 def queue_codex(thread, pending):
     launcher = shlex.quote(str(store._main_root() / 'bin/agi'))
     if pending['kind'] == 'probe':
