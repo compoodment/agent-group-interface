@@ -871,8 +871,10 @@ class Renderer:
 
 
         rule_note = None
+
+
         if (not options and not self.help and self.todo_focus is None and len(self.notes) == 1
-                and not (self.notes == self.board or self.gates_visible())):
+                and self.notes[0][1] != "quote" and not (self.notes == self.board or self.gates_visible())):
             rule_note, want = self.notes[0][:2], 0
 
 

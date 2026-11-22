@@ -1971,6 +1971,17 @@ class ChatScreenTests(ScreenCase):
         noted = next(line for line in after if "Scrolling moves the chat" in line)
         self.assertIn("─", noted)
 
+    def test_the_message_a_reply_answers_keeps_a_row_of_its_own(self):
+
+        screen = self.open()
+        screen.chat("say", "--from", "codex", "@user a question worth answering at some length")
+        self.assertTrue(screen.until(lambda: "worth answering" in screen.term.text()))
+        screen.type("/reply")
+        screen.type("\t")
+        self.assertTrue(screen.until(lambda: "#1 codex:" in screen.term.text()))
+        quoted = next(line for line in screen.term.text().splitlines() if "#1 codex:" in line)
+        self.assertNotIn("─", quoted)
+
     def test_mentions_notify_the_desktop_only_when_unfocused(self):
         record = os.path.join(self.folder.name, "notified.txt")
         fake = os.path.join(self.folder.name, "fake-notify")

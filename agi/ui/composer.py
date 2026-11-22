@@ -605,7 +605,7 @@ class Composer:
         target = targets[(numbers.index(current) + 1) % len(targets)] if current in numbers else targets[0]
         self.draft = f"/reply #{target['id']}\n"
         self.cursor = len(self.draft)
-        self.note(f"#{target['id']} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}")
+        self.note(f"#{target['id']} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}", "quote")
 
     def open_link(self, target):
         ""
@@ -633,7 +633,7 @@ class Composer:
         self.cursor, self.history_pos = len(self.draft), None
         target = self.by_id.get(message_id)
         if target:
-            self.note(f"#{message_id} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}")
+            self.note(f"#{message_id} {target['sender']}: {' '.join(REPLY.sub('', clean(target['text'])).split())}", "quote")
 
     def set_highlight(self, words):
         if words != self.highlight:

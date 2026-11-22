@@ -135,7 +135,7 @@ class Screen(Renderer, Composer):
         self.attr = {"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
                      "error": A.A_BOLD, "admin": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
                      "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
-                     "found": A.A_REVERSE, "sending": A.A_DIM}
+                     "found": A.A_REVERSE, "sending": A.A_DIM, "quote": A.A_DIM}
         self.on_band = {}
         if os.environ.get("NO_COLOR") or not curses.has_colors():
             return
