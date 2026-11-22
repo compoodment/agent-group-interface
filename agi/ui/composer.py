@@ -107,17 +107,17 @@ ANSWER = re.compile(r"([ \t]*)(\d{1,2})[a-zA-Z](?=[ \t,.;:!?)]|\Z)")
 
 def answer_run(lines):
     ""
-    last = expected = top = None
+    last = expected = None
     for line in reversed(lines):
         found = ANSWER.match(line)
         if not found or (expected is not None and int(found.group(2)) != expected):
             break
         number = int(found.group(2))
         last = number if last is None else last
-        if number == 1:
+        if number == 1 or line.rstrip() == found.group(0):
             return last
-        top, expected = (line, found), number - 1
-    return last if top and top[0].rstrip() == top[1].group(0) else 0
+        expected = number - 1
+    return 0
 
 
 LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])(?:[ \t]+|(?=\n|\Z))|([-*\u2022])[ \t]+)")
