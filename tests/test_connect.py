@@ -15,13 +15,42 @@ sys.path.insert(0, str(ROOT))
 from agi import connect
 
 
+
+
 FAKE = """#!/usr/bin/env python3
 import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
 with open(os.environ["CALLS"], "a") as calls:
-    calls.write(json.dumps(sys.argv[1:]) + "\\n")
-if os.environ.get("REFUSE") and sys.argv[1:3] == ["mcp", "add"]:
-    print("no thanks", file=sys.stderr)
-    sys.exit(1)
+    calls.write(json.dumps([Path(sys.argv[0]).name, *args]) + "\\n")
+claude = Path(sys.argv[0]).name == "claude"
+state = Path.home() / (".claude.json" if claude else "codex.json")
+saved = json.loads(state.read_text()) if state.exists() else {}
+servers = saved.setdefault("mcpServers", {})
+refuse = os.environ.get("REFUSE_IF")
+if args[:2] == ["mcp", "get"]:
+    if "agi" not in servers:
+        sys.exit(1)
+    print(json.dumps({"name": "agi", "transport": dict(servers["agi"], type="stdio")}))
+elif args[:2] == ["mcp", "remove"]:
+    if servers.pop("agi", None) is None:
+        sys.exit(1)
+elif args[:2] in (["mcp", "add-json"], ["mcp", "add"]):
+    if refuse and refuse in " ".join(args):
+        print("no thanks", file=sys.stderr)
+        sys.exit(1)
+    if "agi" in servers:
+        print("MCP server agi already exists", file=sys.stderr)
+        sys.exit(1)
+    if claude:
+        servers["agi"] = json.loads(args[-1])
+    else:
+        env, rest = {}, args[3:]
+        while rest[0] == "--env":
+            key, _, value = rest[1].partition("=")
+            env[key], rest = value, rest[2:]
+        servers["agi"] = {"command": rest[1], "args": rest[2:], "env": env}
+state.write_text(json.dumps(saved))
 """
 
 
@@ -44,21 +73,25 @@ class ConnectTest(unittest.TestCase):
 
     def run_connect(self, *args, code=ROOT, **env):
         environment = dict(os.environ, PATH=f"{self.bin}:/usr/bin:/bin", HOME=str(self.home),
-                           AGI_DATA=str(self.data), CALLS=str(self.calls), PYTHONPATH=str(code), **env)
+                           AGI_DATA=str(self.data), CALLS=str(self.calls), PYTHONPATH=str(code))
+        environment.update(env)
         return subprocess.run([sys.executable, "-P", "-m", "agi.connect", *args], env=environment, cwd=self.folder,
                               capture_output=True, text=True, timeout=30)
 
     def recorded(self):
         return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
 
+    def registration(self, client):
+        state = self.home / (".claude.json" if client == "claude" else "codex.json")
+        return json.loads(state.read_text())["mcpServers"].get("agi") if state.exists() else None
+
     def test_claude_is_registered_for_every_folder_with_the_channel_and_the_data(self):
         self.client("claude")
         done = self.run_connect("claude")
         self.assertEqual(done.returncode, 0, done.stderr)
-        remove, add = self.recorded()
-        self.assertEqual(remove, ["mcp", "remove", "--scope", "user", "agi"])
-        self.assertEqual(add[:5], ["mcp", "add-json", "--scope", "user", "agi"])
-        self.assertEqual(json.loads(add[5]), {
+        self.assertEqual([call[:4] for call in self.recorded()],
+                         [["claude", "mcp", "remove", "--scope"], ["claude", "mcp", "add-json", "--scope"]])
+        self.assertEqual(self.registration("claude"), {
             "type": "stdio", "command": "python3", "args": ["-P", "-m", "agi.claude_channel"],
             "env": {"PYTHONPATH": str(ROOT), "AGI_DATA": str(self.data), "MCP_PROTOCOL_NEGOTIATION": "legacy"}})
         self.assertIn(connect.START_CLAUDE, done.stdout)
@@ -68,11 +101,34 @@ class ConnectTest(unittest.TestCase):
         self.client("codex")
         done = self.run_connect("codex")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.recorded(), [
-            ["mcp", "remove", "agi"],
-            ["mcp", "add", "agi", "--env", f"AGI_DATA={self.data}", "--", str(ROOT / "bin" / "agi-mcp"),
-             "--as", "codex"]])
+        self.assertEqual(self.registration("codex"), {
+            "command": str(ROOT / "bin" / "agi-mcp"), "args": ["--as", "codex"], "env": {"AGI_DATA": str(self.data)}})
         self.assertIn("reopen Codex", done.stdout)
+
+    def test_a_matching_registration_is_left_alone(self):
+        for client in ("claude", "codex"):
+            with self.subTest(client):
+                self.client(client)
+                self.assertEqual(self.run_connect(client).returncode, 0)
+                before = len(self.recorded())
+                again = self.run_connect(client)
+                self.assertEqual(again.returncode, 0)
+                self.assertIn("Already connected", again.stdout)
+                self.assertFalse([c for c in self.recorded()[before:] if c[2] in ("remove", "add", "add-json")])
+
+    def test_a_refused_registration_puts_the_earlier_one_back(self):
+
+        for client in ("claude", "codex"):
+            with self.subTest(client):
+                self.client(client)
+                old = self.folder / "old-data"
+                self.assertEqual(self.run_connect(client, AGI_DATA=str(old)).returncode, 0)
+                earlier = self.registration(client)
+                done = self.run_connect(client, REFUSE_IF=str(self.data))
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("refused the registration: no thanks", done.stdout)
+                self.assertIn("Your earlier registration is back as it was.", done.stdout)
+                self.assertEqual(self.registration(client), earlier)
 
     def test_an_install_registers_its_current_link_never_a_version_folder(self):
 
@@ -88,10 +144,8 @@ class ConnectTest(unittest.TestCase):
         self.client("codex")
         self.assertEqual(self.run_connect("claude", code=prefix / "current").returncode, 0)
         self.assertEqual(self.run_connect("codex", code=version).returncode, 0)
-        claude, codex = self.recorded()[1], self.recorded()[3]
-        self.assertEqual(json.loads(claude[5])["env"]["PYTHONPATH"], str(prefix / "current"))
-        self.assertIn(str(prefix / "current" / "bin" / "agi-mcp"), codex)
-        self.assertNotIn("0.1.0-alpha.9", " ".join(claude + codex))
+        self.assertEqual(self.registration("claude")["env"]["PYTHONPATH"], str(prefix / "current"))
+        self.assertEqual(self.registration("codex")["command"], str(prefix / "current" / "bin" / "agi-mcp"))
 
     def test_a_plain_checkout_registers_itself(self):
         self.assertEqual(connect.stable_root(ROOT / "agi"), ROOT)
@@ -100,7 +154,7 @@ class ConnectTest(unittest.TestCase):
         self.client("claude", where=self.home / ".local" / "bin")
         done = self.run_connect("claude")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(len(self.recorded()), 2)
+        self.assertIsNotNone(self.registration("claude"))
 
     def test_a_missing_client_says_what_to_do_and_changes_nothing(self):
         done = self.run_connect("codex")
@@ -108,11 +162,11 @@ class ConnectTest(unittest.TestCase):
         self.assertIn("Codex isn't installed here", done.stdout)
         self.assertEqual(self.recorded(), [])
 
-    def test_a_refused_registration_reports_the_clients_reason(self):
+    def test_a_first_registration_that_is_refused_says_nothing_was_there(self):
         self.client("codex")
-        done = self.run_connect("codex", REFUSE="1")
+        done = self.run_connect("codex", REFUSE_IF="agi-mcp")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("Codex refused the registration: no thanks", done.stdout)
+        self.assertIn("Codex refused the registration: no thanks. Nothing was registered before.", done.stdout)
         self.assertNotIn("reopen Codex", done.stdout)
 
     def test_a_dry_run_prints_the_commands_and_runs_nothing(self):

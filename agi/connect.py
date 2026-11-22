@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -33,35 +34,69 @@ def find(client):
     return str(local) if local.is_file() else None
 
 
-def commands(client, command, root, data):
+def wanted(client, root, data):
     ""
     if client == "claude":
-        return [
-            [command, "mcp", "remove", "--scope", "user", NAME],
+        return {"command": "python3", "args": ["-P", "-m", "agi.claude_channel"],
+
+                "env": {"PYTHONPATH": str(root), "AGI_DATA": str(data), "MCP_PROTOCOL_NEGOTIATION": "legacy"}}
+    return {"command": str(root / "bin" / "agi-mcp"), "args": ["--as", "codex"], "env": {"AGI_DATA": str(data)}}
 
 
-            [command, "mcp", "add-json", "--scope", "user", NAME, json.dumps({
-                "type": "stdio", "command": "python3", "args": ["-P", "-m", "agi.claude_channel"],
-
-                "env": {"PYTHONPATH": str(root), "AGI_DATA": str(data), "MCP_PROTOCOL_NEGOTIATION": "legacy"}})],
-        ]
-    return [
-        [command, "mcp", "remove", NAME],
-        [command, "mcp", "add", NAME, "--env", f"AGI_DATA={data}", "--", str(root / "bin" / "agi-mcp"),
-         "--as", "codex"],
-    ]
+def claude_settings():
+    ""
+    folder = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(folder) / ".claude.json" if folder else Path.home() / ".claude.json"
 
 
-def after(client, data):
+def registered(client, command, run):
     ""
     if client == "claude":
-        return (f"Connected Claude Code to the chat in {data}.\n"
+        try:
+            found = json.loads(claude_settings().read_text()).get("mcpServers", {}).get(NAME)
+        except (OSError, ValueError, AttributeError):
+            return None
+    else:
+        shown = run([command, "mcp", "get", NAME, "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        try:
+            found = json.loads(shown.stdout).get("transport") if shown.returncode == 0 else None
+        except (ValueError, AttributeError):
+            return None
+    if not isinstance(found, dict) or not isinstance(found.get("command"), str):
+        return None
+    return {"command": found["command"], "args": list(found.get("args") or []), "env": dict(found.get("env") or {})}
+
+
+def matches(current, config):
+    ""
+    return (current is not None and current["command"] == config["command"] and current["args"] == config["args"]
+            and all(current["env"].get(key) == value for key, value in config["env"].items()))
+
+
+def remove(client, command):
+    return [command, "mcp", "remove", *(["--scope", "user"] if client == "claude" else []), NAME]
+
+
+def add(client, command, config):
+    if client == "claude":
+
+
+        return [command, "mcp", "add-json", "--scope", "user", NAME, json.dumps({"type": "stdio", **config})]
+    env = [part for key, value in config["env"].items() for part in ("--env", f"{key}={value}")]
+    return [command, "mcp", "add", NAME, *env, "--", config["command"], *config["args"]]
+
+
+def after(client, data, already=False):
+    ""
+    connected = "Already connected" if already else "Connected"
+    if client == "claude":
+        return (f"{connected}: Claude Code and the chat in {data}.\n"
                 "Start Claude with:\n\n"
                 f"    {START_CLAUDE}\n\n"
                 "Claude Code warns about development channels: AGI's channel isn't on Anthropic's approved list, "
                 "and this flag is how your messages reach Claude while it works. Choose \"I am using this for local "
                 "development\". Then ask Claude to join the chat.")
-    return (f"Connected Codex to the chat in {data}.\n"
+    return (f"{connected}: Codex and the chat in {data}.\n"
             "Start or reopen Codex to load AGI's tools, then ask it to join the chat.")
 
 
@@ -72,17 +107,26 @@ def connect(client, dry_run=False, run=subprocess.run, out=print):
             f"then run `agi connect {client}` again.")
         return 1
     root, data = stable_root(), store.DATA_DIR.absolute()
-    steps = commands(client, command, root, data)
+    config = wanted(client, root, data)
+    quiet = dict(stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if dry_run:
-        for step in steps:
+        for step in (remove(client, command), add(client, command, config)):
             out(shlex.join(step))
         return 0
-    removing, adding = steps
-    run(removing, stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    added = run(adding, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    current = registered(client, command, run)
+    if matches(current, config):
+        out(after(client, data, already=True))
+        return 0
+    run(remove(client, command), **quiet)
+    added = run(add(client, command, config), **quiet)
     if added.returncode != 0:
         detail = (added.stderr or added.stdout).strip()
-        out(f"{CLIENTS[client]} refused the registration" + (f": {detail}" if detail else "."))
+
+        restored = current is not None and run(add(client, command, current), **quiet).returncode == 0
+        out(f"{CLIENTS[client]} refused the registration" + (f": {detail}" if detail else "") + ". " +
+            ("Your earlier registration is back as it was." if restored else
+             "Nothing was registered before." if current is None else
+             f"Your earlier registration couldn't be put back; run `agi connect {client}` again."))
         return 1
     out(after(client, data))
     return 0
