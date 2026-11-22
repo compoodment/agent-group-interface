@@ -177,6 +177,36 @@ class BridgeTests(unittest.TestCase):
             store.set_ack('codex', message['id'])
             self.assertFalse(bridge.accepts(fresh['id']))
 
+    def test_cancel_intent_survives_a_failed_withdrawal_and_watcher_restart(self):
+        self.user()
+        self.controller.tick()
+        wake = self.calls[0][1]['id']
+        membership.leave('codex')
+        self.native.withdraw_wake.side_effect = OSError('Local service timed out')
+        self.controller.tick()
+        state = bridge._state()
+        self.assertIsNone(state['pending'])
+        self.assertEqual(state['withdrawals'][0]['id'], wake)
+        restarted = bridge.Controller(self.native, enqueue=self.enqueue, clock=lambda: self.now)
+        self.native.withdraw_wake.side_effect = None
+        self.now += bridge.RETRY_SECONDS
+        restarted.tick()
+        self.assertEqual(self.native.withdraw_wake.call_args_list, [mock.call(wake), mock.call(wake)])
+        self.assertEqual(bridge._state()['withdrawals'], [])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(store.get_ack('codex'), 0)
+
+    def test_launch_failure_restores_the_previous_left_selection(self):
+        membership.leave('codex')
+        bridge._update(enabled=False)
+        with mock.patch.object(bridge, 'CodexSession', return_value=self.native), \
+                mock.patch.object(bridge.subprocess, 'Popen', side_effect=OSError('Cannot spawn watcher')):
+            with self.assertRaisesRegex(OSError, 'Cannot spawn'):
+                bridge.resume()
+        self.assertFalse(bridge._state()['enabled'])
+        self.assertFalse(membership.status('codex')['joined'])
+        self.assertEqual(membership.status('codex')['session'], THREAD)
+
     def test_confirmed_transfer_switches_threads_and_withdraws_only_old_wake(self):
         self.user()
         self.controller.tick()

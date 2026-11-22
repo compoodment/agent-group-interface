@@ -82,26 +82,36 @@ def _change(agents, agent, old, **fields):
 
 
 def request_join(agent, session):
+    return _request_join(agent, session)[1]
+
+
+def _request_join(agent, session):
     store._agent(agent)
     _session(session)
     with store._locked(exclusive=True):
         agents = _read()
         entry = agents.get(agent, EMPTY)
+        previous = _status(agent, entry)
         if not _reachable(agent, session):
             raise ValueError(f"This {agent} session has no live connection to AGI.")
         if entry["session"] in (None, session):
-            return _change(agents, agent, entry, session=session, joined=True)
+            return previous, _change(agents, agent, entry, session=session, joined=True)
         pending = entry["pending"]
         if pending not in (None, session) and _reachable(agent, pending):
             raise ValueError(f"Another {agent} session is already waiting to join.")
-        return _change(agents, agent, entry, pending=session)
+        return previous, _change(agents, agent, entry, pending=session)
 
 
 def resume(agent, session=None):
+    return _resume(agent, session)[1]
+
+
+def _resume(agent, session=None, *, expected_session=None):
     store._agent(agent)
     with store._locked(exclusive=True):
         agents = _read()
         entry = agents.get(agent, EMPTY)
+        previous = _status(agent, entry)
         if session is None:
             selected = entry["session"]
             pending = entry["pending"]
@@ -110,9 +120,11 @@ def resume(agent, session=None):
             if entry["pending"] != selected:
                 raise ValueError(f"The {agent} join request has changed.")
             pending = None
+        if expected_session is not None and selected != expected_session:
+            raise ValueError(f"The selected {agent} session has changed.")
         if not _reachable(agent, selected):
             raise ValueError(f"No selected {agent} session is connected. Join from that session.")
-        return _change(agents, agent, entry, session=selected, joined=True, pending=pending)
+        return previous, _change(agents, agent, entry, session=selected, joined=True, pending=pending)
 
 
 def decline(agent, session):
@@ -142,3 +154,21 @@ def can_deliver(agent, session, *, revision=None):
     entry = _read().get(agent, EMPTY)
     return (entry["joined"] and entry["session"] == session
             and (revision is None or entry["revision"] == revision))
+
+
+def _undo_failed_join(agent, attempted, previous):
+    ""
+    before = {key: previous[key] for key in EMPTY}
+    failed = {key: attempted[key] for key in EMPTY}
+    if before == failed:
+        return
+    with store._locked(exclusive=True):
+        agents = _read()
+        if agents.get(agent, EMPTY) != failed:
+            return
+        if before == EMPTY:
+            del agents[agent]
+            store._atomic_json(_path(), dict(version=1, agents=agents))
+        else:
+            _change(agents, agent, failed, session=before["session"], joined=before["joined"],
+                    pending=before["pending"])

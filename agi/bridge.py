@@ -49,6 +49,15 @@ def _state():
         session_id(value['thread'])
     if value.get('probe_requested') is not None:
         store._request_id(value['probe_requested'])
+    withdrawals = value.get('withdrawals', [])
+    if not isinstance(withdrawals, list):
+        raise ValueError('Invalid Codex wake withdrawals')
+    for entry in withdrawals:
+        if (not isinstance(entry, dict) or set(entry) != {'thread', 'id', 'retry_at'}
+                or not store._finite_nonnegative_number(entry['retry_at'])):
+            raise ValueError('Invalid Codex wake withdrawal')
+        session_id(entry['thread'])
+        store._request_id(entry['id'])
     pending = value.get('pending')
     if pending is not None:
         if (not isinstance(pending, dict) or pending.get('phase') not in ('prepared', 'queued', 'failed')
@@ -129,15 +138,36 @@ def relevant(message):
             or store.addressed_to(message, 'codex'))
 
 
-def _withdraw(session, pending):
-    if pending:
-        try:
-            session.withdraw_wake(pending['id'])
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            return f"Could not withdraw the old Codex wake: {error}"[:500]
-        finally:
-            session.close()
-    return ''
+def _retire_wake(state, **changes):
+    pending = state['pending']
+    withdrawals = state.get('withdrawals', [])
+    if pending and not any(item['id'] == pending['id'] for item in withdrawals):
+        withdrawals = [dict(thread=state['thread'], id=pending['id'], retry_at=0), *withdrawals]
+    return _update(pending=None, probe_requested=None, withdrawals=withdrawals, **changes)
+
+
+def _reconcile_withdrawal(state, now, open_session):
+    entry = next((item for item in state.get('withdrawals', []) if item['retry_at'] <= now), None)
+    if entry is None:
+        return
+    session = open_session(entry['thread'])
+    warning = ''
+    try:
+        session.withdraw_wake(entry['id'])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        warning = f"Could not withdraw the old Codex wake: {error}"[:500]
+    finally:
+        session.close()
+    with store._file_lock(_directory() / 'state.lock'):
+        state = _state()
+        pending = state.get('withdrawals', [])
+        if entry not in pending:
+            return
+        pending.remove(entry)
+        if warning:
+            pending.append(dict(entry, retry_at=now + RETRY_SECONDS))
+        state.update(withdrawals=pending, withdrawal_error=warning)
+        store._atomic_json(_directory() / 'codex.json', state)
 
 
 class Controller:
@@ -147,14 +177,19 @@ class Controller:
         self.heartbeat, self.native_state = float('-inf'), None
 
     def _discard_wake(self, state, label, **changes):
-        _update(pending=None, probe_requested=None, status=label, error='', **changes)
-        if warning := _withdraw(self.session, state['pending']):
-            _update(error=warning)
+        retired = _retire_wake(state, status=label, error='', **changes)
+        _reconcile_withdrawal(retired, self.clock(), lambda thread: self._wake_session(thread, state['thread']))
+
+    def _wake_session(self, thread, current):
+        return self.session if thread == current else self.open_session(thread)
 
     def tick(self):
         state, now = _state(), self.clock()
         if not state['enabled']:
             return None
+        if state.get('withdrawals'):
+            _reconcile_withdrawal(state, now, lambda thread: self._wake_session(thread, state['thread']))
+            state = _state()
         selected = membership.status('codex')
         if not selected['joined']:
             if state['pending'] or state.get('probe_requested') or state['status'] != 'left':
@@ -368,29 +403,40 @@ def start(thread=None):
 
         session = CodexSession(thread)
         try:
-            session.status()
+            if session.status() == 'notLoaded':
+                raise ValueError('Open the chosen Codex session before joining.')
         finally:
             session.close()
         membership.observe('codex', thread, ttl=ACTIVITY_TTL)
-        selected = membership.request_join('codex', thread)
+        previous, selected = membership._request_join('codex', thread)
         if running() or selected['session'] != thread:
             return status()
+        return _launch_joined(thread, selected, previous)
+
+
+def _launch_joined(thread, selected, previous):
+    try:
         return _launch_locked(thread)
+    except (OSError, ValueError):
+        membership._undo_failed_join('codex', selected, previous)
+        raise
 
 
 def _launch_locked(thread):
     previous = _state()
     if previous['thread'] not in (None, thread):
-        _update(pending=None, probe_requested=None)
-        warning = _withdraw(CodexSession(previous['thread']), previous['pending'])
-    else:
-        warning = ''
-    _update(enabled=True, thread=thread, pid=None, status='starting', error=warning)
-    fd = os.open(_directory() / 'codex.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
-    with os.fdopen(fd, 'ab') as log:
-        child = subprocess.Popen([sys.executable, '-m', 'agi.bridge'],
-                 cwd=store.CHECKOUT_ROOT, env=dict(os.environ, PYTHONPATH=str(store.CHECKOUT_ROOT)),
-                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        retired = _retire_wake(previous)
+        _reconcile_withdrawal(retired, time.time(), CodexSession)
+    _update(enabled=True, thread=thread, pid=None, status='starting', error='')
+    try:
+        fd = os.open(_directory() / 'codex.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, 'ab') as log:
+            child = subprocess.Popen([sys.executable, '-m', 'agi.bridge'],
+                     cwd=store.CHECKOUT_ROOT, env=dict(os.environ, PYTHONPATH=str(store.CHECKOUT_ROOT)),
+                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    except (OSError, ValueError):
+        _update(enabled=False, status='stopped', error='Watcher could not start; inspect bridge/codex.log')
+        raise
     deadline = time.monotonic()+5
     while time.monotonic() < deadline:
         state = status()
@@ -416,9 +462,8 @@ def stop():
     with store._file_lock(_directory() / 'manager.lock'):
         membership.leave('codex')
         _stop_locked()
-        state = _state()
-        warning = _withdraw(CodexSession(state['thread']), state['pending']) if state['pending'] else ''
-        _update(pending=None, probe_requested=None, error=warning)
+        retired = _retire_wake(_state(), error='')
+        _reconcile_withdrawal(retired, time.time(), CodexSession)
         return status()
 
 
@@ -427,7 +472,8 @@ def resume(session=None):
     with store._file_lock(_directory() / 'manager.lock'):
         if running():
             return membership.resume('codex', session)
-        thread = session or membership.status('codex')['session']
+        previous = membership.status('codex')
+        thread = session or previous['session']
         if thread is None:
             raise ValueError("No Codex session has joined. Join from the existing Codex session.")
         client = CodexSession(thread)
@@ -437,8 +483,8 @@ def resume(session=None):
         finally:
             client.close()
         membership.observe('codex', thread, ttl=ACTIVITY_TTL)
-        result = membership.resume('codex', session)
-        _launch_locked(result['session'])
+        previous, result = membership._resume('codex', session, expected_session=thread)
+        _launch_joined(result['session'], result, previous)
         return result
 
 
