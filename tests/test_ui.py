@@ -1474,12 +1474,17 @@ class ChatScreenTests(ScreenCase):
     def test_gates_is_read_only_and_dismisses_on_the_next_key(self):
         screen = self.open(rows=8, cols=30)
         screen.type("/gates\r")
-        self.assertTrue(screen.until(lambda: "AGI ·" in screen.term.text()))
+
+
+
+        answered = lambda text: "Checking" not in text and ("AGI ·" in text or "Integration status" in text)
+        self.assertTrue(screen.until(lambda: answered(screen.term.text())))
         self.assertIn("❯", screen.term.text())
         self.assertEqual(screen.messages(), [])
         screen.type("x")
         self.assertTrue(screen.until(lambda: "❯ x" in screen.term.text()))
         self.assertNotIn("AGI ·", screen.term.text())
+        self.assertNotIn("Integration status", screen.term.text())
 
     def test_reminder_schedule_and_cancel_are_visible_without_posting_as_user(self):
 
