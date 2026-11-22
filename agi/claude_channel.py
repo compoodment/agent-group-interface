@@ -25,6 +25,14 @@ INSTRUCTIONS = (
 )
 
 
+def task_hint(hint):
+    ""
+    if not hint:
+        return ""
+    doing = f", doing: {hint['doing']}" if hint.get("doing") else ""
+    return f" · note: #{hint['id']} is {hint['owner']}'s{doing}. Check before acting on it"
+
+
 def log(text):
     print(f"claude_channel: {text}", file=sys.stderr, flush=True)
 
@@ -56,7 +64,11 @@ def urgent(message):
 TOOLS = [
     tool("chat_reply", "Post a message to AGI as claude.", {"text": {"type": "string"}}, ["text"]),
     tool("chat_ack", "Acknowledge messages up to this id as handled.", {"id": {"type": "integer"}}, ["id"]),
-    tool("chat_take", "Take a request by message ID before starting work.", {"id": {"type": "integer"}}, ["id"]),
+    tool("chat_take", "Claim the request by ID. The current action is shown "
+         "beside the request so nobody starts the same thing.", {"id": {"type": "integer"}, "doing": {"type": "string"}},
+         ["id"]),
+    tool("chat_doing", "Say what you're doing now on a request you own (one line, shown beside it).",
+         {"id": {"type": "integer"}, "doing": {"type": "string"}}, ["id", "doing"]),
     tool("chat_done", "Finish a user request you took (done=false hands it back unfinished); "
          "result is an optional short summary.",
          {"id": {"type": "integer"}, "result": {"type": "string"}, "done": {"type": "boolean"}}, ["id"]),
@@ -143,12 +155,17 @@ class Channel(StdioServer):
                 text = args.get("text")
                 if not isinstance(text, str):
                     return "error: text must be a string", True
-                return f"posted #{store.append_message(AGENT, text)['id']}", False
+                row = store.append_message(AGENT, text, with_task_hint=True)
+                return f"posted #{row['id']}{task_hint(row.get('task_hint'))}", False
             if name == "chat_ack":
                 store.set_ack(AGENT, args.get("id"))
                 return f"acked {args['id']}{self.holding()}", False
             if name == "chat_take":
-                return f"claimed task {args.get('id')} (#{store.take_task(AGENT, args.get('id'))['id']})", False
+                claim = store.take_task(AGENT, args.get("id"), doing=args.get("doing") or None)
+                return f"claimed task {args.get('id')} (#{claim['id']})", False
+            if name == "chat_doing":
+                store.set_task_doing(AGENT, args.get("id"), args.get("doing"))
+                return f"doing on #{args.get('id')}: {args.get('doing')}", False
             if name == "chat_done":
                 done = args.get("done", True)
                 store.release_task(AGENT, args.get("id"), done=done, result=args.get("result") if done else None)

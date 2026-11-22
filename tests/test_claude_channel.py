@@ -93,7 +93,7 @@ class ChannelTest(unittest.TestCase):
         self.assertIn("tools", result["capabilities"])
         self.assertEqual(result["protocolVersion"], "2025-06-18")
         names = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(names, {"chat_reply", "chat_ack", "chat_take", "chat_done", "chat_read"})
+        self.assertEqual(names, {"chat_reply", "chat_ack", "chat_take", "chat_doing", "chat_done", "chat_read"})
         self.assertEqual(self.request("ping")["result"], {})
 
     def test_unknown_method_is_error(self):
@@ -106,6 +106,22 @@ class ChannelTest(unittest.TestCase):
         self.assertFalse(result["isError"])
         last = self.store.read_messages()[-1]
         self.assertEqual((last["sender"], last["text"]), ("claude", "hi there"))
+
+    def test_a_reply_into_codexs_request_says_whose_it_is_and_what_codex_is_doing(self):
+
+
+        self.start()
+        asked = self.store.append_message("user", "rename the repo")
+        self.store.take_task("codex", asked["id"], doing="renaming the GitHub repositories")
+        call = lambda name, **arguments: self.request("tools/call", {"name": name, "arguments": arguments})["result"]
+        result = call("chat_reply", text=f"↪ #{asked['id']} I can do that")
+        self.assertIn(f"note: #{asked['id']} is codex's, doing: renaming the GitHub repositories",
+                      result["content"][0]["text"])
+        mine = self.store.append_message("user", "and the docs")
+        self.assertFalse(call("chat_take", id=mine["id"], doing="writing the docs")["isError"])
+        self.assertFalse(call("chat_doing", id=mine["id"], doing="checking the links")["isError"])
+        own = call("chat_reply", text=f"↪ #{mine['id']} on it")
+        self.assertNotIn("note:", own["content"][0]["text"])
 
     def test_user_message_notifies_quickly_and_ack_works(self):
         self.start()
