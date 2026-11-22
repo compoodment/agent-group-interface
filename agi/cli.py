@@ -233,6 +233,7 @@ def main(argv=None):
             from agi import backup
             recovered = backup.restore(args.backup, args.into)
             print(f"Open the recovered copy with AGI_DATA={shlex.quote(str(recovered))} agi")
+            print("Agent registrations still point at their original conversation.")
         elif args.command == "connect":
             from agi import connect
             return connect.main([args.provider] + (["--dry-run"] if args.dry_run else []))
