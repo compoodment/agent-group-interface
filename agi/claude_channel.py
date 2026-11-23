@@ -149,6 +149,9 @@ class Channel(StdioServer):
         self.delivered = self.resumed_from = 0
 
 
+        self._delivery = threading.Lock()
+
+
 
 
         self.session = os.environ.get("AGI_CHANNEL_SESSION") or session_id(os.environ.get("CLAUDE_CODE_SESSION_ID"))
@@ -232,7 +235,8 @@ class Channel(StdioServer):
                 held += fresh
                 if called is None and any(urgent(m) for m in fresh):
                     called = now
-            self.mark(delivered, held)
+            with self._delivery:
+                self.mark(delivered, held)
             if held and now >= due():
                 batch, held = split(held)
                 if not held:
@@ -240,12 +244,13 @@ class Channel(StdioServer):
                 if not self.still_joined():
                     held, called, self.away = [], None, True
                     continue
-                try:
-                    self.notify(batch)
-                except Exception as error:
-                    log(f"notify failed: {error}")
-                    return
-                self.mark(delivered, held)
+                with self._delivery:
+                    try:
+                        self.notify(batch)
+                    except Exception as error:
+                        log(f"notify failed: {error}")
+                        return
+                    self.mark(delivered, held)
                 try:
                     store.woke(AGENT, batch[-1]["id"], first_id=batch[0]["id"])
                 except Exception as error:
@@ -253,8 +258,7 @@ class Channel(StdioServer):
 
     def mark(self, read, held):
         ""
-        with self._write_lock:
-            self.delivered = notified_through(read, held)
+        self.delivered = notified_through(read, held)
 
 
     def call_tool(self, name, args):
@@ -472,7 +476,7 @@ class Channel(StdioServer):
             self.handle(message)
 
     def _restart(self):
-        with self._write_lock:
+        with self._delivery, self._write_lock:
             log("code changed on main: restarting in place")
             sys.stdout.flush()
             env = dict(os.environ, AGI_CHANNEL_RESUMED="1", AGI_CHANNEL_DELIVERED=str(self.delivered),

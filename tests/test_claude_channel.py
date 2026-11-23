@@ -407,6 +407,36 @@ class ChannelTest(unittest.TestCase):
         self.assertIn("after the restart", json.dumps(delivered))
         self.assertNotIn("before the change", json.dumps(delivered))
 
+    def test_a_reload_sends_a_held_message_once_and_nothing_twice(self):
+
+
+        marker = Path(self.directory.name) / "held"
+        self.env.update(CHANNEL_QUIET_S="8", CHANNEL_HOLD_S="10", AGI_TEST_HELD=str(marker))
+        source = self.relaunch_from_a_copy()
+        code = source.read_text()
+        source.write_text(code.replace("                held += fresh\n",
+            "                held += fresh\n                __import__('pathlib').Path(__import__('os').environ"
+            "['AGI_TEST_HELD']).write_text(str(len(held)))\n", 1))
+        time.sleep(1.0)
+        self.start()
+        self.store.append_message("user", "@claude delivered first")
+        self.assertIn("delivered first", json.dumps(self.notification(ARRIVES)))
+        self.store.append_message("codex", "peer note while held")
+        deadline = time.time() + 10
+        while time.time() < deadline and not marker.exists():
+            time.sleep(0.1)
+        self.assertTrue(marker.exists(), "the peer message is held, not sent")
+        code = source.read_text()
+        source.write_text(code.replace('TOOLS = [\n', 'TOOLS = [\n    tool("chat_probe", "New code.", {}),\n', 1))
+        deadline = time.time() + 20
+        while time.time() < deadline and "chat_probe" not in self.tool_names():
+            time.sleep(0.3)
+        self.assertIn("chat_probe", self.tool_names())
+        after = json.dumps(self.notification(25))
+        self.assertIn("peer note while held", after)
+        self.assertNotIn("delivered first", after)
+        self.assertIsNone(self.notification(12))
+
     def test_an_update_that_moves_the_current_link_takes_over(self):
 
 
