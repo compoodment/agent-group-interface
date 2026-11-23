@@ -1292,9 +1292,12 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             prior = summary["tasks"].get(text, {})
             if prior.get("done"):
                 raise ClaimConflict(f"Task {task_id} was completed by {prior['sender']}")
-            if doing is None and prior.get("kind") == "claim" and prior.get("sender") == sender:
-                doing = summary["task_actions"].get(text, {}).get("doing")
-            if prior.get("handoff_to"):
+            if prior.get("kind") == "claim" and prior.get("sender") == sender:
+
+                assigned = {sender}
+                if doing is None:
+                    doing = summary["task_actions"].get(text, {}).get("doing")
+            elif prior.get("handoff_to"):
                 assigned = {prior["handoff_to"]}
             elif prior.get("task_revocation"):
                 assigned = set()

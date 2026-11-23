@@ -98,6 +98,33 @@ class MCPTests(unittest.TestCase):
                            check='Read the fixture', skills='none, because this is a synthetic request')
         self.assertNotIn('task_hint', self.server.call('chat_post', dict(text=f'↪ #{task_id} The links work.')))
 
+    def test_take_can_be_retried_after_an_incoming_handoff_reaches_the_log(self):
+        question = store.append_message('claude', 'Ready for review?')['id']
+        task = store.append_message('user', f'↪ #{question} Please proceed.')['id']
+        store.take_task('claude', task)
+        store.release_task('claude', task, handoff_to='codex', result='Ready for review',
+                           check='Read the fixture', skills='none, because this is a synthetic request')
+        args = dict(action='take', id=task, doing='Checking the fixture')
+        sync = store._sync_directory
+
+        def lose_receipt(path):
+            if path == store.CHAT_DIR:
+                raise OSError('Chat directory sync failed')
+            sync(path)
+
+        with patch.object(store, '_sync_directory', side_effect=lose_receipt):
+            error, failed = self.server.call_tool('chat_task', args)
+        self.assertTrue(failed)
+        self.assertIn('Chat directory sync failed', error)
+        self.assertEqual(store.task_claim(task)['owner'], 'codex')
+
+        receipt, failed = self.server.call_tool('chat_task', args)
+        self.assertFalse(failed, receipt)
+        self.assertEqual(json.loads(receipt)[1:], ['codex', 'claim', f'task:{task}'])
+        self.assertEqual(store.task_claim(task)['doing'], args['doing'])
+        with self.assertRaisesRegex(store.ClaimConflict, 'held by codex'):
+            store.take_task('claude', task)
+
     def test_task_evidence_previews_the_claim_and_leaves_it_active(self):
         task = store.append_message('user', 'Check a synthetic example')
         claim = store.take_task('codex', task['id'])
