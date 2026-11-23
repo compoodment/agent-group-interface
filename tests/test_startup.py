@@ -26,7 +26,8 @@ class StartupTests(unittest.TestCase):
         self.data = self.root / "chat with spaces"
         self.config = self.root / "config"
         self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=str(self.config), AGI_DATA=str(self.data)))
-        self.enterContext(patch.object(store, "DATA_DIR", self.data))
+        self.enterContext(patch.multiple(store, DATA_DIR=self.data, CHAT_DIR=self.data / "chat",
+                                         CURSOR_DIR=self.data / "cursors"))
         self.enterContext(patch.object(startup, "_launcher", return_value=self.launcher))
         self.enterContext(patch.object(startup, "_terminal", return_value=("/fake/terminal", ("--title", "{title}", "-e"))))
         self.path = self.config / "autostart/agi-startup.desktop"
