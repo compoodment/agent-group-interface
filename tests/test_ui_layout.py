@@ -594,7 +594,7 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(spans["Skills: test-runs, release-readiness"], 1 << 21)
         self.assertEqual(dict(self.spans("Skills are fun"))["Skills are fun"], 0)
 
-    def test_wrapped_rows_keep_their_line_s_bar_gutter_or_hanging_indent(self):
+    def test_wrapped_rows_keep_list_and_quote_hangs_and_leave_code_plain(self):
 
         self.spans("")
         from agi import ui
@@ -606,8 +606,8 @@ class FormattingTests(unittest.TestCase):
                               "```\nalpha beta gamma\n```", hangs=hangs)
         rows = [row.rstrip() for row in flat(text.wrap([("  ", 0)], "  ", spans, 16, hangs=hangs))]
         self.assertEqual(rows, ["  • one two", "    three four", "    • five six", "      seven",
-                                "  12. eight nine", "      ten", "  ▎ ab cd ef gh", "  ▎ ij", "  ──", "  │ alpha beta",
-                                "  │ gamma", "  ──"])
+                                "  12. eight nine", "      ten", "  ▎ ab cd ef gh", "  ▎ ij", "", "  alpha beta",
+                                "  gamma", ""])
 
     def test_a_hang_never_pushes_a_row_past_its_width(self):
 

@@ -730,6 +730,19 @@ class SelectionTests(unittest.TestCase):
         screen.selection = ((1, row, 0), (1, row, drawn.index(" and") + 3))
         self.assertEqual(screen.selected_text(), "see the docs and")
 
+    def test_fenced_commands_show_and_copy_only_the_body(self):
+        script = "printf '%s\\n' 'words that wrap at this width'\n  printf '%s' '│ typed by the author'"
+        screen = self.screen(("user", "How do I run it?"), ("codex", f"↪ #1 ```bash\n{script}\n```"), width=36)
+        rows = self.rows(screen, 36)[2]
+        drawn = "\n".join(text for _, text, _ in rows)
+        self.assertIn("│ typed by the", drawn)
+        self.assertFalse(any(text.lstrip(" ▌").startswith("│ ") for _, text, _ in rows), drawn)
+        self.assertNotIn("── bash", drawn)
+        self.assertNotIn("▌", drawn)
+        first, last = rows[0][0], rows[-1][0]
+        screen.selection = ((2, first, 0), (2, last, 35))
+        self.assertEqual(screen.selected_text(), script)
+
     def test_only_what_the_screen_adds_copies_nothing_and_ctrl_c_still_quits(self):
         from unittest import mock
         from agi.ui import clipboard
@@ -2535,7 +2548,8 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "• first item" in screen.term.text()))
         text = screen.term.text()
         self.assertIn("Run agi show 5 now", text)
-        self.assertIn("│ x = 1", text)
+        self.assertIn("x = 1", text)
+        self.assertNotIn("│ x = 1", text)
         self.assertNotIn("```", text)
 
     def test_long_agent_messages_show_in_full(self):

@@ -87,9 +87,12 @@ class Source(list):
     ""
 
 
-def _sourced(body, info, lines):
+def _sourced(body, info, lines, code_rows=None):
     rows = []
     for segments, (line, joint, lead) in zip(body, info):
+        if code_rows is not None and code_rows.get(line) is False:
+            rows.append(segments)
+            continue
         row = Source(segments)
         row.line, row.joint, row.lead = line, joint, lead
         row.text = lines[line] if line < len(lines) else ""
@@ -218,7 +221,7 @@ class Renderer:
                     else:
                         out.append((piece, attr))
 
-    def _spans(self, text, attr=0, hangs=None):
+    def _spans(self, text, attr=0, hangs=None, code_rows=None):
         ""
         out, fenced, hangs = [], False, [] if hangs is None else hangs
         for number, line in enumerate(clean(text).split("\n")):
@@ -227,12 +230,13 @@ class Renderer:
             hangs.append([])
             if line.lstrip().startswith("```"):
                 fenced = not fenced
-                label = line.strip()[3:].strip()
-                out.append((f"── {label} " if fenced and label else "──", Mark(self.attr["dim"])))
+                if code_rows is not None:
+                    code_rows[number] = False
                 continue
             if fenced:
-                out += [("│ ", Mark(self.attr["dim"])), (line, self.attr["code"])]
-                hangs[-1] = [("│ ", self.attr["dim"])]
+                if code_rows is not None:
+                    code_rows[number] = True
+                out.append((line, self.attr["code"]))
                 continue
             heading = re.match(r"#{1,4} (.*)", line)
             task = re.match(r"(\s*)[-*] \[([ xX])\] (.*)", line)
@@ -377,9 +381,10 @@ class Renderer:
             text = f"{text}\n{links}" if text.strip() else links
         if kind == "msg" and sender == store.USER:
             arrow = self.attr.get("user_band", self.attr["user"])
-            hangs, info = [], []
-            body = wrap([("❯ ", arrow)], "  ", self._spans(text, hangs=hangs), room, hangs=hangs, info=info)
-            rows = quote + _rows(_sourced(body, info, _written(text)), meta, band=True)
+            hangs, info, code_rows = [], [], {}
+            body = wrap([("❯ ", arrow)], "  ", self._spans(text, hangs=hangs, code_rows=code_rows),
+                        room, hangs=hangs, info=info)
+            rows = quote + _rows(_sourced(body, info, _written(text), code_rows), meta, band=True)
             events = self.tasks.get(message["id"], [])
             if events:
                 rows.append(([("  └  ", self.attr["dim"]),
@@ -389,12 +394,13 @@ class Renderer:
             mine = self.addressed_to_me(message)
             rows = [(header, meta, False)] + quote
 
-            hangs, info = [], []
-            body = wrap([("  ", 0)], "  ", self._spans(text, hangs=hangs), width, first_width=room, hangs=hangs,
-                        info=info)
+            hangs, info, code_rows = [], [], {}
+            body = wrap([("  ", 0)], "  ", self._spans(text, hangs=hangs, code_rows=code_rows),
+                        width, first_width=room, hangs=hangs, info=info)
             if mine:
-                body = [[("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:] for row in body]
-            rows += _rows(_sourced(body, info, _written(text)))
+                body = [row if line in code_rows else [("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:]
+                        for row, (line, _, _) in zip(body, info)]
+            rows += _rows(_sourced(body, info, _written(text), code_rows))
         elif self._folded(message, self.by_id):
             rows = []
         else:
