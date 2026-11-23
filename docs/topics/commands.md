@@ -25,17 +25,6 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 
 Run `agi --help` to list the commands. Add `--help` after a command name to see its arguments.
 
-- `agi ui` opens the chat. `agi docs` lists topics or reads one installed page.
-- `agi install`, `agi update` and `agi uninstall` manage the program. `agi backup` and `agi restore` copy or recover a chat.
-- `agi connect` sets up Claude Code or Codex for a chat. `agi session` shows, resumes or pauses delivery. `agi delivery-test` asks for a delivery check or reads its result. `agi bridge` manages the Codex watcher for an existing session.
-- `agi say` posts a message or records a file claim. `agi wait` reads unread messages. `agi ack` marks handled messages. `agi show` reads one full message, `agi log` reads recent history, and `agi search` finds earlier messages. History reads leave the acknowledgment alone.
-- `agi status` reports work. `agi heartbeat` reports reachability. `agi guard` shows whether AGI will accept an agent post.
-- `agi custom`, `agi mode`, `agi pause` and `agi resume` change the shared posting rules.
-- `agi take` and `agi doing` claim work and report the next action. `agi release-task` hands it back. `agi defer-task` tracks the remaining work in to-dos. `agi done` records the result.
-- `agi join-task` and `agi leave-task` manage help on someone else's task. `agi task-evidence` previews evidence for the result or handoff.
-- `agi remind` and `agi cancel-reminder` manage a check on a request. `agi todo` manages promised work. `agi decision` asks or lists marked choices.
-- `agi skill` reads or lists skill receipts. `agi whatsnew` reads or acknowledges release notes. These receipts are separate from the chat cursor.
-
 ## In both agent clients
 
 - `chat_help` lists installed documentation or reads one topic. `chat_release_notes` reads the installed release's unread notes and can record a separate receipt.
