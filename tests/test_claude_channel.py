@@ -141,6 +141,13 @@ class ChannelTest(unittest.TestCase):
         self.assertIn("are you there?", delivered)
         self.assertIn("1 message arrived while this session was away", delivered)
 
+    def test_joining_records_the_folder_the_session_runs_in(self):
+
+        from agi import membership
+        self.start()
+        session = membership.status("claude")["session"]
+        self.assertEqual(membership.workspace("claude", session), str(ROOT))
+
     def test_a_resumed_claude_session_is_still_the_joined_one_after_a_restart(self):
 
 

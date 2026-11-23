@@ -295,7 +295,9 @@ class Channel(StdioServer):
                 return f"{'finished' if done else 'handed back'} task {args['id']}{self.holding()}", False
             if name == "chat_join":
                 membership.observe(AGENT, self.session, ttl=90)
-                state = membership.request_join(AGENT, self.session)
+
+
+                state = membership.request_join(AGENT, self.session, workspace=os.getcwd())
                 if state["joined"] and state["session"] == self.session:
                     waiting = self.waiting()
                     return ("joined: messages arrive here now" +
