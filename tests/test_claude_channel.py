@@ -614,6 +614,10 @@ class ChannelTest(unittest.TestCase):
         self.assertRegex(text, r"^posted #\d+$")
         self.assertEqual([m["text"] for m in self.store.read_messages()].count("merged as 3a0f1d0"), 1)
         self.assertEqual(claude_channel.citation_hint("see 3a0f1d0", deadline=time.monotonic() - 1), "", "no time left")
+        with mock.patch.object(claude_channel.threading.Thread, "start", side_effect=RuntimeError("can't start")):
+            text, error = channel.call_tool("chat_reply", {"text": "see T99999"})
+        self.assertFalse(error, text)
+        self.assertRegex(text, r"^posted #\d+$")
 
         with mock.patch.object(claude_channel.store, "list_todos", side_effect=lambda **_: time.sleep(3) or []):
             started = time.monotonic()

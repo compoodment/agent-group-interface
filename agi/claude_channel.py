@@ -333,7 +333,8 @@ class Channel(StdioServer):
                             f"text with request_id {request_id}"), True
                 try:
                     cited = citation_hint(text)
-                except (OSError, subprocess.SubprocessError) as error:
+                except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+
                     cited, _ = "", log(f"citation check skipped: {error}")
                 return (f"posted #{row['id']}{task_hint(row.get('task_hint'))}{todo_hint(row.get('todo_hint'))}"
                         f"{cited}"), False
