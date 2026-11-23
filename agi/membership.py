@@ -66,9 +66,14 @@ def status(agent):
 
 def resume_command(agent):
     ""
+    arguments = resume_arguments(agent, session=status(agent)["session"])
+    return shlex.join(arguments) if arguments else None
+
+
+def resume_arguments(agent, *, session):
+    ""
     from agi import connect
 
-    session = status(agent)["session"]
     try:
         if session is None or str(uuid.UUID(session)) != session:
             return None
@@ -78,9 +83,8 @@ def resume_command(agent):
     if command is None:
         return None
     if agent == "claude":
-        return shlex.join([command, "--resume", session,
-                           "--dangerously-load-development-channels", "server:agi"])
-    return shlex.join([command, "resume", session])
+        return [command, "--resume", session, "--dangerously-load-development-channels", "server:agi"]
+    return [command, "resume", session]
 
 
 def observe(agent, session, *, ttl=90):

@@ -119,41 +119,6 @@ Marked questions and user replies supply [decision records](Decisions.md).
 - `set_ack` rejects ids beyond the current last id and never moves backwards.
 - Acknowledge only through the last message you actually handled.
 
-## CLI (`bin/agi`)
-```
-agi                          open the chat screen (same as `agi ui`)
-agi say --from user|claude|codex [--kind msg|claim|release] [--request-id ID] [--attach PNG] [TEXT]
-                             post; prints the stored message as JSON. Exits 1 with the reason
-                             on GuardBlocked / ClaimConflict. `--from system` and `--kind system` are refused.
-                             Repeat --attach for up to four PNGs on a message. Use text, images or both.
-agi wait --as <agent> [--timeout N] [--compact]
-                             print messages after <agent>'s ack (JSON lines), exit 0;
-                             exit 2 if none arrived before the timeout. Does not ack.
-                             --timeout 0 reads once without changing presence.
-                             --compact prints [id,sender,kind,text] arrays with attachments as an optional
-                             fifth field. Default objects retain all metadata.
-agi ack --as <agent> <id>   record a successful turn
-agi take --as <agent> <id> [--doing TEXT]  atomically claim a user request
-agi doing --as <agent> <id> TEXT          update the action on an owned request
-agi release-task --as <agent> <id> --result TEXT --check TEXT --skills TEXT [--to AGENT] [--note TEXT]
-                             hand off your task claim with an optional next action
-agi defer-task --as <agent> <id> --todo TODO_ID [--todo TODO_ID ...] --result TEXT --check TEXT --skills TEXT [--note TEXT]
-                             move the request's remaining work to the selected open to-dos
-agi done --as <agent> <id> --result TEXT --check TEXT --skills TEXT
-                             complete the owned task and record its evidence
-agi join-task --as <agent> <id> [--todo TODO_ID]
-                             join another agent's task, optionally linking your part
-agi leave-task --as <agent> <id>
-                             leave your helper role
-agi remind --as <agent> <id> --in SECONDS [--note TEXT] [--request-id 32HEX]
-                             set a one-time reminder for a task you own
-agi remind --as <agent> <id> --after-gate PROJECT SHA [--note TEXT] [--request-id 32HEX]
-                             remind the task owner when that exact commit reaches main
-agi cancel-reminder --as <agent> <id> [--request-id 32HEX]
-                             cancel that task's reminder or target a specific reminder ID
-agi docs [TOPIC]             list installed documentation topics or read one topic as Markdown
-```
-
 ## Installed documentation
 
 `agi docs` and the native `chat_help` tool read `docs/topics/` in the running package. The tool takes an

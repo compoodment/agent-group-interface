@@ -126,6 +126,8 @@ def _parser():
     session = commands.add_parser("session", help="See, resume or pause an agent session")
     session.add_argument("action", choices=("status", "join", "leave"))
     session.add_argument("agent", choices=store.AGENTS)
+    startup = commands.add_parser("startup", help="Manage optional AGI startup at Linux desktop login")
+    startup.add_argument("action", choices=("status", "enable", "disable", "launch"))
     test_delivery = commands.add_parser("delivery-test", help="Run one agent delivery test or check its result")
     test_delivery.add_argument("agent", choices=store.AGENTS)
     test_delivery.add_argument("--status", action="store_true", help="Read the result of the requested test")
@@ -271,6 +273,14 @@ def main(argv=None):
             else:
                 value = membership.status(args.agent)
             print(json.dumps(value, ensure_ascii=False))
+        elif args.command == "startup":
+            from agi import startup
+
+            if args.action == "launch":
+                startup.launch()
+            else:
+                action = {"status": startup.status, "enable": startup.enable, "disable": startup.disable}
+                print(json.dumps(action[args.action](), ensure_ascii=False))
         elif args.command == "delivery-test":
             from agi import bridge, delivery_probe
             if args.agent == "claude":
