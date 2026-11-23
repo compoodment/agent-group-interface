@@ -1523,6 +1523,42 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((saved["mouse"], screen.mouse), (False, False))
         self.assertTrue(screen.notes[screen.pick][0].startswith("Mouse scrolls the chat: off"))
 
+    def test_start_at_login_is_off_until_turned_on_and_shows_why_it_could_not_change(self):
+        from unittest import mock
+        from agi import startup, ui_state
+        screen = JoinLeaveTests.screen(self)
+        screen.mouse, screen.guard = True, {"mode": "normal"}
+        entry = {"enabled": False, "path": "/fake/autostart/agi.desktop"}
+        calls = []
+
+        def switch(on):
+            def change():
+                calls.append(on)
+                entry["enabled"] = on
+                return dict(entry)
+            return change
+        with mock.patch.object(ui_state, "user_settings", lambda: {"notifications": True, "mouse": True}), \
+                mock.patch.object(startup, "status", lambda: dict(entry)), \
+                mock.patch.object(startup, "enable", switch(True)), \
+                mock.patch.object(startup, "disable", switch(False)):
+            JoinLeaveTests.run_command(self, screen, "/settings")
+            rows = [row[0] for row in screen.notes]
+            self.assertIn("Start at login: off", rows)
+            while screen.notes[screen.pick][0] != "Start at login: off":
+                screen.key(curses_key("KEY_DOWN"))
+            screen.key("\r")
+            self.assertEqual(calls, [True])
+            self.assertEqual(screen.notes[screen.pick][0], "Start at login: on")
+            screen.key("\r")
+            self.assertEqual((calls, screen.notes[screen.pick][0]), ([True, False], "Start at login: off"))
+
+            def refuse():
+                raise OSError("~/.config/autostart is read-only")
+            with mock.patch.object(startup, "enable", refuse):
+                screen.key("\r")
+            self.assertEqual(entry["enabled"], False)
+            self.assertTrue(any(row[0] == "Not changed: ~/.config/autostart is read-only" for row in screen.notes))
+
 
 class StaleClaimTests(unittest.TestCase):
     ""

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+### Added
+
 ### Changed
 
 ## 0.1.0-alpha.5 — 2026-11-22

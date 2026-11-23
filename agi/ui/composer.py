@@ -16,8 +16,8 @@ import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 
-from agi import (__version__, backup, connect, delivery_probe, gate_reminders, installation, membership, store,
-                 todo as todo_state, ui_state)
+from agi import (__version__, backup, connect, delivery_probe, gate_reminders, installation, membership, startup,
+                 store, todo as todo_state, ui_state)
 from agi.ui import clipboard, pixbuf, sound, when
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
@@ -48,7 +48,7 @@ COMMAND_HELP = {
               "to-dos, one of your own, or a check on a request"),
     "/gates": ("", "integration locks and waiting branches"),
     "/whatsnew": ("", "what's new in this version"),
-    "/settings": ("", "sound, notifications, mouse, agents' posting"),
+    "/settings": ("", "sound, notifications, mouse, agents' posting, start at login"),
     "/update": ("", "check for a newer AGI and install it"),
     "/backup": ("", "save a copy of this chat as a ZIP"),
     "/decisions": ("", "your answers to marked questions"),
@@ -810,6 +810,7 @@ class Composer:
                 (f"Mouse scrolls the chat: {'on' if saved['mouse'] else 'off (select text normally)'}", "dim",
                  lambda: self.toggle_setting("mouse")),
                 (f"Agents' posting: {policy}", "dim", self.cycle_policy),
+                (self.startup_row(), "dim", self.toggle_startup),
                 (f"Chat folder: {str(store.DATA_DIR).replace(os.path.expanduser('~'), '~', 1)}", "dim", None)]
         self.notes = [(text, kind, UNTIL_KEY) for text, kind, _ in rows]
         self.row_actions = {index: action for index, (_, _, action) in enumerate(rows) if action}
@@ -835,6 +836,23 @@ class Composer:
             self.set_mouse(now["mouse"])
         else:
             self.notify_on = now["notifications"]
+        self.settings_changed()
+
+    def startup_row(self):
+        ""
+        try:
+            state = startup.status()
+        except (OSError, ValueError) as error:
+            return f"Start at login: can't tell ({error})"
+        return f"Start at login: {'on' if state['enabled'] else 'off'}"
+
+    def toggle_startup(self):
+        try:
+            enabled = startup.status()["enabled"]
+            (startup.disable if enabled else startup.enable)()
+        except (OSError, ValueError) as error:
+            self.note(f"Not changed: {error}", "error")
+            return
         self.settings_changed()
 
     def cycle_policy(self):
