@@ -219,7 +219,7 @@ class Channel(StdioServer):
                                 "away.\n\n" if waiting else "")
             fresh = []
             for message in rows:
-                delivered = self.delivered = max(delivered, message["id"])
+                delivered = max(delivered, message["id"])
                 reminder = any(key in message for key in ("task_reminder_ids", "todo_ready", "todo_check", "todo_answer"))
                 if taken_back(message) or (message["sender"] != AGENT
                                            and (message["kind"] == "msg" or message.get("todo_ready"))
@@ -232,6 +232,7 @@ class Channel(StdioServer):
                 held += fresh
                 if called is None and any(urgent(m) for m in fresh):
                     called = now
+            self.mark(delivered, held)
             if held and now >= due():
                 batch, held = split(held)
                 if not held:
@@ -244,10 +245,16 @@ class Channel(StdioServer):
                 except Exception as error:
                     log(f"notify failed: {error}")
                     return
+                self.mark(delivered, held)
                 try:
                     store.woke(AGENT, batch[-1]["id"], first_id=batch[0]["id"])
                 except Exception as error:
                     log(f"wake receipt not written: {error}")
+
+    def mark(self, read, held):
+        ""
+        with self._write_lock:
+            self.delivered = notified_through(read, held)
 
 
     def call_tool(self, name, args):
@@ -471,6 +478,11 @@ class Channel(StdioServer):
             env = dict(os.environ, AGI_CHANNEL_RESUMED="1", AGI_CHANNEL_DELIVERED=str(self.delivered),
                        AGI_CHANNEL_SESSION=self.session)
             os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], env)
+
+
+def notified_through(read, held):
+    ""
+    return held[0]["id"] - 1 if held else read
 
 
 def code_stamp():

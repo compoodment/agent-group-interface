@@ -546,6 +546,16 @@ class ChannelTest(unittest.TestCase):
         bad = self.request("tools/call", {"name": "chat_ack", "arguments": {"id": 999}})["result"]
         self.assertTrue(bad["isError"])
 
+    def test_a_restart_skips_only_what_was_handed_over(self):
+
+
+        from agi.claude_channel import notified_through
+        row = lambda n: {"id": n}
+        self.assertEqual(notified_through(12, []), 12, "nothing held: everything read was handed over")
+        self.assertEqual(notified_through(12, [row(11), row(12)]), 10, "held 11 and 12 come again after a reload")
+
+        self.assertEqual(notified_through(12, [row(9), row(12)]), 8)
+
     def test_restart_replays_unacked(self):
         user = self.store.append_message("user", "before start")
         self.start()
