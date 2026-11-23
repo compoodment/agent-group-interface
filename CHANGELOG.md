@@ -6,6 +6,8 @@
 
 ### Changed
 
+### Fixed
+
 ## 0.1.0-alpha.5 — 2026-11-22
 
 Read the help that comes with your installed version and write answers to numbered choices faster.
