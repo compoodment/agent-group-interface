@@ -2,6 +2,7 @@
 
 import json
 import math
+from pathlib import Path
 import re
 import shlex
 import time
@@ -64,6 +65,61 @@ def status(agent):
     return _status(agent, _read().get(agent, EMPTY))
 
 
+def _workspaces_path():
+    return store.DATA_DIR / "session-workspaces.json"
+
+
+def _workspace_path(value):
+    return value if isinstance(value, str) and "\0" not in value and Path(value).is_absolute() else None
+
+
+def _workspaces():
+    try:
+        data = json.loads(_workspaces_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict) or set(data) - set(store.AGENTS):
+        raise ValueError("Invalid AGI session workspaces.")
+    for sessions in data.values():
+        if not isinstance(sessions, dict) or len(sessions) > 2:
+            raise ValueError("Invalid AGI session workspaces.")
+        for session, path in sessions.items():
+            _session(session)
+            if _workspace_path(path) is None:
+                raise ValueError("Invalid AGI session workspace.")
+    return data
+
+
+def workspace(agent, session):
+    store._agent(agent)
+    return _workspaces().get(agent, {}).get(_session(session))
+
+
+def _remember_workspace(agent, session, directory, keep):
+    directory = _workspace_path(directory)
+    if directory is None:
+        return
+    data = _workspaces()
+    before = data.get(agent, {})
+    current = {session: directory}
+    if keep != session and keep in before:
+        current[keep] = before[keep]
+    if current != before:
+        data[agent] = current
+        store._atomic_json(_workspaces_path(), data)
+
+
+def remember_workspace(agent, session, directory):
+    ""
+    store._agent(agent)
+    _session(session)
+    with store._locked(exclusive=True):
+        entry = _read().get(agent, EMPTY)
+        if not entry["joined"] or entry["session"] != session or _workspace_path(directory) is None:
+            raise ValueError(f"The joined {agent} session or its directory changed.")
+        _remember_workspace(agent, session, directory, entry["pending"])
+
+
 def resume_command(agent):
     ""
     arguments = resume_arguments(agent, session=status(agent)["session"])
@@ -107,11 +163,11 @@ def _change(agents, agent, old, **fields):
     return _status(agent, entry)
 
 
-def request_join(agent, session):
-    return _request_join(agent, session)[1]
+def request_join(agent, session, *, workspace=None):
+    return _request_join(agent, session, workspace=workspace)[1]
 
 
-def _request_join(agent, session):
+def _request_join(agent, session, *, workspace=None):
     store._agent(agent)
     _session(session)
     with store._locked(exclusive=True):
@@ -121,10 +177,12 @@ def _request_join(agent, session):
         if not _reachable(agent, session):
             raise ValueError(f"This {agent} session has no live connection to AGI.")
         if entry["session"] in (None, session):
+            _remember_workspace(agent, session, workspace, entry["pending"])
             return previous, _change(agents, agent, entry, session=session, joined=True)
         pending = entry["pending"]
         if pending not in (None, session) and _reachable(agent, pending):
             raise ValueError(f"Another {agent} session is already waiting to join.")
+        _remember_workspace(agent, session, workspace, entry["session"])
         return previous, _change(agents, agent, entry, pending=session)
 
 

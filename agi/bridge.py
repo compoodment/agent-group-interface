@@ -435,7 +435,7 @@ def start(thread=None):
         finally:
             session.close()
         membership.observe('codex', thread, ttl=ACTIVITY_TTL)
-        previous, selected = membership._request_join('codex', thread)
+        previous, selected = membership._request_join('codex', thread, workspace=session.workspace)
         if running() or selected['session'] != thread:
             return status()
         return _launch_joined(thread, selected, previous)

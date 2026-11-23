@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import startup, store
+from agi import membership, startup, store
 
 
 CLAUDE = "11111111-1111-4111-8111-111111111111"
@@ -31,7 +31,7 @@ class StartupTests(unittest.TestCase):
         self.enterContext(patch.object(startup, "_terminal", return_value=("/fake/terminal", ("--title", "{title}", "-e"))))
         self.path = self.config / "autostart/agi-startup.desktop"
 
-    def membership(self, *, claude=True, codex=True):
+    def membership(self, *, claude=True, codex=True, workspaces=True):
         self.data.mkdir()
         store._atomic_json(self.data / "membership.json", {
             "version": 1,
@@ -40,6 +40,14 @@ class StartupTests(unittest.TestCase):
                 "codex": {"session": CODEX, "joined": codex, "pending": None, "revision": "2" * 32},
             },
         })
+        self.projects = {agent: self.root / f"{agent} project" for agent in store.AGENTS}
+        for path in self.projects.values():
+            path.mkdir()
+        if workspaces:
+            store._atomic_json(self.data / "session-workspaces.json", {
+                "claude": {CLAUDE: str(self.projects["claude"])},
+                "codex": {CODEX: str(self.projects["codex"])},
+            })
 
     def test_opt_in_and_disable_are_idempotent_and_keep_other_entries(self):
         self.assertEqual(startup.status(), {"enabled": False, "path": str(self.path)})
@@ -94,15 +102,19 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(commands[1][4:], ["/clients/claude", "--resume", CLAUDE,
                                           "--dangerously-load-development-channels", "server:agi"])
         self.assertEqual(commands[2][4:7], ["/clients/codex", "resume", CODEX])
-        self.assertIn("bridge start", commands[2][7])
+        self.assertEqual(commands[2][7:9], ["-C", str(self.projects["codex"])])
+        self.assertIn("bridge start", commands[2][9])
         self.assertNotIn("--dangerously-skip-permissions", commands[1])
         self.assertEqual(spawn.call_args.kwargs["env"]["PYTHONPATH"], str(self.repo))
         self.assertEqual(spawn.call_args.kwargs["env"]["AGI_DATA"], str(self.data))
+        self.assertEqual([Path(call.kwargs["cwd"]) for call in spawn.call_args_list],
+                         [Path.home(), self.projects["claude"], self.projects["codex"]])
 
     def test_left_and_already_open_sessions_keep_their_existing_state(self):
         self.membership(claude=False)
-        processes = [(["/usr/bin/python3", "-P", "-m", "agi.cli"], {"PYTHONPATH": str(self.repo), "AGI_DATA": str(self.data)}),
-                     (["/clients/codex", "-C", "/workspace", "resume", CODEX], {})]
+        processes = [(["/usr/bin/python3", "-P", "-m", "agi.cli"],
+                      {"PYTHONPATH": str(self.repo), "AGI_DATA": str(self.data)}, None),
+                     (["/clients/codex", "-C", "/workspace", "resume", CODEX], {}, None)]
         with patch.object(startup.connect, "find") as find:
             self.assertEqual(list(startup._launch_plan(processes)), [])
         find.assert_not_called()
@@ -112,8 +124,30 @@ class StartupTests(unittest.TestCase):
         with (patch.object(startup.connect, "find", side_effect=lambda agent: "/clients/codex" if agent == "codex" else None),
               contextlib.redirect_stderr(io.StringIO()) as errors):
             plan = list(startup._launch_plan([]))
-        self.assertEqual([title for title, _ in plan], ["AGI", "Codex (AGI)"])
+        self.assertEqual([title for title, _, _ in plan], ["AGI", "Codex (AGI)"])
         self.assertIn("could not reopen the saved claude", errors.getvalue())
+
+    def test_enable_backfills_live_session_directories_and_requires_missing_ones(self):
+        self.membership(workspaces=False)
+        with patch.object(startup, "_processes", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "Reopen the joined claude session"):
+                startup.enable()
+        self.assertFalse(self.path.exists())
+        processes = [(["python3", "-m", "agi.claude_channel"], {"CLAUDE_CODE_SESSION_ID": CLAUDE}, str(self.projects["claude"])),
+                     (["/clients/codex", "resume", CODEX], {}, str(self.projects["codex"]))]
+        with patch.object(startup, "_processes", return_value=processes):
+            startup.enable()
+        self.assertEqual(membership.workspace("claude", CLAUDE), str(self.projects["claude"]))
+        self.assertEqual(membership.workspace("codex", CODEX), str(self.projects["codex"]))
+
+    def test_missing_project_directory_still_allows_chat_and_the_other_agent(self):
+        self.membership()
+        self.projects["claude"].rmdir()
+        with (patch.object(startup.connect, "find", return_value="/clients/codex"),
+              contextlib.redirect_stderr(io.StringIO()) as errors):
+            plan = list(startup._launch_plan([]))
+        self.assertEqual([title for title, _, _ in plan], ["AGI", "Codex (AGI)"])
+        self.assertIn("its saved project folder is unavailable", errors.getvalue())
 
     def test_cli_status_reads_the_same_entry(self):
         startup.enable()

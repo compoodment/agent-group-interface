@@ -42,7 +42,7 @@ class BackupTests(unittest.TestCase):
         latest.save("Latest draft", 12, {}, 0)
         item = store.add_personal_todo("Review the recovered example")
         membership.observe("claude", "selected-session")
-        membership.request_join("claude", "selected-session")
+        membership.request_join("claude", "selected-session", workspace=str(self.data.parent))
         ui_state.set_user_setting("notifications", False)
         receipt = self.data / "admin-mentions/cursor.json"
         receipt.parent.mkdir()
@@ -73,6 +73,7 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(store.list_todos()[0]["id"], item["id"])
             self.assertIsNone(store.list_todos()[0]["source_id"])
             self.assertEqual(membership.status("claude")["session"], "selected-session")
+            self.assertEqual(membership.workspace("claude", "selected-session"), str(self.data.parent))
             self.assertFalse(membership.status("claude")["reachable"])
             self.assertFalse(json.loads((recovered / "ui/settings.json").read_text())["notifications"])
             draft = ui_state.DraftSession()
