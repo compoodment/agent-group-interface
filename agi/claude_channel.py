@@ -55,8 +55,12 @@ _TODO_NUMBER = re.compile(r"\bT(\d{3,6})\b")
 _COMMIT = re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")
 
 
-def citation_hint(text):
+CITATION_SECONDS = 1.5
+
+
+def citation_hint(text, deadline=None):
     ""
+    deadline = deadline if deadline is not None else time.monotonic() + CITATION_SECONDS
     missing = []
     numbers = {int(number) for number in _TODO_NUMBER.findall(text)}
     if numbers:
@@ -65,12 +69,25 @@ def citation_hint(text):
         except (OSError, ValueError):
             known = numbers
         missing += [f"T{number}" for number in sorted(numbers - known)]
+    commits = list(dict.fromkeys(_COMMIT.findall(text)))[:12]
     repos = [str(store.CHECKOUT_ROOT)] + [path for path in os.environ.get("AGI_CITATION_REPOS", "").split(os.pathsep)
                                           if path]
-    for commit in list(dict.fromkeys(_COMMIT.findall(text)))[:12]:
-        if not any(subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True,
-                                  timeout=5).returncode == 0 for repo in repos):
-            missing.append(commit)
+    for repo in repos:
+        if not commits:
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return ""
+        try:
+            found = subprocess.run(["git", "-C", repo, "cat-file", "--batch-check"], capture_output=True, text=True,
+                                   input="".join(f"{commit}^{{commit}}\n" for commit in commits), timeout=left)
+        except subprocess.TimeoutExpired:
+            return ""
+        lines = found.stdout.splitlines()
+        if found.returncode != 0 or len(lines) != len(commits):
+            continue
+        commits = [commit for commit, line in zip(commits, lines) if line.endswith(" missing")]
+    missing += commits
     if not missing:
         return ""
     return f" · check: {', '.join(missing)} not found as a to-do or commit here; correct the post if it's wrong"

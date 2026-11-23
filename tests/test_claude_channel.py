@@ -1,4 +1,5 @@
 ""
+import io
 import json
 import os
 import queue
@@ -599,6 +600,20 @@ class ChannelTest(unittest.TestCase):
             return
         made_up = self.call("chat_reply", text="see T99999 and commit 3a0f1d0 for that")
         self.assertIn("check: T99999, 3a0f1d0 not found", made_up)
+
+    def test_a_citation_check_out_of_time_still_posts_once(self):
+
+
+        from unittest import mock
+        from agi import claude_channel
+        channel = claude_channel.Channel(out=io.StringIO())
+        slow = subprocess.TimeoutExpired(["git"], 0.1)
+        with mock.patch.object(claude_channel.subprocess, "run", side_effect=slow):
+            text, error = channel.call_tool("chat_reply", {"text": "merged as 3a0f1d0"})
+        self.assertFalse(error, text)
+        self.assertRegex(text, r"^posted #\d+$")
+        self.assertEqual([m["text"] for m in self.store.read_messages()].count("merged as 3a0f1d0"), 1)
+        self.assertEqual(claude_channel.citation_hint("see 3a0f1d0", deadline=time.monotonic() - 1), "", "no time left")
 
     def test_restart_replays_unacked(self):
         user = self.store.append_message("user", "before start")
