@@ -368,6 +368,10 @@ class Composer:
         ""
         text = self.selected_text()
         self.selection = self.press = None
+        return self.copy_text(text)
+
+    def copy_text(self, text):
+        ""
         if not text.strip():
             return False
         lines = text.count("\n") + 1

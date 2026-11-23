@@ -87,10 +87,25 @@ class Source(list):
     ""
 
 
+class CodeCopy(list):
+    ""
+    label = "Copy code"
+
+    def __init__(self, segments, code):
+        super().__init__(segments + [(self.label, curses.A_UNDERLINE)])
+        self.column = sum(text_width(text) for text, _ in segments)
+        self.code = code
+
+
 def _sourced(body, info, lines, code_rows=None):
     rows = []
     for segments, (line, joint, lead) in zip(body, info):
-        if code_rows is not None and code_rows.get(line) is False:
+        code_row = code_rows.get(line) if code_rows is not None else None
+        if isinstance(code_row, range):
+            code = "\n".join(lines[code_row.start:code_row.stop])
+            rows.append(CodeCopy(segments, code) if code.strip() else segments)
+            continue
+        if code_row is False:
             rows.append(segments)
             continue
         row = Source(segments)
@@ -223,17 +238,17 @@ class Renderer:
 
     def _spans(self, text, attr=0, hangs=None, code_rows=None):
         ""
-        out, fenced, hangs = [], False, [] if hangs is None else hangs
+        out, fence_start, hangs = [], None, [] if hangs is None else hangs
         for number, line in enumerate(clean(text).split("\n")):
             if number:
                 out.append(("\n", attr))
             hangs.append([])
             if line.lstrip().startswith("```"):
-                fenced = not fenced
                 if code_rows is not None:
-                    code_rows[number] = False
+                    code_rows[number] = False if fence_start is None else range(fence_start + 1, number)
+                fence_start = number if fence_start is None else None
                 continue
-            if fenced:
+            if fence_start is not None:
                 if code_rows is not None:
                     code_rows[number] = True
                 out.append((line, self.attr["code"]))
@@ -623,6 +638,9 @@ class Renderer:
         if x < 0 or not 0 <= index < len(self.shown_rows):
             return False
         segments, right, _ = self.shown_rows[index]
+        if isinstance(segments, CodeCopy) and segments.column <= x < segments.column + len(segments.label):
+            self.copy_text(segments.code)
+            return True
         width = self.chat_width()
         if right and x >= width - text_width(right) - 1:
             self.start_reply(self.row_owners[index])

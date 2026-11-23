@@ -731,6 +731,9 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(screen.selected_text(), "see the docs and")
 
     def test_fenced_commands_show_and_copy_only_the_body(self):
+        from unittest import mock
+        from agi.ui import render
+
         script = "printf '%s\\n' 'words that wrap at this width'\n  printf '%s' '│ typed by the author'"
         screen = self.screen(("user", "How do I run it?"), ("codex", f"↪ #1 ```bash\n{script}\n```"), width=36)
         rows = self.rows(screen, 36)[2]
@@ -742,6 +745,13 @@ class SelectionTests(unittest.TestCase):
         first, last = rows[0][0], rows[-1][0]
         screen.selection = ((2, first, 0), (2, last, 35))
         self.assertEqual(screen.selected_text(), script)
+        screen.shown_rows = next(block for message, block in screen.blocks_backward(36) if message["id"] == 2)
+        screen.rows_top = 1
+        button, row = next((segments, i) for i, (segments, _, _) in enumerate(screen.shown_rows)
+                           if isinstance(segments, render.CodeCopy))
+        with mock.patch("agi.ui.clipboard.copy") as copy:
+            self.assertTrue(screen.clicked(screen.rows_top + row, button.column))
+            copy.assert_called_once_with(script)
 
     def test_only_what_the_screen_adds_copies_nothing_and_ctrl_c_still_quits(self):
         from unittest import mock
@@ -2549,6 +2559,7 @@ class ChatScreenTests(ScreenCase):
         text = screen.term.text()
         self.assertIn("Run agi show 5 now", text)
         self.assertIn("x = 1", text)
+        self.assertIn("Copy code", text)
         self.assertNotIn("│ x = 1", text)
         self.assertNotIn("```", text)
 
