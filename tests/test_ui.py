@@ -3606,6 +3606,21 @@ def resident_kb(pid):
 class ClipboardTests(ScreenCase):
     ""
 
+    def test_copy_code_pastes_the_original_lines_from_a_narrow_screen(self):
+        display = private_display(self)
+        screen = self.open(rows=20, cols=44, DISPLAY=display)
+        command = "printf '%s\\n' 'quoted argument whose long value wraps on the screen'\n\tprintf '%s' '│ ✓'"
+        screen.chat("say", "--from", "codex", f"```bash\n{command}\n```")
+        self.assertTrue(screen.until(lambda: "Copy code" in screen.term.text()))
+        lines = screen.term.text().splitlines()
+        row = next(i for i, line in enumerate(lines) if "Copy code" in line)
+        column = lines[row].index("Copy code")
+        self.assertNotIn(command.splitlines()[0], screen.term.text())
+        screen.type(f"\x1b[<0;{column + 1};{row + 1}M", 0.1)
+        screen.type(f"\x1b[<0;{column + 1};{row + 1}m", 0.1)
+        self.assertTrue(screen.until(lambda: "Copied 2 lines" in screen.term.text(), 20))
+        self.assertEqual(ask_clipboard(display, "UTF8_STRING"), command.encode())
+
     def test_the_owner_keeps_the_text_until_something_else_is_copied(self):
         from unittest import mock
         from agi.ui import clipboard
