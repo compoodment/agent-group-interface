@@ -441,20 +441,28 @@ def start(thread=None):
         return _launch_joined(thread, selected, previous)
 
 
-def _launch_joined(thread, selected, previous):
+def _launch_joined(thread, selected, previous, *, failed_revision=None):
     try:
-        return _launch_locked(thread)
+        return _launch_locked(thread, failed_revision=failed_revision)
     except (OSError, ValueError):
         membership._undo_failed_join('codex', selected, previous)
         raise
 
 
-def _launch_locked(thread):
+def _launch_locked(thread, *, failed_revision=None):
     previous = _state()
     if previous['thread'] not in (None, thread):
         retired = _retire_wake(previous)
         _reconcile_withdrawal(retired, time.time(), CodexSession)
-    _update(enabled=True, thread=thread, pid=None, status='starting', error='')
+    with store._locked(), store._file_lock(_directory() / 'state.lock'):
+        state = _state()
+        state.update(enabled=True, thread=thread, pid=None)
+        if failed_revision is not None:
+            pending = _rearmed_wake(state, failed_revision)
+            if pending is not None:
+                state['pending'] = pending
+        state.update(status='starting', error='')
+        store._atomic_json(_directory() / 'codex.json', state)
     try:
         fd = os.open(_directory() / 'codex.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
         with os.fdopen(fd, 'ab') as log:
@@ -513,7 +521,7 @@ def resume(session=None):
             client.close()
         membership.observe('codex', thread, ttl=ACTIVITY_TTL)
         previous, result = membership._resume('codex', session, expected_session=thread)
-        _launch_joined(result['session'], result, previous)
+        _launch_joined(result['session'], result, previous, failed_revision=result['revision'])
         return result
 
 
@@ -540,20 +548,26 @@ def refresh():
         return _launch_locked(thread)
 
 
-def _retry_pending(*, failed_revision=None):
+def _rearmed_wake(state, failed_revision):
 
+    pending = state['pending']
+    if not pending or not _accepts(state, pending['id'], state['thread']):
+        return None
+    if pending['kind'] == 'messages' and store._ack('codex') >= pending['through']:
+        return None
+    if failed_revision is not None and (pending.get('revision') != failed_revision or
+                                        (pending['phase'] != 'failed' and state['status'] != 'error')):
+        return None
+    return dict(pending, attempts=0, phase='prepared', retry_at=0)
+
+
+def _retry_pending(*, failed_revision=None):
     with store._locked(), store._file_lock(_directory() / 'state.lock'):
         state = _state()
-        pending = state['pending']
-        if not pending or not _accepts(state, pending['id'], state['thread']):
-            return
-        if pending['kind'] == 'messages' and store._ack('codex') >= pending['through']:
-            return
-        if failed_revision is not None and (pending.get('revision') != failed_revision or
-                                            (pending['phase'] != 'failed' and state['status'] != 'error')):
-            return
-        state.update(pending=dict(pending, attempts=0, phase='prepared', retry_at=0), error='')
-        store._atomic_json(_directory() / 'codex.json', state)
+        pending = _rearmed_wake(state, failed_revision)
+        if pending is not None:
+            state.update(pending=pending, error='')
+            store._atomic_json(_directory() / 'codex.json', state)
 
 
 def retry():

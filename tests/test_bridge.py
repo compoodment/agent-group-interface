@@ -1,8 +1,9 @@
 ""
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 import hashlib
 import importlib
+from io import StringIO
 import json
 import os
 import select
@@ -17,7 +18,7 @@ import unittest
 from unittest import mock
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import bridge, membership, reminders, store
+from agi import bridge, cli, membership, reminders, store
 from agi.codex_client import CodexSession, MAX_MESSAGE, session_id
 
 THREAD = '11111111-1111-4111-8111-111111111111'
@@ -601,6 +602,47 @@ class ProcessDeliveryTests(unittest.TestCase):
         self.cli('ack','--as','codex',str(message['id']))
         self.until(lambda:bridge.status()['pending'] is None)
         self.assertEqual(self.native.errors,[])
+
+    def persist_failed_wake(self, message):
+        membership.observe('codex', THREAD)
+        selected = membership.request_join('codex', THREAD)
+        pending = dict(id='a' * 32, kind='messages', through=message['id'], attempts=bridge.MAX_ATTEMPTS,
+                       phase='failed', retry_at=0, revision=selected['revision'])
+        bridge._update(enabled=True, thread=THREAD, pending=pending, status='error', error='No acknowledgment')
+        self.assertFalse(bridge.running())
+        return pending
+
+    def join_codex(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(cli.main(['session', 'join', 'codex']), 0)
+        return json.loads(output.getvalue())
+
+    def test_join_with_stopped_watcher_retries_the_original_failed_wake(self):
+        message = store.append_message('user', 'Pending while the watcher was stopped')
+        original = self.persist_failed_wake(message)
+        selected = self.join_codex()
+        self.assertEqual(selected['revision'], original['revision'])
+        self.until(lambda: (bridge.status()['pending'] or {}).get('phase') == 'queued')
+        queued = bridge.status()['pending']
+        self.assertEqual((queued['id'], queued['through'], queued['attempts']), (original['id'], message['id'], 1))
+        self.assertEqual(store.get_ack('codex'), 0)
+        queues = self.native.queues()
+        self.assertEqual(len(queues), 1)
+        self.assertEqual(queues[0][2], THREAD)
+        self.assertIn(original['id'], queues[0][4])
+        self.assertEqual(self.native.errors, [])
+
+    def test_join_with_stopped_watcher_clears_an_already_acknowledged_failed_wake(self):
+        message = store.append_message('user', 'Handled while the watcher was stopped')
+        original = self.persist_failed_wake(message)
+        store.set_ack('codex', message['id'])
+        selected = self.join_codex()
+        self.assertEqual(selected['revision'], original['revision'])
+        self.until(lambda: bridge.status()['pending'] is None)
+        self.assertEqual(store.get_ack('codex'), message['id'])
+        self.assertEqual(self.native.queues(), [])
+        self.assertEqual(self.native.errors, [])
 
     def test_refresh_keeps_the_session_and_pending_inbox_and_respects_stop(self):
         question = store.append_message('user', 'Pending review')
