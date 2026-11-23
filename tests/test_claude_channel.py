@@ -615,6 +615,11 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual([m["text"] for m in self.store.read_messages()].count("merged as 3a0f1d0"), 1)
         self.assertEqual(claude_channel.citation_hint("see 3a0f1d0", deadline=time.monotonic() - 1), "", "no time left")
 
+        with mock.patch.object(claude_channel.store, "list_todos", side_effect=lambda **_: time.sleep(3) or []):
+            started = time.monotonic()
+            self.assertEqual(claude_channel.citation_hint("see T99999", deadline=time.monotonic() + 0.3), "")
+            self.assertLess(time.monotonic() - started, 1.0)
+
     def test_restart_replays_unacked(self):
         user = self.store.append_message("user", "before start")
         self.start()

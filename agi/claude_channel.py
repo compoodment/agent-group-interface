@@ -64,10 +64,18 @@ def citation_hint(text, deadline=None):
     missing = []
     numbers = {int(number) for number in _TODO_NUMBER.findall(text)}
     if numbers:
-        try:
-            known = {item["id"] for item in store.list_todos(include_done=True)}
-        except (OSError, ValueError):
-            known = numbers
+
+        read = {}
+
+        def listing():
+            try:
+                read["ids"] = {item["id"] for item in store.list_todos(include_done=True)}
+            except (OSError, ValueError):
+                pass
+        worker = threading.Thread(target=listing, daemon=True)
+        worker.start()
+        worker.join(max(0.0, deadline - time.monotonic()))
+        known = read.get("ids", numbers)
         missing += [f"T{number}" for number in sorted(numbers - known)]
     commits = list(dict.fromkeys(_COMMIT.findall(text)))[:12]
     repos = [str(store.CHECKOUT_ROOT)] + [path for path in os.environ.get("AGI_CITATION_REPOS", "").split(os.pathsep)
