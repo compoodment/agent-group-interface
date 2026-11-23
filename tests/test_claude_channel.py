@@ -588,6 +588,18 @@ class ChannelTest(unittest.TestCase):
 
         self.assertEqual(notified_through(12, [row(9), row(12)]), 8)
 
+    def test_a_reply_citing_a_missing_todo_or_commit_says_so(self):
+
+        self.start()
+        head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=7", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+        real = self.call("chat_reply", text=f"merged as {head}")
+        self.assertNotIn("not found", real)
+        if not any(c.isalpha() for c in head):
+            return
+        made_up = self.call("chat_reply", text="see T99999 and commit 3a0f1d0 for that")
+        self.assertIn("check: T99999, 3a0f1d0 not found", made_up)
+
     def test_restart_replays_unacked(self):
         user = self.store.append_message("user", "before start")
         self.start()

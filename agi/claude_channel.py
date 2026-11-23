@@ -1,5 +1,6 @@
 ""
 import json
+import re
 import os
 import select
 import subprocess
@@ -48,6 +49,31 @@ def todo_hint(hint):
         return ""
     return (f" · question: \"{hint['candidate']}\" sounds like a commitment for later. If it is one and isn't done "
             f"or recorded yet: agi todo add --source {hint['source_id']} …")
+
+
+_TODO_NUMBER = re.compile(r"\bT(\d{3,6})\b")
+_COMMIT = re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")
+
+
+def citation_hint(text):
+    ""
+    missing = []
+    numbers = {int(number) for number in _TODO_NUMBER.findall(text)}
+    if numbers:
+        try:
+            known = {item["id"] for item in store.list_todos(include_done=True)}
+        except (OSError, ValueError):
+            known = numbers
+        missing += [f"T{number}" for number in sorted(numbers - known)]
+    repos = [str(store.CHECKOUT_ROOT)] + [path for path in os.environ.get("AGI_CITATION_REPOS", "").split(os.pathsep)
+                                          if path]
+    for commit in list(dict.fromkeys(_COMMIT.findall(text)))[:12]:
+        if not any(subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True,
+                                  timeout=5).returncode == 0 for repo in repos):
+            missing.append(commit)
+    if not missing:
+        return ""
+    return f" · check: {', '.join(missing)} not found as a to-do or commit here; correct the post if it's wrong"
 
 
 def log(text):
@@ -280,7 +306,12 @@ class Channel(StdioServer):
                 except OSError as error:
                     return (f"error: {error} · it may have been posted; to retry without a second copy, send the same "
                             f"text with request_id {request_id}"), True
-                return f"posted #{row['id']}{task_hint(row.get('task_hint'))}{todo_hint(row.get('todo_hint'))}", False
+                try:
+                    cited = citation_hint(text)
+                except (OSError, subprocess.SubprocessError) as error:
+                    cited, _ = "", log(f"citation check skipped: {error}")
+                return (f"posted #{row['id']}{task_hint(row.get('task_hint'))}{todo_hint(row.get('todo_hint'))}"
+                        f"{cited}"), False
             if name == "chat_ack":
                 store.set_ack(AGENT, args.get("id"))
                 return f"acked {args['id']}{self.holding()}", False
