@@ -275,38 +275,34 @@ class Controller:
             return 1
 
 
-        current = _state()
-        if not current['enabled']:
-            self.session.close()
-            return None
-        if (current['pending'] != pending or current.get('probe_requested') != state.get('probe_requested')
-                or store.get_ack('codex') != ack or store.guard_status()['blocked']
-                or not membership.can_deliver('codex', state['thread'], revision=revision)):
-            self.session.close()
-            return 0
-        if pending is None:
-            probe = state.get('probe_requested')
-            pending = dict(id=probe or uuid.uuid4().hex, kind='probe' if probe else 'messages',
-                           through=ack if probe else unread[-1]['id'], attempts=0,
-                           phase='prepared', retry_at=now, revision=revision)
-        if now < pending.get('retry_at', 0):
-            self.session.close()
-            return min(ACTIVITY_REFRESH, pending['retry_at'] - now)
-        if pending['attempts'] >= MAX_ATTEMPTS:
-            _update(pending=dict(pending, phase='failed'), status='error',
-                    error='Wake ended without acknowledgment; use bridge retry or rejoin')
-            return ACTIVITY_REFRESH
-
-
-        pending = dict(pending, attempts=pending['attempts']+1, phase='prepared', retry_at=now+RETRY_SECONDS)
-        with store._locked(exclusive=True):
+        with store._locked(exclusive=True), store._file_lock(_directory() / 'state.lock'):
             current = _state()
-            if (not current['enabled'] or current['thread'] != state['thread']
+            if not current['enabled']:
+                self.session.close()
+                return None
+            if (current['thread'] != state['thread'] or current['pending'] != pending
+                    or current.get('probe_requested') != state.get('probe_requested')
                     or not membership.can_deliver('codex', state['thread'], revision=revision)
-                    or current['pending'] != state['pending']
-                    or current.get('probe_requested') != state.get('probe_requested')):
+                    or store._ack('codex') != ack or store._guard_state(store._records())[0]['blocked']):
+                self.session.close()
                 return 0
-            _update(pending=pending, probe_requested=None)
+            if pending is None:
+                probe = state.get('probe_requested')
+                pending = dict(id=probe or uuid.uuid4().hex, kind='probe' if probe else 'messages',
+                               through=ack if probe else unread[-1]['id'], attempts=0,
+                               phase='prepared', retry_at=now, revision=revision)
+            if now < pending['retry_at']:
+                self.session.close()
+                return min(ACTIVITY_REFRESH, pending['retry_at'] - now)
+            if pending['attempts'] >= MAX_ATTEMPTS:
+                current.update(pending=dict(pending, phase='failed'), status='error',
+                               error='Wake ended without acknowledgment; use bridge retry or rejoin')
+                store._atomic_json(_directory() / 'codex.json', current)
+                return ACTIVITY_REFRESH
+
+            pending = dict(pending, attempts=pending['attempts']+1, phase='prepared', retry_at=now+RETRY_SECONDS)
+            current.update(pending=pending, probe_requested=None)
+            store._atomic_json(_directory() / 'codex.json', current)
         try:
             warning = self.enqueue(state['thread'], pending)
         except (OSError, subprocess.TimeoutExpired) as error:

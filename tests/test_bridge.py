@@ -1,6 +1,6 @@
 ""
 import base64
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import hashlib
 import importlib
 from io import StringIO
@@ -163,6 +163,40 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertIsNone(bridge._state()['pending'])
         self.assertEqual(store.get_ack('codex'), message['id'])
+
+    def tick_with_change_before_admission(self, change):
+        original = store._locked
+        injected = False
+
+        @contextmanager
+        def locked(exclusive=False):
+            nonlocal injected
+            if exclusive and not injected:
+                injected = True
+                change()
+            with original(exclusive=exclusive):
+                yield
+
+
+        with mock.patch.object(self.controller, '_observe'), mock.patch.object(store, '_locked', locked):
+            self.controller.tick()
+        self.assertTrue(injected)
+
+    def test_ack_before_admission_does_not_queue_an_already_handled_message(self):
+        message = self.user()
+        self.tick_with_change_before_admission(lambda: store.set_ack('codex', message['id']))
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(bridge._state()['pending'])
+        self.assertEqual(store.get_ack('codex'), message['id'])
+
+    def test_pause_before_admission_does_not_queue_unread_messages(self):
+        message = self.user()
+        self.tick_with_change_before_admission(lambda: store.set_policy('paused'))
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(bridge._state()['pending'])
+        self.assertTrue(store.guard_status()['blocked'])
+        self.assertEqual(store.get_ack('codex'), 0)
+        self.assertEqual(store.read_messages(limit=1), [message])
 
     def test_disable_during_native_status_does_not_queue(self):
         self.user()
