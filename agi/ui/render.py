@@ -1170,8 +1170,8 @@ class Renderer:
                                      + (["n makes it next"] if opened["result"] is None else []) + ["Esc back"])
             if text_width(hint) > width - 2:
                 hint = more + " · ".join((["↑↓"] if scrolls else []) + [f"Enter #{opened['source_id']}"]
-                                         + (["o report"] if report else [])
-                                         + (["n next"] if opened["result"] is None else []) + ["Esc"])
+                                         + (["Ctrl+O report"] if report else [])
+                                         + (["Ctrl+N next"] if opened["result"] is None else []) + ["Esc"])
             said = self.todo_said or (hint, "dim")
             return rule + [(fit(text, width - 2), style) for text, style in shown] + [(fit(said[0], width - 2), said[1])]
         hint = self.todo_said or ("↑ ↓ choose · Enter opens it · Ctrl+A adds one · Esc back to typing", "dim")

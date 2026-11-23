@@ -1646,7 +1646,7 @@ class Composer:
             here = ids.index(self.todo_focus) if self.todo_focus in ids else 0
             self.todo_focus = ids[(here + (1 if key == curses.KEY_DOWN else -1)) % len(ids)]
             return True
-        if key == "n" and opened and opened["result"] is None and self.todo_open in ids:
+        if key == "\x0e" and opened and opened["result"] is None and self.todo_open in ids:
 
 
 
@@ -1659,7 +1659,7 @@ class Composer:
                 except (OSError, ValueError) as error:
                     self.next_todo_result(None, error)
             return True
-        if key == "o" and opened:
+        if key == "\x0f" and opened:
             if opened.get("reference"):
                 self.open_link(opened["reference"])
             else:

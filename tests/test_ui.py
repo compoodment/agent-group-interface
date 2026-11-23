@@ -1857,8 +1857,11 @@ class TaskTests(unittest.TestCase):
         last = [text for text, _ in screen.todo_view(50, 8)]
         self.assertIn("from #4016 · see", " ".join(last))
         self.assertFalse(last[-1].startswith("↓"), last)
-        self.assertIn("o report", last[-1])
-        self.assertTrue(screen.todo_key("o"))
+        self.assertIn("Ctrl+O report", last[-1])
+        self.assertFalse(screen.todo_key("o"), "a typed o goes to the box, even in an opened to-do")
+        screen.enter_todo()
+        screen.todo_focus = screen.todo_open = long["id"]
+        self.assertTrue(screen.todo_key("\x0f"))
         self.assertEqual(opened, [long["reference"]])
         screen.escape()
         long["reference"] = None
@@ -1963,13 +1966,19 @@ class TaskTests(unittest.TestCase):
         screen.enter_todo()
         screen.todo_key(curses.KEY_DOWN)
         self.assertTrue(screen.todo_key("\r"))
+        with mock.patch.object(store, "set_next_todo") as typed:
+            self.assertFalse(screen.todo_key("n"))
+        typed.assert_not_called()
+        screen.enter_todo()
+        screen.todo_key(curses.KEY_DOWN)
+        self.assertTrue(screen.todo_key("\r"))
         with mock.patch.object(store, "set_next_todo", return_value={"id": 1, "owner": "codex"}) as picked:
-            self.assertTrue(screen.todo_key("n"))
+            self.assertTrue(screen.todo_key("\x0e"))
         picked.assert_called_once_with(store.USER, 1)
         self.assertEqual(screen.todo_view(80, 10)[-1], ("T1 is codex's next", "dim"))
         jobs = []
         screen.writer = mock.Mock(submit=lambda *job: jobs.append(job))
-        self.assertTrue(screen.todo_key("n"))
+        self.assertTrue(screen.todo_key("\x0e"))
         self.assertEqual(jobs, [("todo-next", store.set_next_todo, store.USER, 1)])
         self.assertEqual(screen.todo_view(80, 10)[-1], ("Marking T1 next…", "dim"))
         screen.next_todo_result(None, ValueError("Only the owner or exampleuser can change the next to-do"))
