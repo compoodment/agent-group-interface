@@ -418,11 +418,12 @@ class BridgeTests(unittest.TestCase):
 
     def test_code_and_quoted_mentions_do_not_wake_but_real_mentions_do(self):
         store.set_policy("custom", limit=100, window_s=60, duration_s=3600)
-        for text in ('`@codex` is an example', '> @all quoted', '```\n@codex\n```'):
+        for text in ('`@codex` is an example', '> @all quoted', '```\n@codex\n```',
+                     ' \t@codex code', 'Team contact: support-@codex.example'):
             store.append_message('claude', text)
             self.controller.tick()
         self.assertEqual(self.calls, [])
-        store.append_message('claude', '@codex please review')
+        store.append_message('claude', '(@codex), please review')
         self.controller.tick()
         self.assertEqual(len(self.calls), 1)
 

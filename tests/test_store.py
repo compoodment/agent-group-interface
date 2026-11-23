@@ -580,8 +580,10 @@ class StoreTests(StoreFixture):
     def test_quoted_and_partial_mentions_do_not_assign_a_task(self):
         examples = ['what does `@claude` mean?', '``@claude`` is code',
                     '```text\n@claude\n```', '~~~\n@claude\n~~~~',
-                    '> @claude old quotation', '    @claude code',
-                    'mail@claude.example', '@claude-old', r'\@claude literal']
+                    '> @claude old quotation', '    @claude code', '\t@claude code',
+                    ' \t@claude code', '  \t@claude code', '   \t@claude code',
+                    'mail@claude.example', 'team-@claude.example', 'ops+@ClAuDe.example.org',
+                    '@claude-old', r'\@claude literal']
         for text in examples:
             with self.subTest(text=text):
                 self.assertEqual(store.mentioned_agents(text), set())
@@ -593,6 +595,9 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.mentioned_agents('@all please act'), {'claude', 'codex'})
         self.assertEqual(store.mentioned_agents('`@claude` example; @codex act'), {'codex'})
         self.assertEqual(store.mentioned_agents('```\n@codex unclosed'), set())
+        for text in ('(@claude), please act', '+@claude please act', 'again-@claude.', '   @claude please act'):
+            with self.subTest(text=text):
+                self.assertEqual(store.mentioned_agents(text), {'claude'})
 
     def test_inline_code_uses_whole_backtick_runs(self):
         self.assertEqual(store.mentioned_agents('prefix `` @codex ` text ``'), set())
@@ -610,7 +615,9 @@ class StoreTests(StoreFixture):
             ('@CoDeX please check', 'codex', True),
             ('@all please check', 'claude', False),
             ('`@codex` is an example', 'codex', False),
+            ('Contact ops+@codex.example; (@claude), please check', 'codex', False),
             ('@you this is ready', store.USER, True),
+            ('Contact ops+@user.example.', store.USER, False),
             (f"↪ #{codex['id']} response", 'codex', True),
             (f"↪ #{user['id']} response", 'codex', False),
             (f"↪ #{claim['id']} response", 'codex', False),

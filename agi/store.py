@@ -1128,15 +1128,21 @@ def _prose_lines(text, *, keep_inline_code=False):
         if match:
             fence = (match[1][0], len(match[1]))
             continue
-        if line.lstrip().startswith('>') or line.startswith(('    ', '\t')):
+        if line.lstrip().startswith('>') or line[:4].expandtabs(4).startswith('    '):
             continue
         yield line if keep_inline_code else _without_inline_code(line)
 
 
 def mentioned(text, names):
     ""
-    pattern = r"(?<![\w.\\])@(" + "|".join(re.escape(name) for name in names) + r")(?![\w-])"
-    return {name.lower() for name in re.findall(pattern, '\n'.join(_prose_lines(text)), re.I)}
+    if '@' not in text:
+        return set()
+    alternatives = "|".join(re.escape(name) for name in names)
+
+    address = rf"(?<![\w.+-])\w[\w.+-]*@(?:{alternatives})\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?![\w-])"
+    mention = rf"(?<![\w.\\])@({alternatives})(?![\w-])"
+    matches = re.finditer(f"{address}|{mention}", '\n'.join(_prose_lines(text)), re.I)
+    return {match[1].lower() for match in matches if match[1] is not None}
 
 
 def _reply_id(text):
