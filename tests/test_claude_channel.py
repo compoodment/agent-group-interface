@@ -412,20 +412,22 @@ class ChannelTest(unittest.TestCase):
 
         marker = Path(self.directory.name) / "held"
         self.env.update(CHANNEL_QUIET_S="8", CHANNEL_HOLD_S="10", AGI_TEST_HELD=str(marker))
-        source = self.relaunch_from_a_copy()
-        code = source.read_text()
-        source.write_text(code.replace("                held += fresh\n",
-            "                held += fresh\n                __import__('pathlib').Path(__import__('os').environ"
-            "['AGI_TEST_HELD']).write_text(str(len(held)))\n", 1))
-        time.sleep(1.0)
+
+        def instrument(copy):
+            source = copy / "agi" / "claude_channel.py"
+            source.write_text(source.read_text().replace("                held += fresh\n",
+                "                held += fresh\n                __import__('pathlib').Path(__import__('os').environ"
+                "['AGI_TEST_HELD']).write_text(' '.join(str(m['id']) for m in held))\n", 1))
+            return copy
+        source = self.relaunch_from_a_copy(run_from=instrument)
         self.start()
         self.store.append_message("user", "@claude delivered first")
         self.assertIn("delivered first", json.dumps(self.notification(ARRIVES)))
-        self.store.append_message("codex", "peer note while held")
+        peer = self.store.append_message("codex", "peer note while held")
         deadline = time.time() + 10
-        while time.time() < deadline and not marker.exists():
+        while time.time() < deadline and str(peer["id"]) not in (marker.read_text().split() if marker.exists() else []):
             time.sleep(0.1)
-        self.assertTrue(marker.exists(), "the peer message is held, not sent")
+        self.assertIn(str(peer["id"]), marker.read_text().split(), "the peer message itself is held, not sent")
         code = source.read_text()
         source.write_text(code.replace('TOOLS = [\n', 'TOOLS = [\n    tool("chat_probe", "New code.", {}),\n', 1))
         deadline = time.time() + 20
