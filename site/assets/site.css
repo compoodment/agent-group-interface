@@ -195,3 +195,9 @@ kbd { font: 500 .8em/1 "JetBrains Mono", ui-monospace, monospace; border: 1px so
   .toc-phone a { min-height: 40px; display: flex; align-items: center; text-decoration: none; }
 }
 @media print { .top, .foot, .skip { display: none; } }
+
+
+@media (max-width: 480px) {
+  .top nav a { min-height: 44px; }
+  .shot figcaption a { display: inline-block; padding: 12px 3px; margin: -12px -3px; }
+}
