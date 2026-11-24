@@ -594,6 +594,8 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(spans["Skills: test-runs, release-readiness"], 1 << 21)
         self.assertEqual(dict(self.spans("Skills are fun"))["Skills are fun"], 0)
 
+        self.assertEqual(dict(self.spans("Done.\nskills: test-runs"))["skills: test-runs"], 1 << 21)
+
     def test_wrapped_rows_keep_list_and_quote_hangs_and_leave_code_plain(self):
 
         self.spans("")
