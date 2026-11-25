@@ -1386,10 +1386,19 @@ class Composer:
             ago = "not yet" if spoke is None else self._ago(spoke)
             timing, kind = self._timing(agent)
             rows.append((f"{agent}: {state} · {unread} unread · spoke {ago}{timing}", kind))
+            if self.todo_list is not None:
+                rows.append((self.next_row(agent), "dim"))
             connection = self.connection_row(agent)
             if connection:
                 rows.append(connection)
         return rows
+
+    def next_row(self, agent):
+        ""
+        chosen = next((todo for todo in self.todo_list if todo["owner"] == agent and todo.get("is_next")), None)
+        if chosen is None:
+            return "  no next set"
+        return f"  next: T{chosen['id']} {' '.join(clean(chosen['title']).split())}"
 
     def connection_row(self, agent):
         ""

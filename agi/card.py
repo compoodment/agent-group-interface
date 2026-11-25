@@ -26,6 +26,12 @@ def _first_line(text, width=80):
     return line if len(line) <= width else line[:width - 1] + "…"
 
 
+def _next(todos, owner):
+    ""
+    chosen = next((item for item in todos if item["owner"] == owner and item.get("is_next")), None)
+    return f"T{chosen['id']} {_first_line(chosen['title'], 60)}" if chosen else "no next set"
+
+
 TODOS_SHOWN = 3
 DECISIONS_SHOWN = 3
 NEXT_ACTION_LINES = 4
@@ -61,7 +67,11 @@ def card(agent):
 
 
     end_of_today = now.replace(hour=23, minute=59, second=59).timestamp()
-    todos = [item for item in store.list_todos() if item["next_actor"] == agent]
+    every = store.list_todos()
+
+
+    lines.append(f"Your Next: {_next(every, agent)}")
+    todos = [item for item in every if item["next_actor"] == agent]
     todos.sort(key=lambda item: (not item.get("is_next"),
                                  not (item["due_at"] and item["due_at"] <= end_of_today),
                                  -item["id"]))
@@ -100,9 +110,7 @@ def card(agent):
         ago = max(0, int((now - datetime.datetime.fromisoformat(theirs["ts"]).replace(tzinfo=None)).total_seconds() // 60))
         words = re.sub(r"^↪ #[0-9]+\s*", "", theirs["text"])
         lines.append(f"  {other}'s last update: #{theirs['id']}, {ago} min ago: {_first_line(words, 66)}")
-    their_next = next((item for item in store.list_todos() if item["next_actor"] == other and item.get("is_next")), None)
-    if their_next:
-        lines.append(f"  {other}'s Next: T{their_next['id']} {_first_line(their_next['title'], 60)}")
+    lines.append(f"  {other}'s Next: {_next(every, other)}")
     handed = [task for task in tasks if task["state"] == "released" and task.get("handoff_to") == agent]
     for task in handed:
         lines.append(f"  handed to you: #{task['id']} {_first_line(task['text'], 60)}")

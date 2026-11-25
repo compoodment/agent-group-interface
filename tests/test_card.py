@@ -78,6 +78,23 @@ class CardTests(unittest.TestCase):
         self.assertIn(f"#{question} AGI: 1a (in #{answer})", shown)
         self.assertIn(f"codex holds:\n  #{request} @codex please take the release", shown)
 
+    def test_each_agents_explicit_next_or_none_set(self):
+
+
+        self.agi("say", "--from", "user", "a request")
+        shown = self.card()
+        self.assertIn("Your Next: no next set", shown)
+        self.assertIn("codex's Next: no next set", shown)
+        added = json.loads(self.agi("todo", "add", "--as", "codex", "--owner", "codex", "--source", "1",
+                                    "--project", "AGI", "--title", "Codex's picked step", "--next-action", "ask",
+                                    "--next-actor", "user"))
+        self.agi("todo", "next", "--as", "codex", str(added["id"]))
+        self.assertIn(f"codex's Next: T{added['id']} Codex's picked step", self.card())
+        self.assertIn(f"Your Next: T{added['id']} Codex's picked step", self.card("codex"))
+        self.assertIn("Your Next: no next set", self.card())
+        self.agi("todo", "next", "--as", "codex", "--clear")
+        self.assertIn("codex's Next: no next set", self.card())
+
     def test_a_reply_to_an_older_message_counts_as_unread(self):
 
         self.agi("say", "--from", "codex", "which one?")

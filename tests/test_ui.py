@@ -1055,15 +1055,41 @@ class DraftEditingTests(unittest.TestCase):
 class WhoTests(unittest.TestCase):
     ""
 
-    def rows(self, timings, mode=None, state="idle"):
+    def rows(self, timings, mode=None, state="idle", todos=None, everything=False):
         from unittest import mock
         from agi import store
         screen = ChipTests.screen(self)
         screen.presence, screen.messages = {"claude": {"state": state}}, []
         screen.guard = {"mode": mode, "blocked": mode in ("paused", "wait")}
+        screen.todo_list = todos
         with mock.patch.object(store, "get_ack", lambda agent: 0), \
                 mock.patch.object(store, "wake_timing", lambda agent: timings.get(agent, {}), create=True):
-            return dict(zip(store.AGENTS, screen.who()))
+            rows = screen.who()
+        if everything:
+            return rows
+        return {agent: next(row for row in rows if row[0].startswith(f"{agent}:")) for agent in store.AGENTS}
+
+    @staticmethod
+    def todo(number, owner, title, is_next):
+        return {"id": number, "owner": owner, "title": title, "is_next": is_next, "result": None}
+
+    def test_each_agent_shows_its_explicit_next_or_that_none_is_set(self):
+
+        todos = [self.todo(41, "claude", "Older one", False), self.todo(42, "claude", "Build the\n  thing", True),
+                 self.todo(43, "codex", "Codex's own, not picked", False)]
+        rows = self.rows({}, todos=todos, everything=True)
+        self.assertEqual(rows[rows.index(self.rows({}, todos=todos)["claude"]) + 1],
+                         ("  next: T42 Build the thing", "dim"))
+        self.assertEqual(rows[rows.index(self.rows({}, todos=todos)["codex"]) + 1], ("  no next set", "dim"))
+
+    def test_someone_elses_next_is_not_an_agents_own(self):
+        rows = self.rows({}, todos=[self.todo(7, "codex", "Codex's pick", True)], everything=True)
+        self.assertEqual([text for text, _ in rows if text.startswith(("  next: ", "  no next set"))],
+                         ["  no next set", "  next: T7 Codex's pick"])
+
+    def test_no_next_row_before_the_to_dos_have_loaded(self):
+        rows = self.rows({}, todos=None, everything=True)
+        self.assertFalse([text for text, _ in rows if "next" in text], rows)
 
     def test_each_agent_gets_a_row_with_its_last_and_slowest_times(self):
         rows = self.rows({"claude": {"last": {"id": 1604, "wake_s": 2, "ack_s": 40},
