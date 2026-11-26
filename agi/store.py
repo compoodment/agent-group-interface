@@ -2502,6 +2502,17 @@ def _wake_samples(cursor):
     return result
 
 
+def _wake_endpoint(message, agent):
+    ""
+    if message["sender"] == agent:
+        return False
+    if message["kind"] == "msg":
+        return True
+    if message.get("todo_ready"):
+        return message["todo_event"]["actor"] == agent
+    return message.get("handoff_to") == agent or (message.get("task_revocation") or {}).get("owner") == agent
+
+
 def woke(agent, message_id, *, first_id=None, queued_at=None):
     ""
     _agent(agent)
@@ -2514,8 +2525,7 @@ def woke(agent, message_id, *, first_id=None, queued_at=None):
         records = _records()
         end = bisect_right(records, message_id, key=lambda message: message["id"])
         message = records[end-1] if end else None
-        if (message is None or message["id"] != message_id or message["kind"] != "msg"
-                or message["sender"] == agent):
+        if message is None or message["id"] != message_id or not _wake_endpoint(message, agent):
             raise ValueError("Wake position must refer to an incoming message")
         cursor = _cursor(agent)
         samples = _wake_samples(cursor)

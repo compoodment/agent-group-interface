@@ -1455,6 +1455,44 @@ class StoreTests(StoreFixture):
         self.assertIsNone(result["oldest_unacked"])
         self.assertEqual(store.wake_timing("claude")["recent"], [])
 
+    def test_wake_receipt_for_a_ready_todo_is_only_for_the_recipient(self):
+        source = self.user("Check both candidates")["id"]
+        first = store.add_todo("codex", source, "AGI", "First check", "codex", "Run the first check.")
+        second = store.add_todo("claude", source, "AGI", "Second check", "claude", "Run after the first.",
+                                wait_for=f"todo:{first['id']}", next_actor="claude")
+        store.complete_todo("codex", first["id"], first["revision"], "Passed.")
+        ready, = store.dispatch_todo_waiters()
+
+        with self.assertRaisesRegex(ValueError, "incoming message"):
+            store.woke("claude", second["id"])
+        with self.assertRaisesRegex(ValueError, "incoming message"):
+            store.woke("codex", ready["id"])
+        store.woke("claude", ready["id"])
+        self.assertEqual(store.wake_ranges("claude"), ((ready["id"], ready["id"]),))
+
+    def test_wake_receipt_for_a_named_handoff_is_only_for_the_recipient(self):
+        source = self.user("@codex build it")["id"]
+        store.take_task("codex", source)
+        handoff = store.release_task("codex", source, handoff_to="claude",
+                                     result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+
+        with self.assertRaisesRegex(ValueError, "incoming message"):
+            store.woke("codex", handoff["id"])
+        store.woke("claude", handoff["id"], first_id=source)
+        store.set_ack("claude", handoff["id"])
+        self.assertEqual(store.wake_ranges("claude"), ((source, handoff["id"]),))
+        self.assertIsNotNone(store.wake_timing("claude")["last"]["ack_s"])
+
+    def test_wake_receipt_for_revoked_claim_is_for_its_previous_owner(self):
+        source = self.user("@codex build it")["id"]
+        claim = store.take_task("codex", source)
+        revoked = store.release_task_claim(source, claim["id"])
+
+        with self.assertRaisesRegex(ValueError, "incoming message"):
+            store.woke("claude", revoked["id"])
+        store.woke("codex", revoked["id"])
+        self.assertEqual(store.wake_ranges("codex"), ((revoked["id"], revoked["id"]),))
+
     def test_wake_receipts_are_bounded_and_allow_late_queue_receipts(self):
         self.fixture_log('2026-11-16.jsonl', range(1, 22))
         posted = store._timestamp(store.read_messages()[0], None)
