@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from agi import __version__, delivery_probe, evidence, help_docs, membership, reminders, store, updates
@@ -15,8 +16,10 @@ from agi.mcp_stdio import MAX_REQUEST, StdioServer, tool
 
 REACH_EVERY = 30
 AGENT = "claude"
-QUIET = float(os.environ.get("CHANNEL_QUIET_S", 45))
-HOLD = float(os.environ.get("CHANNEL_HOLD_S", 120))
+
+
+HOLD_MAX_S = float(os.environ.get("CHANNEL_HOLD_MAX_S", 3600))
+HOLD_MAX_COUNT = int(os.environ.get("CHANNEL_HOLD_MAX_COUNT", 20))
 SETTLE = float(os.environ.get("CHANNEL_SETTLE_S", 0.5))
 SETTLE_MAX = 2.0
 CODE_CHECK_S = float(os.environ.get("CHANNEL_CODE_CHECK_S", 5))
@@ -117,6 +120,10 @@ def block(message):
     if (revoked := message.get("task_revocation")) and revoked.get("owner") == AGENT:
         text = (f"The person took #{revoked['task_id']} back from you: you no longer hold it. "
                 "Stop working on it unless they ask again.")
+    elif handed_over(message):
+        number = text.removeprefix("task:")
+        said = message.get("note") or message.get("result")
+        text = f"{message['sender']} handed request #{number} to you: it's yours now." + (f"\n{said}" if said else "")
     lines = [f"#{message['id']} {message['sender']}{tag}:", text]
     for ref in message.get("attachments", ()):
         lines.append(f"Image attachment {ref['width']} × {ref['height']}  {store.attachment_path(ref)}")
@@ -137,6 +144,82 @@ def urgent(message):
     ""
     return (message["sender"] == "user" or store.addressed_to(message, AGENT)
             or taken_back(message))
+
+
+def handed_over(message):
+    ""
+    return (message["kind"] == "release" and message.get("handoff_to") == AGENT and message["sender"] != AGENT
+            and not message.get("done"))
+
+
+def wakes(message):
+    ""
+    return urgent(message) or handed_over(message)
+
+
+def carried(message):
+    ""
+    if taken_back(message) or handed_over(message):
+        return True
+    reminder = any(key in message for key in ("task_reminder_ids", "todo_ready", "todo_check", "todo_answer"))
+    return (message["sender"] != AGENT and (message["kind"] == "msg" or bool(message.get("todo_ready")))
+            and (not reminder or urgent(message)))
+
+
+def posted_at(message, fallback):
+    try:
+        return datetime.fromisoformat(message["ts"]).timestamp()
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return fallback
+
+
+class Hold:
+    ""
+
+    def __init__(self):
+        self.held, self.last, self.called, self.draining = [], 0.0, None, False
+
+    def add(self, rows, now):
+        ""
+        fresh = [message for message in rows if carried(message)]
+        if fresh:
+            self.held += fresh
+            self.last = now
+            if self.called is None and any(wakes(message) for message in fresh):
+                self.called = now
+        return fresh
+
+    def call(self, now):
+        ""
+        if self.held and self.called is None:
+            self.called = self.last = now
+
+    def due(self, now):
+        if not self.held:
+            return None
+        if self.draining or len(self.held) >= HOLD_MAX_COUNT:
+            return now
+        capped = posted_at(self.held[0], self.last) + HOLD_MAX_S
+        if self.called is None:
+            return capped
+        return min(capped, self.last + SETTLE, self.called + SETTLE_MAX)
+
+    def take(self):
+        ""
+        batch, self.held = split(self.held)
+        self.draining = bool(self.held)
+        if not self.held:
+            self.called = None
+        return batch
+
+    def drop_through(self, acked):
+        ""
+        self.held = [message for message in self.held if message["id"] > acked]
+        if not self.held:
+            self.clear()
+
+    def clear(self):
+        self.held, self.called, self.draining = [], None, False
 
 
 def taken_back(message):
@@ -228,15 +311,12 @@ class Channel(StdioServer):
             log(f"cannot read ack: {error}")
             delivered = 0
         delivered = self.delivered = max(delivered, self.resumed_from)
-        held, first, last, called = [], 0.0, 0.0, None
-
-        def due():
-            soon = min(first + HOLD, last + QUIET)
-            return soon if called is None else min(soon, last + SETTLE, called + SETTLE_MAX)
+        hold = Hold()
 
         while not self.stopping.is_set():
             now = time.monotonic()
-            wait = 25.0 if not held else max(0.05, due() - now)
+            due = hold.due(time.time())
+            wait = 25.0 if due is None else max(0.05, due - time.time())
             if self.away:
                 wait = min(wait, 1.0)
             if now - self.reached >= REACH_EVERY:
@@ -258,50 +338,48 @@ class Channel(StdioServer):
             if not self.joined():
                 if rows:
                     delivered = self.delivered = rows[-1]["id"]
-                held, called, self.away = [], None, True
+                hold.clear()
+                self.away = True
                 self.nudge(rows)
                 continue
             self.nudged = False
             self.answer_probe()
+            rejoined = self.away
             if self.away:
                 self.away = False
                 delivered = self.delivered = self.ack()
                 rows = store.read_messages(delivered)
-                called = time.monotonic()
                 waiting = self.waiting()
                 self.preface = (f"{waiting} message{'s' if waiting != 1 else ''} arrived while this session was "
                                 "away.\n\n" if waiting else "")
-            fresh = []
-            for message in rows:
-                delivered = max(delivered, message["id"])
-                reminder = any(key in message for key in ("task_reminder_ids", "todo_ready", "todo_check", "todo_answer"))
-                if taken_back(message) or (message["sender"] != AGENT
-                                           and (message["kind"] == "msg" or message.get("todo_ready"))
-                                           and (not reminder or urgent(message))):
-                    fresh.append(message)
-            now = time.monotonic()
-            if fresh:
-                first = first if held else now
-                last = now
-                held += fresh
-                if called is None and any(urgent(m) for m in fresh):
-                    called = now
+            if rows:
+                delivered = max(delivered, rows[-1]["id"])
+            now = time.time()
+            hold.add(rows, now)
+            if rejoined and hold.held:
+                hold.call(now)
+            hold.drop_through(self.ack())
             with self._delivery:
-                self.mark(delivered, held)
-            if held and now >= due():
-                batch, held = split(held)
-                if not held:
-                    called = None
+                self.mark(delivered, hold.held)
+            due = hold.due(now)
+            if due is not None and now >= due:
                 if not self.still_joined():
-                    held, called, self.away = [], None, True
+                    hold.clear()
+                    self.away = True
                     continue
                 with self._delivery:
+                    hold.drop_through(self.ack())
+                    due = hold.due(now)
+                    if due is None or now < due:
+                        self.mark(delivered, hold.held)
+                        continue
+                    batch = hold.take()
                     try:
                         self.notify(batch)
                     except Exception as error:
                         log(f"notify failed: {error}")
                         return
-                    self.mark(delivered, held)
+                    self.mark(delivered, hold.held)
                 try:
                     store.woke(AGENT, batch[-1]["id"], first_id=batch[0]["id"])
                 except Exception as error:
@@ -339,7 +417,8 @@ class Channel(StdioServer):
                 return (f"posted #{row['id']}{task_hint(row.get('task_hint'))}{todo_hint(row.get('todo_hint'))}"
                         f"{cited}"), False
             if name == "chat_ack":
-                store.set_ack(AGENT, args.get("id"))
+                with self._delivery:
+                    store.set_ack(AGENT, args.get("id"))
                 return f"acked {args['id']}{self.holding()}", False
             if name == "chat_release_notes":
                 value = (dict(acked=updates.acknowledge_release(AGENT, args["version"])) if "version" in args
