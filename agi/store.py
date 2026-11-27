@@ -2450,7 +2450,9 @@ def _write_turn(agent, state, source, session, membership_revision, token, ttl):
         elif expired:
             details, result = {}, {"transition": None}
         else:
-            transition = dict(scope, agent=agent, at=now, ends=token)
+            through = max((tail[0]["id"] for path in CHAT_DIR.glob("*.jsonl")
+                           if (tail := _file_tail(path, 1))), default=0)
+            transition = dict(scope, agent=agent, at=now, ends=token, through=through)
             details = result = {"transition": transition}
         _atomic_json(path, dict(presence, version=2, **details))
         reachable = state == "working" or _live_contact(_lease(directory / f"{agent}.reach.json"), now)

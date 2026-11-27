@@ -1248,12 +1248,16 @@ class StoreTests(StoreFixture):
         self.assertIsNone(store.record_turn_end(*source, ends=first['token']))
         self.assertEqual(store.get_presence()['claude']['state'], 'working')
 
+        before_end = self.user("before the end")
         end = store.record_turn_end(*source, ends=second['token'])
+        after_end = self.user("after the end")
+        self.assertEqual(end['transition']['through'], before_end['id'])
+        self.assertGreater(after_end['id'], end['transition']['through'])
         self.assertEqual(end['state'], 'idle')
         self.assertEqual(end['transition']['ends'], second['token'])
         self.assertEqual(end['transition']['membership_revision'], revision)
         self.assertIsNone(store.record_turn_end(*source, ends=second['token']))
-        self.assertEqual(store.last_id(), 0)
+        self.assertEqual(store.last_id(), after_end['id'])
 
     def test_verified_stop_rejects_rejoined_session_and_expired_observation(self):
         membership.observe('codex', 'session-a')
