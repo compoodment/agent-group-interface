@@ -1271,8 +1271,11 @@ class StoreTests(StoreFixture):
         with mock.patch.object(store.time, 'time', return_value=now):
             short = store.observe_working_turn(*current, ttl=1)
         with mock.patch.object(store.time, 'time', return_value=now + 2):
-            self.assertIsNone(store.record_turn_end(*current, ends=short['token']))
-            self.assertEqual(store.get_presence()['codex']['state'], 'unknown')
+            self.assertIsNone(store.observe_working_turn(*current, token=short['token']))
+            store.set_reachable('codex')
+            ended = store.record_turn_end(*current, ends=short['token'])
+            self.assertIsNone(ended['transition'])
+            self.assertEqual(store.get_presence()['codex']['state'], 'idle')
 
     def test_presence_does_not_take_log_lock(self):
         with mock.patch.object(store,'_locked',side_effect=AssertionError('log lock used')):

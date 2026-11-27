@@ -2436,15 +2436,19 @@ def _write_turn(agent, state, source, session, membership_revision, token, ttl):
         if token is not None and (
             not _observed_activity(previous, now)
             or previous["state"] != "working"
-            or now >= previous["expires_at"]
             or previous.get("turn") != dict(scope, token=token)
         ):
+            return None
+        expired = token is not None and now >= previous["expires_at"]
+        if state == "working" and expired:
             return None
         presence = _presence_record(state, "", ttl, now, previous if token is not None else None)
         if state == "working":
             token = token or uuid.uuid4().hex
             details = {"turn": dict(scope, token=token)}
             result = {"token": token}
+        elif expired:
+            details, result = {}, {"transition": None}
         else:
             transition = dict(scope, agent=agent, at=now, ends=token)
             details = result = {"transition": transition}
