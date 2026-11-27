@@ -42,6 +42,8 @@ MARK_GLYPHS = {"claude": "✓", "codex": "✓", "admin": "✓"}
 RAIL_WIDTH, RAIL_FROM = 26, 80
 
 REF = re.compile(r"(?<![\w#&/])([#T])(\d{1,9})\b")
+TABLE_ROW = re.compile(r"\s*\|.*\|\s*")
+TABLE_RULE = re.compile(r"\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*")
 LEADING_NAMES = re.compile(r"^(?:@[\w-]+[\s,:]*)+")
 DELIVERED = "○"
 
@@ -97,9 +99,40 @@ class CodeCopy(list):
         self.code = code
 
 
+def _table_cells(line):
+    ""
+    inner = line.strip()
+    inner = inner[1:] if inner.startswith("|") else inner
+    inner = inner[:-1] if inner.endswith("|") and not inner.endswith("\\|") else inner
+    return [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", inner)]
+
+
+def _tables(lines):
+    ""
+    found, fence, number = [], False, 0
+    while number < len(lines):
+        line = lines[number]
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        elif (not fence and number + 1 < len(lines) and TABLE_ROW.fullmatch(line)
+              and TABLE_RULE.fullmatch(lines[number + 1])
+              and len(_table_cells(lines[number + 1])) == len(_table_cells(line))):
+            last = number + 1
+            while last + 1 < len(lines) and TABLE_ROW.fullmatch(lines[last + 1]):
+                last += 1
+            found.append((number, last))
+            number = last + 1
+            continue
+        number += 1
+    return found
+
+
 def _sourced(body, info, lines, code_rows=None):
     rows = []
     for segments, (line, joint, lead) in zip(body, info):
+        if line is None:
+            rows.append(segments)
+            continue
         code_row = code_rows.get(line) if code_rows is not None else None
         if isinstance(code_row, range):
             code = "\n".join(lines[code_row.start:code_row.stop])
@@ -284,6 +317,107 @@ class Renderer:
                 self._inline(line, attr, out)
         return out
 
+    def _gridded(self, text, body, info, width, room):
+        ""
+        lines = clean(text).split("\n")
+        for first, last in reversed(_tables(lines)):
+            at = [n for n, row in enumerate(info) if row.line is not None and first <= row.line <= last]
+            if not at:
+                continue
+            start = at[0]
+            lead = body[start][0] if start == 0 else ("  ", 0)
+            grid = self._grid(lines, first, last, (room if start == 0 else width) - text_width(lead[0]), lead)
+            if grid is not None:
+                body[start:at[-1] + 1] = [segments for segments, _ in grid]
+                info[start:at[-1] + 1] = [row for _, row in grid]
+        return body, info
+
+    def _grid(self, lines, first, last, room, lead):
+        ""
+        from agi.ui.text import RowInfo
+        count = len(_table_cells(lines[first]))
+        sources = [first] + list(range(first + 2, last + 1))
+        cells = []
+        for number in sources:
+            written = (_table_cells(lines[number]) + [""] * count)[:count]
+            row = []
+            for cell in written:
+                out = []
+                self._inline(cell, curses.A_BOLD if number == first else 0, out)
+                row.append(out)
+            cells.append(row)
+        widths = [max(1, max(sum(text_width(t) for t, _ in row[column]) for row in cells)) for column in range(count)]
+
+
+        words = [max(1, max((text_width(word) for row in cells for word in "".join(t for t, _ in row[column]).split()),
+                            default=1)) for column in range(count)]
+        while 1 + sum(size + 3 for size in widths) > room:
+            slack = [column for column in range(count) if widths[column] > words[column]]
+            if not slack:
+                return self._stacked(cells, sources, first, room, lead)
+            widest = max(slack, key=lambda column: widths[column] - words[column])
+            widths[widest] -= 1
+        dim = Mark(self.attr["dim"])
+        indent = text_width(lead[0])
+
+        def border(left, middle, right):
+            return [lead, (left + middle.join("─" * (size + 2) for size in widths) + right, dim)]
+
+        grid = [(border("┌", "┬", "┐"), RowInfo(None, None, indent))]
+        for index, (number, row) in enumerate(zip(sources, cells)):
+            if index == 1:
+                grid.append((border("├", "┼", "┤"), RowInfo(first + 1, None, indent)))
+            wrapped = [wrap([], "", segments, size) if segments else [[]] for segments, size in zip(row, widths)]
+            for part in range(max(len(rows) for rows in wrapped)):
+                segments = [lead, ("│", dim)]
+                for rows, size in zip(wrapped, widths):
+                    piece = [(t, a) for t, a in (rows[part] if part < len(rows) else [])]
+                    while piece and piece[-1][0].isspace():
+                        piece.pop()
+                    segments += [(" ", 0)] + piece + [(" " * (size - sum(text_width(t) for t, _ in piece) + 1), 0),
+                                                      ("│", dim)]
+                grid.append((segments, RowInfo(number, None if part == 0 else " ", indent)))
+        grid.append((border("└", "┴", "┘"), RowInfo(None, None, indent)))
+        return grid
+
+    def _stacked(self, cells, sources, first, room, lead):
+        ""
+        from agi.ui.text import RowInfo
+        size = room - 4
+        if size < 8:
+            return None
+        dim = Mark(self.attr["dim"])
+        indent = text_width(lead[0])
+
+        def boxed(segments, line, top=False):
+            out = []
+            for part, row in enumerate(wrap([], "", segments, size) if segments else [[]]):
+                while row and row[-1][0].isspace():
+                    row = row[:-1]
+                out.append(([lead, ("│ ", dim)] + row + [(" " * (size - sum(text_width(t) for t, _ in row)), 0),
+                                                         (" │", dim)],
+                            RowInfo(line, None if part == 0 else " ", indent)))
+            return out
+
+        def border(left, right, line):
+            return [lead, (left + "─" * (size + 2) + right, dim)], RowInfo(line, None, indent)
+
+        names = cells[0]
+        header = []
+        for number, name in enumerate(names):
+            header += ([(" · ", self.attr["dim"])] if number else []) + name
+        grid = [border("┌", "┐", None)] + boxed(header, first) + [border("├", "┤", first + 1)]
+        for index, (number, row) in enumerate(zip(sources[1:], cells[1:])):
+            if index:
+                grid.append(border("├", "┤", None))
+            lines = []
+            for name, value in zip(names, row):
+                lines += [(t, a | curses.A_BOLD) for t, a in name] + [(": ", 0)] + value + [("\n", 0)]
+            section = boxed(lines[:-1], number)
+            grid += section
+        grid.append(border("└", "┘", None))
+        return grid
+
     def _meta(self, message):
         try:
             stamp = datetime.fromisoformat(message["ts"]).strftime("%H:%M")
@@ -399,6 +533,7 @@ class Renderer:
             hangs, info, code_rows = [], [], {}
             body = wrap([("❯ ", arrow)], "  ", self._spans(text, hangs=hangs, code_rows=code_rows),
                         room, hangs=hangs, info=info)
+            body, info = self._gridded(text, body, info, room, room)
             rows = quote + _rows(_sourced(body, info, _written(text), code_rows), meta, band=True)
             events = self.tasks.get(message["id"], [])
             if events:
@@ -412,6 +547,7 @@ class Renderer:
             hangs, info, code_rows = [], [], {}
             body = wrap([("  ", 0)], "  ", self._spans(text, hangs=hangs, code_rows=code_rows),
                         width, first_width=room, hangs=hangs, info=info)
+            body, info = self._gridded(text, body, info, width, room)
             if mine:
                 body = [row if line in code_rows else [("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:]
                         for row, (line, _, _) in zip(body, info)]

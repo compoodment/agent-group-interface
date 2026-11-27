@@ -730,6 +730,64 @@ class SelectionTests(unittest.TestCase):
         screen.selection = ((1, row, 0), (1, row, drawn.index(" and") + 3))
         self.assertEqual(screen.selected_text(), "see the docs and")
 
+    TABLE = ("Holdout:\n"
+             "| Route (expanded pool) | Relevant | Critical missed | Irrelevant | Bytes |\n"
+             "|---|---|---|---|---|\n"
+             "| newest three | 2/10 | 6 | 7 | 509 |\n"
+             "| local BM25 | 8/10 | 1 (#32) | 1 | 689 |\n"
+             "| Jev batch, see [the scores](https://example.org/scores) | 9/10 | 0 | 0 | 730 |\n"
+             "Done.")
+
+    def grid(self, width):
+        from agi.ui.text import text_width
+        screen = self.screen(("claude", self.TABLE), width=width)
+        block = next(block for message, block in screen.blocks_backward(width) if message["id"] == 1)
+        drawn = ["".join(t for t, _ in segments) for segments, _, _ in block]
+        return screen, block, drawn, text_width
+
+    def test_a_pipe_table_is_a_box_grid_that_copies_as_written(self):
+
+        screen, block, drawn, text_width = self.grid(80)
+        grid = [row for row in drawn if row.strip() and row.strip()[0] in "┌├│└"]
+        self.assertTrue(grid[0].lstrip().startswith("┌") and grid[-1].lstrip().startswith("└"), drawn)
+        self.assertEqual(len({text_width(row) for row in grid}), 1, "\n".join(grid))
+        self.assertTrue(all(text_width(row) <= 80 for row in drawn), drawn)
+        self.assertTrue(any(row.lstrip().startswith("├") for row in grid))
+        self.assertFalse(any("---" in row or row.lstrip().startswith("| ") for row in drawn), drawn)
+        self.assertTrue(any("│ local BM25" in row for row in grid), grid)
+        link = {text for segments, _, _ in block for text, attr in segments
+                if getattr(attr, "target", None) == "https://example.org/scores"}
+        self.assertTrue({"the", "scores"} <= link, link)
+        rows = [n for n, (segments, _, _) in enumerate(block) if segments]
+        screen.selection = ((1, rows[0], 0), (1, rows[-1], 79))
+        self.assertEqual(screen.selected_text(), self.TABLE)
+
+    def test_a_table_narrower_than_its_words_wraps_inside_its_cells(self):
+        screen, block, drawn, text_width = self.grid(40)
+        grid = [row for row in drawn if row.strip() and row.strip()[0] in "┌├│└"]
+        self.assertTrue(grid and all(text_width(row) <= 40 for row in drawn), "\n".join(drawn))
+        self.assertEqual(len({text_width(row) for row in grid}), 1, "\n".join(grid))
+        self.assertGreater(len(grid), 2 + 4 + 1, "\n".join(grid))
+        whole = [n for n, (segments, _, _) in enumerate(block) if segments]
+        screen.selection = ((1, whole[0], 0), (1, whole[-1], 39))
+        self.assertEqual(screen.selected_text(), self.TABLE)
+
+    def test_a_table_too_narrow_for_its_words_stacks_each_row_in_the_box(self):
+        screen, block, drawn, text_width = self.grid(24)
+        box = [row for row in drawn if row.strip() and row.strip()[0] in "┌├│└"]
+        self.assertEqual(len({text_width(row) for row in box}), 1, "\n".join(box))
+        self.assertTrue(all(text_width(row) <= 24 for row in drawn), drawn)
+        self.assertTrue(any("Bytes: 689" in row for row in box), "\n".join(box))
+        self.assertFalse(any(row.lstrip().startswith("| ") for row in drawn), drawn)
+        whole = [n for n, (segments, _, _) in enumerate(block) if segments]
+        screen.selection = ((1, whole[0], 0), (1, whole[-1], 23))
+        self.assertEqual(screen.selected_text(), self.TABLE)
+        fenced = self.screen(("claude", "```\n| a | b |\n|---|---|\n| 1 | 2 |\n```"), width=40)
+        rows = self.rows(fenced)[1]
+        self.assertFalse(any("┌" in text for _, text, _ in rows), rows)
+        plain = self.screen(("claude", "a | b\n| not | a table |"), width=40)
+        self.assertFalse(any("┌" in text for _, text, _ in self.rows(plain)[1]))
+
     def test_fenced_commands_show_and_copy_only_the_body(self):
         from unittest import mock
         from agi.ui import render
