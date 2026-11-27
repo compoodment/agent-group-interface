@@ -14,7 +14,7 @@ import time
 import unittest
 from unittest import mock
 
-from agi import store
+from agi import membership, store
 
 SCRATCH = os.environ.get('AGI_SCRATCH', '/var/tmp')
 
@@ -570,7 +570,7 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.get_ack('codex'),second)
 
     def test_concurrent_process_writers(self):
-        code = 'from agi import store; [store.append_message("user", str(i)) for i in range(15)]'
+        code = 'from agi import membership, store; [store.append_message("user", str(i)) for i in range(15)]'
         env=dict(os.environ, PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
         processes=[subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.DEVNULL) for _ in range(4)]
         for process in processes:self.assertEqual(process.wait(timeout=20),0)
@@ -1235,6 +1235,45 @@ class StoreTests(StoreFixture):
             self.assertEqual(third['since'],116)
         self.assertEqual(store.last_id(),0)
 
+    def test_verified_stop_only_closes_its_own_working_turn(self):
+        membership.observe('claude', 'session-a')
+        revision = membership.request_join('claude', 'session-a')['revision']
+        source = ('claude', 'stop_hook', 'session-a', revision)
+        first = store.observe_working_turn(*source)
+        self.assertEqual(store.observe_working_turn(*source, token=first['token'])['token'], first['token'])
+
+        second = store.observe_working_turn(*source)
+        self.assertNotEqual(first['token'], second['token'])
+        self.assertIsNone(store.observe_working_turn(*source, token=first['token']))
+        self.assertIsNone(store.record_turn_end(*source, ends=first['token']))
+        self.assertEqual(store.get_presence()['claude']['state'], 'working')
+
+        end = store.record_turn_end(*source, ends=second['token'])
+        self.assertEqual(end['state'], 'idle')
+        self.assertEqual(end['transition']['ends'], second['token'])
+        self.assertEqual(end['transition']['membership_revision'], revision)
+        self.assertIsNone(store.record_turn_end(*source, ends=second['token']))
+        self.assertEqual(store.last_id(), 0)
+
+    def test_verified_stop_rejects_rejoined_session_and_expired_observation(self):
+        membership.observe('codex', 'session-a')
+        old_revision = membership.request_join('codex', 'session-a')['revision']
+        old = ('codex', 'native', 'session-a', old_revision)
+        started = store.observe_working_turn(*old)
+        membership.leave('codex', 'session-a')
+        new_revision = membership.request_join('codex', 'session-a')['revision']
+        current = ('codex', 'native', 'session-a', new_revision)
+        self.assertNotEqual(old_revision, new_revision)
+        self.assertIsNone(store.record_turn_end(*old, ends=started['token']))
+        self.assertIsNone(store.record_turn_end(*current, ends=started['token']))
+
+        now = time.time()
+        with mock.patch.object(store.time, 'time', return_value=now):
+            short = store.observe_working_turn(*current, ttl=1)
+        with mock.patch.object(store.time, 'time', return_value=now + 2):
+            self.assertIsNone(store.record_turn_end(*current, ends=short['token']))
+            self.assertEqual(store.get_presence()['codex']['state'], 'unknown')
+
     def test_presence_does_not_take_log_lock(self):
         with mock.patch.object(store,'_locked',side_effect=AssertionError('log lock used')):
             store.set_reachable('claude')
@@ -1570,7 +1609,7 @@ class StoreTests(StoreFixture):
 
     def test_dead_writer_releases_advisory_lock(self):
         store.get_ack('codex')
-        code='from agi import store; import time; ctx=store._locked(exclusive=True); ctx.__enter__(); print("locked",flush=True); time.sleep(20)'
+        code='from agi import membership, store; import time; ctx=store._locked(exclusive=True); ctx.__enter__(); print("locked",flush=True); time.sleep(20)'
         env=dict(os.environ,PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
         process=subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.PIPE,text=True)
         try:
@@ -1718,7 +1757,7 @@ class StoreTests(StoreFixture):
 
     def test_concurrent_request_retries_have_one_id(self):
         token='b'*32
-        code=f'from agi import store; print(store.append_message("user","concurrent intent",request_id="{token}")["id"])'
+        code=f'from agi import membership, store; print(store.append_message("user","concurrent intent",request_id="{token}")["id"])'
         env=dict(os.environ,PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
         processes=[subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.PIPE,text=True) for _ in range(2)]
         ids=[]

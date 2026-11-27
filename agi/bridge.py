@@ -202,6 +202,7 @@ class Controller:
         self.session, self.enqueue, self.clock = session, enqueue, clock
         self.open_session = open_session
         self.heartbeat, self.native_state = float('-inf'), None
+        self.turn_token, self.presence_revision = None, None
 
     def _discard_wake(self, state, label, **changes):
         retired = _retire_wake(state, status=label, error='', **changes)
@@ -219,6 +220,7 @@ class Controller:
             state = _state()
         selected = membership.status('codex')
         if not selected['joined']:
+            self.turn_token, self.presence_revision = None, None
             if state['pending'] or state.get('probe_requested') or state['status'] != 'left':
                 self._discard_wake(state, 'left')
             if now-self.heartbeat >= ACTIVITY_REFRESH:
@@ -253,23 +255,23 @@ class Controller:
             pending = None
         policy = store.guard_status()
         if policy['blocked']:
-            self._refresh_presence(now, state['thread'])
+            self._refresh_presence(now, state['thread'], revision)
             self.session.close()
             label = 'paused' if policy['mode'] == 'paused' else 'rate_limited'
             _update(status=label)
             return (min(ACTIVITY_REFRESH, max(.1, policy['retry_after']))
                     if policy['retry_after'] is not None else ACTIVITY_REFRESH)
         if not unread and not pending and not state.get('probe_requested'):
-            native = self._refresh_presence(now, state['thread'])
+            native = self._refresh_presence(now, state['thread'], revision)
             _update(status='working' if native == 'active' else 'listening')
             self.session.close()
             return ACTIVITY_REFRESH
         if pending and pending['phase'] == 'failed':
-            self._refresh_presence(now, state['thread'])
+            self._refresh_presence(now, state['thread'], revision)
             self.session.close()
             return ACTIVITY_REFRESH
         native = self.session.status()
-        self._observe(native, now, state['thread'])
+        self._observe(native, now, state['thread'], revision)
         if native == 'active':
             _update(status='working')
             return 1
@@ -320,18 +322,35 @@ class Controller:
                 store.woke('codex', through, first_id=first, queued_at=queued_at)
         return 1
 
-    def _refresh_presence(self, now, thread):
-        if now-self.heartbeat >= ACTIVITY_REFRESH:
-            self._observe(self.session.status(), now, thread)
+    def _refresh_presence(self, now, thread, revision):
+        if revision != self.presence_revision or now-self.heartbeat >= ACTIVITY_REFRESH:
+            self._observe(self.session.status(), now, thread, revision)
         return self.native_state
 
-    def _observe(self, native, now, thread):
-        if native != self.native_state or now-self.heartbeat >= ACTIVITY_REFRESH:
-            if native != 'notLoaded':
-                membership.observe('codex', thread, ttl=ACTIVITY_TTL)
-            store.set_reachable('codex', ttl=ACTIVITY_TTL)
-            store.set_presence('codex', 'working' if native == 'active' else 'idle', ttl=ACTIVITY_TTL)
-            self.heartbeat, self.native_state = now, native
+    def _observe(self, native, now, thread, revision):
+        same_membership = revision == self.presence_revision
+        if same_membership and native == self.native_state and now-self.heartbeat < ACTIVITY_REFRESH:
+            return
+        if native != 'notLoaded':
+            membership.observe('codex', thread, ttl=ACTIVITY_TTL)
+        store.set_reachable('codex', ttl=ACTIVITY_TTL)
+
+        scope = ('codex', 'native', thread, revision)
+        was_active = same_membership and self.native_state == 'active'
+        if native == 'active':
+            if not was_active or self.turn_token is not None:
+                observed = store.observe_working_turn(*scope, token=self.turn_token if was_active else None,
+                                                     ttl=ACTIVITY_TTL)
+                self.turn_token = observed['token'] if observed else None
+        elif native == 'idle' and was_active and self.turn_token is not None:
+            store.record_turn_end(*scope, ends=self.turn_token, ttl=ACTIVITY_TTL)
+            self.turn_token = None
+        else:
+            self.turn_token = None
+            if membership.can_deliver('codex', thread, revision=revision):
+                store.set_presence('codex', 'idle', ttl=ACTIVITY_TTL,
+                                   keep_transition=native == 'idle' and same_membership and self.native_state == 'idle')
+        self.heartbeat, self.native_state, self.presence_revision = now, native, revision
 
 
 def _lock_identity(stream):

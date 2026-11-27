@@ -2368,8 +2368,7 @@ def clear_presence(agent):
         _atomic_json(directory / f"{agent}.reach.json", expired)
 
 
-def set_presence(agent, state, note="", *, ttl=900):
-    ""
+def _validate_presence(agent, state, note, ttl):
     _agent(agent)
     if state not in ("working", "idle"):
         raise ValueError("Presence state must be working or idle")
@@ -2377,20 +2376,81 @@ def set_presence(agent, state, note="", *, ttl=900):
         raise ValueError("Presence note must be a string of at most 200 characters")
     if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl <= 0:
         raise ValueError("Presence lease must be finite and positive")
+
+
+def _presence_record(state, note, ttl, now, previous):
+    since = now
+    if (_observed_activity(previous, now) and now < previous["expires_at"]
+            and previous.get("version") == 2 and previous["state"] == state):
+        since = previous["since"]
+    return dict(state=state, since=since, updated_at=now, expires_at=now + ttl, note=note)
+
+
+def set_presence(agent, state, note="", *, ttl=900, keep_transition=False):
+    ""
+    _validate_presence(agent, state, note, ttl)
     directory = _presence_directory()
     path = directory / f"{agent}.json"
     with _file_lock(directory / f"{agent}.lock"):
         now = time.time()
         previous = _lease(path)
-        since = now
-        if (_observed_activity(previous, now) and now < previous["expires_at"]
-                and previous.get("version") == 2 and previous["state"] == state):
-            since = previous["since"]
-        presence = {"state": state, "since": since, "updated_at": now,
-                    "expires_at": now + ttl, "note": note}
-        _atomic_json(path, dict(presence, version=2))
+        presence = _presence_record(state, note, ttl, now, previous)
+        record = dict(presence, version=2)
+        if keep_transition and state == "idle" and previous and "transition" in previous:
+            record["transition"] = previous["transition"]
+        _atomic_json(path, record)
         reachable = state == "working" or _live_contact(_lease(directory / f"{agent}.reach.json"), now)
     return dict(presence, reachable=reachable)
+
+
+def observe_working_turn(agent, source, session, membership_revision, *, token=None, ttl=900):
+    ""
+    return _write_turn(agent, "working", source, session, membership_revision, token, ttl)
+
+
+def record_turn_end(agent, source, session, membership_revision, *, ends, ttl=900):
+    ""
+    _request_id(ends)
+    return _write_turn(agent, "idle", source, session, membership_revision, ends, ttl)
+
+
+def _write_turn(agent, state, source, session, membership_revision, token, ttl):
+    from agi import membership
+
+    _validate_presence(agent, state, "", ttl)
+    if (agent, source) not in (("claude", "stop_hook"), ("codex", "native")):
+        raise ValueError("Turn observations need their own provider source")
+    membership._session(session)
+    _request_id(membership_revision)
+    if token is not None:
+        _request_id(token)
+    scope = dict(source=source, session=session, membership_revision=membership_revision)
+    directory = _presence_directory()
+    path = directory / f"{agent}.json"
+
+    with _locked(), _file_lock(directory / f"{agent}.lock"):
+        if not membership.can_deliver(agent, session, revision=membership_revision):
+            return None
+        now = time.time()
+        previous = _lease(path)
+        if token is not None and (
+            not _observed_activity(previous, now)
+            or previous["state"] != "working"
+            or now >= previous["expires_at"]
+            or previous.get("turn") != dict(scope, token=token)
+        ):
+            return None
+        presence = _presence_record(state, "", ttl, now, previous if token is not None else None)
+        if state == "working":
+            token = token or uuid.uuid4().hex
+            details = {"turn": dict(scope, token=token)}
+            result = {"token": token}
+        else:
+            transition = dict(scope, agent=agent, at=now, ends=token)
+            details = result = {"transition": transition}
+        _atomic_json(path, dict(presence, version=2, **details))
+        reachable = state == "working" or _live_contact(_lease(directory / f"{agent}.reach.json"), now)
+        return dict(presence, reachable=reachable, **result)
 
 
 def get_presence():

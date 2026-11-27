@@ -367,6 +367,33 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(store.get_presence()['codex']['state'], 'idle')
         self.assertEqual(self.calls, [])
 
+    def test_native_idle_receipt_needs_an_active_observation_in_this_membership(self):
+        path = store.DATA_DIR / 'presence/codex.json'
+
+        def observed(status):
+            self.native.status.return_value = status
+            self.now += bridge.ACTIVITY_REFRESH
+            self.controller.tick()
+            return json.loads(path.read_text())
+
+        self.assertNotIn('transition', observed('idle'))
+        first = observed('active')['turn']
+        self.assertEqual(observed('active')['turn'], first)
+        self.assertNotIn('transition', observed('notLoaded'))
+        self.assertNotIn('transition', observed('idle'))
+        second = observed('active')['turn']
+        self.assertNotEqual(first['token'], second['token'])
+
+        membership.leave('codex', THREAD)
+        membership.request_join('codex', THREAD)
+        self.assertNotIn('transition', observed('idle'))
+        third = observed('active')['turn']
+        transition = observed('idle')['transition']
+        self.assertEqual(transition['ends'], third['token'])
+        self.assertEqual(transition['membership_revision'], third['membership_revision'])
+        self.assertEqual(observed('idle')['transition'], transition)
+        self.assertNotIn('transition', observed('notLoaded'))
+
     def test_probe_confirmation_cannot_be_resurrected_by_queue_return(self):
         token='a'*32;bridge._update(probe_requested=token)
         def immediate(thread,pending):bridge.confirm(pending['id']);return ''
