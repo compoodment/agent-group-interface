@@ -788,6 +788,25 @@ class SelectionTests(unittest.TestCase):
         plain = self.screen(("claude", "a | b\n| not | a table |"), width=40)
         self.assertFalse(any("┌" in text for _, text, _ in self.rows(plain)[1]))
 
+    def test_a_table_keeps_extra_cells_a_header_alone_and_header_links(self):
+
+        extra = self.screen(("claude", "| A | B |\n|---|---|\n| visible | okay | must survive |"), width=60)
+        self.assertTrue(any("must survive" in text for _, text, _ in self.rows(extra, 60)[1]))
+        alone = "| A | B |\n|---|---|"
+        screen = self.screen(("claude", alone), width=60)
+        block = next(block for message, block in screen.blocks_backward(60) if message["id"] == 1)
+        rows = [n for n, (segments, _, _) in enumerate(block) if segments]
+        self.assertTrue(any("┌" in "".join(t for t, _ in block[n][0]) for n in rows))
+        screen.selection = ((1, rows[0], 0), (1, rows[-1], 59))
+        self.assertEqual(screen.selected_text(), alone)
+        linked = ("| [Route](https://example.org/r) | Relevant | Critical missed | Irrelevant | Bytes |\n"
+                  "|---|---|---|---|---|\n| newest three | 2/10 | 6 | 7 | 509 |")
+        narrow = self.screen(("claude", linked), width=24)
+        block = next(block for message, block in narrow.blocks_backward(24) if message["id"] == 1)
+        targets = [getattr(attr, "target", None) for segments, _, _ in block for text, attr in segments
+                   if text.startswith("Route")]
+        self.assertTrue(targets and all(target == "https://example.org/r" for target in targets), targets)
+
     def test_fenced_commands_show_and_copy_only_the_body(self):
         from unittest import mock
         from agi.ui import render

@@ -338,6 +338,8 @@ class Renderer:
         count = len(_table_cells(lines[first]))
         sources = [first] + list(range(first + 2, last + 1))
         cells = []
+        if any(len(_table_cells(lines[number])) > count for number in sources):
+            return None
         for number in sources:
             written = (_table_cells(lines[number]) + [""] * count)[:count]
             row = []
@@ -365,8 +367,6 @@ class Renderer:
 
         grid = [(border("┌", "┬", "┐"), RowInfo(None, None, indent))]
         for index, (number, row) in enumerate(zip(sources, cells)):
-            if index == 1:
-                grid.append((border("├", "┼", "┤"), RowInfo(first + 1, None, indent)))
             wrapped = [wrap([], "", segments, size) if segments else [[]] for segments, size in zip(row, widths)]
             for part in range(max(len(rows) for rows in wrapped)):
                 segments = [lead, ("│", dim)]
@@ -377,6 +377,8 @@ class Renderer:
                     segments += [(" ", 0)] + piece + [(" " * (size - sum(text_width(t) for t, _ in piece) + 1), 0),
                                                       ("│", dim)]
                 grid.append((segments, RowInfo(number, None if part == 0 else " ", indent)))
+            if index == 0:
+                grid.append((border("├", "┼", "┤"), RowInfo(first + 1, None, indent)))
         grid.append((border("└", "┴", "┘"), RowInfo(None, None, indent)))
         return grid
 
@@ -412,7 +414,7 @@ class Renderer:
                 grid.append(border("├", "┤", None))
             lines = []
             for name, value in zip(names, row):
-                lines += [(t, a | curses.A_BOLD) for t, a in name] + [(": ", 0)] + value + [("\n", 0)]
+                lines += name + [(": ", 0)] + value + [("\n", 0)]
             section = boxed(lines[:-1], number)
             grid += section
         grid.append(border("└", "┘", None))
