@@ -394,6 +394,48 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(observed('idle')['transition'], transition)
         self.assertNotIn('transition', observed('notLoaded'))
 
+    def test_pending_idle_nudge_survives_watcher_restart_without_repeating(self):
+        source = self.user()
+        item = store.add_todo('codex', source['id'], 'AGI', 'Check receipt', 'codex', 'Read the fixture.')
+        store.set_next_todo('codex', item['id'])
+        store.set_ack('codex', store.last_id())
+        self.native.status.return_value = 'active'
+        self.controller.tick()
+        self.now += bridge.ACTIVITY_REFRESH
+        self.native.status.return_value = 'idle'
+        self.controller.tick()
+        self.assertEqual(self.calls, [])
+
+        self.controller = bridge.Controller(self.native, enqueue=self.enqueue, clock=lambda: self.now)
+        self.controller.tick()
+        reminders.wait_limit(20)
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+        through = self.calls[0][1]['through']
+        notice, = store.read_messages(through - 1, limit=1)
+        self.assertEqual(notice['idle_nudge']['todo_id'], item['id'])
+        store.set_ack('codex', through)
+        self.controller.tick()
+        reminders.wait_limit(20)
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_verified_turn_cli_returns_proof_and_refuses_a_delayed_end(self):
+        revision = membership.status('codex')['revision']
+        cmd = ['status', '--as', 'codex', '--session', THREAD, '--membership-revision', revision]
+
+        def run(*arguments):
+            with redirect_stdout(StringIO()) as output:
+                cli.main(cmd + list(arguments))
+            return json.loads(output.getvalue())
+
+        first = run('working', '--turn-working', 'native')['token']
+        newer = run('working', '--turn-working', 'native')['token']
+        self.assertNotEqual(first, newer)
+        self.assertEqual(run('idle', '--turn-end', 'native', '--ends', first), {'transition': None})
+        self.assertEqual(store.get_presence()['codex']['state'], 'working')
+        self.assertEqual(run('idle', '--turn-end', 'native', '--ends', newer)['transition']['ends'], newer)
+
     def test_probe_confirmation_cannot_be_resurrected_by_queue_return(self):
         token='a'*32;bridge._update(probe_requested=token)
         def immediate(thread,pending):bridge.confirm(pending['id']);return ''

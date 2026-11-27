@@ -45,6 +45,68 @@ class TodoTests(StoreFixture):
         return store.add_todo('claude', source['id'], 'Editor', 'Properties test', 'claude',
                               'Try the pinned UI harness after release.', **options)
 
+    def test_idle_nudge_respects_policy_and_records_one_receipt_per_selection(self):
+        membership.observe('claude', 'session-a')
+        revision = membership.request_join('claude', 'session-a')['revision']
+        scope = ('claude', 'stop_hook', 'session-a', revision)
+        item = self.add_item(next_actor='claude')
+        store.set_next_todo('claude', item['id'])
+        selection = store.last_id()
+        token = store.observe_working_turn(*scope)['token']
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+        store.set_policy('paused')
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        store.resume_policy()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            batches = list(pool.map(lambda _: store.dispatch_idle_nudges(), range(2)))
+        notice, = [notice for batch in batches for notice in batch]
+        self.assertEqual(notice['idle_nudge'], dict(owner='claude', todo_id=item['id'], selection=selection))
+        self.assertTrue(store.addressed_to(notice, 'claude'))
+        self.assertFalse(store.addressed_to(notice, 'codex'))
+        self.assertEqual(store.read_messages(notice['id'] - 1), [notice])
+        store.update_todo('claude', item['id'], item['revision'], next_action='Use the updated fixture.')
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+    def test_idle_nudge_requires_a_fresh_end_after_selection(self):
+        membership.observe('claude', 'session-a')
+        revision = membership.request_join('claude', 'session-a')['revision']
+        scope = ('claude', 'stop_hook', 'session-a', revision)
+        item = self.add_item(next_actor='claude')
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        store.set_next_todo('claude', item['id'])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(len(store.dispatch_idle_nudges()), 1)
+        store.set_next_todo('claude', None)
+        store.set_next_todo('claude', item['id'])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(len(store.dispatch_idle_nudges()), 1)
+
+    def test_idle_nudge_waits_for_due_time_and_the_owner(self):
+        now = time.time()
+        membership.observe('claude', 'session-a')
+        revision = membership.request_join('claude', 'session-a')['revision']
+        scope = ('claude', 'stop_hook', 'session-a', revision)
+        item = self.add_item(next_actor='user', due_at=now + 30)
+        store.set_next_todo('claude', item['id'])
+        token = store.observe_working_turn(*scope)['token']
+        end = store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(end['transition']['at'] + 1), [])
+        self.assertEqual(store.dispatch_idle_nudges(now + 31), [])
+        store.update_todo('claude', item['id'], item['revision'], next_actor='claude')
+        self.assertEqual(store.dispatch_idle_nudges(now + 15), [])
+        self.assertEqual(len(store.dispatch_idle_nudges(now + 31)), 1)
+
     def test_conversation_deadline_waits_for_a_speaker_and_cues_them_once(self):
         when = 1_796_000_000
         item = self.add_item(due_at=when, remind_next_actor=True)

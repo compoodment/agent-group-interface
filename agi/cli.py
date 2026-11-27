@@ -156,6 +156,13 @@ def _parser():
     status.add_argument("state", choices=("working", "idle"))
     status.add_argument("--note", default="")
     status.add_argument("--ttl", type=float, default=900, help="Seconds the observation remains valid")
+    turn = status.add_mutually_exclusive_group()
+    turn.add_argument("--turn-working", choices=("stop_hook", "native"), help="Observe a provider turn in progress")
+    turn.add_argument("--turn-end", choices=("stop_hook", "native"), help="End a previously observed provider turn")
+    status.add_argument("--session", help="Provider session for a verified turn")
+    status.add_argument("--membership-revision", help="Membership revision captured for the turn")
+    status.add_argument("--token", help="Refresh this working observation instead of starting another")
+    status.add_argument("--ends", help="Working observation closed by this verified turn end")
     heartbeat = commands.add_parser("heartbeat", help="Refresh reachability without changing work status")
     heartbeat.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     heartbeat.add_argument("--ttl", type=float, default=90)
@@ -378,7 +385,26 @@ def main(argv=None):
                      else help_docs.release_notes(args.reader))
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "status":
-            print(json.dumps(store.set_presence(args.agent, args.state, args.note, ttl=args.ttl), ensure_ascii=False))
+            binding = (args.session, args.membership_revision)
+            if args.turn_working or args.turn_end:
+                if not all(binding) or args.note:
+                    raise ValueError("A verified turn needs a session and membership revision, without a note")
+                if args.turn_working:
+                    if args.state != "working" or args.ends is not None:
+                        raise ValueError("--turn-working requires working and accepts --token, not --ends")
+                    value = store.observe_working_turn(args.agent, args.turn_working, *binding,
+                                                       token=args.token, ttl=args.ttl)
+                    value = value if value is not None else {"token": None}
+                else:
+                    if args.state != "idle" or args.ends is None or args.token is not None:
+                        raise ValueError("--turn-end requires idle and --ends, without --token")
+                    value = store.record_turn_end(args.agent, args.turn_end, *binding, ends=args.ends, ttl=args.ttl)
+                    value = value if value is not None else {"transition": None}
+            else:
+                if any(part is not None for part in (*binding, args.token, args.ends)):
+                    raise ValueError("Turn arguments require --turn-working or --turn-end")
+                value = store.set_presence(args.agent, args.state, args.note, ttl=args.ttl)
+            print(json.dumps(value, ensure_ascii=False))
         elif args.command == "heartbeat":
             print(json.dumps(store.set_reachable(args.agent, ttl=args.ttl)))
         elif args.command == "custom":

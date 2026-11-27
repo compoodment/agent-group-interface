@@ -349,7 +349,7 @@ class Controller:
             self.turn_token = None
             if membership.can_deliver('codex', thread, revision=revision):
                 store.set_presence('codex', 'idle', ttl=ACTIVITY_TTL,
-                                   keep_transition=native == 'idle' and same_membership and self.native_state == 'idle')
+                                   keep_transition=native == 'idle')
         self.heartbeat, self.native_state, self.presence_revision = now, native, revision
 
 

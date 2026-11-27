@@ -204,6 +204,8 @@ def _copy_message(message):
         copied["todo_event"] = dict(event, changes=dict(event["changes"]))
     if "todo_check" in copied:
         copied["todo_check"] = dict(message["todo_check"])
+    if "idle_nudge" in copied:
+        copied["idle_nudge"] = dict(message["idle_nudge"])
     if "todo_answer_targets" in copied:
         copied["todo_answer_targets"] = [dict(target) for target in message["todo_answer_targets"]]
     if "todo_answer" in copied:
@@ -466,6 +468,17 @@ def _parse_record(line, location):
             if cue["answer"] >= message["id"]:
                 raise ValueError("The answer must precede its cue")
             todo.validate_answer_target({key: value for key, value in cue.items() if key != "answer"}, cue["answer"])
+        if "idle_nudge" in message:
+            receipt = message["idle_nudge"]
+            if (message["kind"] != "msg" or message["sender"] != "system"
+                    or not isinstance(receipt, dict) or receipt.keys() != {"owner", "todo_id", "selection"}
+                    or receipt["owner"] not in AGENTS):
+                raise ValueError("Invalid idle nudge")
+            for key in ("todo_id", "selection"):
+                todo.positive_id(receipt[key], f"Idle nudge {key}")
+            if (not receipt["todo_id"] < receipt["selection"] < message["id"]
+                    or not message["text"].startswith(f"@{receipt['owner']} T{receipt['todo_id']} is next.\n")):
+                raise ValueError("Idle nudge must identify an earlier selection")
         if "todo_next" in message:
             if message["kind"] != "system" or message["sender"] != "system":
                 raise ValueError("Next to-do changes require a system record")
@@ -979,7 +992,7 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
-                  check=None, skills=None, todo_answer=None, task_revocation=None):
+                  check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -1037,6 +1050,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["task_revocation"] = task_revocation
     if todo_next is not None:
         message["todo_next"] = todo_next
+    if idle_nudge is not None:
+        message["idle_nudge"] = idle_nudge
     if decision_prompt is not None:
         message["decision_prompt"] = decision_prompt
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
@@ -1183,6 +1198,8 @@ def addressed_to(message, recipient, *, lookup=None):
         return check.get("recipient", check["owner"]) == recipient
     if "todo_answer" in message:
         return message["todo_answer"]["owner"] == recipient
+    if "idle_nudge" in message:
+        return message["idle_nudge"]["owner"] == recipient
     names = ("user", "you", "all", "exampleuser") if recipient == USER else (recipient, "all")
     if mentioned(message["text"], names):
         return True
@@ -2096,6 +2113,57 @@ def dispatch_due_reminders(now=None):
                 due_by_owner[owner].append((reminder_id, event))
         task_notices = _deliver_reminder_batch(messages, summary, due_by_owner)
         return task_notices + _deliver_due_todo_checks(messages, summary, now)
+
+
+def dispatch_idle_nudges(now=None):
+    ""
+    from agi import membership
+
+    now = time.time() if now is None else _reminder_time(now)
+    directory = _presence_directory()
+    agents = [agent for agent in AGENTS
+              if (record := _lease(directory / f"{agent}.json")) and record.get("transition")]
+    if not agents:
+        return []
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        if _guard_state(messages, now)[0]["blocked"]:
+            return []
+        summary = _summary(messages)
+        selections = {record["idle_nudge"]["selection"] for record in messages if "idle_nudge" in record}
+        delivered = []
+        for agent in agents:
+            item_id = summary["next_todos"].get(agent)
+            item = summary["todos"].get(item_id)
+            if (item is None or item.get("wait_for") or item["next_actor"] not in (None, agent)
+                    or (item["due_at"] is not None and item["due_at"] > now)
+                    or not _todo_can_notify(item, summary)):
+                continue
+            selection = next((record["id"] for record in reversed(messages)
+                              if record.get("todo_next", {}).get("owner") == agent), None)
+            if selection is None or selection in selections:
+                continue
+            with _file_lock(directory / f"{agent}.lock"):
+                record = _lease(directory / f"{agent}.json")
+                transition = record.get("transition") if record else None
+                if (not isinstance(transition, dict) or transition.get("agent") != agent
+                        or record.get("state") != "idle" or not _observed_activity(record, now)
+                        or not _live_contact(record, now) or type(transition.get("through")) is not int
+                        or transition["through"] < selection
+                        or not isinstance(transition.get("session"), str)
+                        or not membership.SESSION_ID.fullmatch(transition["session"])
+                        or not isinstance(transition.get("membership_revision"), str)
+                        or not membership.can_deliver(agent, transition["session"],
+                                                      revision=transition["membership_revision"])):
+                    continue
+                lines = [f"@{agent} T{item_id} is next.", f"> {item['title']}"]
+                lines.extend("> " + line for line in item["next_action"].splitlines())
+                notice = _write_record("system", "\n".join(lines), "msg", messages,
+                                       idle_nudge=dict(owner=agent, todo_id=item_id, selection=selection))
+                messages.append(notice)
+                delivered.append(_copy_message(notice))
+        return delivered
 
 
 def dispatch_gate_reminders():

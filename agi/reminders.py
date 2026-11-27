@@ -16,4 +16,5 @@ def wait_limit(default):
         store.dispatch_due_reminders(now)
         now = time.time()
         deadline = store.next_reminder_deadline(now)
+    store.dispatch_idle_nudges(now)
     return default if deadline is None else min(default, max(0.05, deadline - now))
