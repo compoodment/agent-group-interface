@@ -1466,6 +1466,26 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.get_presence()['codex']['state'],'idle')
         self.assertEqual(store.get_ack('codex'),0)
 
+    def test_blocking_cli_wait_checks_due_reminders_without_another_listener(self):
+        launcher = Path(store.__file__).resolve().parents[1] / 'bin/agi'
+        task = self.user('check a scheduled task')['id']
+        store.take_task('codex', task)
+        reminder = store.schedule_reminder('user', task, time.time() + 0.5)
+        start = store.last_id()
+        store.set_ack('codex', start)
+        command = [str(launcher), 'wait', '--as', 'codex', '--timeout']
+
+        immediate = subprocess.run([*command, '0'], capture_output=True, text=True, timeout=10)
+        self.assertEqual((immediate.returncode, immediate.stdout), (2, ''))
+        self.assertEqual(store.last_id(), start)
+
+        waited = subprocess.run([*command, '2'], capture_output=True, text=True, timeout=10)
+        self.assertEqual(waited.returncode, 0, waited.stderr)
+        records = [json.loads(line) for line in waited.stdout.splitlines()]
+        self.assertEqual([row.get('task_reminder_ids') for row in records], [[reminder['id']]])
+        self.assertEqual(store.get_ack('codex'), start)
+        self.assertEqual(store.dispatch_due_reminders(), [])
+
     def test_custom_rate_window_and_user_does_not_reset(self):
         class PolicyClock(datetime):
             @classmethod

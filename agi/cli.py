@@ -7,7 +7,7 @@ import shlex
 import sys
 import time
 
-from agi import gate_reminders, store, todo, __version__
+from agi import gate_reminders, reminders, store, todo, __version__
 
 
 def _todo_parser(commands):
@@ -437,15 +437,17 @@ def main(argv=None):
                 raise ValueError("timeout must be a finite non-negative number")
             deadline = time.monotonic() + args.timeout
             while True:
+                wait_limit = 30
                 if args.timeout > 0:
                     store.set_reachable(args.agent)
+                    wait_limit = reminders.timed_wait_limit(wait_limit)
                 messages = store.read_messages(after)
                 if messages:
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return 2
-                store.wait_for_change(after, min(remaining, 30))
+                store.wait_for_change(after, min(remaining, wait_limit))
             for message in messages:
                 value = store.delivery_message(message, compact=args.compact)
                 print(json.dumps(value, ensure_ascii=False, separators=(",", ":") if args.compact else None))
