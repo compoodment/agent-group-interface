@@ -183,9 +183,9 @@ class ChannelTest(unittest.TestCase):
 
         self.start()
         request = self.store.append_message("user", "please look at the footer")
+
+        self.assertIn("please look at the footer", json.dumps(self.notification(ARRIVES)))
         self.call("chat_take", id=request["id"])
-        while self.notification(2):
-            pass
         claim = self.store.task_claim(request["id"])
         self.store.release_task_claim(request["id"], claim["claim_id"])
         delivered = json.dumps(self.notification(ARRIVES))
@@ -414,7 +414,7 @@ class ChannelTest(unittest.TestCase):
 
 
         marker = Path(self.directory.name) / "held"
-        self.env.update(CHANNEL_HOLD_MAX_S="15", AGI_TEST_HELD=str(marker))
+        self.env.update(CHANNEL_HOLD_MAX_S="120", AGI_TEST_HELD=str(marker))
 
         def instrument(copy):
             source = copy / "agi" / "claude_channel.py"
@@ -437,10 +437,14 @@ class ChannelTest(unittest.TestCase):
         while time.time() < deadline and "chat_probe" not in self.tool_names():
             time.sleep(0.3)
         self.assertIn("chat_probe", self.tool_names())
-        after = json.dumps(self.notification(25))
-        self.assertIn("peer note while held", after)
+
+
+        barrier = self.store.append_message("user", "@claude anything else?")
+        note = self.notification(ARRIVES)
+        after = json.dumps(note)
+        self.assertEqual(after.count("peer note while held"), 1)
         self.assertNotIn("delivered first", after)
-        self.assertIsNone(self.notification(12))
+        self.assertEqual(note["params"]["meta"]["last_id"], str(barrier["id"]))
 
     def test_an_update_that_moves_the_current_link_takes_over(self):
 
