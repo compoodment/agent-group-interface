@@ -161,6 +161,13 @@ def earlier_registration(client, command, run, previous):
     return "Couldn't verify that your earlier registration was preserved."
 
 
+def custom_options(client, registration, config):
+    if registration and (registration.customized or registration.env.keys() - config["env"].keys()):
+        return (f"{CLIENTS[client]}'s AGI registration has custom options. "
+                f"Review it in {CLIENTS[client]} before connecting this chat.")
+    return None
+
+
 def connect(client, dry_run=False, run=subprocess.run, out=print):
     command = find(client)
     if command is None:
@@ -182,8 +189,8 @@ def connect(client, dry_run=False, run=subprocess.run, out=print):
     if matches(current, config):
         out(after(client, data, already=True))
         return 0
-    if current is not None and (current.customized or current.env.keys() - config["env"].keys()):
-        out(f"{CLIENTS[client]}'s AGI registration has custom options. It was left unchanged.")
+    if reason := custom_options(client, current, config):
+        out(reason)
         return 1
     try:
 
@@ -210,12 +217,17 @@ def state(client, run=subprocess.run):
     command = find(client)
     if command is None:
         return "missing", None
-    current = registered(client, command, run)
+    try:
+        current = registered(client, command, run)
+    except ValueError as error:
+        return "unreadable", str(error)
     if current is None:
         return "none", None
     config = wanted(client, stable_root(), store.DATA_DIR.absolute())
     if matches(current, config):
         return "this", None
+    if reason := custom_options(client, current, config):
+        return "custom", reason
     return "other", current.env.get("AGI_DATA")
 
 

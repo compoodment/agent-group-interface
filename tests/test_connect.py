@@ -216,6 +216,26 @@ class ConnectTest(unittest.TestCase):
                                   if call[2] in ("add", "add-json", "remove")])
                 self.assertEqual(json.loads(state.read_text()), contents)
 
+    def test_setup_reports_an_unreadable_client_independently(self):
+        with mock.patch.object(connect, "find", side_effect=lambda client: client), \
+             mock.patch.object(connect, "registered", side_effect=[
+                 ValueError("Couldn't read Codex's AGI registration"), None,
+             ]):
+            self.assertEqual(connect.state("codex"), ("unreadable", "Couldn't read Codex's AGI registration"))
+            self.assertEqual(connect.state("claude"), ("none", None))
+
+    def test_setup_reports_custom_options_only_for_a_move(self):
+        wanted = connect.wanted("claude", connect.stable_root(), connect.store.DATA_DIR.absolute())
+        with mock.patch.object(connect, "find", return_value="claude"), \
+             mock.patch.object(connect, "registered", side_effect=[
+                 connect.Registration(dict(wanted, env=dict(wanted["env"], EXTRA="value", AGI_DATA="/elsewhere"))),
+                 connect.Registration(dict(wanted, env=dict(wanted["env"], EXTRA="value"))),
+             ]):
+            kind, reason = connect.state("claude")
+            self.assertEqual(kind, "custom")
+            self.assertIn("custom options", reason)
+            self.assertEqual(connect.state("claude"), ("this", None))
+
     def test_an_install_registers_its_current_link_never_a_version_folder(self):
 
 
