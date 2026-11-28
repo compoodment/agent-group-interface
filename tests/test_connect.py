@@ -8,11 +8,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agi import connect
+
 
 
 
@@ -29,9 +31,17 @@ saved = json.loads(state.read_text()) if state.exists() else {}
 servers = saved.setdefault("mcpServers", {})
 refuse = os.environ.get("REFUSE_IF")
 if args[:2] == ["mcp", "get"]:
-    if "agi" not in servers:
+    if os.environ.get("FAIL_LOOKUP"):
+        print("cannot read the configuration", file=sys.stderr)
         sys.exit(1)
-    print(json.dumps({"name": "agi", "transport": dict(servers["agi"], type="stdio")}))
+    def shown(name, saved):
+        transport = saved.get("transport", dict(saved, type="stdio"))
+        return {"name": name, "enabled": True, **saved.get("options", {}), "transport": transport}
+    if "agi" not in servers:
+        print("Error: No MCP server named 'agi' found.", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(shown("agi", servers["agi"])))
+    sys.exit(0)
 elif args[:2] == ["mcp", "remove"]:
     if servers.pop("agi", None) is None:
         sys.exit(1)
@@ -39,7 +49,7 @@ elif args[:2] in (["mcp", "add-json"], ["mcp", "add"]):
     if refuse and refuse in " ".join(args):
         print("no thanks", file=sys.stderr)
         sys.exit(1)
-    if "agi" in servers:
+    if claude and "agi" in servers:
         print("MCP server agi already exists", file=sys.stderr)
         sys.exit(1)
     if claude:
@@ -90,7 +100,7 @@ class ConnectTest(unittest.TestCase):
         done = self.run_connect("claude")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([call[:4] for call in self.recorded()],
-                         [["claude", "mcp", "remove", "--scope"], ["claude", "mcp", "add-json", "--scope"]])
+                         [["claude", "mcp", "add-json", "--scope"]])
         self.assertEqual(self.registration("claude"), {
             "type": "stdio", "command": "python3", "args": ["-P", "-m", "agi.claude_channel"],
             "env": {"PYTHONPATH": str(ROOT), "AGI_DATA": str(self.data), "MCP_PROTOCOL_NEGOTIATION": "legacy"}})
@@ -124,11 +134,87 @@ class ConnectTest(unittest.TestCase):
                 old = self.folder / "old-data"
                 self.assertEqual(self.run_connect(client, AGI_DATA=str(old)).returncode, 0)
                 earlier = self.registration(client)
+                before = len(self.recorded())
                 done = self.run_connect(client, REFUSE_IF=str(self.data))
                 self.assertEqual(done.returncode, 1)
                 self.assertIn("refused the registration: no thanks", done.stdout)
-                self.assertIn("Your earlier registration is back as it was.", done.stdout)
+                if client == "claude":
+                    self.assertIn("Your earlier registration is back as it was.", done.stdout)
+                else:
+                    self.assertIn("Your earlier registration is unchanged.", done.stdout)
+                    self.assertNotIn("remove", [call[2] for call in self.recorded()[before:]])
                 self.assertEqual(self.registration(client), earlier)
+
+    def test_an_unreadable_registration_never_calls_remove_or_add(self):
+        for client in ("claude", "codex"):
+            with self.subTest(client):
+                self.client(client)
+                self.assertEqual(self.run_connect(client, AGI_DATA=str(self.folder / "elsewhere")).returncode, 0)
+                state = self.home / (".claude.json" if client == "claude" else "codex.json")
+                if client == "claude":
+                    state.write_bytes(b'{"mcpServers": {')
+                before = len(self.recorded())
+                contents = state.read_bytes()
+                result = self.run_connect(client, FAIL_LOOKUP="1", REFUSE_IF=str(self.data))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Couldn't read", result.stdout)
+                self.assertFalse([call for call in self.recorded()[before:] if call[2] in ("remove", "add", "add-json")])
+                self.assertNotIn("list", [call[2] for call in self.recorded()[before:]])
+                self.assertEqual(state.read_bytes(), contents)
+
+    def test_codex_leaves_http_and_custom_stdio_registrations_untouched(self):
+        self.client("codex")
+        for existing in (
+            {"transport": {"type": "streamable_http", "url": "https://example.invalid/mcp"}},
+            {"transport": {"type": "stdio", "command": "/example/adapter", "cwd": "/example/work"},
+             "options": {"enabled_tools": ["read"], "startup_timeout_sec": 30}},
+        ):
+            with self.subTest(existing=existing):
+                (self.home / "codex.json").write_text(json.dumps({"mcpServers": {"agi": existing}}))
+                before = len(self.recorded())
+                result = self.run_connect("codex", REFUSE_IF=str(self.data))
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse([call for call in self.recorded()[before:] if call[2] in ("remove", "add")])
+                self.assertEqual(self.registration("codex"), existing)
+
+    def test_claude_restores_the_previous_entry_if_a_new_add_is_interrupted(self):
+        previous = {"type": "stdio", "command": "old-agi", "args": [], "env": {}}
+        entry = previous
+
+        def run(command, **_options):
+            nonlocal entry
+            if command[2] == "remove":
+                entry = None
+            else:
+                written = json.loads(command[-1])
+                if written != previous:
+                    raise KeyboardInterrupt
+                entry = written
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(connect, "find", return_value="claude"), \
+             mock.patch.object(connect, "registered", side_effect=lambda *args: connect.Registration(entry) if entry else None):
+            with self.assertRaises(KeyboardInterrupt):
+                connect.connect("claude", run=run, out=lambda message: None)
+        self.assertEqual(entry, previous)
+
+    def test_moving_a_registration_keeps_custom_environment_intact(self):
+        for client in ("claude", "codex"):
+            with self.subTest(client):
+                self.client(client)
+                old = self.folder / "old-data"
+                self.assertEqual(self.run_connect(client, AGI_DATA=str(old)).returncode, 0)
+                state = self.home / (".claude.json" if client == "claude" else "codex.json")
+                contents = json.loads(state.read_text())
+                contents["mcpServers"]["agi"]["env"]["CUSTOM_TEST_VARIABLE"] = "synthetic-value"
+                state.write_text(json.dumps(contents))
+                before = len(self.recorded())
+                result = self.run_connect(client)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("custom options", result.stdout)
+                self.assertFalse([call for call in self.recorded()[before:]
+                                  if call[2] in ("add", "add-json", "remove")])
+                self.assertEqual(json.loads(state.read_text()), contents)
 
     def test_an_install_registers_its_current_link_never_a_version_folder(self):
 
