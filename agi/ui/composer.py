@@ -1460,6 +1460,8 @@ class Composer:
             name = names[client]
             if kind == "missing":
                 line = f"{name}: not installed here"
+            elif kind in ("unreadable", "custom"):
+                line = folder
             elif kind == "none":
                 line = f"{name}: not set up · /connect {client}"
             elif kind == "other":
@@ -1487,6 +1489,8 @@ class Composer:
             kind, folder = result
             if kind == "missing":
                 self.note(f"{client} isn't installed here, or not on your PATH", "error")
+            elif kind in ("unreadable", "custom"):
+                self.note(folder, "error")
             elif kind == "other":
                 self.ask(f"{client} is set up for another chat ({folder}). Point it at this one instead?",
                          lambda: run(result))

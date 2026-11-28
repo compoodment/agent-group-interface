@@ -1789,6 +1789,34 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(connected, ["codex"])
         self.assertEqual(screen.notes[0][0], "Connected: Codex")
 
+    def test_an_unreadable_or_custom_registration_is_shown_per_client_and_never_moved(self):
+
+
+        from unittest import mock
+        from agi import connect, membership
+        screen = self.screen()
+        unreadable = ("unreadable", "Couldn't read Codex's AGI registration")
+        custom = ("custom", "Claude Code's AGI registration has custom options. Review it in Claude Code before "
+                            "connecting this chat.")
+        states = {"claude": custom, "codex": unreadable}
+        with mock.patch.object(connect, "state", lambda client: states[client]), \
+                mock.patch.object(membership, "status", lambda agent: {"session": None, "joined": False}):
+            screen.show_setup(quiet=True)
+            UpdateAndBackupTests.settle(self, screen)
+        rows = [row[0] for row in screen.notes]
+        self.assertEqual(rows[1:], [custom[1], unreadable[1]], "the backend's reason, per client")
+        connected = []
+        for client in ("claude", "codex"):
+            with mock.patch.object(connect, "state", lambda client: states[client]), \
+                    mock.patch.object(connect, "connect", lambda client, out: connected.append(client) or 0):
+                JoinLeaveTests.run_command(self, screen, f"/connect {client}")
+                UpdateAndBackupTests.settle(self, screen)
+                self.assertEqual(screen.notes[-1][0], states[client][1])
+                self.assertNotIn("Point it at this one", screen.notes[-1][0])
+                screen.key("\r")
+                UpdateAndBackupTests.settle(self, screen)
+        self.assertEqual(connected, [], "nothing written for either")
+
     def test_a_left_agent_isnt_ticked_and_a_changed_setup_isnt_overwritten(self):
 
         from unittest import mock
