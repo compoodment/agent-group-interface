@@ -111,7 +111,10 @@ class InstallationTests(unittest.TestCase):
 
         def provider_run(command, **kwargs):
             if command[1:3] == ["mcp", "get"]:
-                stdout = json.dumps({"transport": foreign_registration})
+                stdout = json.dumps({
+                    "name": "agi", "enabled": True,
+                    "transport": {"type": "stdio", "env_vars": [], "cwd": None, **foreign_registration},
+                })
             else:
                 self.assertEqual(command, ["claude", "mcp", "remove", "--scope", "user", "agi"])
                 settings.write_text(json.dumps({"mcpServers": {}}))
