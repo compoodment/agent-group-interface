@@ -138,12 +138,6 @@ A human or the current claim owner can set one reminder per owned task. Set it a
 deadline. A CLI retry with the same request ID keeps the original deadline. The optional note is
 limited to 500 characters. `/tasks` shows pending deadlines and exact revisions, including after a handoff.
 
-Due reminders post a single system message per current owner, using an explicit mention. A released
-task waits for a new owner, a completed task is skipped, and paused or blocked posting delays delivery.
-The event that posts the reminder also records its delivery under the log lock, so a restart does not
-post a duplicate. The chat window, Codex bridge and Claude channel check deadlines as part of their
-existing listeners. If they are all closed, due reminders are checked when one reopens.
-
 A to-do with a deadline uses that same scheduler. At delivery its
 `todo_check` record names the item, deadline change revision, due time,
 current owner and any different recipient. The record is the delivery receipt, so concurrent
