@@ -7,7 +7,7 @@ import shlex
 import sys
 import time
 
-from agi import gate_reminders, reminders, store, todo, __version__
+from agi import citations, gate_reminders, reminders, store, todo, __version__
 
 
 def _todo_parser(commands):
@@ -304,10 +304,15 @@ def main(argv=None):
                 raise ValueError("Attachments require a participant message")
             if len(args.attach) > store.MAX_ATTACHMENTS:
                 raise ValueError(f"A message can have up to {store.MAX_ATTACHMENTS} image attachments")
+            text = " ".join(args.text)
+
+
+            warning = citations.preflight(args.sender, text, args.kind, request_id=args.request_id)
             images = [store.attach(path) for path in args.attach]
-            message = store.append_message(args.sender, " ".join(args.text), args.kind,
+            message = store.append_message(args.sender, text, args.kind,
                                            request_id=args.request_id, attachments=images, with_hints=True)
-            print(json.dumps(store.delivery_message(message), ensure_ascii=False))
+            receipt = store.delivery_message(message)
+            print(json.dumps({**receipt, "citation_warning": warning} if warning else receipt, ensure_ascii=False))
         elif args.command == "bridge":
             from agi import bridge
             if args.action == "start":

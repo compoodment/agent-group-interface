@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from agi import __version__, delivery_probe, evidence, help_docs, membership, reminders, store, updates
+from agi import __version__, citations, delivery_probe, evidence, help_docs, membership, reminders, store, updates
 from agi.mcp_stdio import MAX_REQUEST, StdioServer, tool
 
 REACH_EVERY = 30
@@ -52,56 +52,6 @@ def todo_hint(hint):
         return ""
     return (f" · question: \"{hint['candidate']}\" sounds like a commitment for later. If it is one and isn't done "
             f"or recorded yet: agi todo add --source {hint['source_id']} …")
-
-
-_TODO_NUMBER = re.compile(r"\bT(\d{3,6})\b")
-_COMMIT = re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")
-
-
-CITATION_SECONDS = 1.5
-
-
-def citation_hint(text, deadline=None):
-    ""
-    deadline = deadline if deadline is not None else time.monotonic() + CITATION_SECONDS
-    missing = []
-    numbers = {int(number) for number in _TODO_NUMBER.findall(text)}
-    if numbers:
-
-        read = {}
-
-        def listing():
-            try:
-                read["ids"] = {item["id"] for item in store.list_todos(include_done=True)}
-            except (OSError, ValueError):
-                pass
-        worker = threading.Thread(target=listing, daemon=True)
-        worker.start()
-        worker.join(max(0.0, deadline - time.monotonic()))
-        known = read.get("ids", numbers)
-        missing += [f"T{number}" for number in sorted(numbers - known)]
-    commits = list(dict.fromkeys(_COMMIT.findall(text)))[:12]
-    repos = [str(store.CHECKOUT_ROOT)] + [path for path in os.environ.get("AGI_CITATION_REPOS", "").split(os.pathsep)
-                                          if path]
-    for repo in repos:
-        if not commits:
-            break
-        left = deadline - time.monotonic()
-        if left <= 0:
-            return ""
-        try:
-            found = subprocess.run(["git", "-C", repo, "cat-file", "--batch-check"], capture_output=True, text=True,
-                                   input="".join(f"{commit}^{{commit}}\n" for commit in commits), timeout=left)
-        except subprocess.TimeoutExpired:
-            return ""
-        lines = found.stdout.splitlines()
-        if found.returncode != 0 or len(lines) != len(commits):
-            continue
-        commits = [commit for commit, line in zip(commits, lines) if line.endswith(" missing")]
-    missing += commits
-    if not missing:
-        return ""
-    return f" · check: {', '.join(missing)} not found as a to-do or commit here; correct the post if it's wrong"
 
 
 def log(text):
@@ -230,9 +180,11 @@ def taken_back(message):
 TOOLS = [
     tool("chat_reply", "Post a message to AGI as claude. request_id: only when retrying a post that failed, the id its "
          "error gave, so it can't post twice. choices and project: a question with numbered choices (1a, 1b, 2a…) "
-         "for exampleuser; their reply is then recorded as a decision (/decisions).",
+         "for exampleuser; their reply is then recorded as a decision (/decisions). A post citing a to-do that "
+         "doesn't exist is refused, outside `code` and > quotes.",
          {"text": {"type": "string"}, "request_id": {"type": "string"},
-          "choices": {"type": "array", "items": {"type": "string"}}, "project": {"type": "string"}}, ["text"]),
+          "choices": {"type": "array", "items": {"type": "string"}}, "project": {"type": "string"}},
+         ["text"]),
     tool("chat_ack", "Acknowledge messages up to this id as handled.", {"id": {"type": "integer"}}, ["id"]),
     tool("chat_release_notes", "Read unread notes for the installed AGI release. After reading, pass its version to acknowledge.",
          {"version": {"type": "string", "minLength": 1}}),
@@ -400,6 +352,10 @@ class Channel(StdioServer):
 
                 request_id = args.get("request_id") or uuid.uuid4().hex
                 try:
+                    cited = citations.preflight(AGENT, text, request_id=request_id)
+                except ValueError as error:
+                    return f"error: {error}", True
+                try:
                     choices, project = args.get("choices"), args.get("project")
                     if choices is not None and not project:
                         return "error: a question with choices needs its project (AGI, Editor, …)", True
@@ -409,13 +365,8 @@ class Channel(StdioServer):
                 except OSError as error:
                     return (f"error: {error} · it may have been posted; to retry without a second copy, send the same "
                             f"text with request_id {request_id}"), True
-                try:
-                    cited = citation_hint(text)
-                except (OSError, subprocess.SubprocessError, RuntimeError) as error:
-
-                    cited, _ = "", log(f"citation check skipped: {error}")
                 return (f"posted #{row['id']}{task_hint(row.get('task_hint'))}{todo_hint(row.get('todo_hint'))}"
-                        f"{cited}"), False
+                        f"{f' · check: {cited}' if cited else ''}"), False
             if name == "chat_ack":
                 with self._delivery:
                     store.set_ack(AGENT, args.get("id"))

@@ -1,0 +1,84 @@
+""
+import base64
+import json
+import subprocess
+import unittest
+from pathlib import Path
+
+from agi import citations
+from test_store import StoreFixture, store
+
+PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+
+class CitedTest(unittest.TestCase):
+    def test_strings_that_are_not_commits_are_skipped(self):
+
+        for text in ("DEB `5e5e92bd…929c`", "the release SHA-256 25b31bce…620e", "(sha256 e0eb7514…)",
+                     "the frozen SHA-256 `78d94699…7a67a71`", "manifest hash `afd561aa…` matches",
+                     "[link](https://github.com/x/y/blob/291ea9fd00b8de32dd87d6fc3aa2de03e61993f1/a.rs)",
+                     "cargo-cache/wt-claude-a11y-scope-4383d7fca66c81e8431f7df1f7343118/target",
+                     "SHA-256 `25b31bce`", "the hash of it is 0a1b2c3d", "```\nfixup 3a0f1d0e\n```",
+                     "> fixup 3a0f1d0e"):
+            self.assertEqual(citations.commits(text), [], text)
+
+    def test_commits_written_by_hand_are_cited(self):
+        self.assertEqual(citations.commits("Fixed as fixup `d50bb6a4` on 6ed89d19, +8/−4"), ["d50bb6a4", "6ed89d19"])
+        self.assertEqual(citations.commits("the frozen SHA-256 `78d94699`, fixup `b748ea73`"), ["b748ea73"],
+                         "a digest keyword covers only the hash right after it")
+        self.assertEqual(citations.commits("all digits 1234567 or no digits abcdefa"), [])
+
+    def test_todo_numbers_outside_code_and_quotes(self):
+        self.assertEqual(citations.todo_numbers("the AT-SPI to-do is T9318, not `T9316`\n> T9315\n```\nT9314\n```"),
+                         {9318})
+
+        for text in ("  > T99999", "  ```\n  T99999\n  ```", "````\n```\nT99999\n````", "[x](https://e.org/T99999)",
+                     "see e.org/issues#T99999"):
+            self.assertEqual(citations.todo_numbers(text), set(), text)
+        self.assertEqual(citations.commits("  > fixup 3a0f1d0e"), [])
+
+    def test_a_retry_whose_storage_cant_be_read_is_not_refused(self):
+
+
+        from unittest import mock
+        with mock.patch.object(citations, "unknown_todos", return_value=["T99999"]), \
+                mock.patch.object(citations.store, "find_request", side_effect=OSError("sync failed")):
+            self.assertEqual(citations.preflight("claude", "see T99999", request_id="a" * 32), "")
+        with mock.patch.object(citations, "unknown_todos", return_value=["T99999"]), \
+                mock.patch.object(citations.store, "find_request", return_value=None):
+            with self.assertRaises(citations.Refused):
+                citations.preflight("claude", "see T99999", request_id="a" * 32)
+
+    def test_only_an_agents_message_is_checked(self):
+        for sender, kind in (("user", "msg"), ("admin", "msg"), ("claude", "claim"), ("codex", "release")):
+            self.assertEqual(citations.preflight(sender, "see T99999", kind), "", (sender, kind))
+
+
+class SayTest(StoreFixture):
+    def say(self, *words):
+        launcher = Path(store.__file__).resolve().parents[1] / "bin/agi"
+        return subprocess.run([str(launcher), "say", *words], capture_output=True, text=True, timeout=20)
+
+    def test_say_refuses_an_unknown_todo_and_warns_about_an_unknown_commit(self):
+        before = store.last_id()
+        refused = self.say("--from", "codex", "see T99999")
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertIn("not posted: no to-do T99999", refused.stderr)
+        self.assertEqual(store.last_id(), before, "nothing stored")
+        picture = Path(self.directory.name) / "dot.png"
+        picture.write_bytes(base64.b64decode(PNG))
+        attached = self.say("--from", "codex", "--attach", str(picture), "see T99999")
+        self.assertEqual(attached.returncode, 1, attached.stderr)
+        self.assertEqual(sorted(p.name for p in (Path(self.directory.name) / "attachments").glob("*")), [],
+                         "a refused post leaves no picture behind")
+        self.assertEqual(self.say("--from", "user", "see T99999").returncode, 0, "exampleuser's words aren't checked")
+        warned = self.say("--from", "codex", "fixup `3a0f1d0e`")
+        self.assertEqual(warned.returncode, 0, warned.stderr)
+        self.assertEqual(json.loads(warned.stdout)["citation_warning"],
+                         "3a0f1d0e not found as a commit here; correct the post if it's wrong")
+        plain = self.say("--from", "codex", "no citations")
+        self.assertNotIn("citation_warning", json.loads(plain.stdout))
+
+
+if __name__ == "__main__":
+    unittest.main()

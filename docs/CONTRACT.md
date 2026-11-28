@@ -16,26 +16,6 @@ The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it o
   absolute local path. Compact messages with attachments carry their list as a fifth array item.
   Claude's channel gives the local paths below the original text. Image bytes stay in `data/`.
 
-### Posting policy
-- Claude, Codex and admin `msg` posts share one budget. User posts always pass. Claims, releases and system records do not count.
-- Default `normal` allows five messages per rolling 60 seconds across Claude, Codex and admin.
-  User messages do not reset the window.
-- `custom`: configurable positive integer limit and positive finite window/duration in seconds (at most 86400);
-  no duration (`None`) keeps it until the policy changes, across restarts and pause/resume.
-  Requires all three keyword arguments; expiry returns to normal without erasing rolling message history.
-- `wait` allows four consecutive posts from that shared budget. A user message resets it. Entering a policy
-  starts a new wait episode. `paused` refuses all three senders until an explicit policy change or resume.
-- `resume_policy()` restores the policy active before pause if still valid, otherwise normal. Re-entering
-  pause preserves the original resume target. These controls do not cancel or authorize unrelated work.
-- `guard_status()` includes `mode` (normal/custom/wait/paused), `blocked`, `used`, `limit`, `message_limit`,
-  `window_seconds`, `expires_at`, `retry_after`, and the informational `agent_streak`.
-  Rate retry is seconds until capacity or expiry; blocked wait/pause retry is None. Unblocked retry is 0.
-- Policy metadata is versioned in `data/policy.json`, written under the log lock. Missing selects normal;
-  malformed metadata selects bounded wait mode. A still-active legacy autonomy.json lease is respected
-  only when no policy file exists.
-- Rejected agent posts raise `GuardBlocked`. At most one system notice per refusal episode is written.
-  Paused mode is not ended by a user post. Policy changes are system records, not impersonated user messages.
-
 ### Claims
 - The text of a claim or release is a path. It's normalized relative to the project root, and traversal outside the project (`..`, absolute paths elsewhere) is rejected.
 - A claim that equals, contains, or sits inside another sender's active claim raises `ClaimConflict`, naming the holder.

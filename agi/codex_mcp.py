@@ -1,7 +1,7 @@
 ""
 import argparse
 import json
-from agi import __version__, help_docs, store, updates
+from agi import __version__, citations, help_docs, store, updates
 from agi.mcp_stdio import StdioServer, tool
 
 
@@ -10,6 +10,7 @@ TOOLS = [
          dict(after=dict(type='integer', minimum=0), limit=dict(type='integer', minimum=1, maximum=1000),
               format=dict(type='string', enum=['compact', 'json']))),
     tool('chat_post', 'Post as the configured agent or claim/release a file. Posting policy applies. '
+         'A confirmed unknown to-do number in prose is refused. An unknown commit may produce a citation_warning. '
          'For a todo_hint, check the quoted commitment and record a to-do only if it is new and carries across turns.',
          dict(text=dict(type='string', minLength=1), kind=dict(type='string', enum=['msg', 'claim', 'release']),
               request_id=dict(type='string', pattern='^[0-9a-f]{32}$')), ['text']),
@@ -68,11 +69,16 @@ class Server(StdioServer):
             return dict(agent=self.agent, acked=ack, through=shown[-1]['id'] if shown else cursor,
                         more=len(rows)>limit, messages=[store.delivery_message(row, compact=compact) for row in shown])
         if name == 'chat_post':
-            if args.get('kind', 'msg') not in ('msg', 'claim', 'release'):
+            kind = args.get('kind', 'msg')
+            if kind not in ('msg', 'claim', 'release'):
                 raise ValueError('Only msg, claim and release can be posted')
-            row = store.append_message(self.agent, args['text'], args.get('kind', 'msg'),
-                                       request_id=args.get('request_id'), with_hints=True)
-            return {key:row[key] for key in ('id','sender','kind','task_hint','todo_hint') if key in row}
+            text, request_id = args['text'], args.get('request_id')
+            warning = citations.preflight(self.agent, text, kind, request_id=request_id)
+            row = store.append_message(self.agent, text, kind, request_id=request_id, with_hints=True)
+            receipt = {key: row[key] for key in ('id', 'sender', 'kind', 'task_hint', 'todo_hint') if key in row}
+            if warning:
+                receipt['citation_warning'] = warning
+            return receipt
         if name == 'chat_ack':
             store.set_ack(self.agent, args['id'])
             return dict(acked=store.get_ack(self.agent))

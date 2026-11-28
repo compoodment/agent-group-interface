@@ -143,6 +143,22 @@ class MCPTests(unittest.TestCase):
             with self.subTest(name=name,args=args),self.assertRaises(ValueError):self.server.call(name,args)
         self.assertEqual(store.get_ack('codex'),0)
 
+    def test_post_refuses_an_unknown_todo_but_warns_about_an_unknown_commit(self):
+        with self.assertRaisesRegex(ValueError, 'no to-do T99999'):
+            self.server.call('chat_post', {'text': 'Check T99999'})
+        self.assertEqual(store.read_messages(), [])
+        with patch('agi.citations.unknown_commits', return_value=['fedcba987654']):
+            posted = self.server.call('chat_post', {'text': 'Check commit fedcba987654'})
+        self.assertIn('fedcba987654', posted['citation_warning'])
+        self.assertNotIn('citation_warning', store.read_messages()[0])
+
+    def test_citation_check_preserves_an_earlier_receipt(self):
+        args = {'text': 'Check T99999', 'request_id': 'a' * 32}
+        previous = store.append_message('codex', **args)
+        retried = self.server.call('chat_post', args)
+        self.assertEqual(retried['id'], previous['id'])
+        self.assertEqual(len(store.read_messages()), 1)
+
     def test_future_commitment_is_advice_in_the_post_receipt(self):
         request = store.append_message('user', 'Check the release')
         candidate = f"↪ #{request['id']} Once the gate lands, I’ll check the installed build."

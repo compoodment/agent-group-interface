@@ -591,39 +591,55 @@ class ChannelTest(unittest.TestCase):
 
         self.assertEqual(notified_through(12, [row(9), row(12)]), 8)
 
-    def test_a_reply_citing_a_missing_todo_or_commit_says_so(self):
+    def test_a_reply_citing_a_missing_todo_is_refused_and_a_missing_commit_warned(self):
+
 
         self.start()
-        head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=7", "HEAD"], capture_output=True,
+        before = len(self.store.read_messages())
+        refused = self.call("chat_reply", text="see T99999 for that")
+        self.assertIn("not posted: no to-do T99999", refused)
+        self.assertEqual(len(self.store.read_messages()), before, "nothing stored")
+        quoted = self.call("chat_reply", text="Correction: it's not `T99999`.\n> see T99999")
+        self.assertRegex(quoted, r"^posted #\d+$", "a quoted or inline-code number is someone's words")
+        head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=8", "HEAD"], capture_output=True,
                               text=True).stdout.strip()
-        real = self.call("chat_reply", text=f"merged as {head}")
-        self.assertNotIn("not found", real)
-        if not any(c.isalpha() for c in head):
-            return
-        made_up = self.call("chat_reply", text="see T99999 and commit 3a0f1d0 for that")
-        self.assertIn("check: T99999, 3a0f1d0 not found", made_up)
+        self.assertNotIn("not found", self.call("chat_reply", text=f"merged as `{head}`"))
+        warned = self.call("chat_reply", text="fixup `3a0f1d0e`, DEB `5e5e92bd…929c`, SHA-256 `25b31bce`")
+        self.assertRegex(warned, r"^posted #\d+ · check: 3a0f1d0e not found as a commit here")
 
-    def test_a_citation_check_out_of_time_still_posts_once(self):
-
+    def test_a_retry_of_a_stored_post_returns_its_receipt_whatever_it_cites(self):
 
         from unittest import mock
         from agi import claude_channel
         channel = claude_channel.Channel(out=io.StringIO())
+        request = "a" * 32
+        with mock.patch.object(claude_channel.citations, "unknown_todos", return_value=[]):
+            first, error = channel.call_tool("chat_reply", {"text": "see T99999", "request_id": request})
+        self.assertFalse(error, first)
+        again, error = channel.call_tool("chat_reply", {"text": "see T99999", "request_id": request})
+        self.assertFalse(error, again)
+        self.assertEqual(again.split(" ")[:2], first.split(" ")[:2])
+        self.assertEqual([m["text"] for m in self.store.read_messages()].count("see T99999"), 1)
+
+    def test_a_citation_lookup_out_of_time_refuses_nothing_and_posts_once(self):
+
+        from unittest import mock
+        from agi import citations, claude_channel
+        channel = claude_channel.Channel(out=io.StringIO())
         slow = subprocess.TimeoutExpired(["git"], 0.1)
-        with mock.patch.object(claude_channel.subprocess, "run", side_effect=slow):
+        with mock.patch.object(citations.subprocess, "run", side_effect=slow):
             text, error = channel.call_tool("chat_reply", {"text": "merged as 3a0f1d0"})
         self.assertFalse(error, text)
         self.assertRegex(text, r"^posted #\d+$")
         self.assertEqual([m["text"] for m in self.store.read_messages()].count("merged as 3a0f1d0"), 1)
-        self.assertEqual(claude_channel.citation_hint("see 3a0f1d0", deadline=time.monotonic() - 1), "", "no time left")
-        with mock.patch.object(claude_channel.threading.Thread, "start", side_effect=RuntimeError("can't start")):
+        with mock.patch.object(citations.threading.Thread, "start", side_effect=RuntimeError("can't start")):
             text, error = channel.call_tool("chat_reply", {"text": "see T99999"})
         self.assertFalse(error, text)
         self.assertRegex(text, r"^posted #\d+$")
 
-        with mock.patch.object(claude_channel.store, "list_todos", side_effect=lambda **_: time.sleep(3) or []):
+        with mock.patch.object(citations.store, "list_todos", side_effect=lambda **_: time.sleep(3) or []):
             started = time.monotonic()
-            self.assertEqual(claude_channel.citation_hint("see T99999", deadline=time.monotonic() + 0.3), "")
+            self.assertEqual(citations.preflight("claude", "see T99999", deadline=time.monotonic() + 0.3), "")
             self.assertLess(time.monotonic() - started, 1.0)
 
     def test_restart_replays_unacked(self):
