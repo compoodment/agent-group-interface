@@ -17,32 +17,8 @@ from tests.test_ui import ScreenCase, Terminal, admin_ack, seed, woke
 
 
 
-
-
-
-_LIVE = {}
-
-
-def setUpModule():
-    import tempfile
-    from pathlib import Path as _Path
-    from agi import store as _store
-    folder = tempfile.mkdtemp(prefix="agi-unit-chat-", dir=os.environ.get("AGI_SCRATCH")
-                              or "/var/tmp")
-    _LIVE.update(env=os.environ.get("AGI_DATA"), dir=_store.DATA_DIR, folder=folder)
-    os.environ["AGI_DATA"] = folder
-    _store.DATA_DIR = _Path(folder)
-
-
-def tearDownModule():
-    import shutil
-    from agi import store as _store
-    if _LIVE.get("env") is None:
-        os.environ.pop("AGI_DATA", None)
-    else:
-        os.environ["AGI_DATA"] = _LIVE["env"]
-    _store.DATA_DIR = _LIVE["dir"]
-    shutil.rmtree(_LIVE["folder"], ignore_errors=True)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from scratch_chat import setUpModule, tearDownModule
 
 def flat(rows):
     return ["".join(part for part, _ in row) for row in rows]
@@ -655,7 +631,7 @@ class RailTests(unittest.TestCase):
         screen.win = self.Win()
         screen.draw_rail(height)
         rows = [screen.win.cells.get(y, "")[:render.RAIL_WIDTH].rstrip() for y in range(height)]
-        heading = lambda row: row.split()[0].lower() if row.split() and row.split()[0] in ("AGENTS", "TASKS", "GATES") \
+        heading = lambda row: row.split()[0].lower() if row.split() and row.split()[0] in ("AGENTS", "TASKS", "TO-DO", "GATES") \
             else row
         return [heading(row) for row in rows]
 
@@ -672,17 +648,18 @@ class RailTests(unittest.TestCase):
     def test_a_full_rail_says_how_many_more(self):
         rows = self.rail([self.task(n) for n in range(20, 10, -1)], 12)
         self.assertIn("#20 claude", rows[rows.index("tasks") + 1])
-        self.assertTrue(any(row.startswith("+") and row.endswith("more · /tasks") for row in rows), rows)
+        self.assertTrue(any(row.startswith("+") and row.endswith(" more") for row in rows), rows)
 
     def test_todo_shows_what_you_can_do_now_then_the_rest(self):
 
         todo = lambda actor: {"next_actor": actor}
         rows = self.rail([self.task(5)], 20, [todo("user"), todo("claude"), todo(None)])
-        self.assertEqual(rows[rows.index("needs you 1 · /todo") + 1], "ready 1 · waiting 1")
+        self.assertEqual(rows[rows.index("needs you 1") + 1], "ready 1 · waiting 1")
+        self.assertEqual(rows[rows.index("needs you 1") - 1], "to-do")
         rows = self.rail([self.task(5)], 20, [todo("codex")])
         self.assertFalse(any(row.startswith("needs you") for row in rows), rows)
         self.assertIn("ready 1", rows)
-        self.assertFalse(any("/todo" in row or row.startswith("ready") for row in self.rail([self.task(5)], 20, [])))
+        self.assertFalse(any(row.startswith(("ready", "to-do")) for row in self.rail([self.task(5)], 20, [])))
 
     def test_a_task_shows_its_helpers(self):
 

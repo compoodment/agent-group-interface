@@ -29,32 +29,8 @@ SCRATCH = os.environ.get("AGI_SCRATCH") or "/var/tmp"
 
 
 
-
-
-
-_LIVE = {}
-
-
-def setUpModule():
-    import tempfile
-    from pathlib import Path as _Path
-    from agi import store as _store
-    folder = tempfile.mkdtemp(prefix="agi-unit-chat-", dir=os.environ.get("AGI_SCRATCH")
-                              or "/var/tmp")
-    _LIVE.update(env=os.environ.get("AGI_DATA"), dir=_store.DATA_DIR, folder=folder)
-    os.environ["AGI_DATA"] = folder
-    _store.DATA_DIR = _Path(folder)
-
-
-def tearDownModule():
-    import shutil
-    from agi import store as _store
-    if _LIVE.get("env") is None:
-        os.environ.pop("AGI_DATA", None)
-    else:
-        os.environ["AGI_DATA"] = _LIVE["env"]
-    _store.DATA_DIR = _LIVE["dir"]
-    shutil.rmtree(_LIVE["folder"], ignore_errors=True)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from scratch_chat import setUpModule, tearDownModule
 
 def _cells(ch):
     if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
@@ -2520,6 +2496,15 @@ class TaskTests(unittest.TestCase):
             panel.key(curses.KEY_PPAGE)
         self.assertEqual(panel.viewport(5)[0].text, "line 0")
         self.assertIn("Enter saves", panel_style.key_row("Esc closes · Enter saves · ←→ change · ↑↓ choose", 26))
+
+    def test_this_module_never_reaches_the_live_chat(self):
+
+        from agi import store
+        live = "/srv/workspace/Projects/AGI/data"
+        for path in (store.DATA_DIR, store.CHAT_DIR, store.CURSOR_DIR):
+            self.assertNotIn(live, str(path))
+            self.assertIn("agi-unit-chat-", str(path))
+        self.assertIn("agi-unit-chat-", os.environ["AGI_DATA"])
 
     def test_help_keeps_every_key_whole_at_any_width(self):
 

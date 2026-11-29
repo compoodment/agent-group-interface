@@ -895,6 +895,8 @@ class Renderer:
             self.go_to(action[1])
         elif action[0] == "todo":
             self.enter_todo()
+        elif action[0] == "tasks":
+            self.enter_rail()
         elif action[0] == "person":
             lines = textwrap.wrap(action[1], max(10, self.chat_width() - 3), subsequent_indent="  ")
             self.notes = [(line, "dim", UNTIL_KEY) for line in lines]
@@ -1412,7 +1414,7 @@ class Renderer:
             kept += rows
             shown += 1
         dim = self.attr["dim"]
-        more = [(f"+{len(tasks) - shown} more · /tasks", dim, None)] if shown < len(tasks) else []
+        more = [(f"+{len(tasks) - shown} more", dim, ("tasks",))] if shown < len(tasks) else []
         empty = "checking…" if self.task_list is None else "none in hand"
         rows = (people + [("", 0, None), ("tasks", dim, None)] + (kept or ([] if more else [(empty, dim, None)]))
                 + more + todo)
@@ -1422,8 +1424,8 @@ class Renderer:
         band = self.attr.get("raised")
         for y, (text, attr, action) in enumerate(rows[:height]):
             if band:
-                self._put(y, 0, " " * (RAIL_WIDTH + 1), self.attr["raised"])
-            if text in ("agents", "tasks", "gates"):
+                self._put(y, 0, " " * RAIL_WIDTH, self.attr["raised"])
+            if text in ("agents", "tasks", "to-do", "gates"):
                 heading = text.upper() + " "
                 if band:
                     self._put(y, 0, heading, self.attr["raised"] | curses.A_BOLD)
@@ -1436,8 +1438,7 @@ class Renderer:
                 self.rail_actions[y] = action
         if band:
             for y in range(len(rows[:height]), height):
-                self._put(y, 0, " " * (RAIL_WIDTH + 1), self.attr["raised"])
-            return
+                self._put(y, 0, " " * RAIL_WIDTH, self.attr["raised"])
         for y in range(height):
             self._put(y, RAIL_WIDTH, "│", self.attr["rule"])
 
@@ -1610,12 +1611,12 @@ class Renderer:
             return []
         dim = self.attr["dim"]
         yours = sum(1 for todo in self.todo_list if todo.get("next_actor") == store.USER)
-        rows = [("", 0, None)]
+        rows = [("", 0, None), ("to-do", dim, None)]
         waiting = sum(1 for todo in self.todo_list if todo.get("next_actor") != store.USER
                       and (todo.get("wait_for") or not todo.get("next_actor")))
         ours = len(self.todo_list) - yours - waiting
         if yours:
-            rows.append((f"needs you {yours} · /todo", self.attr.get(store.USER, 0), ("todo",)))
+            rows.append((f"needs you {yours}", self.attr.get(store.USER, 0), ("todo",)))
         if ours or waiting:
             rows.append((" · ".join([f"ready {ours}"] * bool(ours) + [f"waiting {waiting}"] * bool(waiting)),
                          dim, ("todo",)))
