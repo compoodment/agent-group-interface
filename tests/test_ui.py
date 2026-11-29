@@ -1323,6 +1323,32 @@ class JoinLeaveTests(unittest.TestCase):
         self.assertNotIn(901, screen.cache)
         self.assertNotIn("my password is hunter2", screen.history)
 
+    def test_secret_goes_to_the_keyring_never_to_the_draft_history_or_screen(self):
+
+        from unittest import mock
+        from agi.ui import secrets
+        screen, kept = self.screen(), []
+        with mock.patch.object(secrets, "store", lambda name, value: kept.append((name, value))):
+            self.run_command(screen, "/secret github")
+            for ch in "hunter2x":
+                screen.key(ch)
+            screen.key("\x7f")
+            rows, _ = screen.composer_lines(60)
+            self.assertEqual(rows, ["secret github: •••••••"])
+            self.assertEqual(screen.draft, "")
+            screen.key("\r")
+            self.assertEqual(kept, [("github", "hunter2")])
+            self.assertIsNone(screen.secret)
+            self.assertIn("Saved github to your login keyring", screen.notes[0][0])
+            self.assertFalse(any("hunter2" in text for text in screen.history))
+            self.run_command(screen, "/secret other")
+            screen.key("a")
+            screen.key("\x1b")
+            self.assertEqual(kept, [("github", "hunter2")])
+            self.assertIsNone(screen.secret)
+            self.run_command(screen, "/secret bad name")
+            self.assertIn("Usage: /secret NAME", screen.notes[0][0])
+
     def test_the_sidebar_says_left_apart_from_away_and_shows_a_waiting_session(self):
         import sys
         sys.path.insert(0, str(ROOT))

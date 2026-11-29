@@ -18,7 +18,7 @@ from datetime import datetime
 
 from agi import (__version__, backup, connect, delivery_probe, gate_reminders, installation, membership, startup,
                  store, todo as todo_state, ui_state)
-from agi.ui import clipboard, pixbuf, sound, when
+from agi.ui import clipboard, pixbuf, secrets, sound, when
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
 from agi.ui_state import CHIP_FIRST, is_chip
@@ -45,6 +45,7 @@ COMMAND_HELP = {
     "/leave": ("claude | codex", "stop delivering to that agent; its claims stay"),
     "/unclaim": ("#N", "take an agent's claim off request N"),
     "/remove": ("#N", "remove message N for good: it stays as (removed)"),
+    "/secret": ("NAME", "type a password or key into your login keyring, never into the chat"),
     "/todo": ("[add what when | #N 30m | #N gate PROJECT SHA | #N off]",
               "to-dos, one of your own, or a check on a request"),
     "/gates": ("", "integration locks and waiting branches"),
@@ -142,6 +143,7 @@ class MenuChoice:
 class Composer:
     ""
     confirming = None
+    secret = None
     pick = None
     pick_from = 0
     background = None
@@ -156,6 +158,9 @@ class Composer:
 
     def composer_lines(self, width):
         ""
+        if self.secret is not None:
+            shown = fit(f"secret {self.secret['name']}: " + "•" * min(len(self.secret["value"]), 40), width - 3)
+            return [shown], (0, text_width(shown))
         rows, _starts, cursor = self._composer_layout(width)
         if self.chips:
             rows = ["".join(fit(self.chip_label(ch), width - 2) if ch in self.chips else ch for ch in row)
@@ -1098,6 +1103,53 @@ class Composer:
         self.notes = notes
         self.request_status()
 
+    SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+    def secret_entry(self, argument):
+        ""
+        words = argument.split()
+        try:
+            if not words:
+                names = secrets.names()
+                self.note("Saved secrets: " + (", ".join(names) if names else "none") + " · /secret NAME adds one")
+                return True
+            if len(words) == 2 and words[1] == "--forget" and self.SECRET_NAME.fullmatch(words[0]):
+                secrets.forget(words[0])
+                self.note(f"Removed {words[0]} from your keyring")
+                return True
+        except (ValueError, OSError) as error:
+            self.note(f"Keyring: {error}", "error")
+            return False
+        if len(words) != 1 or not self.SECRET_NAME.fullmatch(words[0]):
+            self.note("Usage: /secret NAME (letters, digits, . _ -) · /secret lists · /secret NAME --forget", "error")
+            return False
+        self.secret = {"name": words[0], "value": ""}
+        self.notes = [("Type it: saved to your login keyring, never posted · Enter saves · Esc cancels", "key", None)]
+        return True
+
+    def secret_key(self, key):
+        if key in ("\x1b",):
+            self.secret, self.notes = None, []
+            self.note("Not saved")
+        elif key in ("\r", "\n", curses.KEY_ENTER):
+            name, value = self.secret["name"], self.secret["value"]
+            self.secret = None
+            if not value:
+                self.note("Not saved: nothing typed")
+                return True
+            try:
+                secrets.store(name, value)
+            except (ValueError, OSError) as error:
+                self.note(f"Not saved: {error}", "error")
+                return True
+            self.notes = []
+            self.note(f"Saved {name} to your login keyring")
+        elif key in (curses.KEY_BACKSPACE, "\x7f", "\x08"):
+            self.secret["value"] = self.secret["value"][:-1]
+        elif isinstance(key, str) and key.isprintable():
+            self.secret["value"] += key
+        return True
+
     def release_claim(self, number, claim):
         try:
             store.release_task_claim(number, claim["claim_id"])
@@ -1243,6 +1295,8 @@ class Composer:
             self.typed_ahead.append(key)
             return True
 
+        if self.secret is not None:
+            return self.secret_key(key)
         height = self.win.getmaxyx()[0]
         if isinstance(key, int) and key > 255:
             try:
@@ -2036,6 +2090,9 @@ class Composer:
                     return
             elif command == "/unclaim":
                 if not self.unclaim(argument):
+                    return
+            elif command == "/secret":
+                if not self.secret_entry(argument):
                     return
             elif command == "/remove":
                 if not self.remove(argument):

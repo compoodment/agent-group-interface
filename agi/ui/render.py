@@ -1189,7 +1189,7 @@ class Renderer:
             y += 1
 
         footer_has_hint = text_width(self.footer()[0]) + text_width(SHORTCUTS_HINT) + 6 <= full
-        if not self.draft:
+        if not self.draft and getattr(self, "secret", None) is None:
             placeholder = PLACEHOLDER if footer_has_hint else "? for shortcuts · " + PLACEHOLDER
             self._put(composer_top, 2, fit(placeholder, width - 3), self.attr["dim"])
         self._put(y, 0, "─" * width, self.attr["rule"])
