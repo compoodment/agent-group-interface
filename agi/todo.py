@@ -9,7 +9,8 @@ from agi import gate_reminders
 PARTICIPANTS = ("user", "claude", "codex")
 TEXT_LIMITS = {"project": 80, "title": 120, "next_action": 500, "reference": 1000, "result": 1000}
 INITIAL_FIELDS = frozenset(("project", "title", "owner", "next_action", "next_actor", "due_at", "reference"))
-OPTIONAL_FIELDS = {"remind_next_actor"}
+OPTIONAL_FIELDS = {"remind_next_actor", "name"}
+NAME_LIMIT = 24
 FIELDS = INITIAL_FIELDS | OPTIONAL_FIELDS | {"wait_for", "follow_request"}
 RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 
@@ -54,6 +55,16 @@ def validate_request_id(value):
         raise ValueError("To-do request ID must contain 32 lowercase hexadecimal characters")
 
 
+def short_name(value):
+    ""
+    if not isinstance(value, str) or any(not char.isprintable() for char in value):
+        raise ValueError("Name must be one line of text")
+    name = " ".join(value.split())
+    if not 1 <= len(name) <= NAME_LIMIT:
+        raise ValueError(f"Name must contain 1–{NAME_LIMIT} characters")
+    return name
+
+
 def validate_event(event):
     if not isinstance(event, dict) or set(event) != {"actor", "id", "revision", "changes", "request_id"}:
         raise ValueError("Invalid to-do event fields")
@@ -80,6 +91,8 @@ def validate_event(event):
         if set(changes) != {"result"} and not changes.keys() <= INITIAL_FIELDS | OPTIONAL_FIELDS:
             raise ValueError("Unknown or uneditable to-do field")
     for field, value in changes.items():
+        if field == "name" and short_name(value) != value:
+            raise ValueError("Stored name must have normalized spacing")
         if field in TEXT_LIMITS and not (field == "reference" and value is None):
             if not isinstance(value, str) or not value.strip() or len(value) > TEXT_LIMITS[field]:
                 raise ValueError(f"{field} must contain 1–{TEXT_LIMITS[field]} characters")
@@ -141,7 +154,7 @@ def validate_next(event):
 
 def public_item(item, next_todos):
     is_next = item["result"] is None and next_todos.get(item["owner"]) == item["id"]
-    return dict(item, project=gate_reminders.display_name(item["project"]), is_next=is_next)
+    return dict(item, name=item.get("name"), project=gate_reminders.display_name(item["project"]), is_next=is_next)
 
 
 def apply_event(items, record):

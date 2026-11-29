@@ -388,6 +388,11 @@ def _parse_record(line, location):
                     or not TASK_KEY.fullmatch(message["text"])):
                 raise ValueError("Current action requires an agent task claim")
             _task_doing(message["doing"])
+        if "task_name" in message:
+            if (message["kind"] != "claim" or message["sender"] not in AGENTS
+                    or not TASK_KEY.fullmatch(message["text"]) or message.get("doing_update")
+                    or todo.short_name(message["task_name"]) != message["task_name"]):
+                raise ValueError("A task name requires an agent task claim")
         if "until_done" in message:
             if (message["kind"] != "claim" or message["sender"] not in AGENTS
                     or not TASK_KEY.fullmatch(message["text"]) or message.get("doing_update")):
@@ -667,13 +672,13 @@ def _summary(messages):
                           reminded=set(old["reminded"]), todos=dict(old["todos"]), todo_checks=dict(old["todo_checks"]),
                           task_helpers=dict(old["task_helpers"]), task_actions=dict(old["task_actions"]),
                           next_todos=dict(old["next_todos"]), decisions=dict(old["decisions"]),
-                          todo_answers=dict(old["todo_answers"]))
+                          todo_answers=dict(old["todo_answers"]), task_names=dict(old["task_names"]))
             tail = messages[len(previous[0]):]
         else:
             result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
                       "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
                       "todo_checks": {}, "task_helpers": {}, "task_actions": {}, "next_todos": {}, "decisions": {},
-                      "todo_answers": {}}
+                      "todo_answers": {}, "task_names": {}}
             tail = messages
         now = time.time()
         helpers = result["task_helpers"]
@@ -774,6 +779,8 @@ def _summary(messages):
                     continue
                 if task:
                     tasks[text] = message
+                    if "task_name" in message:
+                        result["task_names"][text] = message["task_name"]
                     if "doing" in message:
                         actions[text] = message
                     else:
@@ -1057,7 +1064,7 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
                   check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, until_done=None,
-                  primary_answer=None, removal_of=None):
+                  primary_answer=None, removal_of=None, task_name=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -1089,6 +1096,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message.update(result=result, check=check, skills=skills)
     if note is not None:
         message["note"] = note
+    if task_name is not None:
+        message["task_name"] = task_name
     if doing is not None:
         message["doing"] = doing
     if doing_update:
@@ -1461,7 +1470,7 @@ def _until_done_project(project):
 
 
 def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_hints=False,
-                   decision_prompt=None, until_done=None, primary_answer=None):
+                   decision_prompt=None, until_done=None, primary_answer=None, task_name=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
@@ -1513,6 +1522,10 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             if kind == "claim" and text.startswith("task:"):
 
                 raise ValueError("File claims cannot use the reserved task: namespace")
+    if task_name is not None:
+        if kind != "claim" or task_id is None:
+            raise ValueError("A task name requires an agent task claim")
+        task_name = todo.short_name(task_name)
     if doing is not None:
         if kind != "claim" or task_id is None:
             raise ValueError("Current action requires an agent task claim")
@@ -1533,7 +1546,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 if ((existing["sender"], existing["kind"], existing["text"]) != (sender, kind, text)
                         or existing.get("attachments", []) != images
                         or existing.get("decision_prompt") != decision_prompt
-                        or existing.get("primary_answer") != primary_answer):
+                        or existing.get("primary_answer") != primary_answer
+                        or existing.get("task_name") != task_name):
                     raise ValueError("request_id was already used for different message content")
                 _sync_committed_logs()
                 receipt = _copy_message(existing)
@@ -1597,17 +1611,19 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         for ref in images:
             _check_attachment_file(ref)
         record = _write_record(sender, text, kind, messages, request_id, attachments=images, doing=doing,
-                               decision_prompt=decision_prompt, until_done=until_done, primary_answer=primary_answer)
+                               decision_prompt=decision_prompt, until_done=until_done, primary_answer=primary_answer,
+                               task_name=task_name)
         return _with_receipt_hints(record, messages) if with_hints else record
 
 
-def take_task(agent, msg_id, *, doing=None, until_done=None):
+def take_task(agent, msg_id, *, doing=None, until_done=None, name=None):
     ""
     _agent(agent)
     _integer(msg_id, "task id")
     if msg_id == 0:
         raise ValueError("Task id must be positive")
-    return append_message(agent, f"task:{msg_id}", kind="claim", doing=doing, until_done=until_done)
+    return append_message(agent, f"task:{msg_id}", kind="claim", doing=doing, until_done=until_done,
+                          task_name=name)
 
 
 def set_task_doing(agent, msg_id, doing):
@@ -1805,7 +1821,7 @@ def list_tasks():
             if source is None or source["id"] != msg_id or source["sender"] != USER or source["kind"] != "msg":
                 continue
             state = "done" if event.get("done") else {"claim": "claimed", "release": "released"}[event["kind"]]
-            row = dict(id=msg_id, text=source["text"], ts=source["ts"], state=state,
+            row = dict(id=msg_id, name=summary["task_names"].get(key), text=source["text"], ts=source["ts"], state=state,
                        owner=event["sender"] if state != "released" else None,
                        result=event.get("result"), event_id=event["id"],
                        event_ts=event["ts"])
@@ -1852,6 +1868,8 @@ def _validate_todo_dependency(items, item_id, dependency):
 
 def _write_todo(actor, item_id, revision, changes, request_id):
     changes = dict(changes)
+    if "name" in changes:
+        changes["name"] = todo.short_name(changes["name"])
     wait = changes.pop("wait_for", _UNCHANGED_WAIT)
     if isinstance(wait, str) or (wait is None and not changes):
         changes["next_actor"] = None
@@ -1914,7 +1932,7 @@ def _write_todo(actor, item_id, revision, changes, request_id):
 
 def add_todo(actor, source_id, project, title, owner, next_action, *,
              next_actor=None, due_at=None, reference=None, wait_for=None, request_id=None, remind_next_actor=False,
-             follow_request=False):
+             follow_request=False, name=None):
     ""
     todo.positive_id(source_id, "Source ID")
     changes = dict(source_id=source_id, project=project, title=title, owner=owner,
@@ -1925,15 +1943,19 @@ def add_todo(actor, source_id, project, title, owner, next_action, *,
         changes["remind_next_actor"] = remind_next_actor
     if follow_request is not False:
         changes["follow_request"] = follow_request
+    if name is not None:
+        changes["name"] = name
     return _write_todo(actor, None, None, changes, request_id)
 
 
-def add_personal_todo(title, *, due_at=None, request_id=None):
+def add_personal_todo(title, *, due_at=None, request_id=None, name=None):
     ""
     if isinstance(title, str):
         title = title.strip()
     changes = dict(source_id=None, project="AGI", title=title, owner=USER,
                    next_action=title, next_actor=USER, due_at=due_at, reference=None)
+    if name is not None:
+        changes["name"] = name
     return _write_todo(USER, None, None, changes, request_id)
 
 
@@ -1999,6 +2021,42 @@ def list_todos(*, include_done=False):
         summary = _summary(_records())
         return [todo.public_item(item, summary["next_todos"]) for item in summary["todos"].values()
                 if include_done or item["result"] is None]
+
+
+def item_history(kind, item_id, *, limit=20, before_id=None):
+    ""
+    todo.positive_id(item_id, "Item ID")
+    if kind not in ("task", "todo"):
+        raise ValueError("History kind must be task or todo")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("History limit must be 1–100")
+    if before_id is not None:
+        todo.positive_id(before_id, "Before ID")
+
+    task_key = f"task:{item_id}"
+    with _locked():
+        messages = _records()
+        start = bisect_left(messages, item_id, key=lambda record: record["id"])
+        end = len(messages) if before_id is None else bisect_left(
+            messages, before_id, key=lambda record: record["id"])
+        history = []
+        for index in range(end - 1, start - 1, -1):
+            record = messages[index]
+            if kind == "todo":
+                event = record.get("todo_event")
+                matches = (event is not None and (event["id"] or record["id"]) == item_id
+                           or record.get("todo_check", {}).get("id") == item_id
+                           or record.get("todo_next", {}).get("todo_id") == item_id)
+            else:
+                matches = (record["kind"] in ("claim", "release") and record["text"] == task_key
+                           or record.get("task_helper", {}).get("task_id") == item_id
+                           or record.get("task_revocation", {}).get("task_id") == item_id
+                           or record.get("task_reminder", {}).get("task_id") == item_id)
+            if matches:
+                history.append(_copy_message(record))
+                if len(history) == limit:
+                    break
+        return history
 
 
 def list_decisions():
@@ -2356,7 +2414,7 @@ def _deliver_due_todo_checks(messages, summary, now):
     for item_id in sorted(due_ids, key=lambda item_id: (items[item_id]["due_at"], item_id)):
         item = items[item_id]
         lines = [f"@{todo.check_recipient(item)} T{item_id} is due."]
-        details = (item["title"], item["next_action"])
+        details = (item.get("name") or item["title"], item["next_action"])
         if item["source_id"] is None and details[0] == details[1]:
             details = details[:1]
         for detail in details:
@@ -2578,7 +2636,7 @@ def dispatch_todo_waiters():
                 continue
             owner, number = item["owner"], item["id"]
             lines = [f"@{owner} T{number} is ready."]
-            lines.extend("> " + line for line in item["title"].splitlines())
+            lines.extend("> " + line for line in (item.get("name") or item["title"]).splitlines())
             lines.append("> Finished waiting for " + todo.wait_label(item["wait_for"]) + ".")
             event = dict(id=number, revision=item["revision"], actor=owner,
                          changes={"next_actor": owner}, request_id=None)

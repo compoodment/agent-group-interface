@@ -1580,7 +1580,7 @@ class OwnTodoTests(unittest.TestCase):
                 screen.key("\x01")
                 screen.draft = "/todo add water the plants 2h"
                 with mock.patch.object(store, "add_personal_todo",
-                                       lambda title, due_at=None: added.append(title) or {"id": 9}):
+                                       lambda title, *, name, due_at=None: added.append(title) or {"id": 9}):
                     JoinLeaveTests.run_command(self, screen, screen.draft)
                     screen.escape() if answer == "esc" else screen.key("\r")
                 self.assertEqual(added, ["water the plants"] if answer == "\r" else [])
@@ -1591,7 +1591,7 @@ class OwnTodoTests(unittest.TestCase):
         from agi import store
         screen, added = JoinLeaveTests.screen(self), []
         with mock.patch.object(store, "add_personal_todo",
-                               lambda title, due_at=None: added.append((title, due_at)) or {"id": 7001}):
+                               lambda title, *, name, due_at=None: added.append((title, due_at, name)) or {"id": 7001}):
             JoinLeaveTests.run_command(self, screen, "/todo add water the plants 2h")
             self.assertTrue(screen.notes[0][0].startswith("due "))
             self.assertIn(" · water the plants", screen.notes[0][0])
@@ -1600,6 +1600,7 @@ class OwnTodoTests(unittest.TestCase):
             screen.key("\r")
         self.assertEqual(added[0][0], "water the plants")
         self.assertIsNotNone(added[0][1])
+        self.assertEqual(added[0][2], "water the plants")
         self.assertIn("Added T7001 for you", screen.notes[0][0])
 
 
@@ -3152,7 +3153,7 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "checks #1 at" in screen.term.text()))
         listed = json.loads(screen.chat("todo", "list").stdout)
         check = next(item for item in listed if item["source_id"] == 1)
-        self.assertEqual((check["owner"], check["title"]), ("claude", "look again"))
+        self.assertEqual((check["owner"], check["name"], check["title"]), ("claude", "Check #1", "look again"))
         screen.type("/todo #1 45m\r")
         self.assertTrue(screen.until(lambda: f"T{check['id']} now checks #1 at" in screen.term.text()))
         self.assertEqual(sum(item["source_id"] == 1 for item in json.loads(screen.chat("todo", "list").stdout)), 1)
@@ -3163,7 +3164,7 @@ class ChatScreenTests(ScreenCase):
         screen.type(f"/todo #1 gate agi {sha}\r")
         self.assertTrue(screen.until(lambda: f"T{check['id']} already checks #1" in screen.term.text()))
         screen.chat("todo", "add", "--as", "claude", "--owner", "claude", "--source", "1", "--project", "AGI",
-                    "--title", "Another check", "--next-action", "x", "--next-actor", "claude", "--follow-request")
+                    "--name", "Second check", "--title", "Another check", "--next-action", "x", "--next-actor", "claude", "--follow-request")
         screen.type("/todo #1 off\r")
         self.assertTrue(screen.until(lambda: "several checks" in screen.term.text()))
         self.assertEqual(sum(item["source_id"] == 1 for item in json.loads(screen.chat("todo", "list").stdout)), 2)

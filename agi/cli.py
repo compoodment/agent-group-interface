@@ -26,6 +26,7 @@ def _todo_parser(commands):
     selection.add_argument("--request-id", help="Stable ID for retrying the same operation")
     personal = actions.add_parser("add-personal", help="Add your own to-do without a source message")
     personal.add_argument("title")
+    personal.add_argument("--name", required=True)
     personal.add_argument("--due-at", type=float, help="Deadline in Unix seconds")
     for action in ("add", "update", "done"):
         command = actions.add_parser(action)
@@ -42,6 +43,7 @@ def _todo_parser(commands):
             command.add_argument("--result", required=True, help="Outcome and supporting evidence")
             continue
         required = action == "add"
+        command.add_argument("--name", required=required, default=argparse.SUPPRESS)
         command.add_argument("--project", required=required, default=argparse.SUPPRESS)
         command.add_argument("--title", required=required, default=argparse.SUPPRESS)
         command.add_argument("--owner", choices=todo.PARTICIPANTS, required=required, default=argparse.SUPPRESS)
@@ -68,7 +70,7 @@ def _todo_command(args):
     if args.todo_action == "ready":
         return store.ready_todos(args.actor, until_done=args.until_done)
     if args.todo_action == "add-personal":
-        return store.add_personal_todo(args.title, due_at=args.due_at)
+        return store.add_personal_todo(args.title, name=args.name, due_at=args.due_at)
     if args.todo_action == "next":
         if (args.clear and args.id is not None) or (not args.clear and args.id is None):
             raise ValueError("Give one to-do ID or --clear")
@@ -214,6 +216,7 @@ def _parser():
             task.add_argument("--skills", required=True, help="Skills applied, or 'none, because …'")
         if command == "take":
             task.add_argument("--doing", help="What you are starting on this task")
+            task.add_argument("--name", help="Short name for the task")
             task.add_argument("--until-done", metavar="PROJECT",
                               help="Mark a request to finish all ready project to-dos")
         elif command == "doing":
@@ -355,7 +358,7 @@ def main(argv=None):
                 value = getattr(bridge, args.action)()
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "take":
-            value = store.take_task(args.agent, args.id, doing=args.doing, until_done=args.until_done)
+            value = store.take_task(args.agent, args.id, doing=args.doing, until_done=args.until_done, name=args.name)
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "doing":
             print(json.dumps(store.set_task_doing(args.agent, args.id, args.doing), ensure_ascii=False))

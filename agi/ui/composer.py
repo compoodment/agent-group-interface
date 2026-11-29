@@ -976,13 +976,19 @@ class Composer:
             return False
         try:
             title, due = when.parse(text)
+            name, separator, details = title.partition(" | ")
+            name = todo_state.short_name(name)
+            if separator:
+                title = details.strip()
+                if not title:
+                    raise ValueError("Add a description after the name")
         except ValueError as error:
-            self.note(f"{error} · e.g. 30m · 2h · tomorrow 9:00 · fri 17:00 · 2026-11-25", "error")
+            self.note(f"{error} · use a short name or name | details, then the due time", "error")
             return False
 
         def save():
             try:
-                todo = store.add_personal_todo(title, due_at=due.timestamp() if due else None)
+                todo = store.add_personal_todo(title, name=name, due_at=due.timestamp() if due else None)
             except (OSError, ValueError) as error:
                 self.note(f"To-do not added: {error}", "error")
                 return
@@ -2243,7 +2249,7 @@ def _add_check(request, project, due_at, commit, note):
         return f"T{item['id']} now checks #{request} {when}"
     item = store.add_todo(store.USER, request, label, note or f"Check on #{request}", holder,
                           note or "See where it stands", next_actor=holder, due_at=due_at, wait_for=wait,
-                          follow_request=True)
+                          follow_request=True, name=f"Check #{request}")
     return f"T{item['id']} checks #{request} {when}, with whoever holds it then"
 
 

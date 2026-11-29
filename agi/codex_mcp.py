@@ -1,7 +1,7 @@
 ""
 import argparse
 import json
-from agi import __version__, citations, help_docs, store, updates
+from agi import __version__, citations, help_docs, store, todo, updates
 from agi.mcp_stdio import StdioServer, tool
 
 
@@ -24,6 +24,7 @@ TOOLS = [
          'Done and release require result, check and skills. With no skills, write "none, because …".',
          dict(action=dict(type='string', enum=['take', 'doing', 'release', 'done']), id=dict(type='integer', minimum=1),
               doing=dict(type='string', minLength=1, maxLength=store.MAX_TASK_DOING_CHARS),
+              name=dict(type='string', minLength=1, maxLength=todo.NAME_LIMIT),
               result=dict(type='string'), check=dict(type='string'), skills=dict(type='string'),
               note=dict(type='string'), handoff_to=dict(type='string', enum=list(store.AGENTS))), ['action', 'id']),
     tool('chat_task_evidence', 'Suggest the recorded skills for an active claim and an optional exact gate '
@@ -96,6 +97,8 @@ class Server(StdioServer):
                                     report=args.get('report'), project=args.get('project', 'AGI'))
         if name == 'chat_task':
             action, task_id = args['action'], args['id']
+            if 'name' in args and action != 'take':
+                raise ValueError('A task name belongs to take')
             evidence = {key: value for key, value in args.items()
                         if key in ('result', 'check', 'skills', 'note', 'handoff_to')}
             if action in ('release', 'done') and 'doing' not in args:
@@ -104,7 +107,7 @@ class Server(StdioServer):
             if evidence:
                 raise ValueError('Evidence belongs to a task release or completion')
             if action == 'take':
-                row = store.take_task(self.agent, task_id, doing=args.get('doing'))
+                row = store.take_task(self.agent, task_id, doing=args.get('doing'), name=args.get('name'))
             elif action == 'doing':
                 row = store.set_task_doing(self.agent, task_id, args.get('doing'))
             else:

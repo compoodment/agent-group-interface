@@ -43,9 +43,9 @@ class CardTests(unittest.TestCase):
         self.agi("say", "--from", "user", "please make the thing")
         self.agi("take", "--as", "claude", "1")
         self.agi("todo", "add", "--as", "claude", "--owner", "claude", "--source", "1", "--project", "AGI",
-                 "--title", "Follow up the thing", "--next-action", "check it", "--next-actor", "claude")
+                 "--name", "Follow up the thing", "--title", "Follow up the thing", "--next-action", "check it", "--next-actor", "claude")
         self.agi("todo", "add", "--as", "codex", "--owner", "codex", "--source", "1", "--project", "AGI",
-                 "--title", "Codex's own thing", "--next-action", "do it", "--next-actor", "codex")
+                 "--name", "Codex's own thing", "--title", "Codex's own thing", "--next-action", "do it", "--next-actor", "codex")
         self.agi("say", "--from", "codex", "@claude a question for you")
         self.agi("say", "--from", "codex", "a note for nobody in particular")
         shown = self.card()
@@ -63,7 +63,7 @@ class CardTests(unittest.TestCase):
         self.agi("say", "--from", "user", "first the site, then the release")
         direction = newest()
         self.agi("todo", "add", "--as", "claude", "--owner", "claude", "--source", str(direction), "--project", "AGI",
-                 "--title", "Build the site", "--next-action", "render Install at four sizes", "--next-actor", "claude")
+                 "--name", "Build the site", "--title", "Build the site", "--next-action", "render Install at four sizes", "--next-actor", "claude")
         self.agi("say", "--from", "user", "@codex please take the release")
         request = newest()
         self.agi("take", "--as", "codex", str(request))
@@ -86,7 +86,7 @@ class CardTests(unittest.TestCase):
         self.assertIn("Your Next: no next set", shown)
         self.assertIn("codex's Next: no next set", shown)
         added = json.loads(self.agi("todo", "add", "--as", "codex", "--owner", "codex", "--source", "1",
-                                    "--project", "AGI", "--title", "Codex's picked step", "--next-action", "ask",
+                                    "--project", "AGI", "--name", "Codex's picked step", "--title", "Codex's picked step", "--next-action", "ask",
                                     "--next-actor", "user"))
         self.agi("todo", "next", "--as", "codex", str(added["id"]))
         self.assertIn(f"codex's Next: T{added['id']} Codex's picked step", self.card())
@@ -115,10 +115,10 @@ class CardTests(unittest.TestCase):
         action = (f"Verify the site against the release, then ask for the go; release before the other project "
                   f"(#{newer}). Only then publish, and only after checking every install link resolves.")
         self.agi("todo", "add", "--as", "claude", "--owner", "claude", "--source", str(old), "--project", "AGI",
-                 "--title", "A future dated one", "--next-action", "later", "--next-actor", "claude",
+                 "--name", "A future dated one", "--title", "A future dated one", "--next-action", "later", "--next-actor", "claude",
                  "--due-at", str(int(time.time()) + 5 * 86400))
         added = json.loads(self.agi("todo", "add", "--as", "claude", "--owner", "claude", "--source", str(old),
-                                    "--project", "AGI", "--title", "Ship the release", "--next-action", action,
+                                    "--project", "AGI", "--name", "Ship the release", "--title", "Ship the release", "--next-action", action,
                                     "--next-actor", "claude"))
         self.agi("todo", "next", "--as", "claude", str(added["id"]))
         self.agi("say", "--from", "user", "please hand this over")

@@ -52,6 +52,47 @@ class StoreFixture(unittest.TestCase):
         return clock
 
 
+class BoardDataTests(StoreFixture):
+    def test_names_replay_and_todo_history_pages_by_record(self):
+        source = self.user("Please check the whole report")
+        task = source["id"]
+        claim = store.take_task("codex", task, name="Report review")
+        item = store.add_todo("codex", task, "AGI", "Check the whole report",
+                              "codex", "Verify each finding", name="Proof check")
+        other = store.add_todo("codex", task, "AGI", "A second check", "codex", "Read the draft")
+        rename = store.update_todo("codex", item["id"], item["revision"], name="  Check  proof  ")
+        handoff = store.release_task("codex", task, handoff_to="claude", result=TASK_RESULT,
+                                     check=TASK_CHECK, skills=TASK_SKILLS)
+        reclaim = store.take_task("claude", task)
+        importlib.reload(store)
+
+        self.assertEqual(store.list_tasks()[0]["name"], "Report review")
+        by_id = {row["id"]: row for row in store.list_todos()}
+        self.assertEqual(by_id[item["id"]]["name"], "Check proof")
+        self.assertIsNone(by_id[other["id"]]["name"])
+        newest, = store.item_history("todo", item["id"], limit=1)
+        self.assertEqual(newest["id"], rename["revision"])
+        earlier, = store.item_history("todo", item["id"], before_id=newest["id"])
+        self.assertEqual(earlier["id"], item["id"])
+        newest["todo_event"]["changes"]["name"] = "Outside the journal"
+        self.assertEqual(store.item_history("todo", item["id"])[0]["todo_event"]["changes"]["name"], "Check proof")
+        self.assertEqual([row["id"] for row in store.item_history("task", task)],
+                         [reclaim["id"], handoff["id"], claim["id"]])
+
+    def test_renaming_a_due_todo_keeps_its_delivery_and_next_action(self):
+        due = time.time() + 60
+        item = store.add_todo("codex", self.user()["id"], "AGI", "Detailed title",
+                              "codex", "Verify each finding", due_at=due, name="Report review")
+        with self.assertRaisesRegex(ValueError, "one line"):
+            store.update_todo("codex", item["id"], item["revision"], name="bad\nname")
+        renamed = store.update_todo("codex", item["id"], item["revision"], name="Check report")
+        notice, = store.dispatch_due_reminders(due)
+        self.assertEqual(notice["text"].splitlines(), [
+            f"@codex T{item['id']} is due.", "> Check report", "> Verify each finding"])
+        self.assertNotEqual(notice["todo_check"]["schedule_revision"], renamed["revision"])
+        self.assertEqual(store.dispatch_due_reminders(due), [])
+
+
 class RemovalTests(StoreFixture):
     def image(self, value):
         def chunk(kind, data):
@@ -1022,7 +1063,7 @@ class StoreTests(StoreFixture):
         self.assertEqual(completion["kind"], "release")
         self.assertTrue(completion["done"])
         self.assertEqual(store.list_tasks(), [{
-            "id": task, "text": request["text"], "ts": request["ts"], "state": "done",
+            "id": task, "name": None, "text": request["text"], "ts": request["ts"], "state": "done",
             "owner": "claude", "result": "fixed in abc123", "event_id": completion["id"],
             "event_ts": completion["ts"],
             "helpers": [], "helper_todos": {},

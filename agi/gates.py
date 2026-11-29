@@ -2,6 +2,7 @@
 
 from contextlib import suppress
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -156,6 +157,38 @@ def _lock_holder(path, locks):
     return None
 
 
+def _projects(main):
+    return (("AGI", main / ".git", "agi-integration.lock"),
+            ("Editor", main.parents[1] / "Editor/repo/.git", "editor-integration.lock"))
+
+
+def receipts(main):
+    ""
+    result = []
+    for project, common, _ in _projects(main):
+        runs = []
+        for path in (common / "gate-status").glob("*.json"):
+            try:
+                record = _read_status(path)
+                if (not isinstance(record, dict) or record.get("version") != 1
+                        or record.get("run_id") != path.stem or record.get("state") not in FINISHED
+                        or not isinstance(record.get("branch"), str)):
+                    continue
+                started, finished = record["started_at"], record["updated_at"]
+                if (type(started) not in (int, float) or type(finished) not in (int, float)
+                        or not math.isfinite(started) or not math.isfinite(finished) or not 0 <= started <= finished):
+                    continue
+                candidate = record.get("candidate")
+                commit = candidate if isinstance(candidate, str) and CANDIDATE.fullmatch(candidate) else None
+                runs.append(dict(project=project, id=record["run_id"], outcome=record["state"],
+                                 branch=record["branch"], commit=commit, finished_at=finished,
+                                 duration=finished - started))
+            except (OSError, ValueError, KeyError, OverflowError, RecursionError):
+                continue
+        result.extend(sorted(runs, key=lambda run: (run["finished_at"], run["id"]), reverse=True)[:GATE_STATUS_HISTORY])
+    return result
+
+
 def snapshot(main):
     ""
     try:
@@ -163,10 +196,8 @@ def snapshot(main):
         locks = Path("/proc/locks").read_text().splitlines()
     except OSError:
         return None
-    projects = (("AGI", main / ".git", "agi-integration.lock"),
-                ("Editor", main.parents[1] / "Editor/repo/.git", "editor-integration.lock"))
     result = []
-    for label, common, lock in projects:
+    for label, common, lock in _projects(main):
         if not common.is_dir():
             continue
         records = _live_status(common / "gate-status", boot_id)
