@@ -181,9 +181,12 @@ TOOLS = [
     tool("chat_reply", "Post a message to AGI as claude. request_id: only when retrying a post that failed, the id its "
          "error gave, so it can't post twice. choices and project: a question with numbered choices (1a, 1b, 2a…) "
          "for exampleuser; their reply is then recorded as a decision (/decisions). A post citing a to-do that "
-         "doesn't exist is refused, outside `code` and > quotes.",
+         "doesn't exist is refused, outside `code` and > quotes. answer: the request's id when this post is the "
+         "answer to a request you hold (a status question, or the closing account of a long one): one per request, "
+         "refused when someone else holds it; progress and corrections stay ordinary replies.",
          {"text": {"type": "string"}, "request_id": {"type": "string"},
-          "choices": {"type": "array", "items": {"type": "string"}}, "project": {"type": "string"}},
+          "choices": {"type": "array", "items": {"type": "string"}}, "project": {"type": "string"},
+          "answer": {"type": "integer", "minimum": 1}},
          ["text"]),
     tool("chat_ack", "Acknowledge messages up to this id as handled.", {"id": {"type": "integer"}}, ["id"]),
     tool("chat_release_notes", "Read unread notes for the installed AGI release. After reading, pass its version to acknowledge.",
@@ -361,7 +364,7 @@ class Channel(StdioServer):
                         return "error: a question with choices needs its project (AGI, Editor, …)", True
                     prompt = {"project": project, "choices": choices} if choices is not None else None
                     row = store.append_message(AGENT, text, request_id=request_id, with_hints=True,
-                                               decision_prompt=prompt)
+                                               decision_prompt=prompt, primary_answer=args.get("answer"))
                 except OSError as error:
                     return (f"error: {error} · it may have been posted; to retry without a second copy, send the same "
                             f"text with request_id {request_id}"), True

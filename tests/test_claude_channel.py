@@ -597,6 +597,22 @@ class ChannelTest(unittest.TestCase):
 
         self.assertEqual(notified_through(12, [row(9), row(12)]), 8)
 
+    def test_an_answer_is_one_per_request_and_only_from_its_holder(self):
+
+        self.start()
+        asked = self.store.append_message("user", "did y'all do it?")
+        self.store.take_task("codex", asked["id"])
+        refused = self.call("chat_reply", text="Not all of them.", answer=asked["id"])
+        self.assertTrue(refused.startswith("refused:"), refused)
+        mine = self.store.append_message("user", "and the docs?")
+        self.store.take_task("claude", mine["id"])
+        posted = self.call("chat_reply", text="Yes, both pages.", answer=mine["id"])
+        self.assertTrue(posted.startswith("posted #"), posted)
+        stored = self.store.read_messages()[-1]
+        self.assertEqual((stored["primary_answer"], stored["text"]), (mine["id"], f"↪ #{mine['id']} Yes, both pages."))
+        self.assertTrue(self.call("chat_reply", text="And again.", answer=mine["id"]).startswith("refused:"))
+        self.assertTrue(self.call("chat_reply", text=f"↪ #{mine['id']} A correction.").startswith("posted #"))
+
     def test_a_reply_citing_a_missing_todo_is_refused_and_a_missing_commit_warned(self):
 
 
