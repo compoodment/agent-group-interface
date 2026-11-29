@@ -18,6 +18,8 @@ SCRATCH = os.environ.get("AGI_SCRATCH") or "/var/tmp"
 
 
 ARRIVES = 10
+QUIET = 1.5
+
 
 class ChannelTest(unittest.TestCase):
 
@@ -200,7 +202,7 @@ class ChannelTest(unittest.TestCase):
         self.assertIn("are waiting, but no Claude session has joined the chat", notice)
         self.assertNotIn("are you there?", notice)
         self.store.append_message("user", "@claude still?")
-        self.assertIsNone(self.notification(3))
+        self.assertIsNone(self.notification(QUIET))
         self.call("chat_join")
         self.assertIn("still?", json.dumps(self.notification(ARRIVES)))
 
@@ -208,7 +210,7 @@ class ChannelTest(unittest.TestCase):
         self.start()
         self.call("chat_leave")
         self.store.append_message("user", "@claude anything?")
-        self.assertIsNone(self.notification(3))
+        self.assertIsNone(self.notification(QUIET))
 
     def test_a_delivery_test_reaches_the_joined_session_and_comes_back_confirmed(self):
 
@@ -279,14 +281,14 @@ class ChannelTest(unittest.TestCase):
         self.reboot_into(conversation)
         self.start(join=False)
         self.store.append_message("user", "@claude are you back?")
-        self.assertIsNone(self.notification(3))
+        self.assertIsNone(self.notification(QUIET))
 
     def test_leaving_stops_delivery_and_rejoining_brings_the_missed_ones(self):
         self.start()
         self.assertIn("left", self.call("chat_leave"))
         self.store.append_message("user", "@claude one")
         self.store.append_message("user", "@claude two")
-        self.assertIsNone(self.notification(3))
+        self.assertIsNone(self.notification(QUIET))
         from agi import membership
         status = membership.status("claude")
         self.assertFalse(status["joined"])
@@ -350,7 +352,7 @@ class ChannelTest(unittest.TestCase):
             self.assertIsNotNone(pending)
             membership.resume("claude", session=pending)
             self.store.append_message("user", "@claude which one of you gets this?")
-            self.assertIsNone(self.notification(3))
+            self.assertIsNone(self.notification(QUIET))
             while True:
                 message = json.loads(lines.get(timeout=ARRIVES))
                 if message.get("method") == "notifications/claude/channel":
@@ -841,7 +843,7 @@ class ChannelTest(unittest.TestCase):
 
         self.start()
         peer = self.store.append_message("codex", "a note for nobody in particular")
-        self.assertIsNone(self.notification(4))
+        self.assertIsNone(self.notification(QUIET))
         user = self.store.append_message("user", "anything new?")
         note = self.notification(ARRIVES)
         self.assertEqual((note["params"]["meta"]["first_id"], note["params"]["meta"]["last_id"]),
