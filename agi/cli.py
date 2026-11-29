@@ -15,6 +15,9 @@ def _todo_parser(commands):
     actions = parser.add_subparsers(dest="todo_action", required=True)
     listing = actions.add_parser("list", help="List open commitments")
     listing.add_argument("--all", action="store_true", help="Include completed commitments")
+    ready = actions.add_parser("ready", help="List an agent's ready to-do IDs and revisions")
+    ready.add_argument("--as", dest="actor", choices=store.AGENTS, required=True)
+    ready.add_argument("--until-done", action="store_true", help="Read only work under the active marked request")
     selection = actions.add_parser("next", help="Choose one next to-do for an owner")
     selection.add_argument("--as", dest="actor", choices=todo.PARTICIPANTS, required=True)
     selection.add_argument("id", type=int, nargs="?")
@@ -62,6 +65,8 @@ def _todo_parser(commands):
 def _todo_command(args):
     if args.todo_action == "list":
         return store.list_todos(include_done=args.all)
+    if args.todo_action == "ready":
+        return store.ready_todos(args.actor, until_done=args.until_done)
     if args.todo_action == "add-personal":
         return store.add_personal_todo(args.title, due_at=args.due_at)
     if args.todo_action == "next":
@@ -101,6 +106,11 @@ def _parser():
     parser.add_argument("--version", action="version", version=f"AGI {__version__}")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("ui", help="Open the user's chat screen")
+    settings = commands.add_parser("settings", help="Read or change AGI settings")
+    settings.add_argument("--keep-agents-working", choices=("on", "off"),
+                          help="Control continuation of a marked request")
+    settings.add_argument("--idle-reminder", choices=("on", "off"),
+                          help="Control reminders after an agent goes idle")
     docs = commands.add_parser("docs", help="Read the installed AGI documentation")
     docs.add_argument("topic", nargs="?", metavar="TOPIC", help="Topic name. Omit to list topics")
     install = commands.add_parser("install", help="Install AGI for this user")
@@ -200,6 +210,8 @@ def _parser():
             task.add_argument("--skills", required=True, help="Skills applied, or 'none, because …'")
         if command == "take":
             task.add_argument("--doing", help="What you are starting on this task")
+            task.add_argument("--until-done", metavar="PROJECT",
+                              help="Mark a request to finish all ready project to-dos")
         elif command == "doing":
             task.add_argument("doing", help="What you are doing on this task now")
         elif command == "release-task":
@@ -248,7 +260,14 @@ def main(argv=None):
         if args.command in (None, "ui"):
             from agi import ui
             return ui.main()
-        if args.command == "docs":
+        if args.command == "settings":
+            from agi import ui_state
+
+            for name in ("keep_agents_working", "idle_reminder"):
+                if (choice := getattr(args, name)) is not None:
+                    ui_state.set_user_setting(name, choice == "on")
+            print(json.dumps(ui_state.user_settings(), ensure_ascii=False))
+        elif args.command == "docs":
             from agi import help_docs
             print(help_docs.format_cli(args.topic))
         elif args.command == "install":
@@ -331,7 +350,8 @@ def main(argv=None):
                 value = getattr(bridge, args.action)()
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "take":
-            print(json.dumps(store.take_task(args.agent, args.id, doing=args.doing), ensure_ascii=False))
+            value = store.take_task(args.agent, args.id, doing=args.doing, until_done=args.until_done)
+            print(json.dumps(value, ensure_ascii=False))
         elif args.command == "doing":
             print(json.dumps(store.set_task_doing(args.agent, args.id, args.doing), ensure_ascii=False))
         elif args.command in ("release-task", "defer-task", "done"):

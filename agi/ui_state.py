@@ -24,6 +24,7 @@ def _directory():
 
 
 SETTING_ENV = {"notifications": "AGI_NOTIFY", "mouse": "AGI_MOUSE"}
+SETTING_NAMES = (*SETTING_ENV, "keep_agents_working", "idle_reminder")
 
 
 def _saved_settings():
@@ -32,24 +33,25 @@ def _saved_settings():
     except FileNotFoundError:
         return {}
     if (not isinstance(data, dict) or data.get("version") != VERSION
-            or set(data) - {"version", *SETTING_ENV}
-            or any(type(data[name]) is not bool for name in SETTING_ENV if name in data)):
+            or set(data) - {"version", *SETTING_NAMES}
+            or any(type(data[name]) is not bool for name in SETTING_NAMES if name in data)):
         raise ValueError("Invalid AGI user settings.")
-    return {name: data[name] for name in SETTING_ENV if name in data}
+    return {name: data[name] for name in SETTING_NAMES if name in data}
 
 
 def user_settings():
     ""
     saved = _saved_settings()
-    return {name: os.environ[env] != "0" if env in os.environ else saved.get(name, True)
-            for name, env in SETTING_ENV.items()}
+    settings = {name: saved.get(name, True) for name in SETTING_NAMES}
+    settings.update({name: os.environ[env] != "0" for name, env in SETTING_ENV.items() if env in os.environ})
+    return settings
 
 
 def set_user_setting(name, enabled):
-    if name not in SETTING_ENV or type(enabled) is not bool:
+    if name not in SETTING_NAMES or type(enabled) is not bool:
         raise ValueError("Choose a setting and whether to turn it on.")
     directory = _directory()
-    with store._file_lock(directory / "settings.lock"):
+    with store._locked(exclusive=True):
         saved = _saved_settings()
         saved[name] = enabled
         store._atomic_json(directory / "settings.json", dict(saved, version=VERSION))

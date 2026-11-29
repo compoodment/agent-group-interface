@@ -348,6 +348,11 @@ def _parse_record(line, location):
                     or not TASK_KEY.fullmatch(message["text"])):
                 raise ValueError("Current action requires an agent task claim")
             _task_doing(message["doing"])
+        if "until_done" in message:
+            if (message["kind"] != "claim" or message["sender"] not in AGENTS
+                    or not TASK_KEY.fullmatch(message["text"]) or message.get("doing_update")):
+                raise ValueError("An until-done project requires an agent task claim")
+            _until_done_project(message["until_done"])
         if "doing_update" in message and (message["doing_update"] is not True or "doing" not in message):
             raise ValueError("An action update requires current action text")
         if "task_revocation" in message:
@@ -992,7 +997,7 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
-                  check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None):
+                  check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, until_done=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -1026,6 +1031,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["doing"] = doing
     if doing_update:
         message["doing_update"] = True
+    if until_done is not None:
+        message["until_done"] = until_done
     if handoff_to is not None:
         message["handoff_to"] = handoff_to
     if deferred_todos is not None:
@@ -1249,8 +1256,14 @@ def _with_receipt_hints(message, messages):
     return receipt
 
 
+def _until_done_project(project):
+    if not isinstance(project, str) or not project.strip() or len(project) > todo.TEXT_LIMITS["project"]:
+        raise ValueError("Choose a project for an until-done claim.")
+    return project.strip()
+
+
 def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_hints=False,
-                   decision_prompt=None):
+                   decision_prompt=None, until_done=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
@@ -1294,6 +1307,10 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         if kind != "claim" or task_id is None:
             raise ValueError("Current action requires an agent task claim")
         doing = _task_doing(doing)
+    if until_done is not None:
+        if kind != "claim" or task_id is None:
+            raise ValueError("An until-done project requires an agent task claim")
+        until_done = _until_done_project(until_done)
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
@@ -1320,6 +1337,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 assigned = {sender}
                 if doing is None:
                     doing = summary["task_actions"].get(text, {}).get("doing")
+                if until_done is None:
+                    until_done = prior.get("until_done")
             elif prior.get("handoff_to"):
                 assigned = {prior["handoff_to"]}
             elif prior.get("task_revocation"):
@@ -1332,6 +1351,10 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             if len(assigned) == 1 and sender not in assigned:
                 raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}. "
                                     "Join as a helper once it is claimed, or ask for a handoff.")
+            if until_done is not None:
+                for other, event in summary["tasks"].items():
+                    if other != text and summary["claims"].get(other) == sender and "until_done" in event:
+                        raise ClaimConflict(f"#{other[5:]} is already marked until done for {sender}.")
         status, noticed = _guard_state(messages)
         if kind == "msg" and sender in GUARDED_SENDERS and status["blocked"]:
             if status['mode'] in ('normal', 'custom'):
@@ -1355,17 +1378,17 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         for ref in images:
             _check_attachment_file(ref)
         record = _write_record(sender, text, kind, messages, request_id, attachments=images, doing=doing,
-                               decision_prompt=decision_prompt)
+                               decision_prompt=decision_prompt, until_done=until_done)
         return _with_receipt_hints(record, messages) if with_hints else record
 
 
-def take_task(agent, msg_id, *, doing=None):
+def take_task(agent, msg_id, *, doing=None, until_done=None):
     ""
     _agent(agent)
     _integer(msg_id, "task id")
     if msg_id == 0:
         raise ValueError("Task id must be positive")
-    return append_message(agent, f"task:{msg_id}", kind="claim", doing=doing)
+    return append_message(agent, f"task:{msg_id}", kind="claim", doing=doing, until_done=until_done)
 
 
 def set_task_doing(agent, msg_id, doing):
@@ -1571,6 +1594,8 @@ def list_tasks():
                 row.update(check=event["check"], skills=event["skills"])
             if key in summary["task_actions"]:
                 row["doing"] = summary["task_actions"][key]["doing"]
+            if state == "claimed" and "until_done" in event:
+                row["until_done"] = event["until_done"]
             roles = {agent: summary["task_helpers"][(msg_id, agent)]["task_helper"]["todo_id"]
                      for agent in AGENTS if (msg_id, agent) in summary["task_helpers"]}
             row["helpers"] = sorted(roles)
@@ -2013,6 +2038,41 @@ def _todo_can_notify(item, summary):
             or summary["claims"].get(f"task:{item['source_id']}") == item["owner"])
 
 
+def _todo_is_ready(item, agent, next_id, summary, now):
+    return (item is not None and item["owner"] == agent and item["result"] is None
+            and not item.get("wait_for")
+            and (item["next_actor"] == agent or (item["next_actor"] is None and item["id"] == next_id))
+            and (item["due_at"] is None or item["due_at"] <= now) and _todo_can_notify(item, summary))
+
+
+def ready_todos(agent, *, until_done=False, now=None):
+    ""
+    from agi import ui_state
+
+    _agent(agent)
+    now = time.time() if now is None else _reminder_time(now)
+    with _locked():
+        if until_done and not ui_state.user_settings()["keep_agents_working"]:
+            return {"request": None, "todos": []}
+        summary = _summary(_records())
+        request, project = None, None
+        if until_done:
+            marked = next(((key, event) for key, event in summary["tasks"].items()
+                           if summary["claims"].get(key) == agent and "until_done" in event), None)
+            if marked is None:
+                return {"request": None, "todos": []}
+            key, claim = marked
+            request, project = int(key[5:]), claim["until_done"].casefold()
+        next_id = summary["next_todos"].get(agent)
+        items = [item for item in summary["todos"].values()
+                 if (project is None or item["project"].strip().casefold() == project)
+                 and _todo_is_ready(item, agent, next_id, summary, now)]
+        items.sort(key=lambda item: (item["id"] != next_id, item["id"]))
+        return {"request": request, "todos": [{"id": item["id"], "revision": item["revision"],
+                                               "why": "next" if item["id"] == next_id else "actor"}
+                                              for item in items]}
+
+
 def next_reminder_deadline(now=None):
     ""
     now = time.time() if now is None else _reminder_time(now)
@@ -2117,7 +2177,7 @@ def dispatch_due_reminders(now=None):
 
 def dispatch_idle_nudges(now=None):
     ""
-    from agi import membership
+    from agi import membership, ui_state
 
     now = time.time() if now is None else _reminder_time(now)
     directory = _presence_directory()
@@ -2126,6 +2186,11 @@ def dispatch_idle_nudges(now=None):
     if not agents:
         return []
     with _locked(exclusive=True):
+        try:
+            if not ui_state.user_settings()["idle_reminder"]:
+                return []
+        except (OSError, ValueError):
+            return []
         _repair_tails()
         messages = _records()
         if _guard_state(messages, now)[0]["blocked"]:
@@ -2136,9 +2201,7 @@ def dispatch_idle_nudges(now=None):
         for agent in agents:
             item_id = summary["next_todos"].get(agent)
             item = summary["todos"].get(item_id)
-            if (item is None or item.get("wait_for") or item["next_actor"] not in (None, agent)
-                    or (item["due_at"] is not None and item["due_at"] > now)
-                    or not _todo_can_notify(item, summary)):
+            if not _todo_is_ready(item, agent, item_id, summary, now):
                 continue
             selection = next((record["id"] for record in reversed(messages)
                               if record.get("todo_next", {}).get("owner") == agent), None)

@@ -120,12 +120,15 @@ class UsabilityServicesTests(unittest.TestCase):
 
     def test_settings_persist_together_and_honor_explicit_environment_overrides(self):
         with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(ui_state.user_settings(), {"mouse": True, "notifications": True})
+            self.assertEqual(ui_state.user_settings(), {"mouse": True, "notifications": True,
+                                                      "keep_agents_working": True, "idle_reminder": True})
             ui_state.set_user_setting("mouse", False)
             self.assertEqual(ui_state.set_user_setting("notifications", False),
-                             {"mouse": False, "notifications": False})
+                             {"mouse": False, "notifications": False,
+                              "keep_agents_working": True, "idle_reminder": True})
             with mock.patch.dict(os.environ, {"AGI_MOUSE": "1"}):
-                self.assertEqual(ui_state.user_settings(), {"mouse": True, "notifications": False})
+                self.assertEqual(ui_state.user_settings(), {"mouse": True, "notifications": False,
+                                                          "keep_agents_working": True, "idle_reminder": True})
             self.assertEqual(json.loads((self.data / "ui/settings.json").read_text()),
                              {"version": 1, "mouse": False, "notifications": False})
 

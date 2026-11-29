@@ -72,6 +72,58 @@ class TodoTests(StoreFixture):
         store.record_turn_end(*scope, ends=token)
         self.assertEqual(store.dispatch_idle_nudges(), [])
 
+    def test_marked_request_uses_ready_project_work_and_survives_action_updates(self):
+        request = self.user("Finish the remaining work")
+        second = self.user("Finish another project too")
+        item = self.add_item(next_actor="claude")
+        chosen = self.add_item()
+        parked = self.add_item()
+        self.add_item(next_actor="user")
+        self.add_item(next_actor="claude", due_at=time.time() + 3600)
+        store.add_todo("claude", request["id"], "AGI", "Other project", "claude",
+                       "Work separately", next_actor="claude")
+        store.add_todo("claude", request["id"], "Editor", "Prerequisite", "claude",
+                       "Wait first", wait_for=f"todo:{parked['id']}")
+        store.set_next_todo("claude", chosen["id"])
+        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": None, "todos": []})
+        claim = store.take_task("claude", request["id"], until_done="Editor")
+        self.assertEqual(claim["until_done"], "Editor")
+        store.set_task_doing("claude", request["id"], "Working on the first item")
+        store.take_task("claude", request["id"])
+        self.assertEqual(store.list_tasks()[0]["until_done"], "Editor")
+        before = store.last_id()
+        with self.assertRaisesRegex(store.ClaimConflict, "already marked"):
+            store.take_task("claude", second["id"], until_done="AGI")
+        self.assertEqual(store.last_id(), before)
+        self.assertEqual(store.ready_todos("claude", until_done=True), {
+            "request": request["id"],
+            "todos": [{"id": chosen["id"], "revision": chosen["revision"], "why": "next"},
+                      {"id": item["id"], "revision": item["revision"], "why": "actor"}],
+        })
+        store.release_task("claude", request["id"], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": None, "todos": []})
+        self.assertEqual(store.take_task("claude", second["id"], until_done="AGI")["until_done"], "AGI")
+
+    def test_switches_independently_control_stop_and_idle_reminders(self):
+        from agi import ui_state
+
+        request = self.user("Finish all Editor to-dos")
+        store.take_task("claude", request["id"], until_done="Editor")
+        item = self.add_item()
+        store.set_next_todo("claude", item["id"])
+        membership.observe("claude", "session-a")
+        revision = membership.request_join("claude", "session-a")["revision"]
+        scope = ("claude", "stop_hook", "session-a", revision)
+        ui_state.set_user_setting("idle_reminder", False)
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        self.assertEqual(store.ready_todos("claude", until_done=True)["request"], request["id"])
+        ui_state.set_user_setting("keep_agents_working", False)
+        ui_state.set_user_setting("idle_reminder", True)
+        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": None, "todos": []})
+        self.assertEqual(len(store.dispatch_idle_nudges()), 1)
+
     def test_idle_nudge_requires_a_fresh_end_after_selection(self):
         membership.observe('claude', 'session-a')
         revision = membership.request_join('claude', 'session-a')['revision']
