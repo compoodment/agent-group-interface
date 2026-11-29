@@ -2359,6 +2359,11 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(" ".join(row.strip() for row in opened[1:3]), "until all AGI to-dos are done")
         screen.rail_open = None
         self.assertEqual(len(screen.rail_task(screen.task_list[0], "claude", 0)), 2)
+        screen.task_list[0]["until_done"] = "Art\nlab \x1b[31m  site"
+        rows = [text for text, _ in screen.task_rows()]
+        marked = next(row for row in rows if row.startswith("#10217 "))
+        self.assertIn("until all Art lab ", marked)
+        self.assertNotIn("\x1b", marked); self.assertNotIn("\n", marked); self.assertNotIn("  site", marked)
 
     def test_handoff_keeps_its_next_step_above_recent_completions(self):
         from datetime import datetime

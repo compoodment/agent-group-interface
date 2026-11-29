@@ -1312,7 +1312,7 @@ class Renderer:
         rows = [(line, attr, action) for line in lines(doing, "  ▸ ")[:3]] if doing else []
         if task["state"] == "claimed" and task.get("until_done"):
             rows += [(line, self.attr["dim"], action)
-                     for line in lines(f"until all {task['until_done']} to-dos are done", "  ")[:2]]
+                     for line in lines(f"until all {' '.join(clean(task['until_done']).split())} to-dos are done", "  ")[:2]]
         return ([(header[0], self.attr["menu_on"], action)] + rows
                 + [(line, self.attr["dim"], action) for line in lines(words, "  ")[:6]])
 

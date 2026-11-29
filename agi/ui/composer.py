@@ -1762,7 +1762,8 @@ class Composer:
             if task["state"] == "claimed":
                 doing = fit(" ".join(clean(task.get("doing") or "").split()), 48)
                 stale = " · over a day" if held_over_a_day(task) else ""
-                until = f"until all {task['until_done']} to-dos are done" if task.get("until_done") else ""
+                project = " ".join(clean(task.get("until_done") or "").split())
+                until = f"until all {project} to-dos are done" if project else ""
                 held.append(" · ".join(part for part in (f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since}{stale}",
                                                          until, f"▸ {doing}" if doing else "", about) if part))
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to") or gate is not None
