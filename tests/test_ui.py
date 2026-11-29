@@ -1624,7 +1624,7 @@ class SettingsTests(unittest.TestCase):
         screen = JoinLeaveTests.screen(self)
         screen.mouse, screen.guard = True, {"mode": "normal"}
         screen.set_mouse = lambda on: setattr(screen, "mouse", on)
-        saved = {"notifications": True, "mouse": True}
+        saved = {"notifications": True, "mouse": True, "keep_agents_working": True, "idle_reminder": True}
 
         def remember(name, enabled):
             saved[name] = enabled
@@ -1649,6 +1649,32 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((saved["mouse"], screen.mouse), (False, False))
         self.assertTrue(screen.notes[screen.pick][0].startswith("Mouse scrolls the chat: off"))
 
+    def test_settings_switch_keep_going_and_idle_reminders_separately(self):
+
+        from unittest import mock
+        from agi import ui_state
+        screen = JoinLeaveTests.screen(self)
+        screen.mouse, screen.guard = True, {"mode": "normal"}
+        saved = {"notifications": True, "mouse": True, "keep_agents_working": True, "idle_reminder": True}
+
+        def remember(name, enabled):
+            saved[name] = enabled
+            return dict(saved)
+        with mock.patch.object(ui_state, "user_settings", lambda: dict(saved)), \
+                mock.patch.object(ui_state, "set_user_setting", remember):
+            JoinLeaveTests.run_command(self, screen, "/settings")
+            rows = [row[0] for row in screen.notes]
+            keep = rows.index("Agents keep going until a marked request is done: on")
+            self.assertEqual(rows[keep + 1], "Remind an idle agent of its next to-do: on")
+            screen.pick = keep
+            screen.key("\r")
+            self.assertEqual((saved["keep_agents_working"], saved["idle_reminder"]), (False, True))
+            self.assertEqual(screen.notes[screen.pick][0], "Agents keep going until a marked request is done: off")
+            self.assertTrue(screen.notify_on)
+        with mock.patch.object(ui_state, "user_settings", mock.Mock(side_effect=ValueError("bad file"))):
+            JoinLeaveTests.run_command(self, screen, "/settings")
+            self.assertIn("Remind an idle agent of its next to-do: can't tell", [row[0] for row in screen.notes])
+
     def test_start_at_login_is_off_until_turned_on_and_shows_why_it_could_not_change(self):
         from unittest import mock
         from agi import startup, ui_state
@@ -1663,7 +1689,7 @@ class SettingsTests(unittest.TestCase):
                 entry["enabled"] = on
                 return dict(entry)
             return change
-        with mock.patch.object(ui_state, "user_settings", lambda: {"notifications": True, "mouse": True}), \
+        with mock.patch.object(ui_state, "user_settings", lambda: dict.fromkeys(ui_state.SETTING_NAMES, True)), \
                 mock.patch.object(startup, "status", lambda: dict(entry)), \
                 mock.patch.object(startup, "enable", switch(True)), \
                 mock.patch.object(startup, "disable", switch(False)):
@@ -2299,6 +2325,25 @@ class TaskTests(unittest.TestCase):
         opened = [text for text, _, _ in screen.rail_task(screen.task_list[0], "claude", 0)]
         self.assertTrue(opened[1].startswith("  ▸ renaming"), opened)
         self.assertIn("repositories", " ".join(opened))
+
+    def test_a_request_marked_until_done_says_so(self):
+
+        from datetime import datetime
+        screen = self.screen()
+        now = datetime.now().astimezone().isoformat()
+        screen.task_list = [{"id": 10217, "text": "do all AGI todos", "state": "claimed", "owner": "claude",
+                             "until_done": "AGI", "event_ts": now},
+                            {"id": 7, "text": "the docs", "state": "claimed", "owner": "codex", "event_ts": now}]
+        rows = [text for text, _ in screen.task_rows()]
+        marked = [row for row in rows if row.startswith("#10217 ")]
+        self.assertIn("· until all AGI to-dos are done ·", marked[0])
+        self.assertNotIn("until", next(row for row in rows if row.startswith("#7 ")))
+        screen.attr = collections.defaultdict(int)
+        screen.rail_open = screen.rail_focus = 10217
+        opened = [text for text, _, _ in screen.rail_task(screen.task_list[0], "claude", 0)]
+        self.assertEqual(" ".join(row.strip() for row in opened[1:3]), "until all AGI to-dos are done")
+        screen.rail_open = None
+        self.assertEqual(len(screen.rail_task(screen.task_list[0], "claude", 0)), 2)
 
     def test_handoff_keeps_its_next_step_above_recent_completions(self):
         from datetime import datetime

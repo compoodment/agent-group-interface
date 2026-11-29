@@ -1310,6 +1310,9 @@ class Renderer:
         lines = lambda text, lead: ["".join(piece for piece, _ in row)
                                     for row in wrap([(lead, 0)], "  ", [(text, 0)], RAIL_WIDTH - 1)]
         rows = [(line, attr, action) for line in lines(doing, "  ▸ ")[:3]] if doing else []
+        if task["state"] == "claimed" and task.get("until_done"):
+            rows += [(line, self.attr["dim"], action)
+                     for line in lines(f"until all {task['until_done']} to-dos are done", "  ")[:2]]
         return ([(header[0], self.attr["menu_on"], action)] + rows
                 + [(line, self.attr["dim"], action) for line in lines(words, "  ")[:6]])
 

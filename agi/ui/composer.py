@@ -48,7 +48,7 @@ COMMAND_HELP = {
               "to-dos, one of your own, or a check on a request"),
     "/gates": ("", "integration locks and waiting branches"),
     "/whatsnew": ("", "what's new in this version"),
-    "/settings": ("", "sound, notifications, mouse, agents' posting, start at login"),
+    "/settings": ("", "sound, notifications, mouse, agents' posting and reminders, start at login"),
     "/update": ("", "check for a newer AGI and install it"),
     "/backup": ("", "save a copy of this chat as a ZIP"),
     "/decisions": ("", "your answers to marked questions"),
@@ -123,6 +123,11 @@ def answer_run(lines):
 LIST_ITEM = re.compile(r"([ \t]*)(?:(\d{1,9})([.)])(?:[ \t]+|(?=\n|\Z))|([-*\u2022])[ \t]+)")
 HISTORY_KEYS = {curses.KEY_SR: -1, curses.KEY_SF: 1,
                 b"kUP": -1, b"kDN": 1, b"kUP3": -1, b"kDN3": 1, b"kUP5": -1, b"kDN5": 1}
+
+
+def onoff(value):
+    ""
+    return "can't tell" if value is None else "on" if value else "off"
 
 
 @dataclass(frozen=True, slots=True)
@@ -805,7 +810,8 @@ class Composer:
         try:
             saved = ui_state.user_settings()
         except (OSError, ValueError):
-            saved = {"notifications": self.notify_on, "mouse": self.mouse}
+            saved = {"notifications": self.notify_on, "mouse": self.mouse, "keep_agents_working": None,
+                     "idle_reminder": None}
         policy = (self.guard or {}).get("mode") or "normal"
         rows = [("Settings · ↑↓ choose · Enter changes · Esc closes", "key", None),
                 (f"Sound when you're mentioned: {sound.mode()}", "dim", self.cycle_sound),
@@ -814,6 +820,11 @@ class Composer:
                 (f"Mouse scrolls the chat: {'on' if saved['mouse'] else 'off (select text normally)'}", "dim",
                  lambda: self.toggle_setting("mouse")),
                 (f"Agents' posting: {policy}", "dim", self.cycle_policy),
+
+                (f"Agents keep going until a marked request is done: {onoff(saved['keep_agents_working'])}", "dim",
+                 lambda: self.toggle_setting("keep_agents_working")),
+                (f"Remind an idle agent of its next to-do: {onoff(saved['idle_reminder'])}", "dim",
+                 lambda: self.toggle_setting("idle_reminder")),
                 (self.startup_row(), "dim", self.toggle_startup),
                 (f"Chat folder: {str(store.DATA_DIR).replace(os.path.expanduser('~'), '~', 1)}", "dim", None)]
         self.notes = [(text, kind, UNTIL_KEY) for text, kind, _ in rows]
@@ -838,7 +849,7 @@ class Composer:
             return
         if name == "mouse":
             self.set_mouse(now["mouse"])
-        else:
+        elif name == "notifications":
             self.notify_on = now["notifications"]
         self.settings_changed()
 
@@ -1750,8 +1761,9 @@ class Composer:
             if task["state"] == "claimed":
                 doing = fit(" ".join(clean(task.get("doing") or "").split()), 48)
                 stale = " · over a day" if held_over_a_day(task) else ""
+                until = f"until all {task['until_done']} to-dos are done" if task.get("until_done") else ""
                 held.append(" · ".join(part for part in (f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since}{stale}",
-                                                         f"▸ {doing}" if doing else "", about) if part))
+                                                         until, f"▸ {doing}" if doing else "", about) if part))
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to") or gate is not None
                                                   or due is not None):
                 named = task.get("handoff_to") or task.get("deferred_todos")
