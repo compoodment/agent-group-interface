@@ -4221,6 +4221,8 @@ class ChatScreenTests(ScreenCase):
         screen.until(lambda: "a message to keep" in screen.term.text())
         self.assertEqual(screen.quit(), 0)
         tail = screen.raw.decode("utf-8", "replace")
+        self.assertIn("\x1b[?1007s\x1b[?1007l", tail)
+        self.assertIn("\x1b[?1007r", tail.split("\x1b[?1007l", 1)[1])
         self.assertIn("\x1b[?2004l", tail)
         self.assertIn("a message to keep", tail.split("AGI · last messages")[-1])
 

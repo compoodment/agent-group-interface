@@ -145,7 +145,10 @@ def _run(win, screen_box):
     win.keypad(True)
     curses.mouseinterval(0)
 
-    sys.stdout.write("\x1b[?2004h\x1b[?1004h\x1b]0;AGI\x07" + (modified.ENABLE if MODIFIED_KEYS else ""))
+
+
+    sys.stdout.write("\x1b[?1007s\x1b[?1007l\x1b[?2004h\x1b[?1004h\x1b]0;AGI\x07"
+                     + (modified.ENABLE if MODIFIED_KEYS else ""))
     sys.stdout.flush()
     screen = Screen(win)
     screen_box.append(screen)
@@ -365,7 +368,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        sys.stdout.write("\x1b[?2004l\x1b[?1004l" + DRAG_OFF + (modified.DISABLE if MODIFIED_KEYS else ""))
+        sys.stdout.write("\x1b[?2004l\x1b[?1004l\x1b[?1007r" + DRAG_OFF + (modified.DISABLE if MODIFIED_KEYS else ""))
         sys.stdout.flush()
         if screen_box:
             _goodbye(screen_box[0])
