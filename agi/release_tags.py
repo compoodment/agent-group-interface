@@ -4,7 +4,6 @@ from functools import lru_cache
 import json
 import time
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 
 
 REPOSITORIES = {"AGI": "example/chat", "Editor": "example/editor"}
@@ -14,6 +13,8 @@ MAX_RESPONSE = 128 * 1024
 
 @lru_cache(maxsize=64)
 def _published(project, tag, _interval):
+    from urllib.request import Request, urlopen
+
     repo = REPOSITORIES[project]
     url = f"https://api.github.com/repos/{repo}/releases/tags/{quote(tag, safe='')}"
     request = Request(url, headers={"Accept": "application/vnd.github+json"})

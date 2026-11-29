@@ -469,7 +469,7 @@ class TodoTests(StoreFixture):
             (3, False, 'v0.8.0-alpha.1', '2026-11-22T05:00:00Z', True),
         ]:
             payload = json.dumps(dict(draft=draft, tag_name=tag, published_at=published_at)).encode()
-            with mock.patch.object(store.release_tags, 'urlopen', return_value=io.BytesIO(payload)) as get, \
+            with mock.patch('urllib.request.urlopen', return_value=io.BytesIO(payload)) as get, \
                     mock.patch.object(store.release_tags.time, 'monotonic', return_value=interval * 120):
                 notices = store.dispatch_todo_waiters()
                 self.assertEqual(bool(notices), ready)
