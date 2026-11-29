@@ -649,6 +649,47 @@ class ProcessDeliveryTests(unittest.TestCase):
         self.assertEqual(result.returncode,code,result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
+    def test_launch_does_not_probe_runner_after_spawn(self):
+        runner = bridge._directory() / 'runner.lock'
+        watcher = [sys.executable, '-m', 'agi.bridge']
+        file_lock = store._file_lock
+
+
+        def checked_lock(path, **kwargs):
+            if path == runner and any(p.args == watcher for p in self.children):
+                self.fail('manager probed the runner lease after spawning its watcher')
+            return file_lock(path, **kwargs)
+
+        with mock.patch.object(store, '_file_lock', checked_lock):
+            started = bridge.start(THREAD)
+        self.assertTrue(started['running'])
+        self.assertEqual([p.pid for p in self.children if p.args == watcher], [started['pid']])
+        self.assertEqual(started['membership']['session'], THREAD)
+        self.assertTrue(started['membership']['joined'])
+
+    def test_launch_rejects_foreign_pid_and_exited_child(self):
+        child = mock.Mock(pid=12345)
+        child.poll.side_effect = [None, 1]
+        bridge._update(pid=child.pid)
+
+        def spawn(*args, **kwargs):
+            self.assertIsNone(bridge._state()['pid'])
+            bridge._update(pid=child.pid + 1)
+            return child
+
+
+
+        with (store._file_lock(bridge._directory() / 'runner.lock'),
+              mock.patch.object(bridge.subprocess, 'Popen', side_effect=spawn),
+              mock.patch.object(bridge, 'time') as clock):
+            clock.monotonic.side_effect = (0, 0, 0, 6)
+            clock.sleep.side_effect = lambda _: bridge._update(pid=child.pid)
+            with self.assertRaisesRegex(OSError, 'Watcher failed to start'):
+                bridge._launch_locked(THREAD)
+        self.assertEqual(child.poll.call_count, 2)
+        clock.sleep.assert_called_once()
+        self.assertFalse(bridge._state()['enabled'])
+
     def test_real_wake_inbox_ack_restart_and_new_arrival_during_active_turn(self):
         first=store.append_message('user','first request')
         started=bridge.start(THREAD)

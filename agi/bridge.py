@@ -100,13 +100,15 @@ def running():
         return True
 
 
-def status():
-    state = _state()
-    alive = running()
+def _status_snapshot(state, *, alive):
     if not alive:
 
         state.update(status='stopped', pid=None)
     return dict(state, running=alive, membership=membership.status('codex'))
+
+
+def status():
+    return _status_snapshot(_state(), alive=running())
 
 
 def delivery_health():
@@ -489,11 +491,14 @@ def _launch_locked(thread, *, failed_revision=None):
         raise
     deadline = time.monotonic()+5
     while time.monotonic() < deadline:
-        state = status()
-        if state['running'] and state['pid'] == child.pid:
-            return state
+
+
+
+        state = _state()
         if child.poll() is not None:
             break
+        if state['pid'] == child.pid:
+            return _status_snapshot(state, alive=True)
         time.sleep(.025)
     _update(enabled=False, error='Watcher failed to start; inspect bridge/codex.log')
     raise OSError('Watcher failed to start; inspect bridge/codex.log')
