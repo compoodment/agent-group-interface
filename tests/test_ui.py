@@ -3837,7 +3837,7 @@ class SshClipboardTests(unittest.TestCase):
             self.assertTrue(screen.copy_text("a\nb"))
         screen.writer.submit.assert_not_called()
         self.assertIn("\x1b]52;c;", out.getvalue())
-        self.assertIn("Copied 2 lines to your terminal's clipboard", [note[0] for note in screen.notes])
+        self.assertIn("Sent 2 lines to your terminal's clipboard", [note[0] for note in screen.notes])
 
 
 class ClipboardTests(ScreenCase):

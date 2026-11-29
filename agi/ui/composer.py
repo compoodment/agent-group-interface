@@ -384,7 +384,7 @@ class Composer:
         if clipboard.over_ssh():
             try:
                 clipboard.osc52(text)
-                self.copied(f"{said} to your terminal's clipboard", None)
+                self.copied(None, None, sent=said)
             except ValueError as error:
                 self.copied(None, error)
             return True
@@ -398,9 +398,11 @@ class Composer:
             self.copied(None, error)
         return True
 
-    def copied(self, said, error):
+    def copied(self, said, error, sent=None):
         if error:
             self.note(f"Not copied: {error}", "error")
+        elif sent:
+            self.note(f"Sent {sent} to your terminal's clipboard")
         else:
             self.note(f"Copied {said}")
 
