@@ -9,9 +9,9 @@ from agi import gate_reminders
 PARTICIPANTS = ("user", "claude", "codex")
 TEXT_LIMITS = {"project": 80, "title": 120, "next_action": 500, "reference": 1000, "result": 1000}
 INITIAL_FIELDS = frozenset(("project", "title", "owner", "next_action", "next_actor", "due_at", "reference"))
-OPTIONAL_FIELDS = {"remind_next_actor", "name"}
+OPTIONAL_FIELDS = {"remind_next_actor"}
 NAME_LIMIT = 24
-FIELDS = INITIAL_FIELDS | OPTIONAL_FIELDS | {"wait_for", "follow_request"}
+FIELDS = INITIAL_FIELDS | OPTIONAL_FIELDS | {"wait_for", "follow_request", "name"}
 RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 
 
@@ -91,8 +91,6 @@ def validate_event(event):
         if set(changes) != {"result"} and not changes.keys() <= INITIAL_FIELDS | OPTIONAL_FIELDS:
             raise ValueError("Unknown or uneditable to-do field")
     for field, value in changes.items():
-        if field == "name" and short_name(value) != value:
-            raise ValueError("Stored name must have normalized spacing")
         if field in TEXT_LIMITS and not (field == "reference" and value is None):
             if not isinstance(value, str) or not value.strip() or len(value) > TEXT_LIMITS[field]:
                 raise ValueError(f"{field} must contain 1–{TEXT_LIMITS[field]} characters")
@@ -174,6 +172,8 @@ def apply_event(items, record):
         item = dict(prior, **changes)
         if item["result"] is not None:
             item["next_actor"] = None
+    if "todo_name" in record:
+        item["name"] = record["todo_name"]
     if record.get("todo_wait") is not None:
         item["wait_for"] = record["todo_wait"]
     elif "todo_wait" in record or record.get("todo_ready") or item["result"] is not None:

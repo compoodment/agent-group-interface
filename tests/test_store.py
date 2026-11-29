@@ -60,7 +60,12 @@ class BoardDataTests(StoreFixture):
         item = store.add_todo("codex", task, "AGI", "Check the whole report",
                               "codex", "Verify each finding", name="Proof check")
         other = store.add_todo("codex", task, "AGI", "A second check", "codex", "Read the draft")
-        rename = store.update_todo("codex", item["id"], item["revision"], name="  Check  proof  ")
+        retry_id = "d" * 32
+        rename = store.update_todo("codex", item["id"], item["revision"], name="  Check  proof  ", request_id=retry_id)
+        self.assertEqual(store.update_todo("codex", item["id"], item["revision"],
+                                          name="Check proof", request_id=retry_id), rename)
+        with self.assertRaisesRegex(ValueError, "different change"):
+            store.update_todo("codex", item["id"], item["revision"], name="Other name", request_id=retry_id)
         handoff = store.release_task("codex", task, handoff_to="claude", result=TASK_RESULT,
                                      check=TASK_CHECK, skills=TASK_SKILLS)
         reclaim = store.take_task("claude", task)
@@ -74,8 +79,11 @@ class BoardDataTests(StoreFixture):
         self.assertEqual(newest["id"], rename["revision"])
         earlier, = store.item_history("todo", item["id"], before_id=newest["id"])
         self.assertEqual(earlier["id"], item["id"])
-        newest["todo_event"]["changes"]["name"] = "Outside the journal"
-        self.assertEqual(store.item_history("todo", item["id"])[0]["todo_event"]["changes"]["name"], "Check proof")
+        newest["todo_name"] = "Outside the journal"
+        newest["todo_event"]["changes"]["title"] = "Outside the journal"
+        stored = store.item_history("todo", item["id"])[0]
+        self.assertEqual(stored["todo_name"], "Check proof")
+        self.assertEqual(stored["todo_event"]["changes"], {"title": item["title"]})
         self.assertEqual([row["id"] for row in store.item_history("task", task)],
                          [reclaim["id"], handoff["id"], claim["id"]])
 

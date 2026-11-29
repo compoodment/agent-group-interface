@@ -479,6 +479,11 @@ def _parse_record(line, location):
                     raise ValueError("To-do source must precede its record")
             elif not event["id"] <= event["revision"] < message["id"]:
                 raise ValueError("To-do revision must precede its record")
+        if "todo_name" in message:
+            event = message.get("todo_event")
+            name = message["todo_name"]
+            if event is None or "result" in event["changes"] or todo.short_name(name) != name:
+                raise ValueError("A name belongs to an open to-do change")
         if "todo_wait" in message:
             event = message.get("todo_event")
             if event is None or "result" in event["changes"]:
@@ -1064,7 +1069,7 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
                   check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, until_done=None,
-                  primary_answer=None, removal_of=None, task_name=None):
+                  primary_answer=None, removal_of=None, task_name=None, todo_name=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -1114,6 +1119,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["task_reminder_ids"] = list(task_reminder_ids)
     if todo_event is not None:
         message["todo_event"] = todo_event
+    if todo_name is not None:
+        message["todo_name"] = todo_name
     if todo_wait is not _UNCHANGED_WAIT:
         message["todo_wait"] = todo_wait
     if todo_ready:
@@ -1868,13 +1875,14 @@ def _validate_todo_dependency(items, item_id, dependency):
 
 def _write_todo(actor, item_id, revision, changes, request_id):
     changes = dict(changes)
-    if "name" in changes:
-        changes["name"] = todo.short_name(changes["name"])
+    name = todo.short_name(changes.pop("name")) if "name" in changes else None
     wait = changes.pop("wait_for", _UNCHANGED_WAIT)
     if isinstance(wait, str) or (wait is None and not changes):
         changes["next_actor"] = None
     event = dict(actor=actor, id=item_id, revision=revision, changes=changes, request_id=request_id)
-    todo.validate_event(event)
+    name_only = item_id is not None and name is not None and not changes
+    if not name_only:
+        todo.validate_event(event)
     if wait is not _UNCHANGED_WAIT and wait is not None:
         kind, project, target = todo.wait_target(wait)
         if kind == "gate":
@@ -1887,7 +1895,13 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 prior = record.get("todo_event")
                 if prior is None or prior["request_id"] != request_id:
                     continue
-                if prior != event or record.get("todo_wait", _UNCHANGED_WAIT) != wait:
+                expected = event
+                if name_only:
+                    previous = _summary(messages[:index])["todos"].get(item_id)
+                    if previous is not None:
+                        expected = dict(event, changes={"title": previous["title"]})
+                if (prior != expected or record.get("todo_name") != name
+                        or record.get("todo_wait", _UNCHANGED_WAIT) != wait):
                     raise ValueError("To-do request ID was already used for a different change")
                 _sync_committed_logs()
                 at_write = _summary(messages[: index + 1])
@@ -1914,6 +1928,10 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 raise ValueError(f"To-do #{item_id} is owned by {item['owner']}")
             if item["revision"] != revision or item["result"] is not None:
                 raise ValueError(f"To-do #{item_id} changed. Reload the list before editing.")
+            if name_only:
+
+                changes["title"] = item["title"]
+                todo.validate_event(event)
             if item.get("follow_request") and (changes.get("remind_next_actor")
                                                or changes.get("owner", item["owner"]) != item["owner"]):
                 raise ValueError("The linked request determines this to-do's owner and check recipient")
@@ -1925,7 +1943,7 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 raise ValueError("Clear the prerequisite before choosing a next actor")
         if wait is not _UNCHANGED_WAIT and wait is not None:
             _validate_todo_dependency(items, item_id, wait)
-        record = _write_record("system", text, "system", messages, todo_event=event, todo_wait=wait)
+        record = _write_record("system", text, "system", messages, todo_event=event, todo_wait=wait, todo_name=name)
         item = todo.apply_event(dict(items), record)
         return todo.public_item(item, summary["next_todos"])
 
