@@ -3799,6 +3799,47 @@ def resident_kb(pid):
         return int(next(line for line in status if line.startswith("VmRSS:")).split()[1])
 
 
+class SshClipboardTests(unittest.TestCase):
+    ""
+
+    def test_osc52_carries_the_text_and_refuses_too_much(self):
+        import base64, io
+        from agi.ui import clipboard
+        out = io.StringIO()
+        clipboard.osc52("café\nline two", out)
+        self.assertEqual(out.getvalue(), "\x1b]52;c;" + base64.b64encode("café\nline two".encode()).decode() + "\x07")
+        with self.assertRaisesRegex(ValueError, "too long"):
+            clipboard.osc52("x" * (clipboard.OSC52_LIMIT + 1), io.StringIO())
+
+    def test_over_ssh_copy_writes_osc52_and_paste_explains(self):
+        import io
+        from unittest import mock
+        from agi.ui import clipboard
+        with mock.patch.dict(os.environ, {"SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22", "DISPLAY": "",
+                                          "WAYLAND_DISPLAY": ""}), \
+                mock.patch("sys.stdout", io.StringIO()) as out:
+            self.assertTrue(clipboard.over_ssh())
+            self.assertEqual(clipboard.copy("hello"), 0)
+            self.assertIn("\x1b]52;c;aGVsbG8=\x07", out.getvalue())
+            with self.assertRaisesRegex(clipboard.RemoteClipboard, "terminal's own paste"):
+                clipboard.read()
+        with mock.patch.dict(os.environ, {"SSH_CONNECTION": "x", "DISPLAY": ":5"}):
+            self.assertFalse(clipboard.over_ssh())
+
+    def test_the_screen_copies_over_ssh_without_the_desktop_helper(self):
+        import io
+        from unittest import mock
+        from agi.ui import clipboard
+        screen = JoinLeaveTests.screen(self)
+        screen.writer = mock.Mock()
+        with mock.patch.dict(os.environ, {"SSH_TTY": "/dev/pts/3", "DISPLAY": "", "WAYLAND_DISPLAY": ""}), \
+                mock.patch("sys.stdout", io.StringIO()) as out:
+            self.assertTrue(screen.copy_text("a\nb"))
+        screen.writer.submit.assert_not_called()
+        self.assertIn("\x1b]52;c;", out.getvalue())
+        self.assertIn("Copied 2 lines to your terminal's clipboard", [note[0] for note in screen.notes])
+
+
 class ClipboardTests(ScreenCase):
     ""
 

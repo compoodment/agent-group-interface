@@ -1,4 +1,5 @@
 ""
+import base64
 import os
 import subprocess
 import sys
@@ -17,8 +18,34 @@ def _helper(arguments, data=b"", timeout=TIMEOUT_S):
         raise ValueError(f"the clipboard helper didn't start ({error})") from None
 
 
+OSC52_LIMIT = 1_000_000
+
+
+def over_ssh():
+    ""
+    return (bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
+            and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")))
+
+
+def osc52(text, out=None):
+    ""
+    data = text.encode("utf-8")
+    if len(data) > OSC52_LIMIT:
+        raise ValueError("too long for the terminal's clipboard; copy less at a time")
+    out = out or sys.stdout
+    out.write("\x1b]52;c;" + base64.b64encode(data).decode("ascii") + "\x07")
+    out.flush()
+    return 0
+
+
+class RemoteClipboard(ValueError):
+    ""
+
+
 def copy(text):
     ""
+    if over_ssh():
+        return osc52(text)
 
     done = _helper(["-I", "-S", clipboard_owner.__file__, str(ADDRESS_SPACE)], text.encode("utf-8"))
     said = done.stdout.decode("utf-8", "replace").strip()
@@ -28,6 +55,8 @@ def copy(text):
 
 
 def read():
+    if over_ssh():
+        raise RemoteClipboard("over SSH, paste with your terminal's own paste (Ctrl+Shift+V or a right-click)")
     try:
         done = _helper(["-m", "agi.ui.clipboard", "read"])
     except ValueError as error:

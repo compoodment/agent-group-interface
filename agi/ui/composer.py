@@ -381,6 +381,13 @@ class Composer:
             return False
         lines = text.count("\n") + 1
         said = f"{lines} line{'s' if lines > 1 else ''}"
+        if clipboard.over_ssh():
+            try:
+                clipboard.osc52(text)
+                self.copied(f"{said} to your terminal's clipboard", None)
+            except ValueError as error:
+                self.copied(None, error)
+            return True
         if self.writer:
             self.writer.submit("copy", functools.partial(_copy, said), text)
             self.note(f"Copying {said}…")
