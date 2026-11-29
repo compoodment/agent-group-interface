@@ -1586,6 +1586,22 @@ class OwnTodoTests(unittest.TestCase):
                 self.assertEqual(added, ["water the plants"] if answer == "\r" else [])
                 self.assertEqual(screen.draft, "half done")
 
+    def test_quick_add_keeps_long_titles_and_date_errors_keep_examples(self):
+        from unittest import mock
+        from agi import store
+        screen = JoinLeaveTests.screen(self)
+        with self.subTest("long title"):
+            title = "check the release package on the laptop"
+            with mock.patch.object(store, "add_personal_todo", return_value={"id": 1}) as save:
+                self.assertTrue(screen.add_own_todo(f"{title} tomorrow 9:00"))
+                screen.key("\r")
+                self.assertEqual(save.call_args.args, (title,))
+                self.assertEqual(save.call_args.kwargs["name"], "check the release")
+                self.assertIsNotNone(save.call_args.kwargs["due_at"])
+        with self.subTest("invalid time"):
+            self.assertFalse(screen.add_own_todo("check the release 25:00"))
+            self.assertIn("30m · 2h · tomorrow 9:00", screen.notes[0][0])
+
     def test_add_asks_with_the_time_then_saves_on_enter(self):
         from unittest import mock
         from agi import store

@@ -976,14 +976,25 @@ class Composer:
             return False
         try:
             title, due = when.parse(text)
-            name, separator, details = title.partition(" | ")
-            name = todo_state.short_name(name)
-            if separator:
-                title = details.strip()
-                if not title:
-                    raise ValueError("Add a description after the name")
         except ValueError as error:
-            self.note(f"{error} · use a short name or name | details, then the due time", "error")
+            self.note(f"{error} · e.g. 30m · 2h · tomorrow 9:00 · fri 17:00 · 2026-11-25", "error")
+            return False
+
+        name, separator, details = title.partition(" | ")
+        if separator:
+            title = details.strip()
+            if not title:
+                self.note("Add a description after the name", "error")
+                return False
+        else:
+            printable = "".join(char for char in title if char.isprintable())
+            words = textwrap.wrap(printable, width=todo_state.NAME_LIMIT, break_long_words=False,
+                                  break_on_hyphens=False)
+            name = words[0][:todo_state.NAME_LIMIT] if words else "Personal to-do"
+        try:
+            name = todo_state.short_name(name)
+        except ValueError as error:
+            self.note(f"{error} · use name | details, then the due time", "error")
             return False
 
         def save():
