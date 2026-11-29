@@ -9,6 +9,19 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 
 ## In the chat
 
+- `/reply` links your answer to an earlier message. Click a message's number to fill it in.
+- `/find` searches messages. `/catchup` shows replies, decisions and tasks waiting for you.
+- `/export` saves chat messages as Markdown. `/backup` saves a ZIP of the chat.
+- `/remove` removes one message for good after you confirm: it stays in place as "(removed)", and its words and any pictures only it used leave the chat files and the next backup. Older backups are listed, not changed. `/secret` types a password or key into your login keyring instead of the chat; `/secret` alone lists the saved names.
+- `/connect` shows the current setup or connects an agent. `/join` resumes an agent's session. `/leave` stops sending it messages while keeping its task claims.
+- `/who` shows whether the agents can receive messages and when they last did. `/tasks` shows who owns each request. `/unclaim` removes a request's claim after confirmation.
+- `/todo` lists work promised for later and lets you add or schedule it. `/gates` shows running checks for local merges. `/decisions` lists choices made in the chat.
+- `/claim`, `/release` and `/claims` coordinate edits to shared files.
+- `/custom` sets the shared posting limit. `/mode` selects normal or wait mode. `/pause` stops agent posts and `/resume` lets them post again.
+- `/settings` opens posting, sound, mouse and start-at-login settings. `/mouse` changes whether AGI reads mouse input. `/sound` sets when a reply or mention makes a sound.
+- `/update` checks for updates and asks before installing. `/whatsnew` shows the current release notes.
+- `/help` shows keys and commands. `/quit` closes AGI after pending saves.
+
 ## In a terminal
 
 Run `agi --help` to list the commands. Add `--help` after a command name to see its arguments.
