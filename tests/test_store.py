@@ -1896,6 +1896,29 @@ class StoreTests(StoreFixture):
             with self.subTest(kind=kind),self.assertRaisesRegex(ValueError,'search kind'):
                 store.search_messages('needle',limit=0,kind=kind)
 
+    def test_related_search_follows_two_links_and_respects_the_existing_cursor(self):
+        root = self.user("The answer lives here.")
+        middle = self.user(f"↪ #{root['id']} Continue this thread.")
+        seed = self.user(f"↪ #{middle['id']} Unique warehouse inspection anchor.")
+        sibling = self.user(f"↪ #{middle['id']} This is another piece of evidence.")
+        far = self.user(f"↪ #{sibling['id']} Too far from the matching post.")
+        store.set_ack("codex", root["id"])
+
+        query = "What changed in the warehouse inspection?"
+        arguments = ["--related", "--anchor", "unique warehouse", query]
+        cli = Path(__file__).resolve().parents[1] / "bin/agi"
+
+        def search(*options):
+            output = subprocess.check_output([cli, "search", *options], text=True)
+            return [json.loads(line)["id"] for line in output.splitlines()]
+
+        self.assertEqual(search(*arguments, "--last", "1"), [seed["id"]])
+        self.assertEqual(set(search(*arguments)), {row["id"] for row in (root, middle, seed, sibling)})
+        self.assertNotIn(far["id"], search(*arguments))
+        self.assertEqual(search(*arguments, "--before", str(seed["id"])), [])
+        self.assertEqual(search("Unique warehouse"), [seed["id"]])
+        self.assertEqual(store.get_ack("codex"), root["id"])
+
     def test_search_literal_casefold_pagination_without_ack(self):
         self.user('Straße [literal] one');self.user('other');self.user('STRASSE [literal] two')
         self.assertEqual([m['id'] for m in store.search_messages('strasse')],[1,3])

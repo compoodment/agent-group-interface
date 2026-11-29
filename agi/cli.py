@@ -196,6 +196,8 @@ def _parser():
     search.add_argument("text", nargs="+", metavar="TEXT")
     search.add_argument("--last", type=int, default=50, metavar="N")
     search.add_argument("--before", type=int, dest="before_id", metavar="ID")
+    search.add_argument("--related", action="store_true", help="Rank words and messages within two reply links")
+    search.add_argument("--anchor", help="Exact phrase to seed related search")
     for command, help_text in [("take", "Atomically claim a user request before starting work"),
                                ("doing", "Update the action on your active task"),
                                ("release-task", "Release ownership of a request"),
@@ -455,8 +457,14 @@ def main(argv=None):
         elif args.command in ("log", "search"):
             if not 0 <= args.last <= 1000:
                 raise ValueError("--last must be between 0 and 1000")
-            messages = (store.read_tail(args.last) if args.command == "log" else
-                        store.search_messages(" ".join(args.text), args.last, args.before_id))
+            if args.command == "log":
+                messages = store.read_tail(args.last)
+            elif args.related:
+                messages = store.search_related(" ".join(args.text), args.last, args.before_id, anchor=args.anchor)
+            else:
+                if args.anchor is not None:
+                    raise ValueError("--anchor requires --related")
+                messages = store.search_messages(" ".join(args.text), args.last, args.before_id)
             for message in messages:
                 print(json.dumps(store.delivery_message(message), ensure_ascii=False))
         elif args.command == "wait":

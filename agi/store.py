@@ -21,6 +21,7 @@ from pathlib import Path
 
 from agi import png_attachment
 from agi import gate_reminders
+from agi import related_search
 from agi import release_tags
 from agi import todo
 from agi import decisions
@@ -2469,6 +2470,25 @@ def search_messages(query, limit=50, before_id=None, *, kind=None):
                 if len(matches) == limit:
                     break
         return matches[::-1]
+
+
+def search_related(query, limit=50, before_id=None, *, anchor=None):
+    ""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Search query must contain text")
+    if anchor is not None and (not isinstance(anchor, str) or not anchor.strip()):
+        raise ValueError("Search anchor must contain text")
+    _integer(limit, "limit")
+    if before_id is not None:
+        _integer(before_id, "before_id")
+    if not limit:
+        return []
+    with _locked():
+        records = _records()
+        if before_id is not None:
+            records = records[:bisect_left(records, before_id, key=lambda row: row["id"])]
+        matches = related_search.find(records, query, anchor or query, limit, _reply_id)
+        return [_copy_message(row) for row in matches]
 
 
 def _presence_directory():
