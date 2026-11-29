@@ -49,3 +49,7 @@ class SkillReceiptsTests(unittest.TestCase):
                                       env=env, capture_output=True, timeout=10)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn(b'without a path', rejected.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()
