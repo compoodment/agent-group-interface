@@ -11,6 +11,7 @@ import unicodedata
 from datetime import datetime
 
 from agi import __version__, admin_view, store
+from agi.ui import panel_style
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
 from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
                          helpers_tag, text_width, waiting_for, wrap)
@@ -26,11 +27,59 @@ STYLE_BITS = curses.A_BOLD | curses.A_UNDERLINE | ITALIC
 COMPOSER_ROWS = 5
 FRAME_START = b"\x1b[?2026h\x1b[?25l"
 FRAME_END = b"\x1b[?25h\x1b[?2026l"
-HELP = ["Enter send · Ctrl+J or Alt+Enter new line (continues 1. and - lists) · Tab completes names and commands",
-        "↑↓ move a row, at the top or bottom jump to the start or end · Shift+↑↓ sent messages",
-        "Scroll/PgUp/PgDn · drag selects, Ctrl+C copies · Esc to latest · Ctrl+W word · Ctrl+C ×2",
-        "Ctrl+V pastes text or an image; a dropped file attaches · Backspace at the start drops the last",
-        "/reply N · /find · /custom 10 1 60 · /mode normal|wait · /pause · /export"]
+
+
+HELP = [("Writing", None),
+        ("Enter", "send"),
+        ("Ctrl+J or Alt+Enter", "a new line (continues 1. and - lists)"),
+        ("Tab", "complete a name or a command"),
+        ("@", "mention claude or codex"),
+        ("Ctrl+W", "delete the word before the cursor"),
+        ("Esc Esc", "clear the message (↑ brings it back)"),
+        ("Moving around", None),
+        ("↑ ↓", "move in your message, or between lines"),
+        ("Shift+↑ ↓", "your sent messages, to send again"),
+        ("PgUp PgDn, wheel", "scroll the chat"),
+        ("Esc", "back to the latest message"),
+        ("Copy and paste", None),
+        ("drag", "select text in the chat"),
+        ("Ctrl+C", "copy the selection"),
+        ("Ctrl+V", "paste text or an image"),
+        ("drop a file", "attach it"),
+        ("Backspace at the start", "drop the last attachment"),
+        ("Boxes and lists", None),
+        ("↑ ↓", "choose a row"),
+        ("Enter", "open it, or confirm"),
+        ("Esc", "back one step, changing nothing"),
+        ("Ctrl+F", "find a to-do in /todo"),
+        ("Commands", None),
+        ("/", "every command, with what it does"),
+        ("/reply N", "answer message N"),
+        ("/find", "search the chat"),
+        ("/todo /tasks /gates", "what's promised, in hand and merging"),
+        ("/settings", "sound, notifications, mouse, posting"),
+        ("Leaving", None),
+        ("Ctrl+C twice", "quit")]
+
+
+def help_rows(inner):
+    ""
+    column = max(text_width(name) for name, what in HELP if what is not None) + 4
+    beside = inner - column >= 18
+    rows = []
+    for name, what in HELP:
+        if what is None:
+            rows.append((name, "heading"))
+        elif beside:
+            lines = textwrap.wrap(what, inner - column) or [""]
+            rows.append((("  " + name).ljust(column) + lines[0], "panel"))
+            rows += [(" " * column + line, "panel") for line in lines[1:]]
+        else:
+            rows.append(("  " + name, "key"))
+            rows += [("    " + line, "panel") for line in textwrap.wrap(what, max(8, inner - 4))]
+    return rows
+
+
 PLACEHOLDER = "Message claude and codex · @ to mention"
 SHORTCUTS_HINT = "? for shortcuts · ctrl+j newline"
 
@@ -762,6 +811,10 @@ class Renderer:
 
     def clicked(self, y, x):
         ""
+        area = getattr(self, "box_area", None)
+        if area is not None:
+            inside = area[0] <= y <= area[1] and x >= self.left
+            return self.box_clicked(y, x - self.left) if inside else (self.escape() or True)
         if self.rail_shown and x < RAIL_WIDTH:
             return self.rail_clicked(self.rail_actions.get(y))
         index, x = y - self.rows_top, x - self.left
@@ -803,6 +856,36 @@ class Renderer:
                     return True
                 break
         return False
+
+    def box_clicked(self, y, x):
+        ""
+        spot = (getattr(self, "box_rows", None) or {}).get(y)
+        if spot is None:
+            return True
+        kind, value = spot
+        if kind == "buttons" and getattr(self, "confirming", None):
+            start, text = value
+            at = x - start
+            for number, label in enumerate(getattr(self, "confirm_labels", ())):
+                cell = f"▸ {label} ◂" if number == getattr(self, "confirm_focus", 1) else f"  {label}  "
+                begin = text.find(cell)
+                if begin >= 0 and begin <= at < begin + len(cell):
+                    self.answer(number == 1)
+                    return True
+            return True
+        panel = getattr(self, "panel_state", None)
+        if panel is not None and self.notes == getattr(self, "panel_notes", None):
+            if 1 <= value <= len(panel.rows) and panel.rows[value - 1].open is not None:
+                panel.chosen = panel.rows[value - 1].item
+                shown = self.notes
+                panel.open_chosen()
+                if self.panel_state is panel and self.notes == shown and not self.confirming:
+                    self.sync_panel()
+            return True
+        if value in getattr(self, "row_actions", {}) or value in [index for index, _, _ in self.linked_rows()]:
+            self.pick = value
+            self.pick_key("\r")
+        return True
 
     def rail_clicked(self, action):
         if not action:
@@ -907,7 +990,101 @@ class Renderer:
             return (attr & ~curses.A_COLOR) | curses.color_pair(self.on_band[pair])
         return attr
 
+    def _draw_box(self, body, width):
+        ""
+        title, rows, keys, tab = self.panel
+        box_width = panel_style.box_width(width)
+        x = (width - box_width) // 2
+        if len(rows) > body - 3 and tab != "help":
+            rows = [row for row in rows if row[1] != "heading"]
+        compact = body < 7
+        titled = compact and body >= 4
+        asking = bool(getattr(self, "confirming", None))
+        if asking:
+            inner = (width - 2) if compact else (box_width - 4)
+            rows = [(line, kind) for text, kind in rows
+                    for line in (textwrap.wrap(text, max(10, inner)) if kind == "user" else [text]) or [""]]
+        keys_row = True
+        room = max(0, body - (1 + titled) if compact else body - 3)
+        lead = getattr(self, "panel_lead", 0)
+        chosen = next((at for at, row in enumerate(rows) if row[1] in ("menu_on", "buttons")),
+                      self.pick - self.notes_first - lead if self.pick is not None else 0)
+        first = max(0, min(chosen - room + 1, len(rows) - room)) if chosen >= room else 0
+        if tab == "help":
+            first = self.help_scroll = max(0, min(getattr(self, "help_scroll", 0), len(rows) - room))
+        if asking:
+            words = [row for row in rows if row[1] != "buttons"]
+            buttons = [row for row in rows if row[1] == "buttons"]
+            space = max(1, room - len(buttons))
+            scroll = self.confirm_scroll = max(0, min(getattr(self, "confirm_scroll", 0), len(words) - space))
+            shown_all = scroll + space >= len(words)
+            if shown_all or getattr(self, "confirm_seen", None) is not True:
+                self.confirm_seen = shown_all or getattr(self, "confirm_seen", None) is True
+            more = len(words) - scroll - space
+            rows = words[scroll:scroll + space] + buttons
+            said = [getattr(self, "confirm_warning", None)] if getattr(self, "confirm_warning", None) else []
+            if shown_all:
+                self.confirm_warning, said = None, []
+            keys = " · ".join(said + ([f"↓ {more} more"] if more > 0 else []) + [keys])
+            first, chosen = 0, 0
+        panel = getattr(self, "panel_state", None)
+        if panel is not None and self.pick is None and self.notes == getattr(self, "panel_notes", None):
+            panel.offset = max(0, min(panel.offset, len(rows) - room))
+            first = panel.offset
+        rows = panel_style.lay(rows[first:first + room], box_width - 4)
+        if compact:
+            lines = ([(fit(title, width), curses.A_BOLD)] if titled else []) + [
+                (fit(text, width - 2), None, kind) for text, kind in rows]
+            y = max(0, body - len(lines) - 1)
+            self.box_area, self.box_rows = (y, y + len(lines)), {}
+            for row in range(y, y + len(lines) + 1):
+                self._put(row, 0, " " * width, 0)
+            for number, line in enumerate(lines):
+                if len(line) == 2:
+                    self._put(y + number, 0, line[0], line[1])
+                    continue
+                text, _, kind = line
+                at = number - titled
+                self.box_rows[y + number] = ("buttons", (1, text)) if kind == "buttons" else (
+                    "row", self.notes_first + first + at + lead)
+                chosen = kind == "menu_on" or (self.pick is not None and self.pick == self.notes_first + first + at + lead)
+                own = (0 if kind in ("panel", "dim") else curses.A_BOLD if kind == "heading"
+                       else self.attr.get(kind, 0))
+                self._put(y + number, 1, text, self.attr["menu_on"] if chosen else own)
+            if keys_row:
+                self._put(y + len(lines), 1, panel_style.key_row(keys, width - 2), self.attr["dim"])
+            return
+        top, lines, bottom = panel_style.boxed(title, rows, keys if keys_row else None, box_width)
+        y = max(0, body - len(lines) - 2)
+        self.box_area, self.box_rows = (y, y + len(lines) + 1), {}
+        self._put(y, x, top, self.attr["key"])
+        rows = rows + [("", "keys")] * keys_row
+        for number, (line, (_, kind)) in enumerate(zip(lines, rows)):
+            chosen = kind == "menu_on" or (self.pick is not None
+                                           and self.pick == self.notes_first + first + number + lead)
+            self._put(y + 1 + number, x, line, self.attr["rule"])
+            if kind != "keys":
+                self.box_rows[y + 1 + number] = ("buttons", (x + 2, line[2:-2])) if kind == "buttons" else (
+                    "row", self.notes_first + first + number + lead)
+            own = (0 if kind in ("panel", "dim") else curses.A_BOLD if kind in ("heading", "buttons")
+                   else self.attr["dim"] if kind == "keys" else self.attr.get(kind, 0))
+            self._put(y + 1 + number, x + 2, line[2:-2], self.attr["menu_on"] if chosen else own)
+        self._put(y + 1 + len(lines), x, bottom, self.attr["key"])
+
     def _put_row(self, y, row, width):
+        if getattr(self, "scrim", False):
+            original = self._put
+
+            def dimmed(y, x, text, attr=0):
+                original(y, x, text, attr | curses.A_DIM)
+            self._put = dimmed
+            try:
+                return self._put_row_plain(y, row, width)
+            finally:
+                del self._put
+        return self._put_row_plain(y, row, width)
+
+    def _put_row_plain(self, y, row, width):
         segments, right, band = row
         if band and self.attr["band"]:
             self._put(y, 0, " " * width, self.attr["band"])
@@ -1058,7 +1235,7 @@ class Renderer:
         if options:
             want = min(len(options), MENU_ROWS)
         else:
-            want = len(HELP) + 1 if self.help else len(self.notes)
+            want = len(HELP) + 2 if self.help else len(self.notes)
             if self.todo_focus is not None:
                 want = max(want + 1, 12)
 
@@ -1089,7 +1266,10 @@ class Renderer:
                 line = f"{marker}{choice.title} · {choice.description}"
                 note_rows.append((fit(line, width - 2), "menu_on" if number == selected else "dim"))
         elif self.help:
-            note_rows = [(fit(line, width - 2), "dim") for line in (HELP + [f"AGI {__version__}"])[:want]]
+            inner = panel_style.box_width(width) - 4
+            rows = help_rows(inner) + [("", "panel"), (f"AGI {__version__}", "dim")]
+            self.help_scroll = max(0, getattr(self, "help_scroll", 0))
+            note_rows = rows
         else:
 
             board_visible = (self.notes == self.board or self.gates_visible()
@@ -1098,17 +1278,29 @@ class Renderer:
             first = 0 if board_visible else max(0, len(self.notes) - want)
             if self.pick is not None and want > 0:
                 first = min(max(first, self.pick - want + 1), self.pick)
+            if self.notes == getattr(self, "panel_notes", None):
+                first, want = 0, len(self.notes)
             visible = self.notes[first:first + want]
             self.notes_first = first
-            if self.notes == getattr(self, "release_board", None) and len(self.notes) > want > 1:
-                visible = visible[:want - 1] + [(f"… {len(self.notes) - want + 1} more lines: a taller window shows "
-                                                 "them, or CHANGELOG.md", "dim", None)]
-            note_rows = [(fit(text, width - 2), kind) for text, kind, _ in visible]
+            whole = self.notes == getattr(self, "panel_notes", None)
+            note_rows = [(text if whole or (self.confirming and kind == "user") else fit(text, width - 2), kind)
+                         for text, kind, _ in visible]
             if self.todo_focus is not None:
                 note_rows = self.todo_view(width, want)
         images = self.image_row(width)
         if images:
             note_rows = note_rows + [(images, "user")]
+
+        panel_open = bool(note_rows) and (bool(options) or bool(self.help) or self.todo_focus is not None
+                                          or (rule_note is None and len(self.notes) > 1))
+        self.panel = None
+        if panel_open:
+            self.panel_lead = 1 if note_rows and note_rows[0][1] in ("key", "rule") else 0
+            self.panel = panel_style.shape(note_rows, menu=bool(options), help=bool(self.help),
+                                           todo=self.todo_focus is not None,
+                                           command=getattr(self, "panel_command", None))
+            note_rows = []
+        self.scrim = bool(self.panel)
 
 
         bottom = 1 + 1 + shown + 1 + activity + len(note_rows) + bool(hint)
@@ -1139,6 +1331,9 @@ class Renderer:
             if cells:
                 self._put_selected(y, row, cells)
             y += 1
+        self.box_area = self.box_rows = None
+        if self.panel:
+            self._draw_box(body, width)
         self.hint_spot = None
         if hint:
             x = max(0, (width - text_width(hint)) // 2)
@@ -1168,7 +1363,7 @@ class Renderer:
             status.append(("ctrl+c again to quit", self.attr["dim"]))
         elif self.draft and time.time() - self.esc_at < QUIT_WINDOW:
             status.append(("esc again to clear", self.attr["dim"]))
-        elif self.esc_hint():
+        elif self.esc_hint() and not getattr(self, "panel", None):
             status.append((self.esc_hint(), self.attr["dim"]))
         for text, attr in status:
             self._put(y, x, f" {text} ", attr)
@@ -1224,17 +1419,32 @@ class Renderer:
         if gates:
             rows += [("", 0, None)] + gates
         self.rail_actions = {}
+        band = self.attr.get("raised")
         for y, (text, attr, action) in enumerate(rows[:height]):
-            self._put(y, 0, fit(text, RAIL_WIDTH - 1), attr)
+            if band:
+                self._put(y, 0, " " * (RAIL_WIDTH + 1), self.attr["raised"])
+            if text in ("agents", "tasks", "gates"):
+                heading = text.upper() + " "
+                if band:
+                    self._put(y, 0, heading, self.attr["raised"] | curses.A_BOLD)
+                else:
+                    self._put(y, 0, heading + "─" * (RAIL_WIDTH - 2 - len(heading)),
+                              self.attr.get("p_rule", self.attr.get("rule", 0)))
+            else:
+                self._put(y, 0, fit(text, RAIL_WIDTH - 1), self._band_attr(attr, True) if band else attr)
             if action:
                 self.rail_actions[y] = action
+        if band:
+            for y in range(len(rows[:height]), height):
+                self._put(y, 0, " " * (RAIL_WIDTH + 1), self.attr["raised"])
+            return
         for y in range(height):
             self._put(y, RAIL_WIDTH, "│", self.attr["rule"])
 
     def rail_people(self):
         ""
         dim = self.attr["dim"]
-        rows = [("people", dim, None)]
+        rows = [("agents", dim, None)]
         for text, attr in self.activity(RAIL_WIDTH):
             head, _, rest = text.partition(" · ")
             rows.append((head, attr, ("person", text)))
@@ -1304,6 +1514,10 @@ class Renderer:
                            action)]
         else:
             words_rows = []
+        name = " ".join(clean(task.get("name") or "").split())
+        if task["id"] != self.rail_open and name:
+            head = (name, self.attr["menu_on"] if task["id"] == self.rail_focus else attr, action)
+            return [head, (fit("  " + header[0], RAIL_WIDTH - 1), self.attr["dim"], action)] + words_rows
         if task["id"] != self.rail_open:
             return ([header] + ([("  ▸ " + doing, attr, action)] if doing else []) + words_rows
                     + [("  " + words, self.attr["dim"], action)])
@@ -1323,25 +1537,44 @@ class Renderer:
         rule = [self.todo_rule(width)]
         want -= 1
         if opened:
-            rows = self.todo_detail(opened, width)
+            name = " ".join(clean(opened.get("name") or "").split())
+            rule = [(f"── {name + ' · ' if name else ''}T{opened['id']} ", "rule")]
+            rows = self.todo_detail(opened, width - 2)
+            report = bool(opened.get("reference"))
+            chords = (["Ctrl+D done", "Ctrl+N next"] if opened["result"] is None else []) + (["Ctrl+O report"] if report else [])
+            source = opened.get("source_id")
+            enter = [f"Enter goes to #{source}"] if source is not None else []
+            wide = " · ".join(["↑ ↓ scroll"] + enter + chords + ["Esc back"])
+            short = " · ".join(["↑↓", "Esc"] + [f"Enter #{source}"] * (source is not None) + chords)
+            fits = lambda keys: text_width(keys) + 12 <= width - 8
+            narrow = not fits(short)
+            if narrow and chords:
+                rows = rows + [("", "panel"), (" · ".join(chords), "dim")]
             room = max(1, want - 1)
             self.todo_scroll = min(self.todo_scroll, max(0, len(rows) - room))
             shown = rows[self.todo_scroll:self.todo_scroll + room]
             below = len(rows) - self.todo_scroll - len(shown)
-            scrolls, report = len(rows) > room, bool(opened.get("reference"))
+            scrolls = len(rows) > room
             more = f"↓ {below} more · " if below else ""
-            hint = more + " · ".join((["↑ ↓ scroll"] if scrolls else []) + [f"Enter goes to #{opened['source_id']}"]
-                                     + (["o opens the report"] if report else [])
-                                     + (["n makes it next"] if opened["result"] is None else []) + ["Esc back"])
-            if text_width(hint) > width - 2:
-                hint = more + " · ".join((["↑↓"] if scrolls else []) + [f"Enter #{opened['source_id']}"]
-                                         + (["Ctrl+O report"] if report else [])
-                                         + (["Ctrl+N next"] if opened["result"] is None else []) + ["Esc"])
+            if narrow:
+                hint = more + " · ".join((["↑↓"] if scrolls else []) + ["Esc"] + [f"Enter #{source}"] * (source is not None))
+            elif not fits(wide):
+                hint = more + " · ".join((["↑↓"] if scrolls else []) + ["Esc"] + [f"Enter #{source}"] * (source is not None)
+                                         + chords)
+            else:
+                hint = more + " · ".join((["↑ ↓ scroll"] if scrolls else []) + enter + chords + ["Esc back"])
             said = self.todo_said or (hint, "dim")
             return rule + [(fit(text, width - 2), style) for text, style in shown] + [(fit(said[0], width - 2), said[1])]
-        hint = self.todo_said or ("↑ ↓ choose · Enter opens it · Ctrl+A adds one · Esc back to typing", "dim")
-        lines = [(("› " if todo and todo["id"] == self.todo_focus else "") + text,
+        finding = getattr(self, "todo_filter", None)
+        hint = self.todo_said or (("Type to find · Enter opens it · Esc clears" if finding is not None else
+                                   "↑ ↓ choose · Enter opens it · Ctrl+F finds · Ctrl+A adds one · Esc back to typing"),
+                                  "dim")
+        if finding is not None:
+            rule = rule + [(fit(f"Find: {finding}▏", width - 2), "key")]
+            want -= 1
+        lines = [(("› " + text[2:] if todo and todo["id"] == self.todo_focus else text),
                   "menu_on" if todo and todo["id"] == self.todo_focus else style) for text, style, todo in entries]
+        lines = panel_style.lay(lines, width - 4)
         room = max(1, want - 1)
         chosen = next((at for at, (_, _, todo) in enumerate(entries) if todo and todo["id"] == self.todo_focus), 0)
         first = max(0, min(chosen - room + 1, len(lines) - room))
@@ -1351,7 +1584,12 @@ class Renderer:
         ""
         todos = self.todo_list or []
         yours = sum(1 for todo in todos if todo.get("next_actor") == store.USER)
-        label = " · ".join(["── to-do"] + ([f"{yours} for you"] if yours else []) + [f"{len(todos) - yours} later"]) + " "
+        waiting = sum(1 for todo in todos if todo.get("next_actor") != store.USER
+                      and (todo.get("wait_for") or not todo.get("next_actor")))
+        counts = [f"{yours} need you"] if yours else []
+        counts += [f"{len(todos) - yours - waiting} ready for agents"] if len(todos) - yours - waiting else []
+        counts += [f"{waiting} waiting"] if waiting else []
+        label = " · ".join(["── to-do"] + counts) + " "
         return (fit(label + "─" * max(0, width - 2 - text_width(label)), width - 2), "rule")
 
     @staticmethod
@@ -1373,10 +1611,14 @@ class Renderer:
         dim = self.attr["dim"]
         yours = sum(1 for todo in self.todo_list if todo.get("next_actor") == store.USER)
         rows = [("", 0, None)]
+        waiting = sum(1 for todo in self.todo_list if todo.get("next_actor") != store.USER
+                      and (todo.get("wait_for") or not todo.get("next_actor")))
+        ours = len(self.todo_list) - yours - waiting
         if yours:
-            rows.append((f"you {yours} · /todo", self.attr.get(store.USER, 0), ("todo",)))
-        if len(self.todo_list) > yours:
-            rows.append((f"later {len(self.todo_list) - yours} · /todo", dim, ("todo",)))
+            rows.append((f"needs you {yours} · /todo", self.attr.get(store.USER, 0), ("todo",)))
+        if ours or waiting:
+            rows.append((" · ".join([f"ready {ours}"] * bool(ours) + [f"waiting {waiting}"] * bool(waiting)),
+                         dim, ("todo",)))
         return rows
 
     def rail_gates(self):

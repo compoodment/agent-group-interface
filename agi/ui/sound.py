@@ -36,6 +36,17 @@ def set_mode(value):
     store._atomic_json(_path(), {"version": VERSION, "mode": value})
 
 
+def set_mode_if(expected, value):
+    ""
+    if value not in MODES:
+        raise ValueError(f"sound mode must be one of {', '.join(MODES)}")
+    with store._locked(exclusive=True):
+        now = mode()
+        if now != expected:
+            raise ValueError(f"changed elsewhere to {now}")
+        store._atomic_json(_path(), {"version": VERSION, "mode": value})
+
+
 def play():
     ""
     command = os.environ.get("AGI_SOUND_CMD", "paplay")

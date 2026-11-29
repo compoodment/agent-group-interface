@@ -18,7 +18,7 @@ from datetime import datetime
 
 from agi import (__version__, backup, connect, delivery_probe, gate_reminders, installation, membership, startup,
                  store, todo as todo_state, ui_state)
-from agi.ui import clipboard, pixbuf, secrets, sound, when
+from agi.ui import clipboard, panel_state, panel_style, pixbuf, secrets, sound, when
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
 from agi.ui_state import CHIP_FIRST, is_chip
@@ -353,6 +353,9 @@ class Composer:
                     return
                 self.selection, self.press = None, (y, x, self.spot(y, x))
             start_y, start_x, anchor = self.press
+            if released and getattr(self, "box_area", None) and (y, x) != (start_y, start_x):
+                self.press = None
+                return
             end = self.spot(y, x, clamp=True)
             if anchor and end and (y, x) != (start_y, start_x):
                 self.selection = (anchor, end)
@@ -459,6 +462,9 @@ class Composer:
         ""
         if self.secret is not None:
             self.secret["value"] += "".join(text.splitlines())
+            return
+        if getattr(self, "todo_filter", None) is not None and self.todo_open is None:
+            self.todo_filter += " ".join(text.split())
             return
         if self.busy():
             return
@@ -759,17 +765,33 @@ class Composer:
         self.notes = []
 
 
-    def ask(self, question, yes, no=None, keep=False, *, keep_draft=False):
+    def ask(self, question, yes, no=None, keep=False, *, keep_draft=False, action="Yes", danger=False, still=None,
+            cancel="Cancel"):
         ""
         self.confirming = (yes, no, keep_draft)
-        row = (f"Enter yes · Esc no · {question}", "user", None)
+        self.confirm_labels, self.confirm_focus = (cancel, action), (0 if danger else 1)
+        self.confirm_still = still
+        self.confirm_scroll, self.confirm_seen = 0, None
+        self.confirm_warning = None
+        rows = [(question, "user", None), (self.confirm_row(), "buttons", None)]
+        self.notes = self.notes + rows if keep else rows
 
-        self.notes = self.notes + [row] if keep else [row]
+    def confirm_row(self):
+        ""
+        return "   ".join(f"▸ {label} ◂" if at == self.confirm_focus else f"  {label}  "
+                          for at, label in enumerate(self.confirm_labels))
 
     def answer(self, yes):
+        if yes and getattr(self, "confirm_seen", True) is False:
+            self.confirm_warning = "↓ read it all first"
+            return
         action = self.confirming[0 if yes else 1]
+        still, self.confirm_still = getattr(self, "confirm_still", None), None
         self.confirming = None
         self.notes = []
+        if yes and still is not None and not still():
+            self.note("That changed while you were asked, so nothing was done · ask again to see it now", "error")
+            return
         if action:
             action()
 
@@ -828,52 +850,182 @@ class Composer:
 
 
 
-    def show_settings(self, chosen=None):
+
+
+
+    PREFERENCES = ("sound", "notifications", "mouse", "keep_agents_working", "idle_reminder")
+
+    def settings_now(self):
+        ""
         try:
             saved = ui_state.user_settings()
         except (OSError, ValueError):
             saved = {"notifications": self.notify_on, "mouse": self.mouse, "keep_agents_working": None,
                      "idle_reminder": None}
-        policy = (self.guard or {}).get("mode") or "normal"
-        rows = [("Settings · ↑↓ choose · Enter changes · Esc closes", "key", None),
-                (f"Sound when you're mentioned: {sound.mode()}", "dim", self.cycle_sound),
-                (f"Desktop notifications: {'on' if saved['notifications'] else 'off'}", "dim",
-                 lambda: self.toggle_setting("notifications")),
-                (f"Mouse scrolls the chat: {'on' if saved['mouse'] else 'off (select text normally)'}", "dim",
-                 lambda: self.toggle_setting("mouse")),
-                (f"Agents' posting: {policy}", "dim", self.cycle_policy),
+        try:
+            login = startup.status()["enabled"]
+        except (OSError, ValueError):
+            login = None
+        return dict(saved, sound=sound.mode(), posting=(self.guard or {}).get("mode") or "normal", startup=login)
 
-                (f"Agents keep going until a marked request is done: {onoff(saved['keep_agents_working'])}", "dim",
-                 lambda: self.toggle_setting("keep_agents_working")),
-                (f"Remind an idle agent of its next to-do: {onoff(saved['idle_reminder'])}", "dim",
-                 lambda: self.toggle_setting("idle_reminder")),
-                (self.startup_row(), "dim", self.toggle_startup),
-                (f"Chat folder: {str(store.DATA_DIR).replace(os.path.expanduser('~'), '~', 1)}", "dim", None)]
-        self.notes = [(text, kind, UNTIL_KEY) for text, kind, _ in rows]
-        self.row_actions = {index: action for index, (_, _, action) in enumerate(rows) if action}
-        self.start_pick(1)
-        if chosen is not None:
-            self.pick = chosen
+    @staticmethod
+    def setting_choices(name):
+        if name == "sound":
+            return list(sound.MODES)
+        if name == "posting":
+            return ["normal", "wait", "paused"]
+        return [True, False]
+
+    @staticmethod
+    def setting_word(name, value):
+        if value is None:
+            return "can't tell"
+        if name == "mouse" and value is False:
+            return "off (select text normally)"
+        return value if isinstance(value, str) else ("on" if value else "off")
+
+    def show_settings(self, chosen=None):
+        now = self.settings_now()
+        pending = getattr(self, "settings_pending", None)
+        if pending is None or chosen is None:
+            pending = self.settings_pending = {}
+        for name in list(pending):
+            if pending[name] == now.get(name):
+                del pending[name]
+        labels = {"sound": "Sound when you're mentioned", "notifications": "Desktop notifications",
+                  "mouse": "Mouse scrolls the chat", "posting": "Agents' posting",
+                  "keep_agents_working": "Agents keep going until a marked request is done",
+                  "idle_reminder": "Remind an idle agent of its next to-do", "startup": "Start at login"}
+        rows = []
+        for name in ("sound", "notifications", "mouse", "posting", "keep_agents_working", "idle_reminder",
+                     "startup"):
+            word = self.setting_word(name, now.get(name))
+            if name in pending:
+                word += f" → {self.setting_word(name, pending[name])}"
+            rows.append(panel_state.Row(f"{labels[name]}\t{word}", "user" if name in pending else "dim", name,
+                                        self.settings_enter))
+        rows.append(panel_state.Row(f"Chat folder\t{str(store.DATA_DIR).replace(os.path.expanduser('~'), '~', 1)}",
+                                    "dim"))
+        staged = len(pending)
+        panel = getattr(self, "panel_state", None)
+        if panel is None or panel.kind != "settings":
+            panel = self.panel_state = panel_state.Panel("settings", "Settings", rows)
+            panel.choose_first()
+        else:
+            panel.rows = rows
+        if chosen is not None and chosen in panel.choices():
+            panel.chosen = chosen
+        enter = ("Enter asks" if panel.chosen in ("posting", "startup")
+                 else f"Enter saves {staged} change{'s' * (staged != 1)}" if staged else "Enter saves")
+        panel.actions = [panel_state.Action("Esc closes", (), None, 0),
+                         panel_state.Action(enter, ("\r", curses.KEY_ENTER), self.settings_enter, 1),
+                         panel_state.Action("←→ change", (curses.KEY_LEFT,), lambda name: self.stage_setting(name, -1), 2),
+                         panel_state.Action("", (curses.KEY_RIGHT,), lambda name: self.stage_setting(name, 1), 2),
+                         panel_state.Action("↑↓ choose", (), None, 2)]
+        self.sync_panel()
 
     def settings_changed(self):
-        self.show_settings(self.pick)
+        self.show_settings((getattr(self, "panel_state", None) or panel_state.Panel("", "", [])).chosen)
 
-    def cycle_sound(self):
-        modes = sound.MODES
-        sound.set_mode(modes[(modes.index(sound.mode()) + 1) % len(modes)])
-        self.settings_changed()
-
-    def toggle_setting(self, name):
-        try:
-            now = ui_state.set_user_setting(name, not ui_state.user_settings()[name])
-        except (OSError, ValueError) as error:
-            self.note(f"Not changed: {error}", "error")
+    def stage_setting(self, name, step):
+        ""
+        if name is None:
             return
-        if name == "mouse":
-            self.set_mouse(now["mouse"])
-        elif name == "notifications":
-            self.notify_on = now["notifications"]
-        self.settings_changed()
+        now = self.settings_now()
+        choices = self.setting_choices(name)
+        current = self.settings_pending.get(name, now.get(name))
+        here = choices.index(current) if current in choices else 0
+        value = choices[(here + step) % len(choices)]
+        started = getattr(self, "settings_from", None)
+        if started is None:
+            started = self.settings_from = {}
+        if value == now.get(name):
+            self.settings_pending.pop(name, None)
+            started.pop(name, None)
+        else:
+            self.settings_pending[name] = value
+            started.setdefault(name, now.get(name))
+        self.show_settings(name)
+
+    def settings_enter(self, name):
+        ""
+        pending = getattr(self, "settings_pending", {})
+        if name == "posting":
+            value = pending.get("posting")
+            if value is None:
+                self.panel_state.note = "←→ choose the posting mode first"
+                return
+            command = {"normal": ("/mode", "normal"), "wait": ("/mode", "wait"), "paused": ("/pause", "")}[value]
+            def apply():
+                pending.pop("posting", None)
+                self.set_mode(*command)
+                self.show_settings("posting")
+            self.ask(f"Set the agents' posting to {value}?", apply, lambda: self.show_settings("posting"),
+                     action=f"Set {value}", danger=value == "paused")
+            return
+        if name == "startup":
+            value = pending.get("startup")
+            if value is None:
+                self.panel_state.note = "←→ choose on or off first"
+                return
+            def turn():
+                try:
+                    (startup.enable if value else startup.disable)()
+                    pending.pop("startup", None)
+                    said = f"Start at login is {'on' if value else 'off'}"
+                except (OSError, ValueError) as error:
+                    said = f"Start at login not changed: {error} · it's as it was"
+                self.show_settings("startup")
+                self.panel_state.note = said
+                self.sync_panel()
+            self.ask(f"Turn start at login {'on' if value else 'off'}?", turn, lambda: self.show_settings("startup"),
+                     action=f"Turn {'on' if value else 'off'}", danger=True)
+            return
+        self.save_settings()
+
+    def save_settings(self):
+        ""
+        pending = getattr(self, "settings_pending", {})
+        started = getattr(self, "settings_from", None) or {}
+        saved, failed = [], []
+        switches = {name: pending[name] for name in self.PREFERENCES if name in pending and name != "sound"}
+        if switches:
+            try:
+                now = ui_state.set_user_settings(switches, {name: started.get(name) for name in switches})
+                if "mouse" in switches:
+                    self.set_mouse(now["mouse"])
+                if "notifications" in switches:
+                    self.notify_on = now["notifications"]
+                saved += list(switches)
+            except ui_state.SettingsChanged as changed:
+                failed += [f"{name} changed elsewhere to {self.setting_word(name, value)}, choose again"
+                           for name, value in changed.now.items()]
+                for name in changed.now:
+                    pending.pop(name, None)
+                    started.pop(name, None)
+            except (OSError, ValueError) as error:
+                failed.append(f"not saved: {error}")
+            else:
+                for name in switches:
+                    pending.pop(name, None)
+                    started.pop(name, None)
+        if "sound" in pending:
+            try:
+                sound.set_mode_if(started.get("sound"), pending["sound"])
+                saved.append("sound")
+            except (OSError, ValueError) as error:
+                failed.append(f"sound {error}, choose again" if "elsewhere" in str(error) else f"sound: {error}")
+            pending.pop("sound", None)
+            started.pop("sound", None)
+        chosen = self.panel_state.chosen if getattr(self, "panel_state", None) else None
+        self.show_settings(chosen)
+        if failed:
+            self.panel_state.note = "; ".join(failed) + (f" · saved {len(saved)}" if saved else "")
+        elif saved:
+            self.panel_state.note = f"Saved {len(saved)} change{'s' * (len(saved) != 1)}"
+        else:
+            self.panel_state.note = "Nothing to save · ←→ change a setting first"
+        self.sync_panel()
 
     def startup_row(self):
         ""
@@ -882,23 +1034,6 @@ class Composer:
         except (OSError, ValueError) as error:
             return f"Start at login: can't tell ({error})"
         return f"Start at login: {'on' if state['enabled'] else 'off'}"
-
-    def toggle_startup(self):
-        try:
-            enabled = startup.status()["enabled"]
-            (startup.disable if enabled else startup.enable)()
-        except (OSError, ValueError) as error:
-            self.note(f"Not changed: {error}", "error")
-            return
-        self.settings_changed()
-
-    def cycle_policy(self):
-        policy = (self.guard or {}).get("mode") or "normal"
-
-
-        command = {"normal": ("/mode", "wait"), "wait": ("/pause", "")}.get(policy, ("/mode", "normal"))
-        if self.set_mode(*command):
-            self.settings_changed()
 
     def in_background(self, work, then):
         def run():
@@ -932,7 +1067,8 @@ class Composer:
         lines = [line for line in installation.update_notes(offer).splitlines() if line.strip()][:12]
         self.notes = ([(f"AGI {offer.version} is out · what's new:", "key", UNTIL_KEY)]
                       + [("  " + line, "dim", UNTIL_KEY) for line in lines])
-        self.ask(f"Install AGI {offer.version}? Your chat stays as it is", lambda: self.update_apply(offer), keep=True)
+        self.ask(f"Install AGI {offer.version}? Your chat stays as it is", lambda: self.update_apply(offer), keep=True,
+                 action="Install")
 
     def update_apply(self, offer):
         self.note(f"Installing AGI {offer.version}: download, check, switch…", sticky=True)
@@ -943,7 +1079,7 @@ class Composer:
             self.note(f"Not installed: {launcher} · AGI {__version__} stays as it was", "error", sticky=True)
             return
         self.ask(f"AGI {offer.version} is installed. Restart now? Your draft and your place stay",
-                 lambda: self.restart_into(launcher), keep_draft=True)
+                 lambda: self.restart_into(launcher), keep_draft=True, action="Restart now")
 
     def restart_into(self, launcher):
         ""
@@ -961,13 +1097,51 @@ class Composer:
         ""
         if self.todo_focus is not None:
             self.leave_todo()
-        kept = self.draft.strip() and not self.draft.startswith("/todo add")
+        kept = (self.draft.strip() or self.images) and not self.draft.startswith("/todo add")
         if kept:
-            self.kept_draft = (self.draft, dict(self.chips))
-            self.chips = {}
+            self.kept_draft = (self.draft, dict(self.chips), list(self.images))
+            self.chips, self.images = {}, []
         self.draft, self.cursor = "/todo add ", len("/todo add ")
         if kept:
             self.note("Your message is kept · it comes back after the to-do")
+
+    def start_todo_done(self, todo):
+        ""
+        self.todo_done_revision = (todo["id"], todo["revision"])
+        number = todo["id"]
+        self.leave_todo()
+        kept = (self.draft.strip() or self.images) and not self.draft.startswith("/todo ")
+        if kept:
+            self.kept_draft = (self.draft, dict(self.chips), list(self.images))
+            self.chips, self.images = {}, []
+        self.draft = f"/todo done T{number} "
+        self.cursor = len(self.draft)
+        self.note("Say what came of it, then Enter" + (" · your message is kept" if kept else ""))
+
+    def finish_todo(self, text):
+        ""
+        number, _, result = text.partition(" ")
+        number = number.removeprefix("T").removeprefix("t")
+        if not number.isascii() or not number.isdigit() or not result.strip():
+            self.note("Usage: /todo done T12 what came of it", "error")
+            return False
+        number = int(number)
+        known = {todo["id"]: todo for todo in self.todo_all or ()}
+        kept = getattr(self, "todo_done_revision", None)
+        revision = kept[1] if kept and kept[0] == number else known.get(number, {}).get("revision")
+        if revision is None:
+            self.note(f"T{number} isn't an open to-do here", "error")
+            return False
+        try:
+            store.complete_todo(store.USER, number, revision, " ".join(result.split()))
+        except (OSError, ValueError) as error:
+            self.note(f"T{number} not closed: {error}", "error")
+            return False
+        self.todo_done_revision = None
+        self.note(f"T{number} is done")
+        self.request_status()
+        self.restore_after_submit = True
+        return True
 
     def add_own_todo(self, text):
         ""
@@ -1013,15 +1187,15 @@ class Composer:
                 self.restore_kept_draft()
             return run
 
-        self.ask("Add a to-do for you?", then(save), then(None))
+        self.ask(f"Add “{title}” for you?", then(save), then(None), action="Add it")
         schedule = f"due {when.say(due)}" if due else "no due time"
         self.notes.insert(0, (f"{schedule} · {title}", "user", None))
         return True
 
     def restore_kept_draft(self):
         ""
-        if self.kept_draft and not self.draft.strip():
-            (self.draft, self.chips), self.kept_draft = self.kept_draft, None
+        if self.kept_draft and not self.draft.strip() and not self.images:
+            (self.draft, self.chips, self.images), self.kept_draft = self.kept_draft, None
             self.cursor = len(self.draft)
 
     def membership_command(self, command, agent):
@@ -1045,7 +1219,7 @@ class Composer:
                      lambda: self.membership_step(functools.partial(resume, session=pending), agent,
                                                   f"{name} moved to the new session"),
                      lambda: self.membership_step(functools.partial(membership.decline, session=pending), agent,
-                                                  f"{name} stays in its session"))
+                                                  f"{name} stays in its session"), action=f"Move {name}", danger=True)
             return True
         if not state.get("session") or (agent == "claude" and not state.get("reachable")):
 
@@ -1078,7 +1252,8 @@ class Composer:
             return False
         doing = f" (doing: {claim['doing']})" if claim.get("doing") else ""
         self.ask(f"Take #{number} from {claim['owner']}{doing}? It goes back to open",
-                 lambda: self.release_claim(int(number), claim))
+                 lambda: self.release_claim(int(number), claim), action=f"Take #{number}", danger=True,
+                 still=lambda: store.task_claim(int(number)) == claim)
         return True
 
     def remove(self, argument):
@@ -1099,7 +1274,9 @@ class Composer:
         pictures = len(message.get("attachments") or ())
         what = f"{message['sender']}: {words[:60]}{'…' if len(words) > 60 else ''}" + \
             (f" (+{pictures} picture{'s' if pictures > 1 else ''})" if pictures else "")
-        self.ask(f"Remove #{number} for good? {what}", lambda: self.remove_now(int(number)))
+        self.ask(f"Remove #{number} for good? {what}", lambda: self.remove_now(int(number)),
+                 action=f"Remove #{number}", danger=True,
+                 still=lambda: [m["text"] for m in store.read_messages(int(number) - 1, 1)][:1] == [message["text"]])
         return True
 
     def remove_now(self, number):
@@ -1203,6 +1380,22 @@ class Composer:
         if self.confirming:
             self.answer(False)
             return
+        back = getattr(self, "panel_back", None)
+        if back is not None and self.notes == getattr(self, "task_detail_notes", None):
+            self.panel_state, self.panel_back = back, None
+            self.show_board("tasks", fresh=False)
+            return
+        self.panel_back = None
+        panel = getattr(self, "panel_state", None)
+        staged = getattr(self, "settings_pending", None)
+        if (panel is not None and panel.kind == "settings" and staged and self.notes == getattr(self, "panel_notes", None)):
+            count = len(staged)
+            def drop():
+                staged.clear()
+                self.notes, self.panel_state = [], None
+            self.ask(f"Drop {count} unsaved change{'s' * (count != 1)} to Settings?", drop,
+                     lambda: self.show_settings(panel.chosen), action="Drop them", danger=True, cancel="Keep editing")
+            return
         notes = getattr(self, "notes", ())
         if notes and notes[0][2] is UNTIL_KEY and not self.draft:
             self.interacted = False
@@ -1211,6 +1404,9 @@ class Composer:
             return
         if self.todo_open is not None:
             self.todo_open, self.todo_scroll = None, 0
+            return
+        if self.todo_open is None and getattr(self, "todo_filter", None) is not None:
+            self.todo_filter = None
             return
         if self.todo_focus is not None:
             self.leave_todo()
@@ -1232,8 +1428,12 @@ class Composer:
         elif (self.draft or self.images) and now - self.esc_at < QUIT_WINDOW and not self.busy():
             self.stash, self.stash_chips = self.draft, dict(self.chips)
             self.stash_images, self.images = self.images, []
+            cancelled = self.draft.startswith("/todo done ")
             self.draft, self.cursor, self.chips = "", 0, {}
             self.note("Draft cleared · ↑ brings it back")
+            if cancelled:
+                self.todo_done_revision = None
+                self.restore_kept_draft()
             self.esc_at = 0
             return
         if getattr(self, "whatsnew", None) and not self.notes:
@@ -1357,6 +1557,13 @@ class Composer:
                 return True
         if key == "/" and not self.draft:
             self.command_place = self.here()
+        panel = getattr(self, "panel_state", None)
+        if (panel is not None and self.notes == getattr(self, "panel_notes", None) and not self.draft
+                and key not in (curses.KEY_MOUSE, curses.KEY_RESIZE) and panel.key(key)):
+            if (self.panel_state is panel and not self.confirming
+                    and self.notes == getattr(self, "panel_notes", None)):
+                self.sync_panel()
+            return True
         if self.pick is not None and key not in (curses.KEY_MOUSE, curses.KEY_RESIZE) and self.pick_key(key):
             return True
         if key == "\x01" and getattr(self, "board_kind", None) == "todo" and self.notes and self.notes == self.board:
@@ -1366,6 +1573,9 @@ class Composer:
             self.interacted = True
         if key == curses.KEY_MOUSE:
             self.pointer()
+            return True
+        if key == curses.KEY_RESIZE:
+            curses.update_lines_cols()
             return True
         if self.todo_focus is not None and self.todo_key(key):
             return True
@@ -1401,7 +1611,12 @@ class Composer:
             self.cut(0, 1)
             self.help = self.asked = False
             return True
+        if self.help and key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE):
+            step = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -8, curses.KEY_NPAGE: 8}[key]
+            self.help_scroll = max(0, getattr(self, "help_scroll", 0) + step)
+            return True
         self.help = self.asked = False
+        self.help_scroll = 0
         options = self.menu()
         if options and key in (curses.KEY_UP, curses.KEY_DOWN):
             step = 1 if key == curses.KEY_DOWN else -1
@@ -1410,9 +1625,17 @@ class Composer:
         if options and key in ("\t", "\r", curses.KEY_ENTER):
             self.menu_pick(run=key != "\t")
             return self.running
+        if self.confirming and key in (curses.KEY_UP, curses.KEY_DOWN):
+            self.confirm_scroll = max(0, getattr(self, "confirm_scroll", 0) + (1 if key == curses.KEY_DOWN else -1))
+            return True
+        if self.confirming and key in (curses.KEY_LEFT, curses.KEY_RIGHT, "\t", curses.KEY_BTAB):
+            self.confirm_focus = 1 - getattr(self, "confirm_focus", 1)
+            self.notes = [(self.confirm_row(), kind, until) if kind == "buttons" else (text, kind, until)
+                          for text, kind, until in self.notes]
+            return True
         if (key in ("\r", curses.KEY_ENTER) and self.confirming
                 and (not self.draft.strip() or self.confirming[2])):
-            self.answer(True)
+            self.answer(getattr(self, "confirm_focus", 1) == 1)
             return self.running
         if self.confirming and key != curses.KEY_RESIZE:
             self.confirming, self.notes = None, []
@@ -1471,8 +1694,6 @@ class Composer:
                 self.unseen = {}
         elif key == "\x0c":
             self.win.clearok(True)
-        elif key == curses.KEY_RESIZE:
-            curses.update_lines_cols()
         elif isinstance(key, str) and (key.isprintable() or key == " "):
             self.insert(key)
         return True
@@ -1559,7 +1780,7 @@ class Composer:
         chosen = next((todo for todo in self.todo_list if todo["owner"] == agent and todo.get("is_next")), None)
         if chosen is None:
             return "  no next set"
-        return f"  next: T{chosen['id']} {' '.join(clean(chosen['title']).split())}"
+        return f"  next: T{chosen['id']} {' '.join(clean(chosen.get('name') or chosen['title']).split())}"
 
     def connection_row(self, agent):
         ""
@@ -1654,7 +1875,7 @@ class Composer:
                 self.note(folder, "error")
             elif kind == "other":
                 self.ask(f"{client} is set up for another chat ({folder}). Point it at this one instead?",
-                         lambda: run(result))
+                         lambda: run(result), action="Point it here", danger=True)
             else:
                 run(result)
 
@@ -1720,11 +1941,74 @@ class Composer:
         self.note("Delivery test sent to Claude's session · /who shows when it answers")
         return True
 
-    def show_board(self, kind="tasks"):
+    def show_board(self, kind="tasks", fresh=True):
         ""
         self.board_kind = kind
         rows = self.todo_rows() if kind == "todo" else self.task_rows()
         self.notes = self.board = [(text, style, UNTIL_KEY) for text, style in rows]
+        open_panel = getattr(self, "panel_state", None)
+        keep = (not fresh and open_panel is not None and open_panel.kind == "tasks")
+        if kind != "tasks" or (getattr(self, "rail_shown", False) and not keep):
+            self.panel_state = None
+            return
+        rows = []
+        shown = self.task_rows()
+        ids = list(getattr(self, "task_row_ids", []))[:len(shown)]
+        ids += [None] * (len(shown) - len(ids))
+        for (text, style), number in zip(shown, ids):
+            rows.append(panel_state.Row(text, style, number, self.open_task if number is not None else None))
+        panel = getattr(self, "panel_state", None)
+        if fresh or panel is None or panel.kind != "tasks":
+            panel = self.panel_state = panel_state.Panel("tasks", "Tasks", rows, [
+                panel_state.Action("Esc closes", (), None, 0),
+                panel_state.Action("Enter opens", ("\r", curses.KEY_ENTER), lambda item: panel.open_chosen(), 1),
+                panel_state.Action("↑↓ choose", (), None, 2)])
+            panel.choose_first()
+        else:
+            panel.refresh(rows)
+        self.sync_panel()
+
+    def show_read(self, kind, title, rows, opens=None):
+        ""
+        opens = opens or {}
+        made = [panel_state.Row(text, style, *(opens[at] if at in opens else (None, None)))
+                for at, (text, style) in enumerate(rows)]
+        panel = self.panel_state = panel_state.Panel(kind, title, made)
+        actions = [panel_state.Action("Esc closes", (), None, 0)]
+        if opens:
+            actions.append(panel_state.Action("Enter opens", ("\r", curses.KEY_ENTER),
+                                              lambda item: panel.open_chosen(), 1))
+            actions.append(panel_state.Action("↑↓ choose", (), None, 2))
+            panel.choose_first()
+        else:
+            actions.append(panel_state.Action("↑↓ scroll", (), None, 2))
+        panel.actions = actions
+        self.sync_panel()
+
+    def sync_panel(self):
+        ""
+        panel = self.panel_state
+        self.notes = [(f"── {panel.title} · {panel.key_row()} ", "rule", UNTIL_KEY)] + [
+            (row.text, row.kind, UNTIL_KEY) for row in panel.rows]
+        if panel.note:
+            self.notes.append((panel.note, "user", UNTIL_KEY))
+        if panel.kind == "tasks":
+            self.board = self.notes
+        self.panel_notes = self.notes
+        at = panel.index()
+        self.pick, self.row_actions = (None if at is None else at + 1), {}
+
+    def open_task(self, task_id):
+        ""
+        task = next((task for task in self.task_list or () if task["id"] == task_id), None)
+        if task is None:
+            self.note(f"#{task_id} isn't a task here any more", "dim")
+            return
+        back = self.panel_state if getattr(self, "panel_state", None) and self.panel_state.kind == "tasks" else None
+        self.pick, self.row_actions = None, {}
+        detail = self.task_detail(task, self.chat_width() - 2)
+        self.show_read("task", detail[0][0].strip("─ ").strip(), detail[1:-1])
+        self.task_detail_notes, self.panel_back = self.notes, back
 
     def todo_entries(self):
         ""
@@ -1732,21 +2016,72 @@ class Composer:
             return [("Checking to-dos…", "dim", None)]
         if not self.todo_list:
             return [("Nothing promised for later: agents record it with agi todo before saying later", "dim", None)]
-        yours = [todo for todo in self.todo_list if todo.get("next_actor") == store.USER]
-        groups = [("You", store.USER, yours)] + [
-            (owner, owner, [todo for todo in self.todo_list if todo not in yours and todo["owner"] == owner])
-            for owner in sorted({todo["owner"] for todo in self.todo_list if todo not in yours})]
+        wanted = (getattr(self, "todo_filter", None) or "").casefold()
+        shown = [todo for todo in self.todo_list
+                 if wanted in f"{todo.get('name') or ''} {todo['title']}".casefold()]
+
+        def group(todo):
+            if todo.get("next_actor") == store.USER:
+                return 0
+            return 2 if todo.get("wait_for") or not todo.get("next_actor") else 1
+
+        groups = [("Needs you", store.USER), ("Ready for agents", "dim"), ("Waiting", "dim")]
         entries = []
-        for label, colour, todos in groups:
+        for number, (label, colour) in enumerate(groups):
+            todos = [todo for todo in shown if group(todo) == number]
             if not todos:
                 continue
             entries.append((f"{label} · {len(todos)}", colour if colour in self.attr else "dim", None))
-            for todo in sorted(todos, key=lambda todo: (not todo.get("is_next"), timestamp(todo["created_at"]))):
-                title, step = (" ".join(clean(todo[key]).split()) for key in ("title", "next_action"))
-                up = "up next · " if todo.get("is_next") else ""
-                entries.append((f"  T{todo['id']} {self.todo_when(todo)} · {up}{title} · next: {step}",
-                                todo["owner"] if up and todo["owner"] in self.attr else "dim", todo))
+            for todo in sorted(todos, key=lambda todo: (not todo.get("is_next"), todo.get("due_at") or 1e12,
+                                                        timestamp(todo["created_at"]))):
+                entries.append((self.todo_row(todo, number),
+                                todo["owner"] if todo.get("is_next") and todo["owner"] in self.attr else "dim", todo))
+        if wanted and not shown:
+            entries.append((f"Nothing named or titled “{self.todo_filter}”", "dim", None))
         return entries
+
+    def todo_row(self, todo, group):
+        ""
+        name = " ".join(clean(todo.get("name") or todo["title"]).split())
+        if group == 2:
+            who = ("on " + todo_state.wait_label(todo["wait_for"])) if todo.get("wait_for") else "no next step"
+        else:
+            who = "you" if group == 0 else todo["owner"]
+        when = ""
+        if todo.get("due_at") is not None:
+            try:
+                when = panel_style.friendly(todo["due_at"])
+            except (OverflowError, OSError, ValueError):
+                when = "due"
+        else:
+            when = since_days(todo["created_at"])
+        up = " · next" if todo.get("is_next") else ""
+        return f"  {name}\t{who}{up} · {when}"
+
+    def task_detail(self, task, width):
+        ""
+        name = " ".join(clean(task.get("name") or "").split())
+        since = self._since(task["event_ts"])
+        if task["state"] == "claimed":
+            status = f"{task['owner'].capitalize()}{helpers_tag(task)} is on it · {since}"
+        elif task["state"] == "done":
+            status = f"Done by {task['owner'].capitalize()} · {since} ago"
+        else:
+            status = (waiting_for(task).capitalize() if task.get("handoff_to") or task.get("deferred_todos")
+                      else "Released") + f" · {since} ago"
+        lines = [(f"── {name + ' · ' if name else ''}#{task['id']} ", "rule"), (status, "dim"), ("", "panel")]
+        fields = [("Asked", clean(task["text"]))]
+        if task.get("doing") and task["state"] == "claimed":
+            fields.append(("Doing", clean(task["doing"])))
+        if task.get("until_done") and task["state"] == "claimed":
+            fields.append(("Until", f"all {clean(task['until_done'])} to-dos are done"))
+        if task.get("note"):
+            fields.append(("Note", clean(task["note"])))
+        if task.get("result"):
+            fields.append(("Result", clean(task["result"])))
+        for label, text in fields:
+            lines += panel_style.field_rows(label, text, width - 4)
+        return lines + [(f"Its request is #{task['id']} · Esc closes", "dim")]
 
     def todo_rows(self):
         return [(text, style) for text, style, _ in self.todo_entries()]
@@ -1766,27 +2101,56 @@ class Composer:
 
     def todo_detail(self, todo, width):
         ""
-        lines = [(" ".join(clean(todo["title"]).split()), todo["owner"] if todo["owner"] in self.attr else "dim")]
-        if todo.get("is_next") and todo.get("result") is None:
-            lines.append((f"up next for {todo['owner']}", "dim"))
-        actor = todo.get("next_actor")
-        done = [f"done · {' '.join(clean(todo['result']).split())}"] if todo.get("result") is not None else []
-        fields = done + [f"next: {' '.join(clean(todo['next_action']).split())}",
-                  f"{todo['project']} · owner {todo['owner']} · "
-                  + (f"{'you' if actor == store.USER else actor} can act now" if actor else "waiting to start"),
-                  self.todo_when(todo, short=False),
-                  f"from #{todo['source_id']}" + (f" · see {todo['reference']}" if todo.get("reference") else "")]
-        if wait := todo.get("wait_for"):
-            fields.insert(1, "Waiting for " + todo_state.wait_label(wait))
-        for field in fields:
-            lines += [(line, "dim") for line in textwrap.wrap(field, max(10, width - 4), subsequent_indent="  ")]
+        say = panel_style.friendly
+        actor, done = todo.get("next_actor"), todo.get("result") is not None
+        title = " ".join(clean(todo["title"]).split())
+        lines = [(line, todo["owner"] if todo["owner"] in self.attr else "panel")
+                 for line in textwrap.wrap(title, max(10, width - 4))]
+        if done:
+            status = "Done"
+        elif wait := todo.get("wait_for"):
+            status = "Waiting for " + todo_state.wait_label(wait)
+        elif actor:
+            status = ("Needs you" if actor == store.USER else f"Ready for {actor.capitalize()}")
+        else:
+            status = "No next step yet"
+        status += f" · {todo['project']}" + (" · up next" if todo.get("is_next") and not done else "")
+        lines += [(status, "dim"), ("", "panel")]
+        fields = [("Done", clean(todo["result"]))] if done else []
+        fields.append(("Next", clean(todo["next_action"])))
+        if todo.get("due_at") is not None:
+            try:
+                fields.append(("Due", say(todo["due_at"])))
+            except (OverflowError, OSError, ValueError):
+                fields.append(("Due", "a date is set"))
+        fields.append(("Owner", todo["owner"].capitalize()))
+        fields.append(("Made", say(todo["created_at"]) + (f" · changed {say(todo['updated_at'])}"
+                                                           if todo["updated_at"] != todo["created_at"] else "")))
+        if todo.get("source_id") is not None:
+            fields.append(("From", f"#{todo['source_id']}"))
+        if todo.get("reference"):
+            fields.append(("Report", os.path.basename(todo["reference"].rstrip("/")) or todo["reference"]))
+        for label, text in fields:
+            lines += panel_style.field_rows(label, text, width - 4)
+        saved = getattr(self, "todo_history", {}).get(todo["id"])
+        source = saved if saved is not None else reversed(getattr(self, "messages", None) or [])
+        history = [(message, line) for message in source
+                   if (line := panel_style.history_line(message, todo["id"]))][:8]
+        if history:
+            lines += [("", "panel"), ("History", "dim")]
+            dates = [say(message["ts"]) for message, _ in history]
+            column = max(len(date) for date in dates) + 2
+            for date, (_, line) in zip(dates, history):
+                for at, part in enumerate(textwrap.wrap(line, max(10, width - 4 - column))):
+                    lines.append(((date if at == 0 else "").ljust(column) + part, "panel"))
         return lines
 
     def enter_todo(self):
         ""
         self.show_board("todo")
         items = [todo["id"] for _, _, todo in self.todo_entries() if todo]
-        self.todo_focus, self.todo_open, self.todo_scroll = (items[0] if items else None), None, 0
+        first = items[0] if items else (0 if getattr(self, "todo_list", None) is None else None)
+        self.todo_focus, self.todo_open, self.todo_scroll = first, None, 0
 
     def open_todo(self, number):
         ""
@@ -1798,8 +2162,20 @@ class Composer:
         self.todo_focus = self.todo_open = number
         self.todo_scroll = 0
 
+    def read_todo_history(self, item_id):
+        ""
+        if getattr(self, "todo_history", None) is None:
+            self.todo_history = {}
+        if self.writer:
+            self.writer.submit("todo-history", lambda: (item_id, store.item_history("todo", item_id, limit=20)))
+        else:
+            try:
+                self.todo_history[item_id] = store.item_history("todo", item_id, limit=20)
+            except (OSError, ValueError):
+                pass
+
     def leave_todo(self):
-        self.todo_focus = self.todo_open = None
+        self.todo_focus = self.todo_open = self.todo_filter = None
         self.todo_scroll = 0
         self.notes = []
 
@@ -1811,9 +2187,20 @@ class Composer:
         everything = {todo["id"]: todo for todo in self.todo_all or items}
         if self.todo_open not in everything:
             self.todo_open, self.todo_scroll = None, 0
+        waiting = getattr(self, "todo_filter", None) is not None or getattr(self, "todo_list", None) is None
         if self.todo_focus not in ids and self.todo_focus != self.todo_open:
-            self.todo_focus = ids[0] if ids else None
+            self.todo_focus = ids[0] if ids else (0 if waiting else None)
         opened = everything.get(self.todo_open)
+        finding = getattr(self, "todo_filter", None) is not None and not opened
+        if key == "\x06" and not opened:
+            self.todo_filter = getattr(self, "todo_filter", None) or ""
+            return True
+        if finding and isinstance(key, str) and len(key) == 1 and key.isprintable():
+            self.todo_filter += key
+            return True
+        if finding and key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+            self.todo_filter = self.todo_filter[:-1]
+            return True
         if key == "\x01":
             self.start_todo_add()
             return True
@@ -1837,6 +2224,9 @@ class Composer:
                 except (OSError, ValueError) as error:
                     self.next_todo_result(None, error)
             return True
+        if key == "\x04" and opened and opened["result"] is None:
+            self.start_todo_done(opened)
+            return True
         if key == "\x0f" and opened:
             if opened.get("reference"):
                 self.open_link(opened["reference"])
@@ -1846,10 +2236,13 @@ class Composer:
         if key in ("\r", curses.KEY_ENTER) and (self.todo_focus in ids or opened):
             if self.todo_open is None:
                 self.todo_open, self.todo_scroll = self.todo_focus, 0
-            else:
+                self.read_todo_history(self.todo_open)
+            elif opened.get("source_id") is not None:
                 source = opened["source_id"]
                 self.leave_todo()
                 self.go_to(source)
+            else:
+                self.todo_said = ("This one of yours has no message it came from", "dim")
             return True
         self.leave_todo()
         return False
@@ -1895,7 +2288,7 @@ class Composer:
             return [("Checking tasks…", "dim")]
         held, handoffs, ended = [], [], []
         for task in self.task_list:
-            about = fit(" ".join(clean(task["text"]).split()), 48)
+            about = " ".join(clean(task.get("name") or "").split()) or fit(" ".join(clean(task["text"]).split()), 48)
             since = self._since(task["event_ts"])
             due = task.get("reminder_due")
             gate = task.get("reminder_gate")
@@ -1913,8 +2306,8 @@ class Composer:
                 stale = " · over a day" if held_over_a_day(task) else ""
                 project = " ".join(clean(task.get("until_done") or "").split())
                 until = f"until all {project} to-dos are done" if project else ""
-                held.append(" · ".join(part for part in (f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since}{stale}",
-                                                         until, f"▸ {doing}" if doing else "", about) if part))
+                held.append((task["id"], " · ".join(part for part in (f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since}{stale}",
+                                                         until, f"▸ {doing}" if doing else "", about) if part)))
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to") or gate is not None
                                                   or due is not None):
                 named = task.get("handoff_to") or task.get("deferred_todos")
@@ -1924,13 +2317,19 @@ class Composer:
                     note = ""
                 label = waiting_for(task) if named else "handoff"
                 note = fit(note or ("" if named else "Waiting for an owner"), 60)
-                handoffs.append(" · ".join(part for part in (f"#{task['id']} {label}", note, about) if part))
+                handoffs.append((task["id"], " · ".join(part for part in (f"#{task['id']} {label}", note, about) if part)))
             elif len(ended) < ended_shown:
                 who = f"{task['owner']} done ✓" if task["state"] == "done" else "released"
                 result = f" · {fit(task['result'], 40)}" if task.get("result") else ""
-                ended.append(f"#{task['id']} {who} {since} ago{result} · {about}")
-        rows = held[::-1] + handoffs[::-1] + ended
-        return [(text, "dim") for text in rows] or [("No requests taken yet: agents take one with agi take", "dim")]
+                ended.append((task["id"], f"#{task['id']} {who} {since} ago{result} · {about}"))
+        rows, self.task_row_ids = [], []
+
+        for label, group in (("Working", held[::-1]), ("Waiting", handoffs[::-1]), ("Done lately", ended)):
+            if group:
+                rows += [(f"{label} · {len(group)}" if label != "Done lately" else label, "heading")]
+                rows += [("  " + text, "dim") for _, text in group]
+                self.task_row_ids += [None] + [number for number, _ in group]
+        return rows or [("No requests taken yet: agents take one with agi take", "dim")]
 
     @staticmethod
     def _since(ts):
@@ -2009,6 +2408,8 @@ class Composer:
         self.running = True
         command, argument = (text.split(maxsplit=1) + ["", ""])[:2]
         command, argument = command.casefold(), argument.strip()
+        if command.startswith("/") and command != "/reply":
+            self.panel_command = command
         if command == "/reply":
             target, rest = (argument.split(None, 1) + ["", ""])[:2]
             if not re.fullmatch(r"#?[0-9]{1,12}", target) or not rest.strip():
@@ -2111,6 +2512,9 @@ class Composer:
                 self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)
             elif command == "/tasks":
                 self.enter_rail() if self.rail_shown else self.show_board()
+            elif command == "/todo" and argument.startswith("done "):
+                if not self.finish_todo(argument[5:].strip()):
+                    return
             elif command == "/todo" and (argument == "add" or argument.startswith("add ")):
                 if not self.add_own_todo(argument[3:].strip()):
                     return
@@ -2140,7 +2544,7 @@ class Composer:
                 if not self.delivery_test():
                     return
             elif command == "/who":
-                self.notes = [(text, kind, UNTIL_KEY) for text, kind in self.who()]
+                self.show_read("who", "Who's here", self.who())
             elif command == "/help":
                 self.help = True
             else:
@@ -2160,6 +2564,9 @@ class Composer:
         self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
         self.chips, self.stash_chips = {}, {}
         self.notes = [n for n in self.notes if n[1] != "error"]
+        if getattr(self, "restore_after_submit", False):
+            self.restore_after_submit = False
+            self.restore_kept_draft()
         self.save_draft(now=True)
         if changed:
             try:

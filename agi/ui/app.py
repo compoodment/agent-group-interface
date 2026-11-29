@@ -128,8 +128,9 @@ class StatusThread(threading.Thread):
 
                     live = os.environ.get("AGI_GATES") != "0"
                     self.gate_result = gates.snapshot(store._main_root()) if live else []
+                    self.gate_receipts = gates.receipts(store._main_root()) if live else []
                 except (OSError, ValueError):
-                    self.gate_result = None
+                    self.gate_result = self.gate_receipts = None
             os.write(self.wake_fd, b"s")
             self.wanted.wait(STATUS_EVERY)
             self.wanted.clear()
@@ -287,6 +288,7 @@ def _loop(win, screen):
         if status_read in ready:
             _drain(status_read)
             dirty |= screen.apply_status(status.result)
+            screen.gate_receipts = getattr(status, "gate_receipts", None)
             dirty |= screen.apply_gates(status.gate_result)
         if screen.notes and any(expiry and expiry <= time.monotonic() for _, _, expiry in screen.notes):
             dirty = True

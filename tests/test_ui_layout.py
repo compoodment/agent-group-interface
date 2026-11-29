@@ -112,7 +112,7 @@ class NarrowScreenTests(ScreenCase):
 
 
         screen = self.open(200, rows=24, cols=100)
-        self.assertTrue(screen.until(lambda: "people" in screen.term.text() and "checking" not in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "agents" in screen.term.text().casefold() and "checking" not in screen.term.text()))
         screen.pump(0.5)
         for keys in ("\x1b[<64;60;5M", "abc", "\n", "x" * 80, "\x15\x15/", "\x1b?"):
             start = len(screen.raw)
@@ -120,10 +120,11 @@ class NarrowScreenTests(ScreenCase):
             screen.pump(0.4)
             replay = Terminal(len(screen.term.grid), len(screen.term.grid[0]))
             replay.feed(screen.raw[:start].decode(errors="replace"))
-            rail = [line[:render.RAIL_WIDTH + 1] for line in replay.text().splitlines()]
+
+            rail = [line[:render.RAIL_WIDTH + 1].rstrip() for line in replay.text().splitlines()]
             for ch in screen.raw[start:].decode(errors="replace"):
                 replay.feed(ch)
-                now = [line[:render.RAIL_WIDTH + 1] for line in replay.text().splitlines()]
+                now = [line[:render.RAIL_WIDTH + 1].rstrip() for line in replay.text().splitlines()]
                 self.assertEqual(now, rail, f"the rail moved after {keys!r} (flicker)")
 
     def test_a_fast_flick_keeps_every_wheel_step(self):
@@ -250,6 +251,29 @@ class TranscriptTests(ScreenCase):
 
     def click(self, screen, y, x):
         screen.type(f"\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m")
+
+    def test_a_click_over_an_open_box_never_reaches_the_message_behind_it(self):
+
+        screen = self.scene()
+        lines = screen.term.text().splitlines()
+        y = next(at for at, line in enumerate(lines) if "second thought" in line)
+        stamp = lines[y].rstrip()
+        x = len(stamp) - 3
+        screen.type("/settings\r")
+        self.assertTrue(screen.until(lambda: "Settings" in screen.term.text()))
+        top = next(at for at, line in enumerate(screen.term.text().splitlines()) if "╔" in line)
+        self.assertGreaterEqual(y, top, "the box should cover that message")
+        self.click(screen, y, x)
+        screen.pump(0.8)
+        self.assertNotIn("❯ /reply", screen.term.text())
+        self.assertIn("╔", screen.term.text())
+        screen.type("\x1b")
+        if "Settings" not in screen.term.text():
+            screen.type("/settings\r")
+        self.assertTrue(screen.until(lambda: "Settings" in screen.term.text()))
+        self.click(screen, 0, 40)
+        self.assertTrue(screen.until(lambda: "╔" not in screen.term.text()))
+        self.assertNotIn("❯ /reply", screen.term.text())
 
     def test_activity_rows_and_breaks(self):
         lines = self.scene().term.text().splitlines()
@@ -388,6 +412,108 @@ class TranscriptTests(ScreenCase):
         screen.type("hello")
         self.assertTrue(screen.until(lambda: "❯ hello" in screen.term.text()))
 
+    def test_an_open_tasks_list_keeps_its_row_through_a_resize(self):
+
+        self.prefill([("user", "@claude the zebra request"), ("claude", "claim", "task:1"),
+                      ("user", "@codex the yak request"), ("codex", "claim", "task:3")])
+        screen = self.open(0, rows=30, cols=50)
+        self.assertTrue(screen.until(lambda: "yak request" in screen.term.text()))
+        screen.type("/tasks\r")
+        self.assertTrue(screen.until(lambda: "Working · 2" in screen.term.text()))
+        screen.type("\x1b[B")
+        screen.pump(0.3)
+        screen.resize(30, 108)
+        screen.pump(0.5)
+        screen.resize(30, 50)
+        screen.pump(0.5)
+        self.assertIn("Working · 2", screen.term.text())
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "── #" in screen.term.text() or "Asked" in screen.term.text()))
+        self.assertIn("the yak request", screen.term.text())
+
+    def test_a_question_survives_a_resize_a_stray_release_and_a_paste(self):
+
+        screen = self.open(0, rows=20, cols=70)
+        screen.pump(1)
+        added = lambda: any("To-do added" in m["text"] for m in screen.messages())
+        screen.type("/todo add buy milk\r")
+        self.assertTrue(screen.until(lambda: "Add it" in screen.term.text()))
+        screen.resize(20, 100)
+        screen.pump(0.5)
+        self.assertIn("Add it", screen.term.text())
+        lines = screen.term.text().splitlines()
+        y = next(at for at, line in enumerate(lines) if "Add it" in line)
+        x = lines[y].index("Add it")
+        screen.type("\x1b[<0;5;2M")
+        screen.type(f"\x1b[<0;{x + 1};{y + 1}m")
+        screen.pump(0.4)
+        self.assertNotIn("Add it", screen.term.text())
+        self.assertFalse(added())
+        screen.type("/todo add buy milk\r")
+        self.assertTrue(screen.until(lambda: "Add it" in screen.term.text()))
+        screen.type("\x1b[200~pasted words\x1b[201~")
+        screen.pump(0.4)
+        self.assertFalse(added())
+        screen.type("\x15")
+        screen.type("\x1b")
+        screen.pump(0.4)
+        self.assertFalse(added())
+
+    def test_a_long_question_is_read_to_its_end_before_enter_does_it(self):
+
+        screen = self.open(0, rows=8, cols=30)
+        screen.pump(1)
+        added = lambda: any("To-do added" in m["text"] for m in screen.messages())
+        screen.type("/todo add first marker for a long title that needs several lines to read\r")
+        self.assertTrue(screen.until(lambda: "Add it" in screen.term.text()))
+        screen.type("\r")
+        screen.pump(0.5)
+        self.assertFalse(added())
+        self.assertIn("read it all first", screen.term.text())
+        seen, frames = False, []
+        for _ in range(12):
+            screen.type("\x1b[B")
+            screen.pump(0.2)
+            frames.append(screen.term.text())
+            seen = seen or "for you?" in frames[-1]
+        self.assertGreater(len(set(frames)), 1, "↓ must move the question")
+        self.assertTrue(seen, frames[-1])
+        self.assertFalse(added())
+        screen.type("\r")
+        self.assertTrue(screen.until(added))
+
+    def test_enter_on_a_decision_goes_to_it_and_esc_from_a_task_returns_to_its_row(self):
+
+        self.prefill([("user", "@claude the zebra request"), ("claude", "claim", "task:1"),
+                      ("user", "@codex the yak request"), ("codex", "claim", "task:3")])
+        screen = self.open(0, rows=30, cols=60)
+        self.assertTrue(screen.until(lambda: "yak request" in screen.term.text()))
+        screen.chat("decision", "ask", "--as", "claude", "--project", "AGI", "--choice", "1a", "--choice", "1b",
+                    "Which zebra? 1a stripes, 1b spots")
+        screen.pump(1)
+        screen.type("/decisions\r")
+        self.assertTrue(screen.until(lambda: "Decisions" in screen.term.text()))
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "Tab goes back" in screen.term.text()))
+        screen.type("\x1b")
+        screen.type("/decisions\r")
+        self.assertTrue(screen.until(lambda: "Decisions" in screen.term.text()))
+        lines = screen.term.text().splitlines()
+        y = next(at for at, line in enumerate(lines) if "AGI ·" in line and "║" in line)
+        screen.type(f"\x1b[<0;10;{y + 1}M\x1b[<0;10;{y + 1}m")
+        self.assertTrue(screen.until(lambda: "Tab goes back" in screen.term.text()))
+        screen.type("\x1b")
+        screen.type("/tasks\r")
+        self.assertTrue(screen.until(lambda: "Working · 2" in screen.term.text()))
+        screen.type("\x1b[B")
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "Asked" in screen.term.text()))
+        screen.type("\x1b")
+        self.assertTrue(screen.until(lambda: "Working · 2" in screen.term.text()))
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "Asked" in screen.term.text()))
+        self.assertIn("the yak request", screen.term.text())
+
     def test_sending_keeps_your_place(self):
 
         self.prefill([("claude", "an older zebra thought")] + [("user", f"filler {n}") for n in range(25)])
@@ -500,7 +626,10 @@ class RailTests(unittest.TestCase):
         screen.task_list, screen.todo_list = tasks, todos
         screen.win = self.Win()
         screen.draw_rail(height)
-        return [screen.win.cells.get(y, "")[:render.RAIL_WIDTH].rstrip() for y in range(height)]
+        rows = [screen.win.cells.get(y, "")[:render.RAIL_WIDTH].rstrip() for y in range(height)]
+        heading = lambda row: row.split()[0].lower() if row.split() and row.split()[0] in ("AGENTS", "TASKS", "GATES") \
+            else row
+        return [heading(row) for row in rows]
 
     @staticmethod
     def task(number, state="claimed", owner="claude", text="@claude @codex: fix the export dialog"):
@@ -521,11 +650,11 @@ class RailTests(unittest.TestCase):
 
         todo = lambda actor: {"next_actor": actor}
         rows = self.rail([self.task(5)], 20, [todo("user"), todo("claude"), todo(None)])
-        self.assertEqual(rows[rows.index("you 1 · /todo") + 1], "later 2 · /todo")
+        self.assertEqual(rows[rows.index("needs you 1 · /todo") + 1], "ready 1 · waiting 1")
         rows = self.rail([self.task(5)], 20, [todo("codex")])
-        self.assertFalse(any(row.startswith("you") for row in rows), rows)
-        self.assertIn("later 1 · /todo", rows)
-        self.assertFalse(any("/todo" in row for row in self.rail([self.task(5)], 20, [])))
+        self.assertFalse(any(row.startswith("needs you") for row in rows), rows)
+        self.assertIn("ready 1", rows)
+        self.assertFalse(any("/todo" in row or row.startswith("ready") for row in self.rail([self.task(5)], 20, [])))
 
     def test_a_task_shows_its_helpers(self):
 

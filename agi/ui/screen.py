@@ -13,10 +13,10 @@ from collections import deque
 from agi import store, ui_state, updates
 from agi.ui import composer
 from agi.ui.composer import QUIT_WINDOW, Composer
-from agi.ui import pixbuf, sound
+from agi.ui import panel_style, pixbuf, sound
 from agi.ui.desktop import Desktop
 from agi.ui.render import RAIL_WIDTH, Renderer
-from agi.ui.text import ME, TASK, clean, fit
+from agi.ui.text import ME, TASK, clean, duration, fit
 
 
 HISTORY = 1000
@@ -65,6 +65,8 @@ class Screen(Renderer, Composer):
         self.tasks = {}
         self.task_list = None
         self.todo_list = None
+        self.todo_filter = None
+        self.todo_history = {}
         self.todo_all = None
         self.board = None
         self.board_kind = "tasks"
@@ -140,7 +142,8 @@ class Screen(Renderer, Composer):
         self.attr = {"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
                      "error": A.A_BOLD, "admin": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
                      "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
-                     "found": A.A_REVERSE, "sending": A.A_DIM, "quote": A.A_DIM}
+                     "found": A.A_REVERSE, "sending": A.A_DIM, "quote": A.A_DIM, "panel": 0, "raised": 0,
+                     "p_rule": A.A_DIM | A.A_BOLD}
         self.on_band = {}
         if os.environ.get("NO_COLOR") or not curses.has_colors():
             return
@@ -177,6 +180,10 @@ class Screen(Renderer, Composer):
         for number, (name, color) in enumerate(soft.items(), 12):
             curses.init_pair(number, color, -1)
             self.attr[f"{name}_mention"] = curses.color_pair(number)
+        self.attr.update({"panel": 0, "p_rule": self.attr["rule"] | A.A_BOLD, "raised": 0})
+        if rich and curses.COLOR_PAIRS > 50:
+            curses.init_pair(44, -1, 254 if light else 236)
+            self.attr["raised"] = curses.color_pair(44)
         if rich and curses.COLOR_PAIRS > 40:
             for pair in (*range(1, 6), 10, *range(12, 15)):
                 curses.init_pair(20 + pair, curses.pair_content(pair)[0], band)
@@ -399,6 +406,11 @@ class Screen(Renderer, Composer):
             if kind == "todo-next":
                 self.next_todo_result(result, error)
                 continue
+            if kind == "todo-history":
+                if error is None:
+                    item_id, records = result
+                    self.todo_history[item_id] = records
+                continue
             if kind == "todo-check":
                 self.note(f"Not saved · {error}" if error else result, "error" if error else "dim")
                 continue
@@ -531,12 +543,15 @@ class Screen(Renderer, Composer):
         self.set_guard(guard)
         self.claims, self.presence, self.task_list, self.todo_all = claims, presence, tasks, todos
         self.todo_list = None if todos is None else [todo for todo in todos if todo["result"] is None]
+        if self.todo_focus == 0 and self.todo_list and self.todo_filter is None:
+            items = [todo["id"] for _, _, todo in self.todo_entries() if todo]
+            self.todo_focus = items[0] if items else 0
         self.acks, self.wakes = acks, wakes
         changed = (guard, claims, presence, tasks, todos, acks, wakes) != before
         if (acks, wakes) != before[5:]:
             self.update_marks()
         if changed and self.board and self.notes == self.board:
-            self.show_board(self.board_kind)
+            self.show_board(self.board_kind, fresh=False)
         if latest > self.last_id:
             try:
                 self.refresh_data()
@@ -555,7 +570,7 @@ class Screen(Renderer, Composer):
             self.note("No release notes for this version.")
             return
         width = max(20, self.win.getmaxyx()[1] - (RAIL_WIDTH + 1 if self.rail_shown else 0) - 4)
-        rows = [(f"AGI {release['version']} · {release['date']} · Esc closes", "key")]
+        rows = []
         items = []
         for line in release["markdown"].splitlines():
             bare = line.strip()
@@ -568,7 +583,8 @@ class Screen(Renderer, Composer):
                 rows.append((item.lstrip("# "), "key"))
                 continue
             rows += [(text, "dim") for text in textwrap.wrap(item, width, subsequent_indent="  ")] or [("", "dim")]
-        self.notes = self.release_board = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
+        self.show_read("whatsnew", f"AGI {release['version']} · {release['date']}", rows)
+        self.release_board = self.notes
         self.acknowledge_release(release["version"])
 
     def acknowledge_release(self, version=None):
@@ -590,8 +606,9 @@ class Screen(Renderer, Composer):
         if not records:
             self.note("No marked questions yet: an agent marks one with its choices (1a, 1b, …).")
             return
-        rows = [("Decisions · newest first · ✎ you added words · click a # to read them · Esc closes", "key")]
+        rows, opens = [], {}
         for record in sorted(records, key=lambda record: -record["question_id"]):
+            opens[len(rows)] = (record["question_id"], self.go_to)
             picks = sorted(record["selections"].items(), key=lambda pick: int(pick[0]))
             chosen = " ".join(pick["choice"] + ("✎" if pick["qualified"] else "") for _, pick in picks)
             asked = sorted({code[:-1] for code in record["choices"]}, key=int)
@@ -609,7 +626,8 @@ class Screen(Renderer, Composer):
             if question:
                 plain = re.sub(r"\*\*|`", "", " ".join(clean(question["text"]).split()))
                 rows.append(("  " + plain[:200], "dim"))
-        self.notes = self.decision_board = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
+        self.show_read("decisions", "Decisions · newest first · ✎ you added words", rows, opens)
+        self.decision_board = self.notes
 
     def show_found(self, query, before=None, below=False):
         ""
@@ -681,19 +699,56 @@ class Screen(Renderer, Composer):
         self.gate_snapshot = snapshot
         if not self.gates_visible():
             return rail
-        rows = []
+        rows = [("── Gates · ↑↓ choose · Enter opens · Esc closes ", "rule", composer.UNTIL_KEY)]
         for project, stage, owner, queued in snapshot or ():
-            line = " · ".join((project, stage, *filter(None, owner)))
+
+            what = ("– Idle" if stage == "Idle" else "? Unknown" if stage == "Status unavailable"
+                    else f"● Running · {stage.lower()}")
+            line = f"{project}\t{what}"
+            rows.append((line, "panel" if stage == "Idle" else "key", composer.UNTIL_KEY))
             if queued:
-                names = ", ".join(queued[:2])
-                extra = f" +{len(queued) - 2}" if len(queued) > 2 else ""
-                line += f" · waiting {names}{extra}"
-            rows.append((line, "dim", composer.UNTIL_KEY))
-        if not rows:
+                rows.append((f"  Queued\t{len(queued)} waiting", "dim", composer.UNTIL_KEY))
+        last = {}
+        for run in getattr(self, "gate_receipts", None) or ():
+            if run["project"] not in last or run["finished_at"] > last[run["project"]]["finished_at"]:
+                last[run["project"]] = run
+        if last:
+            rows.append(("Last runs", "dim", composer.UNTIL_KEY))
+            for project, run in sorted(last.items()):
+                word = "✓ Passed" if run["outcome"] == "integrated" else "✗ Failed"
+                when = panel_style.friendly(run["finished_at"])
+                rows.append((f"{project}\t{word} · {when}",
+                             "panel" if run["outcome"] == "integrated" else "error", composer.UNTIL_KEY))
+        if len(rows) == 1:
             rows.append(("Integration status unavailable", "dim", composer.UNTIL_KEY))
         changed = rows != self.gate_board
         self.notes = self.gate_board = rows
+        projects = {project: (stage, owner, queued) for project, stage, owner, queued in snapshot or ()}
+        live_end = next((at for at, row in enumerate(rows) if row[0] == "Last runs"), len(rows))
+        self.row_actions = {index: functools.partial(self.open_gate, text.split("\t", 1)[0], projects[text.split("\t", 1)[0]], last.get(text.split("\t", 1)[0]))
+                            for index, (text, kind, _) in enumerate(rows[:live_end])
+                            if "\t" in text and text.split("\t", 1)[0] in projects}
+        if self.pick not in self.row_actions:
+            self.start_pick(1)
         return changed
+
+    def open_gate(self, project, live, run):
+        ""
+        stage, owner, queued = live
+        branch, revision = (tuple(owner) + ("", ""))[:2]
+        lines = [("Idle" if stage == "Idle" else f"Running · {stage}", "dim"), ("", "panel")]
+        fields = [("Now", stage)]
+        if branch:
+            fields.append(("Branch", branch + (f" {revision}" if revision else "")))
+        fields.append(("Next", ", ".join(queued) if queued else "nobody waiting"))
+        if run:
+            fields.append(("Last", ("passed" if run["outcome"] == "integrated" else "failed")
+                           + f" · {panel_style.friendly(run['finished_at'])} · took {duration(run['duration'])}"))
+            fields.append(("Of", run["branch"] + (f" {run['commit'][:9]}" if run.get("commit") else "")))
+        for label, text in fields:
+            lines += panel_style.field_rows(label, text, self.chat_width() - 6)
+        self.pick, self.row_actions = None, {}
+        self.show_read("gate", f"{project} gate", lines)
 
     def set_guard(self, guard):
         ""

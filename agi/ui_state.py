@@ -47,6 +47,30 @@ def user_settings():
     return settings
 
 
+class SettingsChanged(ValueError):
+    ""
+
+    def __init__(self, now):
+        super().__init__("changed elsewhere: " + ", ".join(sorted(now)))
+        self.now = now
+
+
+def set_user_settings(changes, expected):
+    ""
+    if not changes or any(name not in SETTING_NAMES or type(value) is not bool for name, value in changes.items()):
+        raise ValueError("Choose settings and whether to turn each on.")
+    directory = _directory()
+    with store._locked(exclusive=True):
+        saved = _saved_settings()
+        now = {name: saved.get(name, True) for name in changes}
+        moved = {name: now[name] for name in changes if now[name] != expected.get(name)}
+        if moved:
+            raise SettingsChanged(moved)
+        saved.update(changes)
+        store._atomic_json(directory / "settings.json", dict(saved, version=VERSION))
+    return user_settings()
+
+
 def set_user_setting(name, enabled):
     if name not in SETTING_NAMES or type(enabled) is not bool:
         raise ValueError("Choose a setting and whether to turn it on.")

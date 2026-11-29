@@ -1232,11 +1232,12 @@ class JoinLeaveTests(unittest.TestCase):
         self.assertIn("No Claude session is connected", screen.notes[0][0])
         self.assertIn("--dangerously-load-development-channels server:agi", screen.notes[0][0])
 
-    def test_a_waiting_session_is_moved_on_enter_and_declined_on_esc(self):
+    def test_a_waiting_session_moves_only_on_its_button_and_enter_alone_declines(self):
         from unittest import mock
         from agi import membership
         waiting = {"session": "s1", "joined": True, "reachable": True, "pending": "s2", "pending_reachable": True}
-        for key, expected in (("\r", ("resume", "s2")), ("esc", ("decline", "s2"))):
+
+        for key, expected in (("tab", ("resume", "s2")), ("\r", ("decline", "s2")), ("esc", ("decline", "s2"))):
             with self.subTest(key):
                 screen, calls = self.screen(), []
                 with mock.patch.object(membership, "status", lambda agent: waiting), \
@@ -1246,8 +1247,11 @@ class JoinLeaveTests(unittest.TestCase):
                                           lambda agent, session: calls.append(("decline", session))):
                     self.run_command(screen, "/join claude")
                     self.assertIn("move Claude there?", screen.notes[0][0])
-                    self.assertIn("Enter yes · Esc no", screen.notes[0][0])
+                    self.assertEqual(screen.notes[1][0], "▸ Cancel ◂     Move Claude  ")
                     self.assertEqual(calls, [])
+                    if key == "tab":
+                        screen.key("\t")
+                        self.assertIn("▸ Move Claude ◂", screen.notes[1][0])
                     screen.escape() if key == "esc" else screen.key("\r")
                 self.assertEqual(calls, [expected])
                 self.assertIsNone(screen.confirming)
@@ -1262,6 +1266,10 @@ class JoinLeaveTests(unittest.TestCase):
             self.run_command(screen, "/unclaim #800")
             self.assertIn("Take #800 from codex (doing: running the gate)?", screen.notes[0][0])
             screen.key("\r")
+            self.assertEqual(released, [])
+            self.run_command(screen, "/unclaim #800")
+            screen.key("\t")
+            screen.key("\r")
             self.assertEqual(released, [(800, 812)])
             self.assertIn("#800 released from codex", screen.notes[0][0])
             self.run_command(screen, "/unclaim #801")
@@ -1271,6 +1279,22 @@ class JoinLeaveTests(unittest.TestCase):
             screen.draft, screen.cursor = "", 0
             screen.key("\r")
             self.assertEqual(released, [(800, 812)])
+
+    def test_a_question_does_nothing_when_its_target_changed_while_it_was_open(self):
+
+        from unittest import mock
+        from agi import store
+        screen, released = self.screen(), []
+        claim = {"owner": "codex", "doing": "running the gate", "id": 812}
+        holder = {"now": claim}
+        with mock.patch.object(store, "task_claim", lambda number: holder["now"]), \
+                mock.patch.object(store, "release_task_claim", lambda number, claim_id: released.append(number)):
+            self.run_command(screen, "/unclaim #800")
+            holder["now"] = dict(claim, id=999, owner="claude")
+            screen.key("\t")
+            screen.key("\r")
+        self.assertEqual(released, [])
+        self.assertIn("changed while you were asked", screen.notes[0][0])
 
     def test_remove_asks_with_the_message_then_removes_it_and_says_what_it_covered(self):
 
@@ -1286,6 +1310,8 @@ class JoinLeaveTests(unittest.TestCase):
             self.run_command(screen, "/remove #900")
             self.assertIn("Remove #900 for good? user: my password is hunter2", screen.notes[0][0])
             self.assertEqual(removed, [])
+            self.assertIn(("▸ Cancel ◂     Remove #900  ", "buttons"), [note[:2] for note in screen.notes], screen.notes)
+            screen.key("\t")
             screen.key("\r")
             self.assertEqual(removed, [900])
             self.assertIn("checking older backups…", screen.notes[0][0])
@@ -1304,6 +1330,7 @@ class JoinLeaveTests(unittest.TestCase):
         with mock.patch.object(store, "read_messages", lambda after, limit: [message] if after == 899 else []), \
                 mock.patch.object(store, "remove_message", incomplete):
             self.run_command(screen, "/remove #900")
+            screen.key("\t")
             screen.key("\r")
             self.assertIn("#900 removal didn't finish", screen.notes[0][0])
             self.run_command(screen, "/remove #900")
@@ -1611,7 +1638,8 @@ class OwnTodoTests(unittest.TestCase):
             JoinLeaveTests.run_command(self, screen, "/todo add water the plants 2h")
             self.assertTrue(screen.notes[0][0].startswith("due "))
             self.assertIn(" · water the plants", screen.notes[0][0])
-            self.assertIn("Enter yes · Esc no · Add a to-do for you?", screen.notes[1][0])
+            self.assertEqual(screen.notes[1][0], "Add “water the plants” for you?")
+            self.assertEqual(screen.notes[2][0], "  Cancel     ▸ Add it ◂")
             self.assertEqual(added, [])
             screen.key("\r")
         self.assertEqual(added[0][0], "water the plants")
@@ -1655,14 +1683,14 @@ class UpdateAndBackupTests(unittest.TestCase):
             rows = [row[0] for row in screen.notes]
             self.assertEqual(rows[0], "AGI 0.1.0-alpha.5 is out · what's new:")
             self.assertIn("  - Join and leave", rows)
-            self.assertIn("Install AGI 0.1.0-alpha.5?", rows[-1])
+            self.assertIn("Install AGI 0.1.0-alpha.5?", rows[-2])
             self.assertEqual(applied, [])
             screen.key("\r")
             screen.draft = "Written while installing"
             screen.cursor = len(screen.draft)
             self.settle(screen)
             self.assertEqual(applied, ["0.1.0-alpha.5"])
-            self.assertIn("Restart now?", screen.notes[-1][0])
+            self.assertIn("Restart now?", screen.notes[-2][0])
             self.assertTrue(screen.running)
             self.assertFalse(screen.key("\r"))
         self.assertEqual((screen.restart_with, screen.running), ("/home/example/.local/bin/agi", False))
@@ -1779,114 +1807,163 @@ class NotifyAndImageSupportTests(unittest.TestCase):
 class SettingsTests(unittest.TestCase):
     ""
 
-    def test_enter_changes_the_chosen_setting_and_keeps_the_list_open_on_it(self):
+
+
+    def settings_screen(self, saved, state, entry=None):
         from unittest import mock
-        from agi import ui_state
+        from agi import startup, ui_state
         from agi.ui import sound
         screen = JoinLeaveTests.screen(self)
         screen.mouse, screen.guard = True, {"mode": "normal"}
         screen.set_mouse = lambda on: setattr(screen, "mouse", on)
-        saved = {"notifications": True, "mouse": True, "keep_agents_working": True, "idle_reminder": True}
 
-        def remember(name, enabled):
-            saved[name] = enabled
+        def remember(changes, expected):
+            moved = {name: saved[name] for name in changes if saved[name] != expected.get(name)}
+            if moved:
+                raise ui_state.SettingsChanged(moved)
+            saved.update(changes)
             return dict(saved)
+
+        def sound_if(expected, value):
+            if state["sound"] != expected:
+                raise ValueError(f"changed elsewhere to {state['sound']}")
+            state["sound"] = value
+        entry = entry if entry is not None else {"enabled": False}
+        patches = [mock.patch.object(ui_state, "user_settings", lambda: dict(saved)),
+                   mock.patch.object(ui_state, "set_user_settings", remember),
+                   mock.patch.object(sound, "mode", lambda: state["sound"]),
+                   mock.patch.object(sound, "set_mode_if", sound_if),
+                   mock.patch.object(startup, "status", lambda: dict(entry))]
+        return screen, patches
+
+    def test_arrows_stage_a_setting_and_enter_saves_them_all(self):
+        import contextlib
+        saved = {"notifications": True, "mouse": True, "keep_agents_working": True, "idle_reminder": True}
         state = {"sound": "away"}
-        with mock.patch.object(ui_state, "user_settings", lambda: dict(saved)), \
-                mock.patch.object(ui_state, "set_user_setting", remember), \
-                mock.patch.object(sound, "mode", lambda: state["sound"]), \
-                mock.patch.object(sound, "set_mode", lambda value: state.update(sound=value)):
+        screen, patches = self.settings_screen(saved, state)
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
             JoinLeaveTests.run_command(self, screen, "/settings")
-            rows = [row[0] for row in screen.notes]
-            self.assertIn("Sound when you're mentioned: away", rows)
-            self.assertIn("Desktop notifications: on", rows)
-            self.assertTrue(any(row.startswith("Chat folder: ") for row in rows))
-            self.assertEqual(rows[screen.pick], "Sound when you're mentioned: away")
-            screen.key("\r")
-            self.assertEqual(state["sound"], "always")
+            panel = screen.panel_state
+            self.assertEqual(panel.chosen, "sound")
+            self.assertIn("Sound when you're mentioned\taway", [row[0] for row in screen.notes])
+            screen.key(curses_key("KEY_RIGHT"))
+            self.assertIn("Sound when you're mentioned\taway → always", [row[0] for row in screen.notes])
+            self.assertEqual(state["sound"], "away")
             screen.key(curses_key("KEY_DOWN"))
             screen.key(curses_key("KEY_DOWN"))
-            self.assertTrue(screen.notes[screen.pick][0].startswith("Mouse scrolls the chat: on"))
+            self.assertEqual(panel.chosen, "mouse")
+            screen.key(curses_key("KEY_LEFT"))
+            self.assertEqual(saved["mouse"], True)
+            self.assertIn("Enter saves 2 changes", screen.notes[0][0])
+            screen.key(curses_key("KEY_UP"))
+            screen.key(curses_key("KEY_RIGHT"))
+            saved["notifications"] = False
+            screen.show_settings(panel.chosen)
+            self.assertNotIn("notifications", screen.settings_pending)
             screen.key("\r")
-        self.assertEqual((saved["mouse"], screen.mouse), (False, False))
-        self.assertTrue(screen.notes[screen.pick][0].startswith("Mouse scrolls the chat: off"))
+            self.assertEqual((state["sound"], saved["mouse"], screen.mouse), ("always", False, False))
+            self.assertIn("Saved 2 changes", screen.notes[-1][0])
+            self.assertEqual(panel.chosen, "notifications")
 
-    def test_settings_switch_keep_going_and_idle_reminders_separately(self):
+    def test_a_setting_changed_elsewhere_is_not_overwritten_by_a_staged_edit(self):
 
-        from unittest import mock
-        from agi import ui_state
-        screen = JoinLeaveTests.screen(self)
-        screen.mouse, screen.guard = True, {"mode": "normal"}
+        import contextlib
         saved = {"notifications": True, "mouse": True, "keep_agents_working": True, "idle_reminder": True}
-
-        def remember(name, enabled):
-            saved[name] = enabled
-            return dict(saved)
-        with mock.patch.object(ui_state, "user_settings", lambda: dict(saved)), \
-                mock.patch.object(ui_state, "set_user_setting", remember):
+        state = {"sound": "away"}
+        screen, patches = self.settings_screen(saved, state)
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
             JoinLeaveTests.run_command(self, screen, "/settings")
-            rows = [row[0] for row in screen.notes]
-            keep = rows.index("Agents keep going until a marked request is done: on")
-            self.assertEqual(rows[keep + 1], "Remind an idle agent of its next to-do: on")
-            screen.pick = keep
+            screen.key(curses_key("KEY_RIGHT"))
+            screen.key(curses_key("KEY_DOWN"))
+            screen.key(curses_key("KEY_RIGHT"))
+            state["sound"] = "off"
+            saved["notifications"] = False
+            screen.save_settings()
+            self.assertEqual(state["sound"], "off")
+            self.assertIn("sound changed elsewhere to off, choose again", screen.notes[-1][0])
+            self.assertEqual(screen.settings_pending, {})
+
+    def test_esc_with_staged_changes_asks_first_and_starts_on_keep_editing(self):
+        import contextlib
+        saved = {"notifications": True, "mouse": True, "keep_agents_working": True, "idle_reminder": True}
+        state = {"sound": "away"}
+        screen, patches = self.settings_screen(saved, state)
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            JoinLeaveTests.run_command(self, screen, "/settings")
+            screen.key(curses_key("KEY_RIGHT"))
+            screen.escape()
+            self.assertEqual(screen.confirm_labels, ("Keep editing", "Drop them"))
             screen.key("\r")
-            self.assertEqual((saved["keep_agents_working"], saved["idle_reminder"]), (False, True))
-            self.assertEqual(screen.notes[screen.pick][0], "Agents keep going until a marked request is done: off")
-            self.assertTrue(screen.notify_on)
-        with mock.patch.object(ui_state, "user_settings", mock.Mock(side_effect=ValueError("bad file"))):
-            JoinLeaveTests.run_command(self, screen, "/settings")
-            self.assertIn("Remind an idle agent of its next to-do: can't tell", [row[0] for row in screen.notes])
-    def test_posting_cycles_back_to_normal(self):
+            self.assertEqual(screen.settings_pending, {"sound": "always"})
+            self.assertIn("Settings", screen.notes[0][0])
+            screen.escape()
+            screen.key("\t")
+            screen.key("\r")
+            self.assertEqual(screen.settings_pending, {})
+            self.assertEqual(state["sound"], "away")
 
+    def test_posting_and_start_at_login_are_each_their_own_question(self):
+        import contextlib
         from unittest import mock
-        from agi import store
-        screen = JoinLeaveTests.screen(self)
-        screen.guard = {"mode": "normal"}
+        from agi import startup, store, ui_state
+        saved = {"notifications": True, "mouse": True, "keep_agents_working": True, "idle_reminder": True}
+        state, entry, calls = {"sound": "away"}, {"enabled": False}, []
+        screen, patches = self.settings_screen(saved, state, entry)
         screen.set_guard = lambda guard: setattr(screen, "guard", guard)
-        screen.settings_changed = lambda: None
-        with mock.patch.object(store, "set_policy", lambda mode, **_: {"mode": mode}), \
-                mock.patch.object(store, "resume_policy", lambda: {"mode": "wait"}):
-            seen = []
-            for _ in range(4):
-                screen.cycle_policy()
-                seen.append(screen.guard["mode"])
-        self.assertEqual(seen, ["wait", "paused", "normal", "wait"])
-
-    def test_start_at_login_is_off_until_turned_on_and_shows_why_it_could_not_change(self):
-        from unittest import mock
-        from agi import startup, ui_state
-        screen = JoinLeaveTests.screen(self)
-        screen.mouse, screen.guard = True, {"mode": "normal"}
-        entry = {"enabled": False, "path": "/fake/autostart/agi.desktop"}
-        calls = []
 
         def switch(on):
             def change():
                 calls.append(on)
                 entry["enabled"] = on
-                return dict(entry)
             return change
-        with mock.patch.object(ui_state, "user_settings", lambda: dict.fromkeys(ui_state.SETTING_NAMES, True)), \
-                mock.patch.object(startup, "status", lambda: dict(entry)), \
-                mock.patch.object(startup, "enable", switch(True)), \
-                mock.patch.object(startup, "disable", switch(False)):
+        with contextlib.ExitStack() as stack:
+            for patch in patches + [mock.patch.object(store, "set_policy", lambda mode, **_: {"mode": mode}),
+                                    mock.patch.object(startup, "enable", switch(True)),
+                                    mock.patch.object(startup, "disable", switch(False))]:
+                stack.enter_context(patch)
             JoinLeaveTests.run_command(self, screen, "/settings")
-            rows = [row[0] for row in screen.notes]
-            self.assertIn("Start at login: off", rows)
-            while screen.notes[screen.pick][0] != "Start at login: off":
-                screen.key(curses_key("KEY_DOWN"))
+            panel = screen.panel_state
+            panel.chosen = "posting"
+            screen.show_settings("posting")
+            screen.key("\r")
+            self.assertIn("←→ choose the posting mode first", screen.notes[-1][0])
+            screen.key(curses_key("KEY_RIGHT"))
+            screen.key("\r")
+            self.assertIn("Set the agents' posting to wait?", [row[0] for row in screen.notes])
+            screen.key("\r")
+            self.assertEqual(screen.guard["mode"], "wait")
+            panel = screen.panel_state
+            panel.chosen = "startup"
+            screen.show_settings("startup")
+            self.assertIn("Start at login\toff", [row[0] for row in screen.notes])
+            screen.key(curses_key("KEY_RIGHT"))
+            screen.key("\r")
+            screen.key("\r")
+            self.assertEqual(calls, [])
+            screen.key("\r")
+            screen.key("\t")
             screen.key("\r")
             self.assertEqual(calls, [True])
-            self.assertEqual(screen.notes[screen.pick][0], "Start at login: on")
-            screen.key("\r")
-            self.assertEqual((calls, screen.notes[screen.pick][0]), ([True, False], "Start at login: off"))
 
             def refuse():
                 raise OSError("~/.config/autostart is read-only")
-            with mock.patch.object(startup, "enable", refuse):
+            screen.key(curses_key("KEY_RIGHT"))
+            with mock.patch.object(startup, "disable", refuse):
                 screen.key("\r")
-            self.assertEqual(entry["enabled"], False)
-            self.assertTrue(any(row[0] == "Not changed: ~/.config/autostart is read-only" for row in screen.notes))
+                screen.key("\t")
+                screen.key("\r")
+            self.assertEqual(entry["enabled"], True)
+            self.assertTrue(any("read-only" in row[0] for row in screen.notes))
+        with mock.patch.object(ui_state, "user_settings", mock.Mock(side_effect=ValueError("bad file"))), \
+                mock.patch.object(startup, "status", lambda: dict(entry)):
+            JoinLeaveTests.run_command(self, screen, "/settings")
+            self.assertIn("Remind an idle agent of its next to-do\tcan't tell", [row[0] for row in screen.notes])
 
 
 class StaleClaimTests(unittest.TestCase):
@@ -1985,8 +2062,14 @@ class SetupTests(unittest.TestCase):
             JoinLeaveTests.run_command(self, screen, "/connect codex")
             UpdateAndBackupTests.settle(self, screen)
             self.assertIn("set up for another chat (/elsewhere/chat). Point it at this one instead?",
-                          screen.notes[-1][0])
+                          screen.notes[-2][0])
             self.assertEqual(connected, [])
+            screen.key("\r")
+            UpdateAndBackupTests.settle(self, screen)
+            self.assertEqual(connected, [])
+            JoinLeaveTests.run_command(self, screen, "/connect codex")
+            UpdateAndBackupTests.settle(self, screen)
+            screen.key("\t")
             screen.key("\r")
             UpdateAndBackupTests.settle(self, screen)
         self.assertEqual(connected, ["codex"])
@@ -2036,6 +2119,7 @@ class SetupTests(unittest.TestCase):
                 mock.patch.object(connect, "connect", lambda client, out: connected.append(client) or 0):
             JoinLeaveTests.run_command(self, screen, "/connect codex")
             UpdateAndBackupTests.settle(self, screen)
+            screen.key("\t")
             screen.key("\r")
             UpdateAndBackupTests.settle(self, screen)
         self.assertEqual(connected, [])
@@ -2129,7 +2213,7 @@ class TaskTests(unittest.TestCase):
             {"id": 5, "text": "the board\nplease", "state": "claimed", "owner": "codex", "result": None,
              "event_ts": ago(40)},
             {"id": 1, "text": "make it", "state": "released", "owner": None, "result": None, "event_ts": ago(60)}]
-        self.assertEqual([text for text, _ in screen.task_rows()], [
+        self.assertEqual([text.strip() for text, kind in screen.task_rows() if kind != "heading"], [
             "#5 codex on it 40m · the board please",
             "#9 claude on it 2m · and the docs",
             "#7 codex done ✓ 5m ago · in f4974b8 · fix the water",
@@ -2155,16 +2239,269 @@ class TaskTests(unittest.TestCase):
             row(2, "Second copy of live data", "codex", "user", 3 * 86400, 2 * 86400),
             row(1, "Move the Codex home", "codex", None, 7200, 7200, due_at=None)]
         rows = screen.todo_rows()
-        self.assertEqual([style for _, style in rows], ["user", "dim", "claude", "dim", "codex", "dim"])
-        self.assertEqual([text.split(" · ")[0] for text, _ in rows],
-                         ["You", "  T2 3d, still 2d", "claude", "  T3 10m", "codex", "  T1 2h"])
-        self.assertIn("Second copy of live data · next: Second copy of live data: next", rows[1][0])
+
+        self.assertEqual(rows, [("Needs you · 1", "user"), ("  Second copy of live data\tyou · 3d", "dim"),
+                                ("Ready for agents · 1", "dim"), ("  Properties row test\tclaude · 10m", "dim"),
+                                ("Waiting · 1", "dim"), ("  Move the Codex home\tno next step · 2h", "dim")])
+        screen.todo_list[0]["name"] = "Properties test"
+        self.assertEqual(screen.todo_rows()[3], ("  Properties test\tclaude · 10m", "dim"))
         detail = [text for text, _ in screen.todo_detail(screen.todo_list[1], 60)]
         self.assertEqual(detail[0], "Second copy of live data")
-        self.assertIn("Editor · owner codex · you can act now", detail)
-        self.assertIn("made 3d ago, still 2d", detail)
-        self.assertIn("from #4002", detail)
-        self.assertIn("waiting to start", "".join(text for text, _ in screen.todo_detail(screen.todo_list[2], 60)))
+        self.assertIn("Needs you · Editor", detail)
+        self.assertIn("Owner   Codex", detail)
+        self.assertTrue(any(line.startswith("Made    ") and " · changed " in line for line in detail), detail)
+        self.assertIn("From    #4002", detail)
+        self.assertIn("No next step yet · Editor", [text for text, _ in screen.todo_detail(screen.todo_list[2], 60)])
+
+    def test_ctrl_f_finds_a_to_do_by_name_or_title_and_esc_clears_it_first(self):
+
+
+        import time
+        from datetime import datetime
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "key": 7}
+        screen.notes, screen.board, screen.board_kind = [], None, "tasks"
+        made = datetime.fromtimestamp(time.time() - 60).astimezone().isoformat()
+        item = lambda n, title, name=None: {"id": n, "source_id": 4000 + n, "project": "AGI", "title": title,
+                                            "name": name, "owner": "claude", "next_action": "go", "next_actor": "claude",
+                                            "due_at": None, "reference": None, "result": None, "created_at": made,
+                                            "updated_at": made, "revision": 1}
+        screen.todo_list = [item(1, "Fix the print dialog", "Print dialog"), item(2, "Second copy of live data"),
+                            item(3, "Measure the welcome cards", "Welcome card speed")]
+        screen.enter_todo()
+        self.assertTrue(screen.todo_key("\x06"))
+        for key in "COPY":
+            self.assertTrue(screen.todo_key(key))
+        self.assertEqual([text for text, _ in screen.todo_rows()], ["Ready for agents · 1", "  Second copy of live data\tclaude · 1m"])
+        self.assertIn(("Find: COPY▏", "key"), screen.todo_view(60, 10))
+        self.assertTrue(screen.todo_key("\x7f"))
+        self.assertEqual(screen.todo_filter, "COP")
+        for key in "zzz":
+            self.assertTrue(screen.todo_key(key))
+        self.assertEqual(screen.todo_filter, "COPzzz")
+        self.assertEqual(screen.todo_rows()[-1][0], "Nothing named or titled “COPzzz”")
+        self.assertTrue(screen.todo_key("\x7f"))
+        self.assertEqual(screen.todo_filter, "COPzz")
+        screen.todo_filter = ""
+        screen.secret = None
+        screen.paste("Release\n")
+        self.assertEqual(screen.todo_filter, "Release")
+        screen.escape()
+        self.assertIsNone(screen.todo_filter)
+        self.assertIsNotNone(screen.todo_focus)
+        self.assertFalse(screen.todo_key("n"))
+        self.assertIsNone(screen.todo_focus)
+
+    def test_ctrl_d_closes_an_opened_to_do_with_the_result_typed_in_the_box(self):
+
+        import time
+        from datetime import datetime
+        from unittest import mock
+        from agi import store
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "key": 7, "error": 8}
+        screen.notes, screen.board, screen.board_kind = [], None, "tasks"
+        screen.request_status = lambda: None
+        made = datetime.fromtimestamp(time.time() - 60).astimezone().isoformat()
+        todo = {"id": 2, "source_id": 4002, "project": "AGI", "title": "Check the release", "name": "Release check",
+                "owner": "user", "next_action": "go", "next_actor": "user", "due_at": None, "reference": None,
+                "result": None, "created_at": made, "updated_at": made, "revision": 7}
+        screen.todo_list = screen.todo_all = [todo]
+        screen.draft, screen.cursor = "half a message", 14
+        screen.enter_todo()
+        self.assertTrue(screen.todo_key("\r"))
+        self.assertTrue(screen.todo_key("\x04"))
+        self.assertEqual(screen.draft, "/todo done T2 ")
+        todo["revision"] = 9
+        with mock.patch.object(store, "complete_todo", side_effect=ValueError("To-do changed")):
+            self.assertFalse(screen.finish_todo("T2 too late"))
+        self.assertIn("T2 not closed: To-do changed", [text for text, _, _ in screen.notes])
+        screen.drafts, screen.history, screen.images = None, [], []
+        screen.save_draft = lambda now=False: None
+        with mock.patch.object(store, "complete_todo") as complete:
+            screen.submit("/todo done T2 shipped in 0.8")
+        complete.assert_called_once_with(store.USER, 2, 7, "shipped in 0.8")
+        self.assertEqual(screen.draft, "half a message")
+        self.assertFalse(screen.finish_todo("T2"))
+        screen.view, screen.scroll, screen.esc_at, screen.stash_images = None, 0, 0, []
+        picture = {"path": "/a.png", "name": "a.png"}
+        screen.images = [picture]
+        screen.draft, screen.cursor = "another message", 15
+        screen.enter_todo()
+        screen.todo_key("\r")
+        screen.todo_key("\x04")
+        screen.escape()
+        screen.escape()
+        self.assertEqual(screen.draft, "another message")
+        self.assertEqual(screen.images, [picture])
+
+    def test_an_opened_task_reads_like_an_opened_to_do(self):
+
+        from datetime import datetime
+        screen = self.screen()
+        now = datetime.now().astimezone().isoformat()
+        task = {"id": 5202, "name": "Repo rename", "text": "rename the repositories please", "state": "claimed",
+                "owner": "claude", "doing": "renaming the GitHub repositories", "event_ts": now}
+        rows = [text for text, _ in screen.task_detail(task, 60)]
+        self.assertEqual(rows[0], "── Repo rename · #5202 ")
+        self.assertTrue(rows[1].startswith("Claude is on it · "), rows)
+        self.assertIn("Asked   rename the repositories please", rows)
+        self.assertIn("Doing   renaming the GitHub repositories", rows)
+        done = dict(task, name=None, state="done", result="renamed both")
+        rows = [text for text, _ in screen.task_detail(done, 60)]
+        self.assertEqual(rows[0], "── #5202 ")
+        self.assertIn("Result  renamed both", rows)
+        self.assertFalse(any(row.startswith("Doing") for row in rows))
+
+    def test_an_opened_to_do_shows_its_saved_history_beyond_the_loaded_messages(self):
+
+        import time
+        from datetime import datetime
+        from unittest import mock
+        from agi import store
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "key": 7}
+        screen.notes, screen.board, screen.board_kind, screen.messages = [], None, "tasks", []
+        made = datetime.fromtimestamp(time.time() - 60).astimezone().isoformat()
+        todo = {"id": 12, "source_id": 4012, "project": "AGI", "title": "An old one", "owner": "claude",
+                "next_action": "go", "next_actor": "claude", "due_at": None, "reference": None, "result": None,
+                "created_at": made, "updated_at": made, "revision": 30}
+        screen.todo_list = screen.todo_all = [todo]
+        saved = [{"id": 30, "ts": made, "todo_event": {"id": 12, "actor": "codex", "changes": {"due_at": 1}}},
+                 {"id": 12, "ts": made, "todo_event": {"id": None, "actor": "claude", "changes": {}}}]
+        screen.enter_todo()
+        with mock.patch.object(store, "item_history", return_value=saved) as read:
+            screen.todo_key("\r")
+        read.assert_called_once_with("todo", 12, limit=20)
+        shown = " ".join(text for text, _ in screen.todo_detail(todo, 70))
+        self.assertIn("Codex changed the due date", shown)
+        self.assertIn("Claude added it", shown)
+
+    def test_tasks_and_gates_rows_are_chosen_and_opened_by_keyboard(self):
+
+        import curses
+        from datetime import datetime
+        screen = self.screen()
+        now = datetime.now().astimezone().isoformat()
+        screen.chat_width = lambda: 60
+        screen.draft, screen.notes_first = "", 0
+        screen.task_list = [{"id": 9, "name": "Docs pass", "text": "and the docs", "state": "claimed",
+                             "owner": "claude", "event_ts": now},
+                            {"id": 5, "text": "the board please", "state": "claimed", "owner": "codex", "event_ts": now}]
+        screen.show_board("tasks")
+        panel = screen.panel_state
+        self.assertEqual(screen.notes[1][0], "Working · 2")
+        self.assertEqual(panel.chosen, 5)
+        self.assertTrue(panel.key(curses.KEY_DOWN))
+        self.assertEqual(panel.chosen, 9)
+        screen.task_list.insert(0, {"id": 12, "text": "a new one", "state": "claimed", "owner": "claude",
+                                    "event_ts": now})
+        screen.show_board("tasks", fresh=False)
+        self.assertEqual(panel.chosen, 9)
+        self.assertEqual(screen.pick, panel.index() + 1)
+        screen.task_list = [task for task in screen.task_list if task["id"] != 9]
+        screen.show_board("tasks", fresh=False)
+        self.assertIn(panel.chosen, (5, 12))
+        self.assertIn("#9 isn't here any more", screen.notes[-1][0])
+        screen.task_list.append({"id": 9, "name": "Docs pass", "text": "and the docs", "state": "claimed",
+                                 "owner": "claude", "event_ts": now})
+        screen.show_board("tasks", fresh=False)
+        panel.chosen = 9
+        screen.rail_shown = True
+        screen.show_board("tasks", fresh=False)
+        self.assertIs(screen.panel_state, panel)
+        self.assertEqual(panel.chosen, 9)
+        screen.rail_shown = False
+        self.assertTrue(panel.key("\r"))
+        self.assertTrue(screen.notes[0][0].startswith("── Docs pass · #9 · Esc closes"))
+        screen.rail_shown, screen.gate_snapshot, screen.notes = False, None, []
+        screen.show_gates = lambda: None
+        screen.gate_board = screen.notes = [("Checking integration gates…", "dim", None)]
+        screen.gate_receipts = [{"project": "AGI", "id": "r1", "outcome": "integrated", "branch": "codex/x",
+                                 "commit": "ff2b4ae680ca", "finished_at": 1795957168.0, "duration": 299.0}]
+        screen.apply_gates((("AGI", "Idle", (), ()), ("Editor", "Merging", ("claude/y", "abc1234"), ("codex/z",))))
+        self.assertEqual(screen.notes[screen.pick][0].split("\t")[0], "AGI")
+        self.assertTrue(screen.pick_key(curses.KEY_DOWN))
+        self.assertEqual(screen.notes[screen.pick][0].split("\t")[0], "Editor")
+        self.assertTrue(screen.pick_key(curses.KEY_DOWN))
+        self.assertEqual(screen.notes[screen.pick][0].split("\t")[0], "Editor")
+        self.assertTrue(screen.pick_key("\r"))
+        shown = [text for text, _, _ in screen.notes]
+        self.assertTrue(shown[0].startswith("── Editor gate · Esc closes · ↑↓ scroll"))
+        self.assertIn("Branch  claude/y abc1234", shown)
+        self.assertIn("Next    codex/z", shown)
+        self.assertTrue(screen.panel_state.key(curses.KEY_NPAGE))
+        self.assertEqual(screen.panel_state.kind, "gate")
+
+    def test_a_personal_to_do_has_no_source_to_go_to(self):
+
+        import time
+        from datetime import datetime
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "key": 7}
+        screen.notes, screen.board, screen.board_kind, screen.messages = [], None, "tasks", []
+        made = datetime.fromtimestamp(time.time() - 60).astimezone().isoformat()
+        mine = {"id": 7, "source_id": None, "project": "AGI", "title": "Buy milk", "name": "Buy milk", "owner": "user",
+                "next_action": "Buy milk", "next_actor": "user", "due_at": None, "reference": None, "result": None,
+                "created_at": made, "updated_at": made, "revision": 7}
+        screen.todo_list = screen.todo_all = [mine]
+        screen.todo_history = {7: []}
+        screen.enter_todo()
+        self.assertTrue(screen.todo_key("\r"))
+        view = " ".join(text for text, _ in screen.todo_view(60, 20))
+        self.assertNotIn("None", view)
+        self.assertNotIn("Enter", view)
+        self.assertTrue(screen.todo_key("\r"))
+        self.assertEqual(screen.todo_open, 7)
+        self.assertIn("no message it came from", screen.todo_said[0])
+
+    def test_a_question_s_buttons_answer_only_on_their_own_cells(self):
+
+        screen = self.screen()
+        done = []
+        screen.notes, screen.left, screen.rail_shown, screen.rail_actions = [], 27, True, {3: ("task", 5)}
+        screen.ask("Remove #900 for good?", lambda: done.append("removed"), action="Remove #900", danger=True)
+        row = screen.confirm_row()
+        screen.box_area, screen.box_rows = (10, 14), {12: ("buttons", (29, row))}
+        gap = row.index("◂") + 3
+        self.assertTrue(screen.clicked(12, screen.left + 29 + gap))
+        self.assertTrue(screen.confirming)
+        self.assertEqual(done, [])
+        self.assertTrue(screen.clicked(3, 2))
+        self.assertIsNone(screen.confirming)
+        self.assertEqual(done, [])
+        screen.ask("Remove #900 for good?", lambda: done.append("removed"), action="Remove #900", danger=True)
+        row = screen.confirm_row()
+        screen.box_area, screen.box_rows = (10, 14), {12: ("buttons", (29, row))}
+        self.assertTrue(screen.clicked(12, screen.left + 29 + row.index("Remove #900")))
+        self.assertEqual(done, ["removed"])
+
+    def test_a_board_to_read_scrolls_to_its_end_and_back_and_settings_keys_stay_findable(self):
+
+        import curses
+        from agi.ui import panel_style
+        screen = self.screen()
+        screen.draft = ""
+        screen.show_read("whatsnew", "AGI 0.2", [(f"line {n}", "dim") for n in range(60)])
+        panel = screen.panel_state
+        self.assertEqual(len(screen.notes), 61)
+        for _ in range(9):
+            panel.key(curses.KEY_NPAGE)
+        self.assertEqual(panel.viewport(5)[-1].text, "line 59")
+        for _ in range(9):
+            panel.key(curses.KEY_PPAGE)
+        self.assertEqual(panel.viewport(5)[0].text, "line 0")
+        self.assertIn("Enter saves", panel_style.key_row("Esc closes · Enter saves · ←→ change · ↑↓ choose", 26))
+
+    def test_help_keeps_every_key_whole_at_any_width(self):
+
+        from agi.ui import render
+        for inner in (96, 46, 30, 26):
+            rows = [text for text, _ in render.help_rows(inner)]
+            self.assertTrue(all(len(text) <= inner for text in rows), (inner, rows))
+            for name, what in render.HELP:
+                if what is not None:
+                    self.assertTrue(any(text.strip().startswith(name) for text in rows), (inner, name))
 
     def test_todo_takes_the_keyboard_and_opens_one_in_full(self):
 
@@ -2188,14 +2525,16 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(screen.todo_focus, 16)
         rows = screen.todo_view(50, 8)
         self.assertEqual(len(rows), 8)
-        self.assertEqual(rows[0], ("── to-do · 20 later " + "─" * 28, "rule"))
-        self.assertTrue(rows[-2][0].startswith("›   T16 1h · item 16"), rows)
+        self.assertEqual(rows[0], ("── to-do · 20 waiting " + "─" * 26, "rule"))
+        self.assertTrue(rows[-2][0].startswith("› item 16 words"), rows)
+        self.assertTrue(rows[-2][0].endswith("no next step · 1h"), rows)
         self.assertEqual(rows[-2][1], "menu_on")
         self.assertIn("Enter opens it", rows[-1][0])
         self.assertTrue(screen.todo_key("\r"))
         whole = " ".join(text for text, _ in screen.todo_view(50, 30))
-        self.assertIn("a long next step " * 5, whole.replace("   ", " ") + " ")
-        self.assertIn("from #4016", whole)
+        words = " ".join(whole.split()) + " "
+        self.assertIn("Next " + "a long next step " * 5, words)
+        self.assertIn("From #4016", words)
         screen.escape()
         self.assertEqual((screen.todo_open, screen.todo_focus), (None, 16))
 
@@ -2212,9 +2551,10 @@ class TaskTests(unittest.TestCase):
         for _ in range(30):
             screen.todo_key(curses.KEY_DOWN)
         last = [text for text, _ in screen.todo_view(50, 8)]
-        self.assertIn("from #4016 · see", " ".join(last))
+        self.assertIn("From    #4016 Report  release.md", " ".join(last))
         self.assertFalse(last[-1].startswith("↓"), last)
-        self.assertIn("Ctrl+O report", last[-1])
+        self.assertIn("Ctrl+O report", " ".join(last))
+        self.assertIn("Esc", last[-1])
         self.assertFalse(screen.todo_key("o"), "a typed o goes to the box, even in an opened to-do")
         screen.enter_todo()
         screen.todo_focus = screen.todo_open = long["id"]
@@ -2261,10 +2601,9 @@ class TaskTests(unittest.TestCase):
                 rows = [text for text, _ in screen.todo_rows()]
             finally:
                 importlib.reload(store)
-        self.assertEqual(rows[0], "You · 1")
-        self.assertIn("T", rows[1].split()[0])
-        self.assertIn(" · due ", rows[1])
-        self.assertIn("Second copy of live data · next: exampleuser picks a place", rows[1])
+        self.assertEqual(rows[0], "Needs you · 1")
+        self.assertEqual(rows[1], "  Second copy of live data\tyou · tomorrow " + time.strftime(
+            "%H:%M", time.localtime(time.time() + 86400)))
 
     def test_todo_records_read_as_one_line_after_a_clock(self):
 
@@ -2309,9 +2648,9 @@ class TaskTests(unittest.TestCase):
                                              "updated_at": made(ago), "revision": 1, "is_next": is_next}
         screen.todo_list = [row(1, 900), row(2, 600, is_next=True), row(3, 300)]
         rows = screen.todo_rows()
-        self.assertTrue(rows[1][0].startswith("  T2 10m · up next · item 2"), rows)
+        self.assertEqual(rows[1][0], "  item 2\tno next step · next · 10m")
         self.assertEqual(rows[1][1], "claude")
-        self.assertIn("up next for claude", [text for text, _ in screen.todo_detail(screen.todo_list[1], 60)])
+        self.assertIn("No next step yet · AGI · up next", [text for text, _ in screen.todo_detail(screen.todo_list[1], 60)])
         screen.notes, screen.board, screen.board_kind = [], None, "tasks"
         screen.request_status = lambda: None
         screen.enter_todo()
@@ -2370,7 +2709,7 @@ class TaskTests(unittest.TestCase):
         screen.open_todo(2)
         self.assertEqual(screen.todo_open, 2)
         shown = [text for text, _ in screen.todo_view(80, 12)]
-        self.assertIn("done · shipped in db4ee48", shown)
+        self.assertIn("Done    shipped in db4ee48", shown)
         self.assertTrue(screen.todo_key("\r"))
         self.assertEqual(jumped, [4002])
 
@@ -2429,12 +2768,12 @@ class TaskTests(unittest.TestCase):
                              "note": "Waiting for T4326", "deferred_todos": [4326]},
                             {"id": 3990, "text": "rust folder", "state": "released", "owner": None, "event_ts": now,
                              "handoff_to": "codex"}]
-        rows = [text for text, _ in screen.task_rows()]
+        rows = [text.strip() for text, kind in screen.task_rows() if kind != "heading"]
         self.assertIn("#3211 waits T4326 · the docs", rows)
         self.assertIn("#3990 → codex · rust folder", rows)
         screen.task_list[0]["note"] = "Waiting for the combined gate before picking this up"
         self.assertIn("#3211 waits T4326 · Waiting for the combined gate before picking this up · the docs",
-                      [text for text, _ in screen.task_rows()])
+                      [text.strip() for text, kind in screen.task_rows() if kind != "heading"])
         opened, jumped = [], []
         screen.open_todo, screen.go_to = opened.append, jumped.append
         screen.rail_shown, screen.left, screen.rows_top, screen.shown_rows = False, 0, 0, []
@@ -2457,7 +2796,7 @@ class TaskTests(unittest.TestCase):
              "event_ts": now},
             {"id": 3, "text": "the icon", "state": "done", "owner": "codex", "helpers": ["claude"], "result": "ok",
              "event_ts": now}]
-        rows = [text for text, _ in screen.task_rows()]
+        rows = [text.strip() for text, kind in screen.task_rows() if kind != "heading"]
         self.assertTrue(rows[0].startswith("#7 claude +codex on it"), rows)
         self.assertTrue(rows[1].startswith("#3 codex done ✓"), rows)
 
@@ -2474,7 +2813,7 @@ class TaskTests(unittest.TestCase):
         screen.rail_sorted = (None, [])
         colours = {task["id"]: attr for task, _, attr in screen.rail_tasks()}
         self.assertEqual(colours, {9: 33, 4: 11})
-        rows = [text for text, _ in screen.task_rows()]
+        rows = [text.strip() for text, kind in screen.task_rows() if kind != "heading"]
         self.assertIn("· over a day", next(row for row in rows if row.startswith("#4 ")))
         self.assertNotIn("over a day", next(row for row in rows if row.startswith("#9 ")))
 
@@ -2489,7 +2828,7 @@ class TaskTests(unittest.TestCase):
             {"id": 5202, "text": "rename it", "state": "claimed", "owner": "claude", "doing": doing, "event_ts": now},
             {"id": 7, "text": "the docs", "state": "claimed", "owner": "codex", "event_ts": now},
             {"id": 3, "text": "the icon", "state": "done", "owner": "codex", "doing": "stale", "event_ts": now}]
-        rows = [text for text, _ in screen.task_rows()]
+        rows = [text.strip() for text, kind in screen.task_rows() if kind != "heading"]
         self.assertIn(f"#5202 claude on it", rows[-2])
         self.assertIn(f"· ▸ {doing} · rename it", rows[-2])
         self.assertNotIn("▸", rows[-1] + rows[-3])
@@ -2502,6 +2841,12 @@ class TaskTests(unittest.TestCase):
         opened = [text for text, _, _ in screen.rail_task(screen.task_list[0], "claude", 0)]
         self.assertTrue(opened[1].startswith("  ▸ renaming"), opened)
         self.assertIn("repositories", " ".join(opened))
+        screen.rail_open = None
+        screen.task_list[0]["name"] = "Repo rename"
+        named = [text for text, _, _ in screen.rail_task(screen.task_list[0], "claude", 0)]
+        self.assertEqual(named[0], "Repo rename")
+        self.assertTrue(named[1].startswith("  #5202 claude"), named)
+        self.assertEqual(len(named), 2)
 
     def test_a_request_marked_until_done_says_so(self):
 
@@ -2511,7 +2856,7 @@ class TaskTests(unittest.TestCase):
         screen.task_list = [{"id": 10217, "text": "do all AGI todos", "state": "claimed", "owner": "claude",
                              "until_done": "AGI", "event_ts": now},
                             {"id": 7, "text": "the docs", "state": "claimed", "owner": "codex", "event_ts": now}]
-        rows = [text for text, _ in screen.task_rows()]
+        rows = [text.strip() for text, kind in screen.task_rows() if kind != "heading"]
         marked = [row for row in rows if row.startswith("#10217 ")]
         self.assertIn("· until all AGI to-dos are done ·", marked[0])
         self.assertNotIn("until", next(row for row in rows if row.startswith("#7 ")))
@@ -2522,7 +2867,7 @@ class TaskTests(unittest.TestCase):
         screen.rail_open = None
         self.assertEqual(len(screen.rail_task(screen.task_list[0], "claude", 0)), 2)
         screen.task_list[0]["until_done"] = "Art\nlab \x1b[31m  site"
-        rows = [text for text, _ in screen.task_rows()]
+        rows = [text.strip() for text, kind in screen.task_rows() if kind != "heading"]
         marked = next(row for row in rows if row.startswith("#10217 "))
         self.assertIn("until all Art lab ", marked)
         self.assertNotIn("\x1b", marked); self.assertNotIn("\n", marked); self.assertNotIn("  site", marked)
@@ -2536,7 +2881,7 @@ class TaskTests(unittest.TestCase):
             for number in range(9, 5, -1)
         ] + [{"id": 1, "text": "Check the release", "owner": None, "state": "released", "event_ts": now,
               "note": "Run Win11\n and check the hash"}]
-        rows = [text for text, _ in screen.task_rows()]
+        rows = [text.strip() for text, kind in screen.task_rows() if kind != "heading"]
         self.assertEqual(rows[0], "#1 handoff · Run Win11 and check the hash · Check the release")
         self.assertEqual(len(rows), 4)
 
@@ -2790,7 +3135,7 @@ class ChatScreenTests(ScreenCase):
                         "--skills", "none, because a fixture")
         screen.resize(8, 30)
         screen.type("/tasks\r")
-        self.assertTrue(screen.until(lambda: f"#{request} handoff · Review café" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: f"#{request} handoff · Review" in screen.term.text()))
         self.assertIn("❯", screen.term.text())
 
     def test_gates_is_read_only_and_dismisses_on_the_next_key(self):
@@ -2799,13 +3144,14 @@ class ChatScreenTests(ScreenCase):
 
 
 
-        answered = lambda text: "Checking" not in text and ("AGI ·" in text or "Integration status" in text)
+        answered = lambda text: "Checking" not in text and "Esc closes" in text and (
+            "AGI" in text or "Integration status" in text)
         self.assertTrue(screen.until(lambda: answered(screen.term.text())))
         self.assertIn("❯", screen.term.text())
         self.assertEqual(screen.messages(), [])
         screen.type("x")
         self.assertTrue(screen.until(lambda: "❯ x" in screen.term.text()))
-        self.assertNotIn("AGI ·", screen.term.text())
+        self.assertNotIn("Esc closes", screen.term.text())
         self.assertNotIn("Integration status", screen.term.text())
 
     def test_a_dropped_image_is_attached_sent_and_shown_as_a_link(self):
@@ -3829,6 +4175,9 @@ class ChatScreenTests(ScreenCase):
     def assertLeftOnTheRule(self, screen, text):
         line = next(line for line in screen.term.text().splitlines() if text in line)
         chat = line.split("│", 1)[-1]
+        if "│" not in line and not line.startswith("─"):
+            from agi.ui import render
+            chat = line[render.RAIL_WIDTH + 1:]
         self.assertTrue(chat.startswith("─") and chat.index(text) <= 3, line)
 
     def test_two_press_hints_expire_without_typing(self):
