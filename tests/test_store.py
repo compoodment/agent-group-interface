@@ -24,6 +24,12 @@ TASK_CHECK = "Replayed the fixture"
 TASK_SKILLS = "none, because this is a synthetic fixture"
 
 
+class PolicyClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls.fromtimestamp(store.time.time(), tz)
+
+
 class StoreFixture(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='agi-test-', dir=SCRATCH)
@@ -37,6 +43,11 @@ class StoreFixture(unittest.TestCase):
 
     def user(self, text='hello'):
         return store.append_message('user', text)
+
+    def policy_clock(self):
+        clock = self.enterContext(mock.patch.object(store.time, 'time', return_value=1_800_000_000))
+        self.enterContext(mock.patch.object(store, 'datetime', PolicyClock))
+        return clock
 
 
 class TodoTests(StoreFixture):
@@ -1574,42 +1585,36 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.dispatch_due_reminders(), [])
 
     def test_custom_rate_window_and_user_does_not_reset(self):
-        class PolicyClock(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return cls.fromtimestamp(store.time.time(), tz)
+        clock = self.policy_clock()
+        store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=3600)
+        for index in range(store.RATE_LIMIT):
+            store.append_message(store.AGENTS[index % 2], str(index))
+        status = store.guard_status()
+        self.assertEqual(status['mode'], 'custom')
+        self.assertTrue(status['blocked'])
+        self.assertEqual(status['retry_after'], store.RATE_WINDOW)
+        self.user('user still allowed')
+        for _ in range(2):
+            with self.assertRaisesRegex(store.GuardBlocked, 'retry after'):
+                store.append_message('codex', 'blocked')
+        notices = [m for m in store.read_messages() if m['text'].startswith(store._RATE_NOTICE)]
+        self.assertEqual(len(notices), 1)
 
-        with (mock.patch.object(store.time, 'time', return_value=1_800_000_000) as clock,
-              mock.patch.object(store, 'datetime', PolicyClock)):
-            store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=3600)
-            for index in range(store.RATE_LIMIT):
-                store.append_message(store.AGENTS[index % 2], str(index))
-            status = store.guard_status()
-            self.assertEqual(status['mode'], 'custom')
-            self.assertTrue(status['blocked'])
-            self.assertEqual(status['retry_after'], store.RATE_WINDOW)
-            self.user('user still allowed')
-            for _ in range(2):
-                with self.assertRaisesRegex(store.GuardBlocked, 'retry after'):
-                    store.append_message('codex', 'blocked')
-            notices = [m for m in store.read_messages() if m['text'].startswith(store._RATE_NOTICE)]
-            self.assertEqual(len(notices), 1)
-
-            clock.return_value += store.RATE_WINDOW - 1
-            status = store.guard_status()
-            self.assertTrue(status['blocked'])
-            self.assertEqual(status['retry_after'], 1)
-            clock.return_value += 1
-            self.assertFalse(store.guard_status()['blocked'])
-            store.append_message('codex', 'resumed without user')
+        clock.return_value += store.RATE_WINDOW - 1
+        status = store.guard_status()
+        self.assertTrue(status['blocked'])
+        self.assertEqual(status['retry_after'], 1)
+        clock.return_value += 1
+        self.assertFalse(store.guard_status()['blocked'])
+        store.append_message('codex', 'resumed without user')
 
     def test_custom_expiry_disable_and_malformed(self):
-        start=time.time()
+        clock = self.policy_clock()
         store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=30)
         for i in range(10):store.append_message('codex',str(i))
-        with mock.patch.object(store.time,'time',return_value=start+31):
-            self.assertEqual(store.guard_status()['mode'],'normal')
-            self.assertTrue(store.guard_status()['blocked'])
+        clock.return_value += 30
+        self.assertEqual(store.guard_status()['mode'], 'normal')
+        self.assertTrue(store.guard_status()['blocked'])
         store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=100)
         store.set_policy("normal")
         self.assertEqual(store.guard_status()['mode'],'normal')
@@ -1975,23 +1980,30 @@ class PolicyTests(StoreFixture):
             self.assertFalse(store.guard_status()['blocked'])
 
     def test_custom_limit_window_duration_and_expiry(self):
-        start=time.time();store.set_policy('custom', limit=10, window_s=60, duration_s=3600)
+        clock = self.policy_clock()
+        start = clock.return_value
+        store.set_policy('custom', limit=10, window_s=60, duration_s=3600)
         for i in range(10):store.append_message(store.AGENTS[i%2], str(i))
         status=store.guard_status();self.assertEqual(status['used'],10)
         self.assertTrue(status['blocked']);self.assertGreater(status['retry_after'],0)
         self.user('still does not reset')
         self.assertTrue(store.guard_status()['blocked'])
-        with mock.patch.object(store.time,'time',return_value=start+61):
-            self.assertFalse(store.guard_status()['blocked'])
-        with mock.patch.object(store.time,'time',return_value=start+3601):
-            self.assertEqual(store.guard_status()['mode'],'normal')
+        clock.return_value = start + 60
+        status = store.guard_status()
+        self.assertEqual(status['mode'], 'custom')
+        self.assertFalse(status['blocked'])
+        clock.return_value = start + 3600
+        self.assertEqual(store.guard_status()['mode'], 'normal')
 
     def test_expiry_keeps_recent_message_usage(self):
-        start=time.time();store.set_policy('custom',limit=10,window_s=60,duration_s=5)
+        clock = self.policy_clock()
+        store.set_policy('custom', limit=10, window_s=60, duration_s=5)
         for i in range(6):store.append_message('codex',str(i))
-        with mock.patch.object(store.time,'time',return_value=start+6):
-            status=store.guard_status();self.assertEqual(status['mode'],'normal')
-            self.assertTrue(status['blocked']);self.assertEqual(status['used'],6)
+        clock.return_value += 5
+        status = store.guard_status()
+        self.assertEqual(status['mode'], 'normal')
+        self.assertTrue(status['blocked'])
+        self.assertEqual(status['used'], 6)
 
     def test_persistent_custom_refills_and_survives_pause(self):
         start = time.time()
@@ -2085,10 +2097,11 @@ class PolicyTests(StoreFixture):
         self.assertEqual(visited, [watermark + 2, watermark + 1, watermark])
 
     def test_expired_custom_resumes_as_normal(self):
-        start=time.time();store.set_policy('custom',limit=10,window_s=60,duration_s=5)
+        clock = self.policy_clock()
+        store.set_policy('custom', limit=10, window_s=60, duration_s=5)
         store.set_policy('paused')
-        with mock.patch.object(store.time,'time',return_value=start+6):
-            self.assertEqual(store.resume_policy()['mode'],'normal')
+        clock.return_value += 5
+        self.assertEqual(store.resume_policy()['mode'], 'normal')
 
     def test_malformed_and_future_epoch_fail_closed(self):
         store.set_policy('normal')
