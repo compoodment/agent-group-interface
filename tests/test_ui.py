@@ -1288,11 +1288,24 @@ class JoinLeaveTests(unittest.TestCase):
             self.assertEqual(removed, [])
             screen.key("\r")
             self.assertEqual(removed, [900])
+            self.assertIn("checking older backups…", screen.notes[0][0])
+            import time
+            for _ in range(100):
+                if screen.take_background():
+                    break
+                time.sleep(0.01)
             rows = [note[0] for note in screen.notes]
             self.assertTrue(rows[0].startswith("Removed #900"))
             self.assertIn("Still in older backups: agi-backup-2026-11-25.zip · left as they are", rows)
             self.run_command(screen, "/remove #901")
             self.assertIn("#901 isn't a message", screen.notes[0][0])
+        def incomplete(number):
+            raise OSError("Message removal cleanup incomplete; retry recovery.")
+        with mock.patch.object(store, "read_messages", lambda after, limit: [message] if after == 899 else []), \
+                mock.patch.object(store, "remove_message", incomplete):
+            self.run_command(screen, "/remove #900")
+            screen.key("\r")
+            self.assertIn("#900 removal didn't finish", screen.notes[0][0])
             self.run_command(screen, "/remove #900")
             screen.escape()
             self.assertEqual(removed, [900])
@@ -1322,6 +1335,45 @@ class JoinLeaveTests(unittest.TestCase):
         self.assertNotIn(900, screen.cache)
         self.assertNotIn(901, screen.cache)
         self.assertNotIn("my password is hunter2", screen.history)
+
+    def test_a_removal_reaches_a_jump_view_a_find_list_and_a_recalled_draft(self):
+
+        from unittest import mock
+        from agi import store
+        import collections
+        screen = self.screen()
+        screen.messages, screen.by_id, screen.tasks, screen.refused = collections.deque(), {}, {}, False
+        old = {"id": 50, "ts": "2026-11-20T05:00:00+01:00", "sender": "user", "kind": "msg", "text": "secret words"}
+        legacy = {"id": 51, "ts": "2026-11-20T05:00:01+01:00", "sender": "codex", "kind": "msg",
+                  "text": "↪ #50 noted"}
+        screen.view = [dict(old), dict(legacy)]
+        screen.jumped_from = [([dict(old)], None)]
+        screen.cache[51] = "old block"
+        screen.notes = [("#50 user 05:00 · secret words", "dim", None)]
+        screen.history, screen.history_pos, screen.draft = ["secret words"], 0, "secret words"
+        tombstone = dict(old, text="(removed)", removed=True)
+        receipt = {"id": 99, "ts": "2026-11-29T05:00:02+01:00", "sender": "system", "kind": "system",
+                   "text": "Message #50 removed.", "removal_of": 50}
+        with mock.patch.object(store, "read_messages", lambda after, limit: [tombstone] if after == 49 else []):
+            screen._add(receipt)
+        self.assertEqual(screen.view[0]["text"], "(removed)")
+        self.assertEqual(screen.jumped_from[0][0][0]["text"], "(removed)")
+        self.assertNotIn(51, screen.cache)
+        self.assertEqual(screen.notes[0][0], "#50 (removed)")
+        self.assertEqual((screen.history, screen.draft), ([], ""))
+
+    def test_a_paste_goes_into_the_secret_field_not_the_draft(self):
+        from unittest import mock
+        from agi.ui import secrets
+        screen, kept = self.screen(), []
+        with mock.patch.object(secrets, "store", lambda name, value: kept.append((name, value))):
+            self.run_command(screen, "/secret github")
+            screen.paste("pa55word\n")
+            self.assertEqual((screen.draft, screen.secret["value"]), ("", "pa55word"))
+            screen.pasted(("text", "more"), None)
+            self.assertEqual(screen.draft, "")
+            screen.key("\r")
+        self.assertEqual(kept, [("github", "pa55wordmore")])
 
     def test_secret_goes_to_the_keyring_never_to_the_draft_history_or_screen(self):
 

@@ -196,6 +196,8 @@ class Screen(Renderer, Composer):
         anchor = self._view_anchor() if not initial and new and self.scroll and self.view is None else None
         for message in new:
             self._add(message)
+            if "removal_of" in message:
+                continue
             if not initial and message["sender"] != store.USER:
                 if self.scroll or self.view is not None:
                     self.unseen[message["id"]] = message["sender"]
@@ -244,20 +246,31 @@ class Screen(Renderer, Composer):
 
     def _forget(self, number):
         ""
-        old = self.by_id.get(number)
-        if old is None:
-            return
         found = store.read_messages(number - 1, limit=1)
-        fresh = found[0] if found and found[0]["id"] == number else dict(old, text="(removed)", attachments=[])
-        for index, message in enumerate(self.messages):
-            if message["id"] == number:
-                self.messages[index] = fresh
-        self.by_id[number] = fresh
+        fresh = found[0] if found and found[0]["id"] == number else None
+        old = self.by_id.get(number)
+        old_texts = {old["text"]} if old else set()
+        saved = [view for view, _ in getattr(self, "jumped_from", ())]
+        views = [self.messages, *(view for view in [getattr(self, "view", None), *saved] if view)]
+        for view in views:
+            for index, message in enumerate(view):
+                if message["id"] == number:
+                    old_texts.add(message["text"])
+                    view[index] = fresh or dict(message, text="(removed)", attachments=[])
+        if old is not None:
+            self.by_id[number] = fresh or dict(old, text="(removed)", attachments=[])
         self.cache.pop(number, None)
-        for message in self.messages:
-            if message.get("reply_to") == number:
-                self.cache.pop(message["id"], None)
-        self.history = [text for text in self.history if text != old.get("text")]
+        prefix = f"↪ #{number} "
+        for view in views:
+            for message in view:
+                if message.get("reply_to") == number or message["text"].startswith(prefix):
+                    self.cache.pop(message["id"], None)
+        tag = f"#{number} "
+        self.notes = [(f"#{number} (removed)", kind, until) if text.startswith(tag) else (text, kind, until)
+                      for text, kind, until in self.notes]
+        self.history = [text for text in self.history if text not in old_texts]
+        if self.history_pos is not None and self.draft in old_texts:
+            self.draft, self.cursor = "", 0
         self.history_pos = None
 
     def _add(self, message):

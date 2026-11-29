@@ -148,7 +148,14 @@ def _run(win, screen_box):
     sys.stdout.flush()
     screen = Screen(win)
     screen_box.append(screen)
+    recovery = None
+    try:
+        store.recover_message_removal()
+    except (OSError, ValueError) as error:
+        recovery = f"An interrupted message removal didn't finish: {error}"
     screen.refresh_data(initial=True)
+    if recovery:
+        screen.note(recovery, "error")
     try:
         settings = ui_state.user_settings()
     except (OSError, ValueError):

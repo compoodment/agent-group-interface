@@ -45,8 +45,9 @@ def _main(action, name):
                                 "account": Secret.SchemaAttributeType.STRING})
     if action == "store":
         value = sys.stdin.buffer.read().decode("utf-8")
-        Secret.password_store_sync(schema, {"service": SERVICE, "account": name}, Secret.COLLECTION_DEFAULT,
-                                   f"AGI secret: {name}", value, None)
+        if not Secret.password_store_sync(schema, {"service": SERVICE, "account": name}, Secret.COLLECTION_DEFAULT,
+                                          f"AGI secret: {name}", value, None):
+            sys.exit("the keyring didn't keep it")
     elif action == "forget":
         if not Secret.password_clear_sync(schema, {"service": SERVICE, "account": name}, None):
             sys.exit(f"no saved secret called {name}")

@@ -428,6 +428,10 @@ class Composer:
     def pasted(self, found, error):
         ""
         self.notes = [note for note in self.notes if note[0] != "Reading the clipboard…"]
+        if self.secret is not None:
+            if found and found[0] == "text":
+                self.secret["value"] += "".join(found[1].splitlines())
+            return
         if error:
             self.note(f"Not pasted: {error}", "error")
         elif found is None:
@@ -453,6 +457,9 @@ class Composer:
 
     def paste(self, text):
         ""
+        if self.secret is not None:
+            self.secret["value"] += "".join(text.splitlines())
+            return
         if self.busy():
             return
         if not text:
@@ -1079,29 +1086,44 @@ class Composer:
         return True
 
     def remove_now(self, number):
-        from agi import backup
         try:
             store.remove_message(number)
         except (ValueError, OSError) as error:
-            self.note(f"#{number} not removed: {error}", "error")
+            if "incomplete" in str(error):
+                self.note(f"#{number} removal didn't finish: {error} · AGI finishes it when it next starts", "error")
+            else:
+                self.note(f"#{number} not removed: {error}", "error")
             return
-        notes = [(f"Removed #{number}: its words and any pictures only it used are gone from the chat files; the "
-                  "next backup won't have it", "dim", UNTIL_KEY)]
+        self.notes = [(f"Removed #{number}: its words and any pictures only it used are gone from the chat files; "
+                       "the next backup won't have it · checking older backups…", "dim", UNTIL_KEY)]
+        self.request_status()
+
+        self.in_background(lambda: self.older_copies(number), lambda notes: self.copies_found(number, notes))
+
+    @staticmethod
+    def older_copies(number):
+        from agi import backup
+        notes = []
         try:
             copies = backup.message_removal_copies(number)
         except (ValueError, OSError) as error:
-            copies = None
-            notes.append((f"Couldn't check older backups: {error}", "error", UNTIL_KEY))
-        if copies and copies.get("matches"):
+            return [(f"Couldn't check older backups: {error}", "error", UNTIL_KEY)]
+        if copies.get("matches"):
             names = ", ".join(os.path.basename(path) for path in copies["matches"][:4])
             more = f" +{len(copies['matches']) - 4}" if len(copies["matches"]) > 4 else ""
             notes.append((f"Still in older backups: {names}{more} · left as they are", "dim", UNTIL_KEY))
-        if copies and copies.get("unreadable"):
+        if copies.get("unreadable"):
             notes.append((f"Couldn't read {len(copies['unreadable'])} older backup(s) to check", "error", UNTIL_KEY))
-        notes.append(("Not reachable from here: Claude's and Codex's own logs (ask them to scrub theirs) and anything "
-                      "already sent to a provider", "dim", UNTIL_KEY))
-        self.notes = notes
-        self.request_status()
+        return notes
+
+    def copies_found(self, number, notes):
+        if isinstance(notes, Exception):
+            notes = [(f"Couldn't check older backups: {notes}", "error", UNTIL_KEY)]
+        head = [(f"Removed #{number}: its words and any pictures only it used are gone from the chat files; the "
+                 "next backup won't have it", "dim", UNTIL_KEY)]
+        tail = [("Not reachable from here: Claude's and Codex's own logs (ask them to scrub theirs) and anything "
+                 "already sent to a provider", "dim", UNTIL_KEY)]
+        self.notes = head + notes + tail
 
     SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
