@@ -875,6 +875,10 @@ class Renderer:
             return True
         panel = getattr(self, "panel_state", None)
         if panel is not None and self.notes == getattr(self, "panel_notes", None):
+            if 1 <= value <= len(panel.rows) and panel.rows[value - 1].open is not None and panel.kind == "settings":
+                panel.chosen = panel.rows[value - 1].item
+                self.sync_panel()
+                return True
             if 1 <= value <= len(panel.rows) and panel.rows[value - 1].open is not None:
                 panel.chosen = panel.rows[value - 1].item
                 shown = self.notes

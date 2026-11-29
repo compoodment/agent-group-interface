@@ -1422,6 +1422,36 @@ class JoinLeaveTests(unittest.TestCase):
             screen.key("\r")
         self.assertEqual(kept, [("github", "pa55wordmore")])
 
+    def test_the_masked_field_closes_on_esc_or_ctrl_c_and_eats_its_mouse_packets(self):
+
+        import collections
+        import curses
+        from unittest import mock
+        from agi.ui import secrets
+        screen, kept = self.screen(), []
+        screen.mouse_events = collections.deque()
+        with mock.patch.object(secrets, "store", lambda name, value: kept.append((name, value))):
+            for close in (lambda: screen.escape(), lambda: screen.key("\x03")):
+                self.run_command(screen, "/secret github")
+                screen.key("a")
+                close()
+                self.assertIsNone(screen.secret)
+            self.run_command(screen, "/secret github")
+            screen.mouse_events.append((0, 1, 1, 0, curses.BUTTON4_PRESSED))
+            screen.key(curses.KEY_MOUSE)
+            self.assertEqual(len(screen.mouse_events), 0)
+            screen.escape()
+        self.assertEqual(kept, [])
+
+    def test_a_recalled_slash_command_doesnt_open_its_menu(self):
+
+        screen = self.screen()
+        screen.history = ["hello there", "/who"]
+        screen.draft, screen.history_pos = "/who", 1
+        self.assertEqual(screen.menu(), [])
+        screen.history_pos = None
+        self.assertTrue(screen.menu())
+
     def test_secret_goes_to_the_keyring_never_to_the_draft_history_or_screen(self):
 
         from unittest import mock
@@ -1890,6 +1920,28 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(state["sound"], "off")
             self.assertIn("sound changed elsewhere to off, choose again", screen.notes[-1][0])
             self.assertEqual(screen.settings_pending, {})
+
+    def test_a_click_chooses_a_setting_and_the_enter_hint_follows_the_chosen_row(self):
+
+        import contextlib
+        saved = {"notifications": True, "mouse": True, "keep_agents_working": True, "idle_reminder": True}
+        state = {"sound": "away"}
+        screen, patches = self.settings_screen(saved, state)
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            JoinLeaveTests.run_command(self, screen, "/settings")
+            screen.key(curses_key("KEY_RIGHT"))
+            screen.notes_first, screen.box_rows = 0, {12: ("row", 2)}
+            screen.box_area, screen.left = (10, 20), 0
+            screen.box_clicked(12, 5)
+            self.assertEqual(screen.panel_state.chosen, "notifications")
+            self.assertEqual(state["sound"], "away")
+            self.assertIn("Enter saves 1 change", screen.notes[0][0])
+            screen.panel_state.chosen = "posting"
+            screen.sync_panel()
+            self.assertNotIn("Enter saves", screen.notes[0][0])
+            self.assertIn("←→ first", screen.notes[0][0])
 
     def test_esc_with_staged_changes_asks_first_and_starts_on_keep_editing(self):
         import contextlib

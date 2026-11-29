@@ -14,7 +14,7 @@ class Row:
 
 @dataclass
 class Action:
-    label: str
+    label: object
     keys: tuple
     run: object
     rank: int = 4
@@ -91,8 +91,9 @@ class Panel:
 
     def key_row(self):
         ""
-        return " · ".join(action.label for action in sorted(self.actions, key=lambda action: action.rank)
-                          if action.label)
+        labels = [action.label() if callable(action.label) else action.label
+                  for action in sorted(self.actions, key=lambda action: action.rank)]
+        return " · ".join(label for label in labels if label)
 
     def viewport(self, room):
         ""

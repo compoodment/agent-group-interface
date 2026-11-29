@@ -650,7 +650,8 @@ class Composer:
     def menu(self):
         ""
         if (self.menu_closed or not self.draft.startswith("/") or self.draft.startswith("//")
-                or "\n" in self.draft or "\r" in self.draft):
+                or "\n" in self.draft or "\r" in self.draft
+                or self.history_pos is not None):
             return []
         command, *rest = self.draft.split(maxsplit=1)
         query = command.casefold()
@@ -906,7 +907,6 @@ class Composer:
                                         self.settings_enter))
         rows.append(panel_state.Row(f"Chat folder\t{str(store.DATA_DIR).replace(os.path.expanduser('~'), '~', 1)}",
                                     "dim"))
-        staged = len(pending)
         panel = getattr(self, "panel_state", None)
         if panel is None or panel.kind != "settings":
             panel = self.panel_state = panel_state.Panel("settings", "Settings", rows)
@@ -915,8 +915,11 @@ class Composer:
             panel.rows = rows
         if chosen is not None and chosen in panel.choices():
             panel.chosen = chosen
-        enter = ("Enter asks" if panel.chosen in ("posting", "startup")
-                 else f"Enter saves {staged} change{'s' * (staged != 1)}" if staged else "Enter saves")
+        def enter():
+            if panel.chosen in ("posting", "startup"):
+                return "Enter asks" if panel.chosen in pending else "←→ first"
+            count = sum(1 for name in self.PREFERENCES if name in pending)
+            return f"Enter saves {count} change{'s' * (count != 1)}" if count else "Enter saves"
         panel.actions = [panel_state.Action("Esc closes", (), None, 0),
                          panel_state.Action(enter, ("\r", curses.KEY_ENTER), self.settings_enter, 1),
                          panel_state.Action("←→ change", (curses.KEY_LEFT,), lambda name: self.stage_setting(name, -1), 2),
@@ -1344,7 +1347,11 @@ class Composer:
         return True
 
     def secret_key(self, key):
-        if key in ("\x1b",):
+        if key == curses.KEY_MOUSE:
+            if self.mouse_events:
+                self.mouse_events.popleft()
+            return True
+        if key in ("\x1b", "\x03"):
             self.secret, self.notes = None, []
             self.note("Not saved")
         elif key in ("\r", "\n", curses.KEY_ENTER):
@@ -1377,6 +1384,8 @@ class Composer:
 
     def escape(self):
         now = time.time()
+        if self.secret is not None:
+            return self.secret_key("\x1b")
         if self.confirming:
             self.answer(False)
             return
