@@ -2052,9 +2052,11 @@ def ready_todos(agent, *, until_done=False, now=None):
     _agent(agent)
     now = time.time() if now is None else _reminder_time(now)
     with _locked():
-        if until_done and not ui_state.user_settings()["keep_agents_working"]:
+        messages = _records()
+        if until_done and (not ui_state.user_settings()["keep_agents_working"]
+                           or _guard_state(messages, now)[0]["mode"] == "paused"):
             return {"request": None, "todos": []}
-        summary = _summary(_records())
+        summary = _summary(messages)
         request, project = None, None
         if until_done:
             marked = next(((key, event) for key, event in summary["tasks"].items()
