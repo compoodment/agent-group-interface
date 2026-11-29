@@ -607,6 +607,34 @@ class DecisionTests(StoreFixture):
 
 
 class StoreTests(StoreFixture):
+    def test_only_one_claimed_primary_answer_lands_and_peers_can_correct_it(self):
+        source = self.user("How did the two checks go?")
+        target = source["id"]
+        store.take_task("codex", target)
+        with self.assertRaisesRegex(store.ClaimConflict, "held by codex"):
+            store.append_message("claude", "My status report", primary_answer=target)
+
+        def post(request_id):
+            try:
+                return store.append_message("codex", "Both checks passed", primary_answer=target,
+                                            request_id=request_id)
+            except store.ClaimConflict:
+                return None
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(post, ["a" * 32, "b" * 32])
+        answer, = [reply for reply in (first, second) if reply is not None]
+        self.assertEqual((answer["reply_to"], answer["primary_answer"]), (target, target))
+        correction = store.append_message("claude", f"↪ #{target} One check used a fixture.")
+        self.assertEqual(correction["reply_to"], target)
+        self.assertNotIn("primary_answer", correction)
+        store.release_task("codex", target, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS,
+                           handoff_to="claude")
+        store.take_task("claude", target)
+        self.assertEqual(post(answer["request_id"]), answer)
+        with self.assertRaisesRegex(store.ClaimConflict, "already has a primary answer"):
+            store.append_message("claude", "A second combined report", primary_answer=target)
+
     def test_guard_four_and_once_per_episode(self):
         store.set_policy('wait')
         self.user()

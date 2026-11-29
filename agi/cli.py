@@ -152,6 +152,8 @@ def _parser():
     say.add_argument("--from", dest="sender", choices=(store.USER,) + store.AGENTS, required=True)
     say.add_argument("--kind", choices=("msg", "claim", "release"), default="msg")
     say.add_argument("--request-id", help="Retry the same message with the same 32-character lowercase hex ID")
+    say.add_argument("--answer", dest="primary_answer", type=int, metavar="REQUEST",
+                     help="Post the sole primary answer for a request you currently hold")
     say.add_argument("--attach", metavar="PNG", action="append", default=[], help="Attach a local PNG file")
     say.add_argument("text", nargs="*", metavar="TEXT")
     wait = commands.add_parser("wait", help="Wait for messages after an agent's last ack")
@@ -329,7 +331,8 @@ def main(argv=None):
             warning = citations.preflight(args.sender, text, args.kind, request_id=args.request_id)
             images = [store.attach(path) for path in args.attach]
             message = store.append_message(args.sender, text, args.kind,
-                                           request_id=args.request_id, attachments=images, with_hints=True)
+                                           request_id=args.request_id, attachments=images, with_hints=True,
+                                           primary_answer=args.primary_answer)
             receipt = store.delivery_message(message)
             print(json.dumps({**receipt, "citation_warning": warning} if warning else receipt, ensure_ascii=False))
         elif args.command == "bridge":

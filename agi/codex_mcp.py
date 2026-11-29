@@ -13,7 +13,8 @@ TOOLS = [
          'A confirmed unknown to-do number in prose is refused. An unknown commit may produce a citation_warning. '
          'For a todo_hint, check the quoted commitment and record a to-do only if it is new and carries across turns.',
          dict(text=dict(type='string', minLength=1), kind=dict(type='string', enum=['msg', 'claim', 'release']),
-              request_id=dict(type='string', pattern='^[0-9a-f]{32}$')), ['text']),
+              request_id=dict(type='string', pattern='^[0-9a-f]{32}$'),
+              primary_answer=dict(type='integer', minimum=1)), ['text']),
     tool('chat_ack', 'Acknowledge only messages handled; never past an unhandled message.',
          dict(id=dict(type='integer', minimum=0)), ['id']),
     tool('chat_release_notes', 'Read unread notes for the installed AGI release. After reading, pass its version to acknowledge the notes.',
@@ -74,8 +75,9 @@ class Server(StdioServer):
                 raise ValueError('Only msg, claim and release can be posted')
             text, request_id = args['text'], args.get('request_id')
             warning = citations.preflight(self.agent, text, kind, request_id=request_id)
-            row = store.append_message(self.agent, text, kind, request_id=request_id, with_hints=True)
-            receipt = {key: row[key] for key in ('id', 'sender', 'kind', 'task_hint', 'todo_hint') if key in row}
+            row = store.append_message(self.agent, text, kind, request_id=request_id, with_hints=True,
+                                       primary_answer=args.get('primary_answer'))
+            receipt = {key: row[key] for key in ('id', 'sender', 'kind', 'task_hint', 'todo_hint', 'primary_answer') if key in row}
             if warning:
                 receipt['citation_warning'] = warning
             return receipt

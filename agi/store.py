@@ -319,6 +319,10 @@ def _parse_record(line, location):
                     or type(target_id) is not int or not 0 < target_id < message["id"]
                     or target_id != _reply_id(message["text"])):
                 raise ValueError("Invalid reply target")
+        if "primary_answer" in message:
+            todo.positive_id(message["primary_answer"], "Primary answer target")
+            if (message["sender"] not in AGENTS or message.get("reply_to") != message["primary_answer"]):
+                raise ValueError("A primary answer must be an agent reply to its request")
         if "request_id" in message:
             _request_id(message["request_id"])
             if message["kind"] != "msg" or message["sender"] == "system":
@@ -997,7 +1001,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
-                  check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, until_done=None):
+                  check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, until_done=None,
+                  primary_answer=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -1019,6 +1024,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                     message["todo_answer_targets"] = matches
     if request_id is not None:
         message["request_id"] = request_id
+    if primary_answer is not None:
+        message["primary_answer"] = primary_answer
     if attachments:
         message["attachments"] = attachments
     if done:
@@ -1263,7 +1270,7 @@ def _until_done_project(project):
 
 
 def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_hints=False,
-                   decision_prompt=None, until_done=None):
+                   decision_prompt=None, until_done=None, primary_answer=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
@@ -1284,6 +1291,18 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             raise ValueError("A decision question must be a text message from an agent")
         decisions.validate_prompt(decision_prompt)
         decision_prompt = dict(decision_prompt, choices=list(decision_prompt["choices"]))
+    if primary_answer is not None:
+        todo.positive_id(primary_answer, "Primary answer target")
+        if sender not in AGENTS or kind != "msg" or not text.strip():
+            raise ValueError("A primary answer requires a text message from the current task owner")
+        reply = _REPLY_PREFIX.match(text)
+        if reply:
+            if int(reply[1]) != primary_answer:
+                raise ValueError("The reply target differs from the primary answer target")
+            if not text[reply.end():].strip():
+                raise ValueError("A primary answer must contain response text")
+        else:
+            text = f"↪ #{primary_answer} {text}"
     task_id = None
     if kind in ("claim", "release"):
         text = text.strip()
@@ -1319,11 +1338,17 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             if existing is not None:
                 if ((existing["sender"], existing["kind"], existing["text"]) != (sender, kind, text)
                         or existing.get("attachments", []) != images
-                        or existing.get("decision_prompt") != decision_prompt):
+                        or existing.get("decision_prompt") != decision_prompt
+                        or existing.get("primary_answer") != primary_answer):
                     raise ValueError("request_id was already used for different message content")
                 _sync_committed_logs()
                 receipt = _copy_message(existing)
                 return _with_receipt_hints(receipt, messages) if with_hints else receipt
+        if primary_answer is not None:
+            recorded = next((message for message in messages if message.get("primary_answer") == primary_answer), None)
+            if recorded:
+                raise ClaimConflict(f"#{primary_answer} already has a primary answer at #{recorded['id']}")
+            _require_claim(_summary(messages)["claims"], f"task:{primary_answer}", sender)
         if task_id is not None and kind == "claim":
             source = _record_at(messages, task_id)
             if source is None or source["sender"] != USER or source["kind"] != "msg":
@@ -1378,7 +1403,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         for ref in images:
             _check_attachment_file(ref)
         record = _write_record(sender, text, kind, messages, request_id, attachments=images, doing=doing,
-                               decision_prompt=decision_prompt, until_done=until_done)
+                               decision_prompt=decision_prompt, until_done=until_done, primary_answer=primary_answer)
         return _with_receipt_hints(record, messages) if with_hints else record
 
 
