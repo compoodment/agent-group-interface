@@ -1,6 +1,6 @@
 ""
 import base64
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 import hashlib
 import importlib
 from io import StringIO
@@ -717,9 +717,20 @@ class ProcessDeliveryTests(unittest.TestCase):
         return pending
 
     def join_codex(self):
-        output = StringIO()
-        with redirect_stdout(output):
-            self.assertEqual(cli.main(['session', 'join', 'codex']), 0)
+        output, error = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(error):
+            code = cli.main(['session', 'join', 'codex'])
+        if code:
+            try:
+                with (store.DATA_DIR / 'bridge/codex.log').open('rb') as source:
+                    size = source.seek(0, 2)
+                    source.seek(max(0, size - 4096))
+                    tail = source.read().decode(errors='replace')
+            except OSError as unavailable:
+                tail = f'No watcher log: {unavailable.strerror}'
+            exits = [(child.pid, child.poll()) for child in self.children]
+            self.fail(f'Session join exited {code}: {error.getvalue()}'
+                      f'\nFixture child exits (None means running): {exits}\nWatcher log tail:\n{tail}')
         return json.loads(output.getvalue())
 
     def test_join_with_stopped_watcher_retries_the_original_failed_wake(self):
