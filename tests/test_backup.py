@@ -1,5 +1,6 @@
 ""
 
+from base64 import b64decode
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json
@@ -32,6 +33,52 @@ class BackupTests(unittest.TestCase):
     def use_conversation(self, directory):
         return mock.patch.multiple(store, DATA_DIR=directory, CHAT_DIR=directory / "chat",
                                    CURSOR_DIR=directory / "cursors")
+
+    def test_removal_snapshot_restore_and_read_only_inventory(self):
+        png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
+        image = store.attach(png)
+        message = store.append_message("user", "Picture fixture to remove", attachments=[image])
+        number = message["id"]
+        member = "conversation/" + image["path"]
+        old = backup.create()
+        original = old.read_bytes()
+        with zipfile.ZipFile(old) as archive:
+            self.assertEqual(archive.read(member), png)
+        with mock.patch.object(store, "_cleanup_removed_images", side_effect=OSError), self.assertRaises(OSError):
+            store.remove_message(number)
+        new = backup.create()
+        with zipfile.ZipFile(new) as archive:
+            day, = [name for name in archive.namelist() if name.startswith("conversation/chat/")]
+            data = archive.read(day)
+            self.assertNotIn(b"Picture fixture to remove", data)
+            self.assertIn(b"Still unread", data)
+            self.assertNotIn(member, archive.namelist())
+            self.assertEqual(json.loads(data.splitlines()[-1])["removal_of"], number)
+        recovered = backup.restore(new, self.root / "recovered")
+        with self.use_conversation(recovered):
+            tombstone, receipt = store.read_messages(number - 1)
+            self.assertTrue(tombstone["removed"])
+            self.assertEqual(store.remove_message(number), receipt)
+            self.assertFalse(store.attachment_path(image).exists())
+
+        broken = old.parent / "agi-20010101T120000.000000Z.zip"
+        broken.write_bytes(b"not a zip")
+        (old.parent / "agi-20019999T120000.000000Z.zip").write_bytes(b"not a managed name")
+        absent = old.parent / "agi-20010102T120000.000000Z.zip"
+        with zipfile.ZipFile(old) as source, zipfile.ZipFile(absent, "w") as archive:
+            archive.writestr("conversation/chat/../other.jsonl", source.read(day))
+            archive.writestr(day, source.read(day).splitlines(keepends=True)[1])
+        self.assertEqual(backup.message_removal_copies(number), {"matches": [old], "unreadable": [broken]})
+        self.assertEqual(old.read_bytes(), original)
+
+    def test_inventory_directory_error_is_not_a_removal_failure(self):
+        archive = backup.create()
+        moved = archive.parent.rename(self.root / "moved")
+        archive.parent.symlink_to(moved, target_is_directory=True)
+        receipt = store.remove_message(self.first)
+        with self.assertRaises(ValueError):
+            backup.message_removal_copies(self.first)
+        self.assertEqual(store.remove_message(self.first), receipt)
 
     def test_cli_restores_recent_draft_and_both_read_positions(self):
         older = ui_state.DraftSession()

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import shutil
 import select
 import stat
 import struct
@@ -49,6 +50,10 @@ MAX_ATTACHMENTS = 4
 TASK_KEY = re.compile(r"task:[1-9][0-9]*")
 REMINDER_ID = re.compile(r"[0-9a-f]{32}")
 MAX_REMINDER_NOTE = 500
+_REMOVAL_INTENT = ".message-removal.json"
+_REMOVAL_GENERATION = ".message-removal-generation"
+_REMOVAL_TEMP = ".agi-remove-"
+_CORE_FIELDS = {"id", "ts", "sender", "kind", "text"}
 _REPLY_PREFIX = re.compile(r"^↪ #([0-9]{1,12})\s+")
 _PROMISE_PREFIX = re.compile(r"^(?:(?:↪ #\d+|@\w+|[-*]|\d+[.)])\s+)+")
 _PROMISE = re.compile(
@@ -68,6 +73,7 @@ _cache_lock = threading.RLock()
 _file_cache = {}
 _record_signature = None
 _record_cache = []
+_record_generation = None
 _summary_cache = None
 
 
@@ -243,17 +249,25 @@ def _records():
 
 
 def _cached_records():
-    global _record_signature, _record_cache
+    global _record_signature, _record_cache, _record_generation
+    try:
+        with (CHAT_DIR / _REMOVAL_GENERATION).open("rb") as marker:
+            generation = marker.read(33)
+    except FileNotFoundError:
+        generation = None
+
+
+    same_generation = generation == _record_generation
     paths = sorted(CHAT_DIR.glob("*.jsonl"))
     signature = tuple((str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns,
                        st.st_ctime_ns) for path in paths for st in [path.stat()])
-    if signature == _record_signature:
+    if same_generation and signature == _record_signature:
         return _record_cache
     messages = []
     seen, requests = set(), set()
     next_cache = {}
     for path, stamp in zip(paths, signature):
-        previous = _file_cache.get(str(path))
+        previous = _file_cache.get(str(path)) if same_generation else None
 
 
         incremental = (previous is not None and previous[0][1:3] == stamp[1:3]
@@ -279,7 +293,7 @@ def _cached_records():
     messages.sort(key=lambda message: message["id"])
     _file_cache.clear()
     _file_cache.update(next_cache)
-    _record_signature, _record_cache = signature, messages
+    _record_signature, _record_cache, _record_generation = signature, messages, generation
     return messages
 
 
@@ -302,6 +316,14 @@ def _finite_nonnegative_number(value):
         return False
 
 
+def _removed_text(reply_to):
+    return "(removed)" if reply_to is None else f"↪ #{reply_to} (removed)"
+
+
+def _removal_text(number):
+    return f"Message #{number} removed."
+
+
 def _parse_record(line, location):
     try:
         message = json.loads(line)
@@ -311,6 +333,19 @@ def _parse_record(line, location):
                 or not isinstance(message.get("ts"), str)
                 or not isinstance(message.get("text"), str)):
             raise ValueError("invalid message fields")
+        if "removed" in message:
+            allowed = _CORE_FIELDS | {"removed", "reply_to", "primary_answer", "request_id"}
+            if (message["removed"] is not True or message["kind"] != "msg" or message["sender"] == "system"
+                    or message.keys() - allowed or message["text"] != _removed_text(message.get("reply_to"))):
+                raise ValueError("Invalid removed message")
+        if "removal_of" in message:
+            number = message["removal_of"]
+            if (message.keys() != _CORE_FIELDS | {"removal_of"}
+                    or message["sender"] != "system" or message["kind"] != "system"
+                    or type(number) is not int or not 0 < number < message["id"]
+                    or message["text"] != _removal_text(number)):
+                raise ValueError("Invalid message removal receipt")
+
         if message["sender"] == ADMIN and (
                 message["kind"] != "msg" or not message["text"].strip() or "attachments" in message):
             raise ValueError("Admin posts require a text-only message")
@@ -544,11 +579,12 @@ def _sync_directory(path):
         os.close(fd)
 
 
-def _atomic_write(path, data):
-    fd, name = tempfile.mkstemp(prefix=".agi-", dir=path.parent)
+@contextmanager
+def _atomic_output(path, prefix=".agi-"):
+    fd, name = tempfile.mkstemp(prefix=prefix, dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
+            yield stream
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(name, path)
@@ -558,8 +594,26 @@ def _atomic_write(path, data):
             os.unlink(name)
 
 
+def _atomic_write(path, data):
+    with _atomic_output(path) as stream:
+        stream.write(data)
+
+
 def _atomic_json(path, value):
     _atomic_write(path, (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def _splice_day(path, index, data, *, replace_id=None):
+    ""
+    with path.open("rb") as source, _atomic_output(path, _REMOVAL_TEMP) as output:
+        for _ in range(index):
+            output.write(source.readline())
+        if replace_id is not None:
+            line = source.readline()
+            if not line.endswith(b"\n") or json.loads(line)["id"] != replace_id:
+                raise ValueError("Removal target changed")
+        output.write(data)
+        shutil.copyfileobj(source, output)
 
 
 def _repair_tails():
@@ -683,7 +737,7 @@ def _summary(messages):
                 result["streak"], result["noticed"] = 0, False
                 question_id = message.get("reply_to") or _reply_id(text)
                 question = result["decisions"].get(question_id)
-                if question is not None:
+                if question is not None and not message.get("removed"):
                     body = _REPLY_PREFIX.sub("", text, count=1)
                     result["decisions"][question_id] = decisions.apply_reply(question, body, message["id"])
             elif kind == "msg" and sender in GUARDED_SENDERS:
@@ -1003,7 +1057,7 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
                   check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, until_done=None,
-                  primary_answer=None):
+                  primary_answer=None, removal_of=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -1069,8 +1123,27 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["idle_nudge"] = idle_nudge
     if decision_prompt is not None:
         message["decision_prompt"] = decision_prompt
+    if removal_of is not None:
+        message["removal_of"] = removal_of
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+    entry = _file_cache.get(str(path)) if removal_of is not None else None
+    if entry is not None and entry[2] < path.stat().st_size:
+        _splice_day(path, len(entry[1]), data)
+    else:
+        _append_line(path, data)
+
+
+    try:
+        _atomic_write(seq_path, f"{message['id']}\n".encode())
+    except OSError:
+        pass
+    return message
+
+
+def _append_line(path, data):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
     try:
         remaining = memoryview(data)
@@ -1085,13 +1158,6 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
     _sync_directory(CHAT_DIR)
 
 
-    try:
-        _atomic_write(seq_path, f"{message['id']}\n".encode())
-    except OSError:
-        pass
-    return message
-
-
 def _sync_committed_logs():
 
 
@@ -1104,6 +1170,89 @@ def _sync_committed_logs():
     _sync_directory(CHAT_DIR)
 
 
+def _removal_records():
+    if any(not stat.S_ISREG(path.lstat().st_mode) for path in CHAT_DIR.glob("*.jsonl")):
+        raise ValueError("Message removal requires regular chat logs")
+    return _records()
+
+
+def _removal_target(messages, message_id):
+    message = _record_at(messages, message_id)
+    if message is None or message["kind"] != "msg" or message["sender"] == "system":
+        raise ValueError("Choose an ordinary participant message")
+    return message
+
+
+def _removal_receipt(messages, message_id):
+    return next((dict(m) for m in messages if m.get("removal_of") == message_id), None)
+
+
+def _cleanup_removed_images(messages, refs):
+    if not refs:
+        return
+    directory = DATA_DIR / "attachments"
+    try:
+        mode = directory.lstat().st_mode
+    except FileNotFoundError:
+        _sync_directory(DATA_DIR)
+        return
+    if not stat.S_ISDIR(mode):
+        raise ValueError("Image storage must be a local directory")
+    paths = {ref["path"] for ref in refs}
+    for message in messages:
+        paths.difference_update(ref["path"] for ref in message.get("attachments", ()))
+    for name in sorted(paths):
+        (DATA_DIR / name).unlink(missing_ok=True)
+    _sync_directory(directory)
+
+
+def _recover_message_removal_locked():
+    try:
+        if CHAT_DIR.is_symlink():
+            raise ValueError("Chat storage must be a local directory")
+        for temp in CHAT_DIR.glob(_REMOVAL_TEMP + "*"):
+            temp.unlink()
+
+        _sync_directory(CHAT_DIR)
+        path = CHAT_DIR / _REMOVAL_INTENT
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 16384:
+            raise ValueError("Invalid removal intent")
+        intent = json.loads(path.read_bytes())
+        if (not isinstance(intent, dict) or intent.keys() != {"id", "attachments"}
+                or not isinstance(intent["attachments"], list)):
+            raise ValueError("Invalid removal intent")
+        number = intent["id"]
+        todo.positive_id(number, "Message ID")
+        refs = _attachments(intent["attachments"])
+        messages = _removal_records()
+        target = _removal_target(messages, number)
+        receipt = None
+        if target.get("removed"):
+            _cleanup_removed_images(messages, refs)
+            receipt = _removal_receipt(messages, number)
+            if receipt is None:
+                receipt = _write_record("system", _removal_text(number), "system", messages, removal_of=number)
+            else:
+                _sync_committed_logs()
+        path.unlink()
+        _sync_directory(CHAT_DIR)
+        return receipt
+    except OSError:
+        raise OSError("Message removal cleanup incomplete; retry recovery.") from None
+    except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        raise ValueError("Message removal cleanup incomplete; check the store.") from None
+
+
+def recover_message_removal():
+    ""
+    with _locked(exclusive=True):
+        return _recover_message_removal_locked()
+
+
 def find_request(request_id):
     _request_id(request_id)
     with _locked():
@@ -1112,6 +1261,47 @@ def find_request(request_id):
             _sync_committed_logs()
             return _copy_message(message)
     return None
+
+
+def remove_message(message_id):
+    ""
+    todo.positive_id(message_id, "Message ID")
+    with _locked(exclusive=True):
+        resumed = _recover_message_removal_locked()
+        if resumed and resumed["removal_of"] == message_id:
+            return resumed
+        messages = _removal_records()
+        target = _removal_target(messages, message_id)
+        if target.get("removed"):
+            receipt = _removal_receipt(messages, message_id)
+            if receipt is None:
+                raise ValueError("Message removal incomplete: missing intent and receipt")
+            _sync_committed_logs()
+            return receipt
+
+        reply = reply_target(target, lookup=lambda number: _record_at(messages, number))
+        row = {key: target[key] for key in ("id", "ts", "sender", "kind", "request_id", "primary_answer")
+               if key in target}
+        if reply is not None:
+            row["reply_to"] = reply["id"]
+        row.update(text=_removed_text(row.get("reply_to")), removed=True)
+        data = (json.dumps(row) + "\n").encode()
+        _parse_record(data, "removal")
+        intent = dict(id=message_id, attachments=_attachments(target.get("attachments")))
+
+        for name, (_, rows, _, _) in _file_cache.items():
+            for index, record in enumerate(rows):
+                if record["id"] == message_id:
+                    try:
+                        with _atomic_output(CHAT_DIR / _REMOVAL_INTENT, _REMOVAL_TEMP) as out:
+                            out.write((json.dumps(intent) + "\n").encode())
+                        with _atomic_output(CHAT_DIR / _REMOVAL_GENERATION, _REMOVAL_TEMP) as out:
+                            out.write(uuid.uuid4().hex.encode("ascii"))
+                        _splice_day(Path(name), index, data, replace_id=message_id)
+                    except OSError:
+                        raise OSError("Message removal incomplete; retry recovery.") from None
+                    return _recover_message_removal_locked()
+        raise ValueError("Could not locate the committed removal target")
 
 
 def _without_inline_code(line):
@@ -1337,6 +1527,9 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         if request_id is not None:
             existing = next((m for m in messages if m.get("request_id") == request_id), None)
             if existing is not None:
+                if existing.get("removed") and (existing["sender"], existing["kind"]) == (sender, kind):
+                    _sync_committed_logs()
+                    return _copy_message(existing)
                 if ((existing["sender"], existing["kind"], existing["text"]) != (sender, kind, text)
                         or existing.get("attachments", []) != images
                         or existing.get("decision_prompt") != decision_prompt

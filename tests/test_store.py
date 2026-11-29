@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+import zlib
 
 from agi import membership, store
 
@@ -48,6 +50,184 @@ class StoreFixture(unittest.TestCase):
         clock = self.enterContext(mock.patch.object(store.time, 'time', return_value=1_800_000_000))
         self.enterContext(mock.patch.object(store, 'datetime', PolicyClock))
         return clock
+
+
+class RemovalTests(StoreFixture):
+    def image(self, value):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        header = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
+        path = store.DATA_DIR / f"fixture-{value}.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                         + chunk(b"IDAT", zlib.compress(bytes([0, value])))
+                         + chunk(b"IEND", b""))
+        return store.attach(path)
+
+    def test_legacy_reply_keeps_neighbors_suffix_and_request(self):
+        self.policy_clock()
+        store._prepare()
+        earlier = store.CHAT_DIR / "2001-01-01.jsonl"
+        earlier.write_bytes(b'{"id":1,"sender":"codex","ts":"then","kind":"msg","text":"source"}\n')
+        day = store.CHAT_DIR / (store.datetime.now().astimezone().date().isoformat() + ".jsonl")
+        request = "f" * 32
+        legacy = dict(id=2, sender="user", kind="msg", text="↪ #01 legacy fixture",
+                      request_id=request, ts="../../not-a-day")
+        neighbor = b'{ "text":"neighbor", "ts":"now","id":3,"sender":"admin","kind":"msg" }\r\n'
+        suffix = b'{"incomplete":'
+        day.write_bytes(json.dumps(legacy).encode() + b"\n" + neighbor + suffix)
+        spec = importlib.util.find_spec("agi.store")
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        self.assertEqual(reader.search_messages("legacy fixture"), [legacy])
+        receipt = store.remove_message(2)
+        tomb = store.find_request(request)
+        self.assertEqual(tomb, dict(legacy, text="↪ #1 (removed)", reply_to=1, removed=True))
+        removed_line, kept_line, notice_line, tail = day.read_bytes().splitlines(keepends=True)
+        self.assertEqual((kept_line, tail), (neighbor, suffix))
+        self.assertEqual((json.loads(removed_line), json.loads(notice_line)), (tomb, receipt))
+        self.assertEqual((receipt["removal_of"], receipt["id"]), (2, 4))
+
+
+        stamp, *cached = reader._file_cache[str(day)]
+        current = day.stat()
+        reader._file_cache[str(day)] = (stamp[:1] + (current.st_dev, current.st_ino) + stamp[3:], *cached)
+        self.assertEqual(reader.search_messages("legacy fixture"), [])
+        self.assertEqual(store.remove_message(2), receipt)
+        self.assertEqual(store.append_message("user", legacy["text"], request_id=request), tomb)
+        with self.assertRaises(ValueError):
+            store.append_message("codex", legacy["text"], request_id=request)
+
+    def test_task_and_primary_answer_survive(self):
+        task = self.user("fixture task")
+        claim = store.take_task("codex", task["id"])
+        request = "a" * 32
+        answer = store.append_message("codex", "fixture result", primary_answer=task["id"], request_id=request)
+        streak = store.guard_status()["agent_streak"]
+        store.remove_message(answer["id"])
+        self.assertEqual(store.guard_status()["agent_streak"], streak)
+        self.assertEqual(store.find_request(request)["primary_answer"], task["id"])
+        receipt = store.remove_message(task["id"])
+        row, = store.list_tasks()
+        self.assertEqual((row["text"], row["state"], row["event_id"]), ("(removed)", "claimed", claim["id"]))
+        system = store.append_message("system", "fixture notice")
+        for invalid in (False, 0, -1, 999, claim["id"], system["id"], receipt["id"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                store.remove_message(invalid)
+
+    def test_removed_choice_and_todo_trigger_do_not_fold(self):
+        question = store.append_message("claude", "choose",
+                                        decision_prompt={"project": "fixture", "choices": ["1a", "1b"]})
+        prefix = f"↪ #{question['id']} "
+        first = self.user(prefix + "1a")
+        item = store.add_todo("claude", question["id"], "AGI", "fixture", "claude", "check", next_actor="user")
+        last = self.user(prefix + "1b")
+        self.assertEqual(last["todo_answer_targets"][0]["id"], item["id"])
+        store.remove_message(last["id"])
+        decision, = store.list_decisions()
+        self.assertEqual(decision["selections"]["1"]["answer_id"], first["id"])
+        self.assertIsNone(decision["review_answer_id"])
+        self.assertEqual(store.dispatch_todo_answers(), [])
+        store.remove_message(question["id"])
+        self.assertEqual(store.list_decisions(), [])
+
+    def test_strict_record_shapes(self):
+        original = self.user("(removed)")
+        receipt = store.remove_message(original["id"])
+        row = store.read_messages()[0]
+        for bad in (dict(row, removed=1), dict(row, removed=False), dict(row, text="other"),
+                    dict(row, attachments=[]), dict(row, digest="x"), dict(row, sender="system"),
+                    dict(receipt, removal_of=True), dict(receipt, text="other"), dict(receipt, note="extra")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                store._parse_record(json.dumps(bad), "fixture")
+
+    def test_before_replace_cancels_without_deleting_images(self):
+        image = self.image(1)
+        post = store.append_message("user", "fixture", attachments=[image])
+        day, = store.CHAT_DIR.glob("*.jsonl")
+        original = day.read_bytes()
+        replace = os.replace
+
+        def fail(src, dst):
+            if dst == day:
+                raise OSError("fixture")
+            replace(src, dst)
+
+        with mock.patch.object(store.os, "replace", side_effect=fail), self.assertRaises(OSError):
+            store.remove_message(post["id"])
+        intent = json.loads((store.CHAT_DIR / store._REMOVAL_INTENT).read_bytes())
+        self.assertEqual(intent, dict(id=post["id"], attachments=[image]))
+        temp = store.CHAT_DIR / (store._REMOVAL_TEMP + "interrupted")
+        other = store.CHAT_DIR / ".agi-unrelated"
+        temp.touch()
+        other.touch()
+        self.assertIsNone(store.recover_message_removal())
+        self.assertFalse(temp.exists())
+        self.assertTrue(other.exists())
+        self.assertEqual(day.read_bytes(), original)
+        self.assertTrue(store.attachment_path(image).exists())
+        store.remove_message(post["id"])
+        self.assertFalse(store.attachment_path(image).exists())
+
+    def test_cleanup_rechecks_references_after_replace_and_unlink(self):
+        shared, sole, reused = (self.image(n) for n in (1, 2, 3))
+        post = store.append_message("user", "fixture", attachments=[shared, sole, sole, reused],
+                                    request_id="b" * 32)
+        store.append_message("user", "shared", attachments=[shared])
+        image_dir = store.attachment_path(sole).parent
+        sync = store._sync_directory
+        day, = store.CHAT_DIR.glob("*.jsonl")
+
+        def after_replace(path):
+            if path == store.CHAT_DIR and b'"removed": true' in day.read_bytes():
+                raise OSError("fixture")
+            sync(path)
+
+        with mock.patch.object(store, "_sync_directory", side_effect=after_replace), self.assertRaises(OSError):
+            store.remove_message(post["id"])
+        self.assertTrue(store.read_messages()[0]["removed"])
+        self.assertTrue(store.attachment_path(sole).exists())
+        moved = image_dir.rename(image_dir.with_name("fixture-images"))
+        image_dir.symlink_to(moved, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            store.recover_message_removal()
+        self.assertTrue(store.attachment_path(sole).exists())
+        image_dir.unlink()
+        moved.rename(image_dir)
+
+        def after_unlink(path):
+            if path == image_dir:
+                raise OSError("fixture")
+            sync(path)
+
+        with mock.patch.object(store, "_sync_directory", side_effect=after_unlink), self.assertRaises(OSError):
+            store.recover_message_removal()
+        self.assertFalse(store.attachment_path(sole).exists())
+        self.assertFalse(store.attachment_path(reused).exists())
+        store.append_message("user", "new upload", attachments=[self.image(3)])
+        with mock.patch.object(store, "_sync_directory", wraps=sync) as synced:
+            receipt = store.recover_message_removal()
+        synced.assert_any_call(image_dir)
+        self.assertEqual(store.remove_message(post["id"]), receipt)
+        self.assertTrue(store.attachment_path(reused).exists())
+        self.assertTrue(store.attachment_path(shared).exists())
+        replay = store.append_message("user", "fixture", attachments=post["attachments"], request_id="b" * 32)
+        self.assertTrue(replay["removed"])
+
+    def test_existing_receipt_is_reused_after_interruption(self):
+        post = self.user()
+        write = store._write_record
+
+        def interrupted(*args, **kwargs):
+            write(*args, **kwargs)
+            raise OSError("fixture")
+
+        with mock.patch.object(store, "_write_record", side_effect=interrupted), self.assertRaises(OSError):
+            store.remove_message(post["id"])
+        store.append_message("admin", "between attempts")
+        receipt = store.remove_message(post["id"])
+        self.assertEqual([m for m in store.read_messages() if "removal_of" in m], [receipt])
+        self.assertIsNone(store.recover_message_removal())
 
 
 class TodoTests(StoreFixture):
