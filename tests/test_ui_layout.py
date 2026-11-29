@@ -16,6 +16,34 @@ from agi.ui import composer, desktop, render, text
 from tests.test_ui import ScreenCase, Terminal, admin_ack, seed, woke
 
 
+
+
+
+
+_LIVE = {}
+
+
+def setUpModule():
+    import tempfile
+    from pathlib import Path as _Path
+    from agi import store as _store
+    folder = tempfile.mkdtemp(prefix="agi-unit-chat-", dir=os.environ.get("AGI_SCRATCH")
+                              or "/var/tmp")
+    _LIVE.update(env=os.environ.get("AGI_DATA"), dir=_store.DATA_DIR, folder=folder)
+    os.environ["AGI_DATA"] = folder
+    _store.DATA_DIR = _Path(folder)
+
+
+def tearDownModule():
+    import shutil
+    from agi import store as _store
+    if _LIVE.get("env") is None:
+        os.environ.pop("AGI_DATA", None)
+    else:
+        os.environ["AGI_DATA"] = _LIVE["env"]
+    _store.DATA_DIR = _LIVE["dir"]
+    shutil.rmtree(_LIVE["folder"], ignore_errors=True)
+
 def flat(rows):
     return ["".join(part for part, _ in row) for row in rows]
 
