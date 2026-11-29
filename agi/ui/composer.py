@@ -149,6 +149,7 @@ class Composer:
     background = None
     row_actions = {}
     notify_on = True
+    todo_lines = {}
     kept_draft = None
     command_place = None
     restart_with = None
@@ -2065,6 +2066,9 @@ class Composer:
         else:
             when = since_days(todo["created_at"])
         up = " · next" if todo.get("is_next") else ""
+        fact = self.todo_lines.get(todo["id"], "")
+        if fact.startswith("gate running"):
+            when = "gate running"
         return f"  {name}\t{who}{up} · {when}"
 
     def task_detail(self, task, width):
@@ -2132,8 +2136,15 @@ class Composer:
                 fields.append(("Due", say(todo["due_at"])))
             except (OverflowError, OSError, ValueError):
                 fields.append(("Due", "a date is set"))
+
+
+        fact = self.todo_lines.get(todo["id"], "") if not done else ""
+        if fact and not fact.startswith(("waiting for ", "waiting on you")):
+            fields.append(("Status", fact[:1].upper() + fact[1:]))
         fields.append(("Owner", todo["owner"].capitalize()))
-        fields.append(("Made", say(todo["created_at"]) + (f" · changed {say(todo['updated_at'])}"
+        author = self.todo_lines.get(f"by:{todo['id']}")
+        by = f" by {'you' if author == store.USER else author.capitalize()}" if author else ""
+        fields.append(("Made", say(todo["created_at"]) + (f" · changed {say(todo['updated_at'])}{by}"
                                                            if todo["updated_at"] != todo["created_at"] else "")))
         if todo.get("source_id") is not None:
             fields.append(("From", f"#{todo['source_id']}"))

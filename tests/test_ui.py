@@ -2309,6 +2309,20 @@ class TaskTests(unittest.TestCase):
         self.assertIn("From    #4002", detail)
         self.assertIn("No next step yet · Editor", [text for text, _ in screen.todo_detail(screen.todo_list[2], 60)])
 
+
+        screen.todo_lines = {3: "gate running · Mini requested · 4 min", 2: "needs your pick: 25a/25b",
+                             1: "candidate passed 03:05", "by:2": "codex"}
+        self.assertEqual(screen.todo_rows()[3], ("  Properties test\tclaude · gate running", "dim"))
+        self.assertEqual(screen.todo_rows()[1], ("  Second copy of live data\tyou · 3d", "dim"))
+        detail = [text for text, _ in screen.todo_detail(screen.todo_list[1], 60)]
+        self.assertIn("Status  Needs your pick: 25a/25b", detail)
+        self.assertRegex(" ".join(" ".join(detail).split()), r"changed .* by Codex")
+        self.assertIn("Status  Candidate passed 03:05",
+                      [text for text, _ in screen.todo_detail(screen.todo_list[2], 60)])
+        screen.todo_lines = {2: "waiting on you"}
+        self.assertFalse(any(text.startswith("Status") for text, _ in screen.todo_detail(screen.todo_list[1], 60)))
+        screen.todo_lines = {}
+
     def test_ctrl_f_finds_a_to_do_by_name_or_title_and_esc_clears_it_first(self):
 
 

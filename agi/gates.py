@@ -2,7 +2,6 @@
 
 from contextlib import suppress
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -121,24 +120,62 @@ class GateStatus:
             path.unlink(missing_ok=True)
 
 
-def _live_status(directory, boot_id):
-    records = []
+def _status_records(directory):
     for path in directory.glob("*.json"):
         try:
             record = _read_status(path)
-            if (not isinstance(record, dict) or record.get("version") != 1
-                    or record.get("run_id") != path.stem or record.get("boot_id") != boot_id
-                    or not isinstance(record.get("state"), str) or record["state"] not in ACTIVE):
-                continue
-            pid = record.get("pid")
-            if (type(pid) is not int or pid <= 0
-                    or record.get("process_started") != _process_start(pid)
-                    or not isinstance(record.get("branch"), str)):
-                continue
-            records.append(record)
-        except (OSError, ValueError, IndexError, RecursionError):
+        except (OSError, ValueError, RecursionError):
             continue
-    return records
+        if (isinstance(record, dict) and record.get("version") == 1
+                and record.get("run_id") == path.stem and isinstance(record.get("branch"), str)
+                and isinstance(record.get("state"), str)):
+            yield record
+
+
+def _status_is_live(record, boot_id):
+    pid = record.get("pid")
+    if (boot_id is None or record.get("boot_id") != boot_id or record["state"] not in ACTIVE
+            or type(pid) is not int or pid <= 0):
+        return False
+    try:
+        return record.get("process_started") == _process_start(pid)
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def _live_status(directory, boot_id):
+    return [record for record in _status_records(directory) if _status_is_live(record, boot_id)]
+
+
+def _projects(main):
+    return (("AGI", main / ".git", "agi-integration.lock"),
+            ("Editor", main.parents[1] / "Editor/repo/.git", "editor-integration.lock"))
+
+
+def recent(main):
+    ""
+    try:
+        boot_id = _boot_id()
+    except OSError:
+        boot_id = None
+    result = []
+    for project, common, _ in _projects(main):
+        for record in _status_records(common / "gate-status"):
+            state = record["state"]
+            live = _status_is_live(record, boot_id)
+            started, updated = record.get("started_at"), record.get("updated_at")
+            candidate = record.get("candidate")
+
+            if ((not live and state not in FINISHED)
+                    or any(type(value) not in (int, float) or not 0 <= value <= 253402300799
+                           for value in (started, updated))
+                    or started > updated):
+                continue
+            if not (isinstance(candidate, str) and CANDIDATE.fullmatch(candidate)):
+                candidate = None
+            result.append(dict(project=project, state=state, branch=record["branch"], candidate=candidate,
+                               started_at=started, updated_at=updated, live=live, run_id=record["run_id"]))
+    return sorted(result, key=lambda row: (row["updated_at"], row["run_id"]), reverse=True)
 
 
 def _lock_holder(path, locks):
@@ -157,35 +194,18 @@ def _lock_holder(path, locks):
     return None
 
 
-def _projects(main):
-    return (("AGI", main / ".git", "agi-integration.lock"),
-            ("Editor", main.parents[1] / "Editor/repo/.git", "editor-integration.lock"))
-
-
 def receipts(main):
     ""
-    result = []
-    for project, common, _ in _projects(main):
-        runs = []
-        for path in (common / "gate-status").glob("*.json"):
-            try:
-                record = _read_status(path)
-                if (not isinstance(record, dict) or record.get("version") != 1
-                        or record.get("run_id") != path.stem or record.get("state") not in FINISHED
-                        or not isinstance(record.get("branch"), str)):
-                    continue
-                started, finished = record["started_at"], record["updated_at"]
-                if (type(started) not in (int, float) or type(finished) not in (int, float)
-                        or not math.isfinite(started) or not math.isfinite(finished) or not 0 <= started <= finished):
-                    continue
-                candidate = record.get("candidate")
-                commit = candidate if isinstance(candidate, str) and CANDIDATE.fullmatch(candidate) else None
-                runs.append(dict(project=project, id=record["run_id"], outcome=record["state"],
-                                 branch=record["branch"], commit=commit, finished_at=finished,
-                                 duration=finished - started))
-            except (OSError, ValueError, KeyError, OverflowError, RecursionError):
-                continue
-        result.extend(sorted(runs, key=lambda run: (run["finished_at"], run["id"]), reverse=True)[:GATE_STATUS_HISTORY])
+    result, kept = [], {}
+    for row in recent(main):
+        if row["live"] or row["state"] not in FINISHED:
+            continue
+        if kept.setdefault(row["project"], 0) >= GATE_STATUS_HISTORY:
+            continue
+        kept[row["project"]] += 1
+        result.append(dict(project=row["project"], id=row["run_id"], outcome=row["state"], branch=row["branch"],
+                           commit=row["candidate"], finished_at=row["updated_at"],
+                           duration=row["updated_at"] - row["started_at"]))
     return result
 
 
