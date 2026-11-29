@@ -51,6 +51,8 @@ def set_user_setting(name, enabled):
     if name not in SETTING_NAMES or type(enabled) is not bool:
         raise ValueError("Choose a setting and whether to turn it on.")
     directory = _directory()
+
+
     with store._locked(exclusive=True):
         saved = _saved_settings()
         saved[name] = enabled
