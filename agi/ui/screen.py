@@ -250,6 +250,9 @@ class Screen(Renderer, Composer):
         fresh = found[0] if found and found[0]["id"] == number else None
         old = self.by_id.get(number)
         old_texts = {old["text"]} if old else set()
+        posted = getattr(self, "posted", {})
+        if number in posted:
+            old_texts.add(posted.pop(number))
         saved = [view for view, _ in getattr(self, "jumped_from", ())]
         views = [self.messages, *(view for view in [getattr(self, "view", None), *saved] if view)]
         for view in views:
@@ -260,10 +263,10 @@ class Screen(Renderer, Composer):
         if old is not None:
             self.by_id[number] = fresh or dict(old, text="(removed)", attachments=[])
         self.cache.pop(number, None)
-        prefix = f"↪ #{number} "
         for view in views:
             for message in view:
-                if message.get("reply_to") == number or message["text"].startswith(prefix):
+                linked = store._REPLY_PREFIX.match(message["text"])
+                if message.get("reply_to") == number or (linked and int(linked[1]) == number):
                     self.cache.pop(message["id"], None)
         tag = f"#{number} "
         self.notes = [(f"#{number} (removed)", kind, until) if text.startswith(tag) else (text, kind, until)
@@ -286,6 +289,9 @@ class Screen(Renderer, Composer):
         if kind == "msg" and sender == store.USER:
             self.refused = False
             self.history.append(text)
+            if not hasattr(self, "posted"):
+                self.posted = {}
+            self.posted[message["id"]] = text
         elif self._is_refusal(message):
             self.refused = True
         task = TASK.match(text) if kind in ("claim", "release") else None

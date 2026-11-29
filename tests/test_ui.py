@@ -1345,7 +1345,7 @@ class JoinLeaveTests(unittest.TestCase):
         screen.messages, screen.by_id, screen.tasks, screen.refused = collections.deque(), {}, {}, False
         old = {"id": 50, "ts": "2026-11-20T05:00:00+01:00", "sender": "user", "kind": "msg", "text": "secret words"}
         legacy = {"id": 51, "ts": "2026-11-20T05:00:01+01:00", "sender": "codex", "kind": "msg",
-                  "text": "↪ #50 noted"}
+                  "text": "↪ #0050 noted"}
         screen.view = [dict(old), dict(legacy)]
         screen.jumped_from = [([dict(old)], None)]
         screen.cache[51] = "old block"
@@ -1361,6 +1361,22 @@ class JoinLeaveTests(unittest.TestCase):
         self.assertNotIn(51, screen.cache)
         self.assertEqual(screen.notes[0][0], "#50 (removed)")
         self.assertEqual((screen.history, screen.draft), ([], ""))
+
+    def test_a_removed_post_that_left_the_window_leaves_the_input_history(self):
+
+        from unittest import mock
+        from agi import store
+        import collections
+        screen = self.screen()
+        screen.messages, screen.by_id, screen.tasks, screen.refused = collections.deque(), {}, {}, False
+        screen._add({"id": 7, "ts": "2026-11-20T05:00:00+01:00", "sender": "user", "kind": "msg", "text": "old secret"})
+        screen.messages.clear()
+        screen.by_id.clear()
+        receipt = {"id": 99, "ts": "2026-11-29T05:00:02+01:00", "sender": "system", "kind": "system",
+                   "text": "Message #7 removed.", "removal_of": 7}
+        with mock.patch.object(store, "read_messages", lambda after, limit: []):
+            screen._add(receipt)
+        self.assertNotIn("old secret", screen.history)
 
     def test_a_paste_goes_into_the_secret_field_not_the_draft(self):
         from unittest import mock
