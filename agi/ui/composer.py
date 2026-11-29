@@ -872,8 +872,9 @@ class Composer:
 
     def cycle_policy(self):
         policy = (self.guard or {}).get("mode") or "normal"
-        command = {"normal": ("/mode", "wait"), "wait": ("/pause", ""), "paused": ("/resume", "")}.get(policy,
-                                                                                                    ("/mode", "normal"))
+
+
+        command = {"normal": ("/mode", "wait"), "wait": ("/pause", "")}.get(policy, ("/mode", "normal"))
         if self.set_mode(*command):
             self.settings_changed()
 

@@ -1674,6 +1674,21 @@ class SettingsTests(unittest.TestCase):
         with mock.patch.object(ui_state, "user_settings", mock.Mock(side_effect=ValueError("bad file"))):
             JoinLeaveTests.run_command(self, screen, "/settings")
             self.assertIn("Remind an idle agent of its next to-do: can't tell", [row[0] for row in screen.notes])
+    def test_posting_cycles_back_to_normal(self):
+
+        from unittest import mock
+        from agi import store
+        screen = JoinLeaveTests.screen(self)
+        screen.guard = {"mode": "normal"}
+        screen.set_guard = lambda guard: setattr(screen, "guard", guard)
+        screen.settings_changed = lambda: None
+        with mock.patch.object(store, "set_policy", lambda mode, **_: {"mode": mode}), \
+                mock.patch.object(store, "resume_policy", lambda: {"mode": "wait"}):
+            seen = []
+            for _ in range(4):
+                screen.cycle_policy()
+                seen.append(screen.guard["mode"])
+        self.assertEqual(seen, ["wait", "paused", "normal", "wait"])
 
     def test_start_at_login_is_off_until_turned_on_and_shows_why_it_could_not_change(self):
         from unittest import mock
