@@ -10,6 +10,7 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import commitment_sweep as sweep
 
 
@@ -262,3 +263,7 @@ class CLITests(unittest.TestCase):
             self.assertEqual(json.loads(p.stdout)["selected_ids"], [1])
             self.assertNotIn("PRIVATE", p.stdout)
             self.assertEqual(snapshot(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
