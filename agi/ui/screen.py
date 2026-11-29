@@ -242,7 +242,27 @@ class Screen(Renderer, Composer):
                 return
             below += len(block)
 
+    def _forget(self, number):
+        ""
+        old = self.by_id.get(number)
+        if old is None:
+            return
+        found = store.read_messages(number - 1, limit=1)
+        fresh = found[0] if found and found[0]["id"] == number else dict(old, text="(removed)", attachments=[])
+        for index, message in enumerate(self.messages):
+            if message["id"] == number:
+                self.messages[index] = fresh
+        self.by_id[number] = fresh
+        self.cache.pop(number, None)
+        for message in self.messages:
+            if message.get("reply_to") == number:
+                self.cache.pop(message["id"], None)
+        self.history = [text for text in self.history if text != old.get("text")]
+        self.history_pos = None
+
     def _add(self, message):
+        if "removal_of" in message:
+            self._forget(message["removal_of"])
         if len(self.messages) >= HISTORY:
             old = self.messages.popleft()
             self.by_id.pop(old["id"], None)

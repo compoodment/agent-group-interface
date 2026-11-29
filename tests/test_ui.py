@@ -1272,6 +1272,57 @@ class JoinLeaveTests(unittest.TestCase):
             screen.key("\r")
             self.assertEqual(released, [(800, 812)])
 
+    def test_remove_asks_with_the_message_then_removes_it_and_says_what_it_covered(self):
+
+        from unittest import mock
+        from agi import backup, store
+        screen, removed = self.screen(), []
+        message = {"id": 900, "sender": "user", "kind": "msg", "text": "my password is hunter2", "attachments": []}
+        notice = {"id": 950, "sender": "system", "kind": "system", "text": "Message #900 removed.", "removal_of": 900}
+        with mock.patch.object(store, "read_messages", lambda after, limit: [message] if after == 899 else []), \
+                mock.patch.object(store, "remove_message", lambda number: removed.append(number) or notice), \
+                mock.patch.object(backup, "message_removal_copies",
+                                  lambda number: {"matches": ["/x/agi-backup-2026-11-25.zip"], "unreadable": []}):
+            self.run_command(screen, "/remove #900")
+            self.assertIn("Remove #900 for good? user: my password is hunter2", screen.notes[0][0])
+            self.assertEqual(removed, [])
+            screen.key("\r")
+            self.assertEqual(removed, [900])
+            rows = [note[0] for note in screen.notes]
+            self.assertTrue(rows[0].startswith("Removed #900"))
+            self.assertIn("Still in older backups: agi-backup-2026-11-25.zip · left as they are", rows)
+            self.run_command(screen, "/remove #901")
+            self.assertIn("#901 isn't a message", screen.notes[0][0])
+            self.run_command(screen, "/remove #900")
+            screen.escape()
+            self.assertEqual(removed, [900])
+
+    def test_a_removal_receipt_takes_the_words_off_an_open_screen(self):
+
+        from unittest import mock
+        from agi import store
+        import collections
+        screen = self.screen()
+        screen.messages, screen.by_id, screen.tasks, screen.refused = collections.deque(), {}, {}, False
+        original = {"id": 900, "ts": "2026-11-29T05:00:00+01:00", "sender": "user", "kind": "msg",
+                    "text": "my password is hunter2"}
+        reply = {"id": 901, "ts": "2026-11-29T05:00:01+01:00", "sender": "claude", "kind": "msg",
+                 "text": "↪ #900 don't post that", "reply_to": 900}
+        screen._add(original)
+        screen._add(reply)
+        screen.cache[900], screen.cache[901] = "old block", "old block"
+        self.assertIn("my password is hunter2", screen.history)
+        tombstone = dict(original, text="(removed)", removed=True)
+        receipt = {"id": 902, "ts": "2026-11-29T05:00:02+01:00", "sender": "system", "kind": "system",
+                   "text": "Message #900 removed.", "removal_of": 900}
+        with mock.patch.object(store, "read_messages", lambda after, limit: [tombstone] if after == 899 else []):
+            screen._add(receipt)
+        self.assertEqual(screen.by_id[900]["text"], "(removed)")
+        self.assertNotIn("hunter2", " ".join(m["text"] for m in screen.messages))
+        self.assertNotIn(900, screen.cache)
+        self.assertNotIn(901, screen.cache)
+        self.assertNotIn("my password is hunter2", screen.history)
+
     def test_the_sidebar_says_left_apart_from_away_and_shows_a_waiting_session(self):
         import sys
         sys.path.insert(0, str(ROOT))

@@ -44,6 +44,7 @@ COMMAND_HELP = {
     "/join": ("claude | codex", "deliver the chat to that agent again"),
     "/leave": ("claude | codex", "stop delivering to that agent; its claims stay"),
     "/unclaim": ("#N", "take an agent's claim off request N"),
+    "/remove": ("#N", "remove message N for good: it stays as (removed)"),
     "/todo": ("[add what when | #N 30m | #N gate PROJECT SHA | #N off]",
               "to-dos, one of your own, or a check on a request"),
     "/gates": ("", "integration locks and waiting branches"),
@@ -1051,6 +1052,52 @@ class Composer:
                  lambda: self.release_claim(int(number), claim))
         return True
 
+    def remove(self, argument):
+        ""
+        number = argument.strip().lstrip("#")
+        if not number.isdigit() or int(number) < 1:
+            self.note("Usage: /remove #N · removes message N for good", "error")
+            return False
+        found = store.read_messages(int(number) - 1, limit=1)
+        message = found[0] if found and found[0]["id"] == int(number) else None
+        if message is None or message["kind"] != "msg" or message["sender"] not in (store.USER, *store.AGENTS):
+            self.note(f"#{number} isn't a message you or an agent posted", "error")
+            return False
+        if message.get("removed"):
+            self.note(f"#{number} is already removed", "error")
+            return False
+        words = " ".join(clean(message["text"]).split())
+        pictures = len(message.get("attachments") or ())
+        what = f"{message['sender']}: {words[:60]}{'…' if len(words) > 60 else ''}" + \
+            (f" (+{pictures} picture{'s' if pictures > 1 else ''})" if pictures else "")
+        self.ask(f"Remove #{number} for good? {what}", lambda: self.remove_now(int(number)))
+        return True
+
+    def remove_now(self, number):
+        from agi import backup
+        try:
+            store.remove_message(number)
+        except (ValueError, OSError) as error:
+            self.note(f"#{number} not removed: {error}", "error")
+            return
+        notes = [(f"Removed #{number}: its words and any pictures only it used are gone from the chat files; the "
+                  "next backup won't have it", "dim", UNTIL_KEY)]
+        try:
+            copies = backup.message_removal_copies(number)
+        except (ValueError, OSError) as error:
+            copies = None
+            notes.append((f"Couldn't check older backups: {error}", "error", UNTIL_KEY))
+        if copies and copies.get("matches"):
+            names = ", ".join(os.path.basename(path) for path in copies["matches"][:4])
+            more = f" +{len(copies['matches']) - 4}" if len(copies["matches"]) > 4 else ""
+            notes.append((f"Still in older backups: {names}{more} · left as they are", "dim", UNTIL_KEY))
+        if copies and copies.get("unreadable"):
+            notes.append((f"Couldn't read {len(copies['unreadable'])} older backup(s) to check", "error", UNTIL_KEY))
+        notes.append(("Not reachable from here: Claude's and Codex's own logs (ask them to scrub theirs) and anything "
+                      "already sent to a provider", "dim", UNTIL_KEY))
+        self.notes = notes
+        self.request_status()
+
     def release_claim(self, number, claim):
         try:
             store.release_task_claim(number, claim["claim_id"])
@@ -1989,6 +2036,9 @@ class Composer:
                     return
             elif command == "/unclaim":
                 if not self.unclaim(argument):
+                    return
+            elif command == "/remove":
+                if not self.remove(argument):
                     return
             elif command == "/who" and argument == "test claude":
                 if not self.delivery_test():
