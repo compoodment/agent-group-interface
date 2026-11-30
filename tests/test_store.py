@@ -371,11 +371,35 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.ready_todos("claude", until_done=True), {"request": None, "todos": []})
         self.assertEqual(len(store.dispatch_idle_nudges()), 1)
 
+    def test_idle_nudge_uses_the_oldest_ready_assignment_without_a_runnable_next(self):
+        membership.observe("claude", "session-a")
+        revision = membership.request_join("claude", "session-a")["revision"]
+        scope = ("claude", "stop_hook", "session-a", revision)
+        waiting = self.add_item(next_actor="user")
+        first = self.add_item(next_actor="claude")
+        self.add_item(next_actor="claude")
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        notice, = store.dispatch_idle_nudges()
+        self.assertEqual(notice["idle_nudge"], {
+            "owner": "claude", "todo_id": first["id"], "todo_revision": first["revision"],
+        })
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        store.set_next_todo("claude", waiting["id"])
+        changed = store.update_todo("claude", first["id"], first["revision"], next_action="Try the new fixture.")
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        fallback, = store.dispatch_idle_nudges()
+        self.assertEqual(fallback["idle_nudge"]["todo_revision"], changed["revision"])
+        self.assertTrue(next(item for item in store.list_todos() if item["id"] == waiting["id"])["is_next"])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
     def test_idle_nudge_requires_a_fresh_end_after_selection(self):
         membership.observe('claude', 'session-a')
         revision = membership.request_join('claude', 'session-a')['revision']
         scope = ('claude', 'stop_hook', 'session-a', revision)
-        item = self.add_item(next_actor='claude')
+        item = self.add_item()
         token = store.observe_working_turn(*scope)['token']
         store.record_turn_end(*scope, ends=token)
         self.assertEqual(store.dispatch_idle_nudges(), [])

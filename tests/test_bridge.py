@@ -394,10 +394,10 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(observed('idle')['transition'], transition)
         self.assertNotIn('transition', observed('notLoaded'))
 
-    def test_pending_idle_nudge_survives_watcher_restart_without_repeating(self):
+    def test_pending_fallback_idle_nudge_survives_watcher_restart_without_repeating(self):
         source = self.user()
-        item = store.add_todo('codex', source['id'], 'AGI', 'Check receipt', 'codex', 'Read the fixture.')
-        store.set_next_todo('codex', item['id'])
+        item = store.add_todo('codex', source['id'], 'AGI', 'Check receipt', 'codex', 'Read the fixture.',
+                              next_actor='codex')
         store.set_ack('codex', store.last_id())
         self.native.status.return_value = 'active'
         self.controller.tick()
@@ -413,7 +413,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         through = self.calls[0][1]['through']
         notice, = store.read_messages(through - 1, limit=1)
-        self.assertEqual(notice['idle_nudge']['todo_id'], item['id'])
+        self.assertEqual(notice['idle_nudge'], dict(owner='codex', todo_id=item['id'], todo_revision=item['revision']))
         store.set_ack('codex', through)
         self.controller.tick()
         reminders.wait_limit(20)
