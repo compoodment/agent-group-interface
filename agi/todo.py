@@ -9,7 +9,7 @@ from agi import gate_reminders
 PARTICIPANTS = ("user", "claude", "codex")
 TEXT_LIMITS = {"project": 80, "title": 120, "next_action": 500, "reference": 1000, "result": 1000}
 INITIAL_FIELDS = frozenset(("project", "title", "owner", "next_action", "next_actor", "due_at", "reference"))
-OPTIONAL_FIELDS = {"remind_next_actor"}
+OPTIONAL_FIELDS = {"remind_next_actor", "asked_id"}
 NAME_LIMIT = 24
 FIELDS = INITIAL_FIELDS | OPTIONAL_FIELDS | {"wait_for", "follow_request", "name"}
 RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
@@ -104,6 +104,8 @@ def validate_event(event):
             raise ValueError("Routing the deadline to the next actor must be true or false")
         if field == "follow_request" and value is not True:
             raise ValueError("A request link must be selected when the to-do is created")
+        if field == "asked_id" and value is not None:
+            positive_id(value, "To-do question ID")
 
 
 def validate_check(check, message_id):
@@ -139,6 +141,11 @@ def validate_answer_target(target, answer_id):
         raise ValueError("A to-do answer needs an earlier revision and an agent owner")
 
 
+def is_answer_to(item, reply_to):
+    return (item["result"] is None and item["next_actor"] == "user"
+            and reply_to in (item["source_id"], item.get("asked_id")))
+
+
 def validate_next(event):
     if not isinstance(event, dict) or set(event) != {"actor", "owner", "todo_id", "request_id"}:
         raise ValueError("Invalid next to-do record")
@@ -172,6 +179,8 @@ def apply_event(items, record):
         item = dict(prior, **changes)
         if item["result"] is not None:
             item["next_actor"] = None
+    if item.get("asked_id") is not None and item["source_id"] is None:
+        raise ValueError("A personal to-do cannot link a question")
     if "todo_name" in record:
         item["name"] = record["todo_name"]
     if record.get("todo_wait") is not None:

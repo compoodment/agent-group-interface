@@ -53,11 +53,16 @@ def _todo_parser(commands):
         command.add_argument("--remind-next-actor", action=argparse.BooleanOptionalAction,
                              default=argparse.SUPPRESS, help="Send the deadline to the next actor")
         command.add_argument("--reference", default=argparse.SUPPRESS)
+        question = command.add_mutually_exclusive_group()
+        question.add_argument("--asked", dest="asked_id", type=int, metavar="ID", default=argparse.SUPPRESS,
+                              help="Chat message with the question for exampleuser")
         wait = command.add_mutually_exclusive_group()
         wait.add_argument("--after-todo", type=int, metavar="ID", help="Wait for another to-do to finish")
         wait.add_argument("--after-main", nargs=2, metavar=("PROJECT", "SHA"), help="Wait for an exact commit on main")
         wait.add_argument("--after-release", nargs=2, metavar=("PROJECT", "TAG"), help="Wait for a public GitHub release")
         if action == "update":
+            question.add_argument("--clear-asked", dest="asked_id", action="store_const", const=None,
+                                  default=argparse.SUPPRESS, help="Clear the question link")
             wait.add_argument("--clear-wait", action="store_true", help="Clear the pending prerequisite")
             for field in ("next_actor", "due_at", "reference"):
                 command.add_argument("--clear-" + field.replace("_", "-"), dest=field,

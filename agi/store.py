@@ -475,6 +475,9 @@ def _parse_record(line, location):
             todo.validate_event(event)
             if message["kind"] != "system" or message["sender"] != "system":
                 raise ValueError("To-do events require a system record")
+            asked_id = event["changes"].get("asked_id")
+            if asked_id is not None and asked_id >= message["id"]:
+                raise ValueError("To-do question must precede its record")
             if event["id"] is None:
                 source_id = event["changes"]["source_id"]
                 if source_id is not None and source_id >= message["id"]:
@@ -739,8 +742,8 @@ def _summary(messages):
                 del todo_checks[item_id]
             for target in message.get("todo_answer_targets", ()):
                 item = items.get(target["id"])
-                if (item is not None and item["revision"] == target["revision"] and item["result"] is None
-                        and item["source_id"] == message["reply_to"] and item["next_actor"] == USER
+                if (item is not None and item["revision"] == target["revision"]
+                        and todo.is_answer_to(item, message["reply_to"])
                         and item["owner"] == target["owner"]):
                     todo_answers[item["id"]] = dict(target, answer=message["id"])
             if (cue := message.get("todo_answer")) is not None and todo_answers.get(cue["id"]) == cue:
@@ -1102,8 +1105,7 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                 summary = _summary(messages)
                 matches = [dict(id=item["id"], revision=item["revision"], owner=item["owner"])
                            for item in summary["todos"].values()
-                           if item["source_id"] == target["id"] and item["next_actor"] == USER
-                           and item["result"] is None and item["owner"] in AGENTS
+                           if todo.is_answer_to(item, target["id"]) and item["owner"] in AGENTS
                            and _todo_can_notify(item, summary)]
                 if matches:
                     message["todo_answer_targets"] = matches
@@ -1950,6 +1952,7 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 raise ValueError(f"To-do #{item_id} is owned by {item['owner']}")
             if item["revision"] != revision or item["result"] is not None:
                 raise ValueError(f"To-do #{item_id} changed. Reload the list before editing.")
+            source_id = item["source_id"]
             if name_only:
 
                 changes["title"] = item["title"]
@@ -1963,6 +1966,12 @@ def _write_todo(actor, item_id, revision, changes, request_id):
             pending = item.get("wait_for") if wait is _UNCHANGED_WAIT else wait
             if changes.get("next_actor") is not None and pending is not None:
                 raise ValueError("Clear the prerequisite before choosing a next actor")
+        if (asked_id := changes.get("asked_id")) is not None:
+            if source_id is None:
+                raise ValueError("A personal to-do cannot link a question")
+            question = _record_at(messages, asked_id)
+            if question is None or question["kind"] != "msg" or question["sender"] not in AGENTS:
+                raise ValueError("The to-do question must be an existing agent message")
         if wait is not _UNCHANGED_WAIT and wait is not None:
             _validate_todo_dependency(items, item_id, wait)
         record = _write_record("system", text, "system", messages, todo_event=event, todo_wait=wait, todo_name=name)
@@ -1972,7 +1981,7 @@ def _write_todo(actor, item_id, revision, changes, request_id):
 
 def add_todo(actor, source_id, project, title, owner, next_action, *,
              next_actor=None, due_at=None, reference=None, wait_for=None, request_id=None, remind_next_actor=False,
-             follow_request=False, name=None):
+             follow_request=False, name=None, asked_id=None):
     ""
     todo.positive_id(source_id, "Source ID")
     changes = dict(source_id=source_id, project=project, title=title, owner=owner,
@@ -1985,6 +1994,8 @@ def add_todo(actor, source_id, project, title, owner, next_action, *,
         changes["follow_request"] = follow_request
     if name is not None:
         changes["name"] = name
+    if asked_id is not None:
+        changes["asked_id"] = asked_id
     return _write_todo(actor, None, None, changes, request_id)
 
 

@@ -534,6 +534,44 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.dispatch_todo_answers(), [])
         self.assertEqual(store.list_todos(), [updated])
 
+    def test_waiting_todo_links_to_the_latest_question_and_keeps_its_source(self):
+        item = self.add_item(next_actor='user')
+        first = store.append_message('claude', '@exampleuser Try the Linux fixture?')
+        item = store.update_todo('claude', item['id'], item['revision'], asked_id=first['id'])
+        latest = store.append_message('codex', '@exampleuser Try the larger Linux fixture?')
+        item = store.update_todo('claude', item['id'], item['revision'], asked_id=latest['id'])
+
+        old_answer = self.user(f"↪ #{first['id']} Yes, try it.")
+        self.assertNotIn('todo_answer_targets', old_answer)
+        answer = self.user(f"↪ #{latest['id']} Use the larger fixture.")
+        importlib.reload(store)
+        self.assertEqual(store.list_todos(), [item])
+        self.assertEqual(item['asked_id'], latest['id'])
+        cue, = store.dispatch_todo_answers()
+        self.assertEqual(cue['todo_answer']['answer'], answer['id'])
+        self.assertTrue(store.addressed_to(cue, 'claude'))
+
+        answer = self.user(f"↪ #{item['source_id']} And use the same window size.")
+        cue, = store.dispatch_todo_answers()
+        self.assertEqual(cue['todo_answer']['answer'], answer['id'])
+        cleared = store.update_todo('claude', item['id'], item['revision'], asked_id=None)
+        self.assertIsNone(cleared.get('asked_id'))
+        self.assertEqual(cleared['source_id'], item['source_id'])
+        self.user(f"↪ #{latest['id']} One more detail.")
+        self.assertEqual(store.dispatch_todo_answers(), [])
+
+    def test_todo_question_must_reference_an_agent_message_and_a_linked_todo(self):
+        item = self.add_item(next_actor='user')
+        valid = store.append_message('claude', '@exampleuser Which fixture?')
+        for invalid in (0, True, valid['id'] + 100, item['id'], self.user()['id']):
+            with self.subTest(asked_id=invalid), self.assertRaisesRegex(ValueError, 'question'):
+                store.update_todo('claude', item['id'], item['revision'], asked_id=invalid)
+        personal = store.add_personal_todo('Book a ticket')
+        self.assertIsNone(personal.get('asked_id'))
+        with self.assertRaisesRegex(ValueError, 'personal'):
+            store.update_todo('user', personal['id'], personal['revision'], asked_id=valid['id'])
+        self.assertEqual(store.list_todos(), [item, personal])
+
     def test_following_checks_wait_for_a_claim_and_keep_the_exact_gate(self):
         request = self.user('Check the candidate before closing this request')['id']
         when = 1_796_000_000
