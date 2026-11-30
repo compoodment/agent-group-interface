@@ -399,6 +399,45 @@ class TodoTests(StoreFixture):
         self.assertTrue(next(item for item in store.list_todos() if item["id"] == waiting["id"])["is_next"])
         self.assertEqual(store.dispatch_idle_nudges(), [])
 
+    def test_empty_ready_list_prompts_for_triage_once_without_assigning_work(self):
+        membership.observe("claude", "session-a")
+        revision = membership.request_join("claude", "session-a")["revision"]
+        scope = ("claude", "stop_hook", "session-a", revision)
+        source = self.user("Check the available work")["id"]
+
+        def add(title, **options):
+            return store.add_todo("claude", source, "AGI", title, "claude", f"Review {title}.", **options)
+
+        waiting = add("Handoff", next_actor="user")
+        add("Dependency", wait_for=f"todo:{waiting['id']}")
+        add("Scheduled", due_at=time.time() + 3600)
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+        parked = add("First unassigned item")
+        add("Second unassigned item")
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            batches = list(pool.map(lambda _: store.dispatch_idle_nudges(), range(2)))
+        notice, = [notice for batch in batches for notice in batch]
+        self.assertEqual(notice["idle_nudge"], {"owner": "claude", "triage": parked["id"]})
+        self.assertTrue(store.addressed_to(notice, "claude"))
+        self.assertFalse(store.addressed_to(notice, "codex"))
+        self.assertEqual(store.ready_todos("claude")["todos"], [])
+
+        importlib.reload(store)
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        assigned = store.update_todo("claude", parked["id"], parked["revision"], next_actor="claude")
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        ready, = store.dispatch_idle_nudges()
+        self.assertEqual(ready["idle_nudge"]["todo_revision"], assigned["revision"])
+
     def test_idle_nudge_requires_a_fresh_end_after_selection(self):
         membership.observe('claude', 'session-a')
         revision = membership.request_join('claude', 'session-a')['revision']
@@ -406,7 +445,8 @@ class TodoTests(StoreFixture):
         item = self.add_item()
         token = store.observe_working_turn(*scope)['token']
         store.record_turn_end(*scope, ends=token)
-        self.assertEqual(store.dispatch_idle_nudges(), [])
+        triage, = store.dispatch_idle_nudges()
+        self.assertEqual(triage["idle_nudge"]["triage"], item["id"])
         store.set_next_todo('claude', item['id'])
         self.assertEqual(store.dispatch_idle_nudges(), [])
         token = store.observe_working_turn(*scope)['token']

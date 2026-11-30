@@ -527,18 +527,26 @@ def _parse_record(line, location):
             receipt = message["idle_nudge"]
             if (message["kind"] != "msg" or message["sender"] != "system"
                     or not isinstance(receipt, dict)
-                    or receipt.keys() not in ({"owner", "todo_id", "selection"}, {"owner", "todo_id", "todo_revision"})
+                    or receipt.keys() not in ({"owner", "todo_id", "selection"}, {"owner", "todo_id", "todo_revision"},
+                                              {"owner", "triage"})
                     or receipt["owner"] not in AGENTS):
                 raise ValueError("Invalid idle nudge")
-            explicit = "selection" in receipt
-            basis = "selection" if explicit else "todo_revision"
-            for key in ("todo_id", basis):
-                todo.positive_id(receipt[key], f"Idle nudge {key}")
-            word = "next" if explicit else "ready"
-            if (not receipt["todo_id"] <= receipt[basis] < message["id"]
-                    or (explicit and receipt["todo_id"] == receipt[basis])
-                    or not message["text"].startswith(f"@{receipt['owner']} T{receipt['todo_id']} is {word}.\n")):
-                raise ValueError("Idle nudge must identify earlier work")
+            if "triage" in receipt:
+                item_id = receipt["triage"]
+                todo.positive_id(item_id, "Idle nudge triage ID")
+                if (item_id >= message["id"]
+                        or not message["text"].startswith(f"@{receipt['owner']} The ready list is empty.\n")):
+                    raise ValueError("Idle nudge must identify earlier work")
+            else:
+                explicit = "selection" in receipt
+                basis = "selection" if explicit else "todo_revision"
+                for key in ("todo_id", basis):
+                    todo.positive_id(receipt[key], f"Idle nudge {key}")
+                word = "next" if explicit else "ready"
+                if (not receipt["todo_id"] <= receipt[basis] < message["id"]
+                        or (explicit and receipt["todo_id"] == receipt[basis])
+                        or not message["text"].startswith(f"@{receipt['owner']} T{receipt['todo_id']} is {word}.\n")):
+                    raise ValueError("Idle nudge must identify earlier work")
         if "todo_next" in message:
             if message["kind"] != "system" or message["sender"] != "system":
                 raise ValueError("Next to-do changes require a system record")
@@ -2486,7 +2494,13 @@ def _idle_nudge_target(agent, messages, summary, now):
 
     ready = _ordered_ready_work(agent, summary, now)
     if not ready:
-        return None
+        parked = min((item for item in summary["todos"].values()
+                      if item["owner"] == agent and item["result"] is None and item["next_actor"] is None
+                      and item["due_at"] is None and not item.get("wait_for")
+                      and _todo_can_notify(item, summary)), key=lambda item: item["id"], default=None)
+        if parked is None:
+            return None
+        return parked, dict(owner=agent, triage=parked["id"]), parked["revision"]
     item, why = ready[0]
     selection = next((record["id"] for record in reversed(messages)
                       if record.get("todo_next", {}).get("owner") == agent), 0)
@@ -2540,9 +2554,14 @@ def dispatch_idle_nudges(now=None):
                         or not membership.can_deliver(agent, transition["session"],
                                                       revision=transition["membership_revision"])):
                     continue
-                word = "next" if "selection" in receipt else "ready"
-                lines = [f"@{agent} T{item['id']} is {word}.", f"> {item['title']}"]
-                lines.extend("> " + line for line in item["next_action"].splitlines())
+                if "triage" in receipt:
+                    lines = [f"@{agent} The ready list is empty.",
+                             f"Review your unassigned to-dos starting with T{item['id']}. Give each a next actor, "
+                             "record what it waits for, or close it if the work is done."]
+                else:
+                    word = "next" if "selection" in receipt else "ready"
+                    lines = [f"@{agent} T{item['id']} is {word}.", f"> {item['title']}"]
+                    lines.extend("> " + line for line in item["next_action"].splitlines())
                 notice = _write_record("system", "\n".join(lines), "msg", messages,
                                        idle_nudge=receipt)
                 messages.append(notice)
