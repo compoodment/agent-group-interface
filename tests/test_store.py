@@ -423,7 +423,7 @@ class TodoTests(StoreFixture):
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             batches = list(pool.map(lambda _: store.dispatch_idle_nudges(), range(2)))
         notice, = [notice for batch in batches for notice in batch]
-        self.assertEqual(notice["idle_nudge"], {"owner": "claude", "triage": other["revision"]})
+        self.assertEqual(notice["idle_triage"], {"owner": "claude", "through": other["revision"]})
         self.assertIn(f"T{parked['id']}, T{other['id']}", notice["text"])
         self.assertTrue(store.addressed_to(notice, "claude"))
         self.assertFalse(store.addressed_to(notice, "codex"))
@@ -439,7 +439,7 @@ class TodoTests(StoreFixture):
         token = store.observe_working_turn(*scope)["token"]
         store.record_turn_end(*scope, ends=token)
         later, = store.dispatch_idle_nudges()
-        self.assertEqual(later["idle_nudge"]["triage"], new["revision"])
+        self.assertEqual(later["idle_triage"]["through"], new["revision"])
         self.assertIn(f"T{new['id']}.", later["text"])
         self.assertNotIn(f"T{parked['id']}", later["text"])
         store.complete_todo("claude", new["id"], new["revision"], "Reviewed")
@@ -461,7 +461,7 @@ class TodoTests(StoreFixture):
         token = store.observe_working_turn(*scope)['token']
         store.record_turn_end(*scope, ends=token)
         triage, = store.dispatch_idle_nudges()
-        self.assertEqual(triage["idle_nudge"]["triage"], item["id"])
+        self.assertEqual(triage["idle_triage"]["through"], item["revision"])
         store.set_next_todo('claude', item['id'])
         self.assertEqual(store.dispatch_idle_nudges(), [])
         token = store.observe_working_turn(*scope)['token']
