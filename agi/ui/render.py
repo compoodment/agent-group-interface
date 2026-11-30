@@ -12,7 +12,7 @@ from datetime import datetime
 
 from agi import __version__, admin_view, store
 from agi.ui import panel_style
-from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
+from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY, question
 from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
                          helpers_tag, text_width, waiting_for, wrap)
 
@@ -1547,8 +1547,9 @@ class Renderer:
             rows = self.todo_detail(opened, width - 2)
             report = bool(opened.get("reference"))
             chords = (["Ctrl+D done", "Ctrl+N next"] if opened["result"] is None else []) + (["Ctrl+O report"] if report else [])
-            source = opened.get("source_id")
-            enter = [f"Enter goes to #{source}"] if source is not None else []
+            source = question(opened)
+            enter = ([f"Enter goes to the question #{source}" if opened.get("asked_id") is not None
+                      else f"Enter goes to #{source}"] if source is not None else [])
             wide = " · ".join(["↑ ↓ scroll"] + enter + chords + ["Esc back"])
             short = " · ".join(["↑↓", "Esc"] + [f"Enter #{source}"] * (source is not None) + chords)
             fits = lambda keys: text_width(keys) + 12 <= width - 8

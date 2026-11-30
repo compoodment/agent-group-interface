@@ -2525,6 +2525,39 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(screen.todo_open, 7)
         self.assertIn("no message it came from", screen.todo_said[0])
 
+    def test_an_asked_to_do_opens_on_its_question_not_on_where_it_began(self):
+
+
+
+        import time
+        from datetime import datetime
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "key": 7}
+        screen.notes, screen.board, screen.board_kind, screen.messages = [], None, "tasks", []
+        made = datetime.fromtimestamp(time.time() - 60).astimezone().isoformat()
+        asked = {"id": 21, "source_id": 40, "asked_id": 117, "project": "Editor", "title": "Upgrade", "name": "Upgrade",
+                 "owner": "claude", "next_action": "Merge or try first", "next_actor": "user", "due_at": None,
+                 "reference": None, "result": None, "created_at": made, "updated_at": made, "revision": 3}
+        screen.by_id = {117: {"id": 117, "sender": "claude", "text": "**The egui update** is ready: merge it?"}}
+        screen.todo_list = screen.todo_all = [asked]
+        screen.todo_history = {21: []}
+        went = []
+        screen.go_to = went.append
+        screen.enter_todo()
+        self.assertTrue(screen.todo_key("\r"))
+        view = " ".join(text for text, _ in screen.todo_view(80, 30))
+        self.assertIn("#117 · The egui update is ready: merge it?", view)
+        self.assertRegex(view, r"Enter (goes to the question )?#117")
+        self.assertTrue(screen.todo_key("\r"))
+        self.assertEqual(went, [117])
+        plain = dict(asked, asked_id=None)
+        screen.todo_list = screen.todo_all = [plain]
+        screen.enter_todo()
+        screen.todo_key("\r")
+        self.assertRegex(" ".join(text for text, _ in screen.todo_view(80, 30)), r"Enter (goes to )?#40")
+        screen.todo_key("\r")
+        self.assertEqual(went, [117, 40])
+
     def test_a_question_s_buttons_answer_only_on_their_own_cells(self):
 
         screen = self.screen()

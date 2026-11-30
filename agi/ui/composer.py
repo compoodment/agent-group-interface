@@ -2148,6 +2148,10 @@ class Composer:
                                                            if todo["updated_at"] != todo["created_at"] else "")))
         if todo.get("source_id") is not None:
             fields.append(("From", f"#{todo['source_id']}"))
+        if todo.get("asked_id") is not None:
+            asked = self.by_id.get(todo["asked_id"])
+            words = " ".join(re.sub(r"\*\*|`", "", clean(asked["text"])).split())[:120] if asked else ""
+            fields.append(("Asked", f"#{todo['asked_id']}" + (f" · {words}" if words else "")))
         if todo.get("reference"):
             fields.append(("Report", os.path.basename(todo["reference"].rstrip("/")) or todo["reference"]))
         for label, text in fields:
@@ -2257,10 +2261,10 @@ class Composer:
             if self.todo_open is None:
                 self.todo_open, self.todo_scroll = self.todo_focus, 0
                 self.read_todo_history(self.todo_open)
-            elif opened.get("source_id") is not None:
-                source = opened["source_id"]
+            elif question(opened) is not None:
+                target = question(opened)
                 self.leave_todo()
-                self.go_to(source)
+                self.go_to(target)
             else:
                 self.todo_said = ("This one of yours has no message it came from", "dim")
             return True
@@ -2697,3 +2701,8 @@ def _cancel_check(request):
         raise ValueError(f"No open check on #{request}")
     store.complete_todo(store.USER, check["id"], check["revision"], "Cancelled")
     return f"Cancelled T{check['id']}"
+
+
+def question(todo):
+    ""
+    return todo.get("asked_id") if todo.get("asked_id") is not None else todo.get("source_id")
