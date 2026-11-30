@@ -416,14 +416,15 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.dispatch_idle_nudges(), [])
 
         parked = add("First unassigned item")
-        add("Second unassigned item")
+        other = add("Second unassigned item")
         self.assertEqual(store.dispatch_idle_nudges(), [])
         token = store.observe_working_turn(*scope)["token"]
         store.record_turn_end(*scope, ends=token)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             batches = list(pool.map(lambda _: store.dispatch_idle_nudges(), range(2)))
         notice, = [notice for batch in batches for notice in batch]
-        self.assertEqual(notice["idle_nudge"], {"owner": "claude", "triage": parked["id"]})
+        self.assertEqual(notice["idle_nudge"], {"owner": "claude", "triage": other["revision"]})
+        self.assertIn(f"T{parked['id']}, T{other['id']}", notice["text"])
         self.assertTrue(store.addressed_to(notice, "claude"))
         self.assertFalse(store.addressed_to(notice, "codex"))
         self.assertEqual(store.ready_todos("claude")["todos"], [])
@@ -432,6 +433,20 @@ class TodoTests(StoreFixture):
         token = store.observe_working_turn(*scope)["token"]
         store.record_turn_end(*scope, ends=token)
         self.assertEqual(store.dispatch_idle_nudges(), [])
+
+        new = add("Later unassigned item")
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        later, = store.dispatch_idle_nudges()
+        self.assertEqual(later["idle_nudge"]["triage"], new["revision"])
+        self.assertIn(f"T{new['id']}.", later["text"])
+        self.assertNotIn(f"T{parked['id']}", later["text"])
+        store.complete_todo("claude", new["id"], new["revision"], "Reviewed")
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
         assigned = store.update_todo("claude", parked["id"], parked["revision"], next_actor="claude")
         token = store.observe_working_turn(*scope)["token"]
         store.record_turn_end(*scope, ends=token)

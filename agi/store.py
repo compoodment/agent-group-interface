@@ -532,9 +532,9 @@ def _parse_record(line, location):
                     or receipt["owner"] not in AGENTS):
                 raise ValueError("Invalid idle nudge")
             if "triage" in receipt:
-                item_id = receipt["triage"]
-                todo.positive_id(item_id, "Idle nudge triage ID")
-                if (item_id >= message["id"]
+                revision = receipt["triage"]
+                todo.positive_id(revision, "Idle nudge triage revision")
+                if (revision >= message["id"]
                         or not message["text"].startswith(f"@{receipt['owner']} The ready list is empty.\n")):
                     raise ValueError("Idle nudge must identify earlier work")
             else:
@@ -2489,26 +2489,33 @@ def dispatch_due_reminders(now=None):
         return task_notices + _deliver_due_todo_checks(messages, summary, now)
 
 
-def _idle_nudge_target(agent, messages, summary, now):
+def _idle_nudge_target(agent, messages, summary, now, triage_through):
 
 
     ready = _ordered_ready_work(agent, summary, now)
     if not ready:
-        parked = min((item for item in summary["todos"].values()
-                      if item["owner"] == agent and item["result"] is None and item["next_actor"] is None
-                      and item["due_at"] is None and not item.get("wait_for")
-                      and _todo_can_notify(item, summary)), key=lambda item: item["id"], default=None)
-        if parked is None:
+        parked = [item for item in summary["todos"].values()
+                  if item["owner"] == agent and item["result"] is None and item["next_actor"] is None
+                  and item["due_at"] is None and not item.get("wait_for")
+                  and item["revision"] > triage_through and _todo_can_notify(item, summary)]
+        if not parked:
             return None
-        return parked, dict(owner=agent, triage=parked["id"]), parked["revision"]
+        revision = max(item["revision"] for item in parked)
+        ids = ", ".join(f"T{item['id']}" for item in sorted(parked, key=lambda item: item["id"]))
+        lines = [f"@{agent} The ready list is empty.", f"Unassigned to-dos to review: {ids}.",
+                 "Give each a next actor, record what it waits for, or close it if the work is done."]
+        return lines, dict(owner=agent, triage=revision), revision
     item, why = ready[0]
     selection = next((record["id"] for record in reversed(messages)
                       if record.get("todo_next", {}).get("owner") == agent), 0)
     receipt = dict(owner=agent, todo_id=item["id"])
+    word = "next" if why == "next" else "ready"
+    lines = [f"@{agent} T{item['id']} is {word}.", f"> {item['title']}"]
+    lines.extend("> " + line for line in item["next_action"].splitlines())
     if why == "next":
-        return item, dict(receipt, selection=selection), selection
+        return lines, dict(receipt, selection=selection), selection
     revision = item["revision"]
-    return item, dict(receipt, todo_revision=revision), max(revision, selection)
+    return lines, dict(receipt, todo_revision=revision), max(revision, selection)
 
 
 def dispatch_idle_nudges(now=None):
@@ -2532,13 +2539,24 @@ def dispatch_idle_nudges(now=None):
         if _guard_state(messages, now)[0]["blocked"]:
             return []
         summary = _summary(messages)
-        sent = {frozenset(record["idle_nudge"].items()) for record in messages if "idle_nudge" in record}
+        sent = set()
+        triaged = {agent: 0 for agent in agents}
+        for record in messages:
+            receipt = record.get("idle_nudge")
+            if not receipt:
+                continue
+            owner = receipt["owner"]
+            if "triage" in receipt:
+                if owner in triaged:
+                    triaged[owner] = max(triaged[owner], receipt["triage"])
+            else:
+                sent.add(frozenset(receipt.items()))
         delivered = []
         for agent in agents:
-            target = _idle_nudge_target(agent, messages, summary, now)
+            target = _idle_nudge_target(agent, messages, summary, now, triaged[agent])
             if target is None:
                 continue
-            item, receipt, through = target
+            lines, receipt, through = target
             if frozenset(receipt.items()) in sent:
                 continue
             with _file_lock(directory / f"{agent}.lock"):
@@ -2554,14 +2572,6 @@ def dispatch_idle_nudges(now=None):
                         or not membership.can_deliver(agent, transition["session"],
                                                       revision=transition["membership_revision"])):
                     continue
-                if "triage" in receipt:
-                    lines = [f"@{agent} The ready list is empty.",
-                             f"Review your unassigned to-dos starting with T{item['id']}. Give each a next actor, "
-                             "record what it waits for, or close it if the work is done."]
-                else:
-                    word = "next" if "selection" in receipt else "ready"
-                    lines = [f"@{agent} T{item['id']} is {word}.", f"> {item['title']}"]
-                    lines.extend("> " + line for line in item["next_action"].splitlines())
                 notice = _write_record("system", "\n".join(lines), "msg", messages,
                                        idle_nudge=receipt)
                 messages.append(notice)
