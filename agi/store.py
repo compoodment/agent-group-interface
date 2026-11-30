@@ -2468,7 +2468,10 @@ def _deliver_due_todo_checks(messages, summary, now):
     delivered = []
     for item_id in sorted(due_ids, key=lambda item_id: (items[item_id]["due_at"], item_id)):
         item = items[item_id]
-        lines = [f"@{todo.check_recipient(item)} T{item_id} is due."]
+        recipient = todo.check_recipient(item)
+        lines = [f"@{recipient} T{item_id} is due."]
+        if recipient == USER and (asked_id := item.get("asked_id")) is not None:
+            lines.append(f"> Question #{asked_id}")
         details = (item.get("name") or item["title"], item["next_action"])
         if item["source_id"] is None and details[0] == details[1]:
             details = details[:1]

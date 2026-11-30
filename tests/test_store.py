@@ -572,6 +572,15 @@ class TodoTests(StoreFixture):
             store.update_todo('user', personal['id'], personal['revision'], asked_id=valid['id'])
         self.assertEqual(store.list_todos(), [item, personal])
 
+    def test_user_todo_reminder_links_to_the_question(self):
+        due = 1_796_000_000
+        question = store.append_message('codex', '@exampleuser Which fixture?')
+        item = self.add_item(next_actor='user', due_at=due, remind_next_actor=True, asked_id=question['id'])
+        notice, = store.dispatch_due_reminders(now=due)
+        self.assertEqual(notice['todo_check']['id'], item['id'])
+        self.assertEqual(notice['todo_check']['recipient'], 'user')
+        self.assertIn(f"Question #{question['id']}", notice['text'])
+
     def test_following_checks_wait_for_a_claim_and_keep_the_exact_gate(self):
         request = self.user('Check the candidate before closing this request')['id']
         when = 1_796_000_000
