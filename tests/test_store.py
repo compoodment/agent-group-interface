@@ -380,6 +380,7 @@ class TodoTests(StoreFixture):
         self.add_item(next_actor="claude")
         token = store.observe_working_turn(*scope)["token"]
         store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.ready_todos("claude")["todos"][0]["id"], first["id"])
         notice, = store.dispatch_idle_nudges()
         self.assertEqual(notice["idle_nudge"], {
             "owner": "claude", "todo_id": first["id"], "todo_revision": first["revision"],
@@ -390,8 +391,11 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.dispatch_idle_nudges(), [])
         token = store.observe_working_turn(*scope)["token"]
         store.record_turn_end(*scope, ends=token)
+        ready = store.ready_todos("claude")["todos"][0]
         fallback, = store.dispatch_idle_nudges()
-        self.assertEqual(fallback["idle_nudge"]["todo_revision"], changed["revision"])
+        self.assertEqual(ready["id"], fallback["idle_nudge"]["todo_id"])
+        self.assertEqual(ready["revision"], changed["revision"])
+        self.assertEqual(fallback["idle_nudge"]["todo_revision"], ready["revision"])
         self.assertTrue(next(item for item in store.list_todos() if item["id"] == waiting["id"])["is_next"])
         self.assertEqual(store.dispatch_idle_nudges(), [])
 

@@ -2345,6 +2345,15 @@ def _todo_is_ready(item, agent, next_id, summary, now):
             and (item["due_at"] is None or item["due_at"] <= now) and _todo_can_notify(item, summary))
 
 
+def _ordered_ready_work(agent, summary, now, *, project=None):
+    pinned = summary["next_todos"].get(agent)
+    items = [item for item in summary["todos"].values()
+             if (project is None or item["project"].strip().casefold() == project)
+             and _todo_is_ready(item, agent, pinned, summary, now)]
+    items.sort(key=lambda item: (item["id"] != pinned, item["id"]))
+    return [(item, "next" if item["id"] == pinned else "actor") for item in items]
+
+
 def ready_todos(agent, *, until_done=False, now=None):
     ""
     from agi import ui_state
@@ -2365,14 +2374,9 @@ def ready_todos(agent, *, until_done=False, now=None):
                 return {"request": None, "todos": []}
             key, claim = marked
             request, project = int(key[5:]), claim["until_done"].casefold()
-        next_id = summary["next_todos"].get(agent)
-        items = [item for item in summary["todos"].values()
-                 if (project is None or item["project"].strip().casefold() == project)
-                 and _todo_is_ready(item, agent, next_id, summary, now)]
-        items.sort(key=lambda item: (item["id"] != next_id, item["id"]))
-        return {"request": request, "todos": [{"id": item["id"], "revision": item["revision"],
-                                               "why": "next" if item["id"] == next_id else "actor"}
-                                              for item in items]}
+        items = _ordered_ready_work(agent, summary, now, project=project)
+        return {"request": request, "todos": [{"id": item["id"], "revision": item["revision"], "why": why}
+                                              for item, why in items]}
 
 
 def next_reminder_deadline(now=None):
@@ -2478,20 +2482,19 @@ def dispatch_due_reminders(now=None):
 
 
 def _idle_nudge_target(agent, messages, summary, now):
-    next_id = summary["next_todos"].get(agent)
+
+
+    ready = _ordered_ready_work(agent, summary, now)
+    if not ready:
+        return None
+    item, why = ready[0]
     selection = next((record["id"] for record in reversed(messages)
                       if record.get("todo_next", {}).get("owner") == agent), 0)
-    chosen = summary["todos"].get(next_id)
-    if _todo_is_ready(chosen, agent, next_id, summary, now):
-        return chosen, dict(owner=agent, todo_id=next_id, selection=selection), selection
-
-
-    ready = min((item for item in summary["todos"].values() if _todo_is_ready(item, agent, next_id, summary, now)),
-                key=lambda item: item["id"], default=None)
-    if ready is None:
-        return None
-    revision = ready["revision"]
-    return ready, dict(owner=agent, todo_id=ready["id"], todo_revision=revision), max(revision, selection)
+    receipt = dict(owner=agent, todo_id=item["id"])
+    if why == "next":
+        return item, dict(receipt, selection=selection), selection
+    revision = item["revision"]
+    return item, dict(receipt, todo_revision=revision), max(revision, selection)
 
 
 def dispatch_idle_nudges(now=None):
