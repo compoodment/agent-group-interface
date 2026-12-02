@@ -367,6 +367,42 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(store.get_presence()['codex']['state'], 'idle')
         self.assertEqual(self.calls, [])
 
+    def test_fresh_native_status_recovers_working_after_lease_expiry(self):
+        self.now = time.time()
+        with mock.patch.object(store.time, 'time', side_effect=lambda: self.now):
+            self.native.status.return_value = 'active'
+            self.controller.tick()
+            expired_token = self.controller.turn_token
+            self.assertEqual(store.get_presence()['codex']['state'], 'working')
+
+            self.now += bridge.ACTIVITY_REFRESH
+            self.native.status.side_effect = TimeoutError('timed out')
+            with self.assertRaises(TimeoutError):
+                self.controller.tick()
+
+            self.now += bridge.ACTIVITY_TTL
+            self.assertEqual(store.get_presence()['codex']['state'], 'unknown')
+            self.native.status.side_effect = None
+            self.controller.tick()
+            self.assertEqual(store.get_presence()['codex']['state'], 'working')
+            renewed_token = self.controller.turn_token
+            self.assertIsNotNone(renewed_token)
+            self.assertNotEqual(renewed_token, expired_token)
+            scope = ('codex', 'native', THREAD, membership.status('codex')['revision'])
+            self.assertIsNone(store.observe_working_turn(*scope, token=expired_token, recover_expired=True))
+            self.assertIsNone(store.record_turn_end(*scope, ends=expired_token))
+
+            self.now += bridge.ACTIVITY_REFRESH
+            self.controller.tick()
+            self.assertEqual(self.controller.turn_token, renewed_token)
+            self.native.status.return_value = 'idle'
+            self.now += bridge.ACTIVITY_REFRESH
+            self.controller.tick()
+            self.assertEqual(store.get_presence()['codex']['state'], 'idle')
+            presence = json.loads((store.DATA_DIR / 'presence/codex.json').read_text())
+            self.assertEqual(presence['transition']['ends'], renewed_token)
+        self.assertEqual(self.calls, [])
+
     def test_native_idle_receipt_needs_an_active_observation_in_this_membership(self):
         path = store.DATA_DIR / 'presence/codex.json'
 

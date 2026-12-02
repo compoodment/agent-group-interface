@@ -2920,9 +2920,10 @@ def set_presence(agent, state, note="", *, ttl=900, keep_transition=False):
     return dict(presence, reachable=reachable)
 
 
-def observe_working_turn(agent, source, session, membership_revision, *, token=None, ttl=900):
+def observe_working_turn(agent, source, session, membership_revision, *, token=None, ttl=900, recover_expired=False):
     ""
-    return _write_turn(agent, "working", source, session, membership_revision, token, ttl)
+    return _write_turn(agent, "working", source, session, membership_revision, token, ttl,
+                       recover_expired=recover_expired)
 
 
 def record_turn_end(agent, source, session, membership_revision, *, ends, ttl=900):
@@ -2931,7 +2932,7 @@ def record_turn_end(agent, source, session, membership_revision, *, ends, ttl=90
     return _write_turn(agent, "idle", source, session, membership_revision, ends, ttl)
 
 
-def _write_turn(agent, state, source, session, membership_revision, token, ttl):
+def _write_turn(agent, state, source, session, membership_revision, token, ttl, *, recover_expired=False):
     from agi import membership
 
     _validate_presence(agent, state, "", ttl)
@@ -2958,7 +2959,11 @@ def _write_turn(agent, state, source, session, membership_revision, token, ttl):
             return None
         expired = token is not None and now >= previous["expires_at"]
         if state == "working" and expired:
-            return None
+            if not recover_expired or source != "native":
+                return None
+
+
+            token = None
         presence = _presence_record(state, "", ttl, now, previous if token is not None else None)
         if state == "working":
             token = token or uuid.uuid4().hex

@@ -342,7 +342,7 @@ class Controller:
         if native == 'active':
             if not was_active or self.turn_token is not None:
                 observed = store.observe_working_turn(*scope, token=self.turn_token if was_active else None,
-                                                     ttl=ACTIVITY_TTL)
+                                                     ttl=ACTIVITY_TTL, recover_expired=True)
                 self.turn_token = observed['token'] if observed else None
         elif native == 'idle' and was_active and self.turn_token is not None:
             store.record_turn_end(*scope, ends=self.turn_token, ttl=ACTIVITY_TTL)
