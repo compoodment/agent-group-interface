@@ -927,6 +927,181 @@ class TodoTests(StoreFixture):
             store.set_next_todo('claude', second['id'], request_id=request_id)
 
 
+class TodoItemTests(StoreFixture):
+    ""
+
+    def make(self, *texts, owner='claude', title='Limits convo'):
+        self.request = self.user('Please do all of these')
+        items = [dict(text=text, link=self.request['id']) for text in texts]
+        return store.add_todo(owner, self.request['id'], 'AGI', title, owner, 'Start with the first point.',
+                              items=items)
+
+    def states(self, row):
+        return {entry['id']: entry['state'] for entry in row['items']}
+
+    def test_replacing_the_next_action_keeps_every_item(self):
+        row = self.make('16 MP canvas cap', 'object count', 'tiled rendering')
+        self.assertEqual([entry['id'] for entry in row['items']],
+                         [f"T{row['id']}.1", f"T{row['id']}.2", f"T{row['id']}.3"])
+        before = [dict(entry) for entry in row['items']]
+        changed = store.update_todo('claude', row['id'], row['revision'], next_action='Only the object count now.')
+        self.assertEqual(changed['next_action'], 'Only the object count now.')
+        self.assertEqual(changed['items'], before)
+        with self.assertRaises(ValueError):
+            store.update_todo('claude', row['id'], changed['revision'], items=[])
+        self.assertEqual(store.get_todo(row['id'])['items'], before)
+
+    def test_closing_the_parent_fails_while_an_item_is_open_in_its_child(self):
+        parent = self.make('canvas cap', 'object count')
+        child = self.make('Raise the canvas', title='Canvas work')
+        parent = store.finish_todo_item('claude', parent['items'][1]['id'], 'Done in agi/limits.py')
+        with self.assertRaisesRegex(ValueError, f"T{parent['id']}.1"):
+            store.complete_todo('claude', parent['id'], parent['revision'], 'all done')
+        moved = store.move_todo_item('claude', parent['items'][0]['id'], child['id'])
+        self.assertEqual(self.states(moved), {f"T{parent['id']}.1": 'moved', f"T{parent['id']}.2": 'done'})
+        with self.assertRaisesRegex(ValueError, 'open'):
+            store.complete_todo('claude', moved['id'], moved['revision'], 'all done')
+        self.assertIsNone(store.get_todo(parent['id'])['result'])
+
+    def test_a_moved_item_is_recorded_on_the_child_with_a_back_link(self):
+        parent = self.make('canvas cap')
+        child = self.make('Other point', title='Canvas work')
+        store.move_todo_item('claude', parent['items'][0]['id'], child['id'])
+        child = store.get_todo(child['id'])
+        landed = child['items'][-1]
+        self.assertEqual((landed['text'], landed['state'], landed['moved_from']),
+                         ('canvas cap', 'open', f"T{parent['id']}.1"))
+        self.assertEqual(landed['id'], f"T{child['id']}.2")
+        self.assertEqual(store.get_todo(parent['id'])['items'][0]['moved_to'], landed['id'])
+        with self.assertRaises(ValueError):
+            store.move_todo_item('claude', f"T{parent['id']}.1", child['id'])
+
+    def test_moving_then_finishing_the_child_lets_the_parent_close(self):
+        parent = self.make('canvas cap')
+        child = self.make('Raise the canvas', title='Canvas work')
+        store.move_todo_item('claude', parent['items'][0]['id'], child['id'])
+        child = store.get_todo(child['id'])
+        for entry in child['items']:
+            child = store.finish_todo_item('claude', entry['id'], 'Shipped in a1b2c3d')
+        done_child = store.complete_todo('claude', child['id'], child['revision'], 'Canvas raised')
+        self.assertEqual(done_child['open_items'], [])
+        parent = store.get_todo(parent['id'])
+        self.assertEqual(parent['open_items'], [])
+        closed = store.complete_todo('claude', parent['id'], parent['revision'], 'Moved and shipped')
+        self.assertEqual(closed['result'], 'Moved and shipped')
+
+    def test_an_item_can_be_superseded_by_any_actor_but_never_dropped(self):
+        row = self.make('canvas cap', 'object count', 'tiled rendering')
+        decision = self.user('forget the canvas cap, we use tiles')
+        self.assertFalse(hasattr(store, 'drop_todo_item'))
+        cli = Path(__file__).resolve().parents[1] / 'bin' / 'agi'
+        refused = subprocess.run([str(cli), 'todo', 'item', 'drop', '--as', 'user', f"T{row['id']}.1"],
+                                 capture_output=True, text=True, env=os.environ.copy())
+        self.assertNotEqual(refused.returncode, 0)
+        by_user = store.supersede_todo_item('user', f"T{row['id']}.1", decision['id'])
+        self.assertEqual((by_user['items'][0]['state'], by_user['items'][0]['superseded_by']),
+                         ('superseded', decision['id']))
+        by_owner = store.supersede_todo_item('claude', f"T{row['id']}.2", decision['id'])
+        self.assertEqual(by_owner['items'][1]['state'], 'superseded')
+        self.assertEqual(by_owner['open_items'], [f"T{row['id']}.3"])
+        with self.assertRaisesRegex(ValueError, 'already'):
+            store.finish_todo_item('claude', f"T{row['id']}.1", 'late')
+
+    def test_item_ids_stay_stable_and_are_never_reused(self):
+        row = self.make('one', 'two', 'three')
+        ids = [entry['id'] for entry in row['items']]
+        row = store.update_todo('claude', row['id'], row['revision'], next_action='Now two.', title='Renamed')
+        row = store.finish_todo_item('claude', ids[1], 'Done in x.py')
+        row = store.add_todo_item('claude', row['id'], 'four', link=self.request['id'])
+        row = store.update_todo('claude', row['id'], row['revision'], next_action='Now three.')
+        self.assertEqual([entry['id'] for entry in row['items']], ids + [f"T{row['id']}.4"])
+        self.assertEqual(self.states(row)[ids[1]], 'done')
+        self.assertEqual(row['items'][1]['result'], 'Done in x.py')
+        self.assertEqual(row['items'][3]['link'], self.request['id'])
+        self.assertEqual(row['open_items'], [ids[0], ids[2], f"T{row['id']}.4"])
+
+    def test_the_json_list_and_show_include_the_items(self):
+        row = self.make('canvas cap', 'object count')
+        cli = Path(__file__).resolve().parents[1] / 'bin' / 'agi'
+        run = lambda *args: json.loads(subprocess.run(
+            [str(cli), 'todo', *args], check=True, capture_output=True, text=True, env=os.environ.copy()).stdout)
+        listed, = run('list')
+        self.assertEqual([entry['text'] for entry in listed['items']], ['canvas cap', 'object count'])
+        self.assertEqual(listed['open_items'], [entry['id'] for entry in listed['items']])
+        done = run('item', 'done', '--as', 'claude', f"T{row['id']}.1", '--result', 'In limits.py')
+        self.assertEqual(done['items'][0]['state'], 'done')
+        shown = run('show', str(row['id']))
+        self.assertEqual(shown['items'], done['items'])
+        added = run('item', 'add', '--as', 'claude', str(row['id']), 'tiled rendering@%d' % self.request['id'])
+        self.assertEqual((added['items'][2]['id'], added['items'][2]['link']), (f"T{row['id']}.3", self.request['id']))
+        second = run('add', '--as', 'claude', '--source', str(self.request['id']), '--name', 'Two', '--project', 'AGI',
+                     '--title', 'Two', '--owner', 'claude', '--next-action', 'Go', '--item', 'first',
+                     '--item', 'second@%d' % self.request['id'])
+        self.assertEqual([(e['text'], e['link']) for e in second['items']],
+                         [('first', self.request['id']), ('second', self.request['id'])])
+
+    def test_stale_revisions_are_still_refused(self):
+        row = self.make('one')
+        updated = store.update_todo('claude', row['id'], row['revision'], next_action='Newer')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            store.update_todo('claude', row['id'], row['revision'], next_action='Stale')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            store.add_todo_item('claude', row['id'], 'late', revision=row['revision'])
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            store.finish_todo_item('claude', row['items'][0]['id'], 'x', revision=row['revision'])
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            store.complete_todo('claude', row['id'], row['revision'], 'Stale close')
+        self.assertEqual(store.get_todo(row['id'])['revision'], updated['revision'])
+
+        outcomes = []
+        def attempt(text):
+            try:
+                outcomes.append(store.add_todo_item('claude', row['id'], text, revision=updated['revision']))
+            except ValueError as error:
+                outcomes.append(error)
+        threads = [threading.Thread(target=attempt, args=(f'racer {n}',)) for n in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sum(not isinstance(outcome, ValueError) for outcome in outcomes), 1)
+        self.assertEqual(len(store.get_todo(row['id'])['items']), 2)
+
+    def test_superseding_needs_an_existing_message_and_closes_the_item(self):
+        row = self.make('old limit', 'other')
+        old, other = (entry['id'] for entry in row['items'])
+        with self.assertRaises((ValueError, TypeError)):
+            store.supersede_todo_item('claude', old, None)
+        with self.assertRaises(ValueError):
+            store.supersede_todo_item('claude', old, 99999)
+        with self.assertRaises(ValueError):
+            store.supersede_todo_item('claude', old, self.request['id'], to_item=old)
+        with self.assertRaises(ValueError):
+            store.supersede_todo_item('claude', old, self.request['id'], to_item='T99999.1')
+        self.assertEqual(self.states(store.get_todo(row['id']))[old], 'open')
+        decision = self.user('use A1 at 300 ppi instead')
+        row = store.supersede_todo_item('claude', old, decision['id'], to_item=other)
+        entry = row['items'][0]
+        self.assertEqual((entry['state'], entry['superseded_by'], entry['superseded_to']),
+                         ('superseded', decision['id'], other))
+        with self.assertRaisesRegex(ValueError, other):
+            store.complete_todo('claude', row['id'], row['revision'], 'early')
+        row = store.finish_todo_item('claude', other, 'Done in limits.py')
+        closed = store.complete_todo('claude', row['id'], row['revision'], 'All settled')
+        self.assertEqual(closed['open_items'], [])
+        self.assertEqual(self.states(closed)[old], 'superseded')
+
+    def test_to_dos_without_items_and_replay_keep_working(self):
+        source = self.user('plain')
+        plain = store.add_todo('claude', source['id'], 'AGI', 'Plain', 'claude', 'Do it')
+        self.assertEqual((plain['items'], plain['open_items']), ([], []))
+        row = self.make('a', 'b')
+        row = store.finish_todo_item('claude', row['items'][0]['id'], 'ok')
+        importlib.reload(store)
+        self.assertEqual(store.get_todo(row['id']), row)
+        self.assertEqual(store.complete_todo('claude', plain['id'], plain['revision'], 'Done')['result'], 'Done')
+
+
 class DecisionTests(StoreFixture):
     def ask(self, request_id=None):
         prompt = {'project': 'AGI', 'choices': ['1a', '1b', '2a', '2b', '3a', '3b']}
