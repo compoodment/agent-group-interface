@@ -1162,6 +1162,50 @@ class DecisionTests(StoreFixture):
         })
         self.assertTrue(store.read_messages(answer['id'] - 1)[0]['text'].endswith(body))
 
+    def test_mixed_reply_records_explicit_picks_and_links_the_complete_answer(self):
+        question = self.ask()
+        body = '1a for overnight reviews\n2a\n3a\n\nPlease include checklist items 3 and 4 in the notes.'
+        message = f'↪ #{question["id"]} {body}'
+        answer = self.user(message)
+        importlib.reload(store)
+        row, = store.list_decisions()
+        self.assertEqual(row['selections'], {
+            '1': {'choice': '1a', 'answer_id': answer['id'], 'qualified': True},
+            '2': {'choice': '2a', 'answer_id': answer['id'], 'qualified': False},
+            '3': {'choice': '3a', 'answer_id': answer['id'], 'qualified': False},
+        })
+        self.assertIsNone(row['review_answer_id'])
+        self.assertEqual(store.read_messages(answer['id'] - 1)[0]['text'], message)
+
+    def test_mixed_reply_accepts_old_choice_formats_and_ignores_unrelated_notes(self):
+        question = self.ask()
+        body = '1. a for overnight reviews\n2b, 3a\n\n3d printing belongs in a separate note on page 2.'
+        self.user(f'↪ #{question["id"]} {body}')
+        row, = store.list_decisions()
+        self.assertEqual([pick['choice'] for pick in row['selections'].values()], ['1a', '2b', '3a'])
+        self.assertIsNone(row['review_answer_id'])
+
+    def test_mixed_reply_with_uncertainty_or_conflict_keeps_previous_picks(self):
+        question = self.ask()
+        reply = f'↪ #{question["id"]} '
+        self.user(reply + '1a 2b')
+        previous = store.list_decisions()[0]['selections']
+        for body in (
+            '1b for overnight reviews\n1a\nPlease update the notes.',
+            '1b maybe\n3a\nPlease update the notes.',
+            '1b (I think)\n3a\nPlease update the notes.',
+            '1b, or 1a\n3a\nPlease update the notes.',
+            '1b\n3a\nor b',
+            '1b for overnight reviews\n3a\nI might take 1a instead.',
+            '1b for overnight reviews\nPlease update the notes.\n3a',
+            'The example uses 1b.\n3a',
+        ):
+            with self.subTest(body=body):
+                answer = self.user(reply + body)
+                row, = store.list_decisions()
+                self.assertEqual(row['review_answer_id'], answer['id'])
+                self.assertEqual(row['selections'], previous)
+
     def test_ambiguity_cannot_replace_a_prior_pick(self):
         question = self.ask()
         reply = f'↪ #{question["id"]} '
