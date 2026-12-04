@@ -8,6 +8,9 @@ from agi import gate_reminders
 
 PARTICIPANTS = ("user", "claude", "codex")
 TEXT_LIMITS = {"project": 80, "title": 120, "next_action": 500, "reference": 1000, "result": 1000}
+ITEM_TEXT_LIMIT = 300
+ITEM_OPS = ("item_add", "item_done", "item_move", "item_supersede")
+ITEM_ID = re.compile(r"T([1-9][0-9]{0,11})\.([1-9][0-9]{0,5})")
 INITIAL_FIELDS = frozenset(("project", "title", "owner", "next_action", "next_actor", "due_at", "reference"))
 OPTIONAL_FIELDS = {"remind_next_actor", "asked_id"}
 NAME_LIMIT = 24
@@ -65,6 +68,70 @@ def short_name(value):
     return name
 
 
+def entry_id(todo_id, number):
+    return f"T{todo_id}.{number}"
+
+
+def parse_item_id(value):
+    ""
+    match = ITEM_ID.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        raise ValueError("An item ID looks like T123.3")
+    return int(match[1]), int(match[2])
+
+
+def _item_link(value):
+    if value is None:
+        return
+    if type(value) is int:
+        positive_id(value, "Item link")
+    elif not isinstance(value, str) or not value.strip() or len(value) > TEXT_LIMITS["reference"]:
+        raise ValueError("An item link is a message ID or up to 1000 characters of evidence")
+
+
+def _item_text(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > ITEM_TEXT_LIMIT:
+        raise ValueError(f"An item must contain 1–{ITEM_TEXT_LIMIT} characters")
+
+
+def _validate_item_spec(spec):
+    if not isinstance(spec, dict) or set(spec) != {"text", "link"}:
+        raise ValueError("Invalid to-do item")
+    _item_text(spec["text"])
+    _item_link(spec["link"])
+
+
+def _validate_item_op(op, arg):
+    keys = {"item_add": {"text", "link"}, "item_done": {"item", "result"}, "item_move": {"item", "to"},
+            "item_supersede": {"item", "by", "to"}}[op]
+    if not isinstance(arg, dict) or set(arg) != keys:
+        raise ValueError(f"Invalid {op.replace('_', ' ')}")
+    if op == "item_add":
+        _validate_item_spec(arg)
+        return
+    positive_id(arg["item"], "Item number")
+    if op == "item_done" and (not isinstance(arg["result"], str) or not arg["result"].strip()
+                              or len(arg["result"]) > TEXT_LIMITS["result"]):
+        raise ValueError("An item result must contain 1–1000 characters")
+    if op == "item_move":
+        positive_id(arg["to"], "To-do ID")
+    if op == "item_supersede":
+        positive_id(arg["by"], "Superseding message ID")
+        if arg["to"] is not None:
+            parse_item_id(arg["to"])
+
+
+def event_refs(event):
+    ""
+    changes = event["changes"]
+    refs = [spec["link"] for spec in changes.get("items", ()) if type(spec["link"]) is int]
+    if (arg := changes.get("item_add")) is not None and type(arg["link"]) is int:
+        refs.append(arg["link"])
+    if (arg := changes.get("item_supersede")) is not None:
+        refs.append(arg["by"])
+    return refs
+
+
 def validate_event(event):
     if not isinstance(event, dict) or set(event) != {"actor", "id", "revision", "changes", "request_id"}:
         raise ValueError("Invalid to-do event fields")
@@ -76,7 +143,7 @@ def validate_event(event):
         raise ValueError("A to-do event requires changes")
     if event["id"] is None:
         required = INITIAL_FIELDS | {"source_id"}
-        if event["revision"] is not None or not required <= changes.keys() <= required | OPTIONAL_FIELDS | {"follow_request"}:
+        if event["revision"] is not None or not required <= changes.keys() <= required | OPTIONAL_FIELDS | {"follow_request", "items"}:
             raise ValueError("Adding a to-do requires its source and all initial fields")
         if changes["source_id"] is None:
             if (event["actor"], changes["owner"], changes["next_actor"]) != ("user", "user", "user"):
@@ -88,9 +155,19 @@ def validate_event(event):
     else:
         positive_id(event["id"], "To-do ID")
         positive_id(event["revision"], "To-do revision")
+        if len(changes) == 1 and (op := next(iter(changes))) in ITEM_OPS:
+            _validate_item_op(op, changes[op])
+            return
         if set(changes) != {"result"} and not changes.keys() <= INITIAL_FIELDS | OPTIONAL_FIELDS:
             raise ValueError("Unknown or uneditable to-do field")
+    if "items" in changes:
+        if not isinstance(changes["items"], list):
+            raise ValueError("Items must be a list")
+        for spec in changes["items"]:
+            _validate_item_spec(spec)
     for field, value in changes.items():
+        if field == "items":
+            continue
         if field in TEXT_LIMITS and not (field == "reference" and value is None):
             if not isinstance(value, str) or not value.strip() or len(value) > TEXT_LIMITS[field]:
                 raise ValueError(f"{field} must contain 1–{TEXT_LIMITS[field]} characters")
@@ -157,9 +234,94 @@ def validate_next(event):
     validate_request_id(event["request_id"])
 
 
-def public_item(item, next_todos):
+def _find_item(todos, ident):
+    todo_id, number = parse_item_id(ident)
+    entry = todos.get(todo_id)
+    entries = entry.get("items", ()) if entry is not None else ()
+    return (entry, entries[number - 1]) if number <= len(entries) else (entry, None)
+
+
+def _is_open(todos, entry, seen):
+    ""
+    state = entry["state"]
+    if state == "open":
+        return True
+    if state != "moved":
+        return False
+    if entry["id"] in seen:
+        return True
+    seen.add(entry["id"])
+    _, target = _find_item(todos, entry["moved_to"])
+    return target is None or _is_open(todos, target, seen)
+
+
+def open_items(todos, item):
+    ""
+    return [entry["id"] for entry in item.get("items", ()) if _is_open(todos, entry, set())]
+
+
+def public_item(item, next_todos, todos=None):
     is_next = item["result"] is None and next_todos.get(item["owner"]) == item["id"]
-    return dict(item, name=item.get("name"), project=gate_reminders.display_name(item["project"]), is_next=is_next)
+    entries = [dict(entry) for entry in item.get("items", ())]
+    blocking = open_items(todos, item) if todos is not None else [e["id"] for e in entries if e["state"] == "open"]
+    return dict(item, name=item.get("name"), project=gate_reminders.display_name(item["project"]), is_next=is_next,
+                items=entries, open_items=blocking)
+
+
+def _apply_item_op(todos, prior, event, record):
+    ""
+    changes, actor = event["changes"], event["actor"]
+    op = next(iter(changes))
+    arg = changes[op]
+    entries = [dict(entry) for entry in prior.get("items", ())]
+    stamp = dict(revision=record["id"], updated_at=record["ts"])
+    if op == "item_add":
+        entries.append(dict(id=entry_id(prior["id"], len(entries) + 1), text=arg["text"], link=arg["link"],
+                            state="open"))
+        return {prior["id"]: dict(prior, items=entries, **stamp)}
+    number = arg["item"]
+    if number > len(entries):
+        raise ValueError(f"T{prior['id']} has no item {entry_id(prior['id'], number)}")
+    entry = entries[number - 1]
+    if entry["state"] != "open":
+        raise ValueError(f"{entry['id']} is already {entry['state']}")
+    changed = {}
+    if op == "item_done":
+        entry.update(state="done", result=arg["result"])
+    elif op == "item_supersede":
+        if arg["to"] is not None:
+            if arg["to"] == entry["id"]:
+                raise ValueError("An item cannot replace itself")
+            if _find_item(todos, arg["to"])[1] is None:
+                raise ValueError(f"No item {arg['to']}")
+        entry.update(state="superseded", superseded_by=arg["by"], superseded_to=arg["to"])
+    else:
+        child = todos.get(arg["to"])
+        if child is None or child["result"] is not None or child["id"] == prior["id"]:
+            raise ValueError("An item can move only to another open to-do")
+        landed = entry_id(child["id"], len(child.get("items", ())) + 1)
+        entry.update(state="moved", moved_to=landed)
+        child_entries = [dict(other) for other in child.get("items", ())]
+        child_entries.append(dict(id=landed, text=entry["text"], link=entry["link"], state="open",
+                                  moved_from=entry["id"]))
+        changed[child["id"]] = dict(child, items=child_entries, **stamp)
+    changed[prior["id"]] = dict(prior, items=entries, **stamp)
+    return changed
+
+
+def check_event(todos, event):
+    ""
+    prior = todos.get(event["id"])
+    changes = event["changes"]
+    if prior is None:
+        return
+    if len(changes) == 1 and (op := next(iter(changes))) in ITEM_OPS:
+        _apply_item_op(todos, prior, event, {"id": 0, "ts": ""})
+    elif "result" in changes:
+        blocking = open_items(todos, prior)
+        if blocking:
+            raise ValueError(f"T{prior['id']} still has open items: {', '.join(blocking)}. "
+                             "Mark each done, move it or supersede it with the message that decided it.")
 
 
 def apply_event(items, record):
@@ -168,11 +330,20 @@ def apply_event(items, record):
     changes = event["changes"]
     if item_id is None:
         item_id = record["id"]
-        item = dict(changes, id=item_id, created_at=record["ts"], result=None)
+        specs = changes.get("items", ())
+        entries = [dict(id=entry_id(item_id, number), text=spec["text"], link=spec["link"], state="open")
+                   for number, spec in enumerate(specs, 1)]
+        item = dict({key: value for key, value in changes.items() if key != "items"},
+                    id=item_id, created_at=record["ts"], result=None, items=entries)
     else:
         prior = items.get(item_id)
         if prior is None or prior["revision"] != event["revision"] or prior["result"] is not None:
             raise ValueError(f"Invalid to-do revision for #{item_id}")
+        check_event(items, event)
+        if len(changes) == 1 and next(iter(changes)) in ITEM_OPS:
+            changed = _apply_item_op(items, prior, event, record)
+            items.update(changed)
+            return changed[item_id]
         if record.get("todo_ready") and (
                 not prior.get("wait_for") or changes["next_actor"] != prior["owner"]):
             raise ValueError(f"Invalid to-do readiness for #{item_id}")

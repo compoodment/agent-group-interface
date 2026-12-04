@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import re
 import shlex
 import sys
 import time
@@ -15,6 +16,30 @@ def _todo_parser(commands):
     actions = parser.add_subparsers(dest="todo_action", required=True)
     listing = actions.add_parser("list", help="List open commitments")
     listing.add_argument("--all", action="store_true", help="Include completed commitments")
+    show = actions.add_parser("show", help="Show one to-do, open or finished, with its items")
+    show.add_argument("id", type=int)
+    item = actions.add_parser("item", help="Add or tick a to-do's checklist items")
+    item_actions = item.add_subparsers(dest="item_action", required=True)
+    for name, text in (("add", "Add an item to an open to-do"), ("done", "Tick an item done"),
+                       ("move", "Move an item to another open to-do"),
+                       ("supersede", "Close an item a newer decision replaced")):
+        command = item_actions.add_parser(name, help=text)
+        command.add_argument("--as", dest="actor", choices=todo.PARTICIPANTS, required=True)
+        command.add_argument("--revision", type=int, help="Current revision; default is the latest")
+        command.add_argument("--request-id", help="Stable ID for retrying the same operation")
+        if name == "add":
+            command.add_argument("id", type=int, help="To-do ID")
+            command.add_argument("text", metavar="TEXT[@MSG]", help="Item text, optionally ending @message-id")
+        else:
+            command.add_argument("id", metavar="ITEM", help="Item ID such as T123.3")
+        if name == "done":
+            command.add_argument("--result", required=True, help="Outcome and where it is")
+        if name == "move":
+            command.add_argument("--to", type=int, required=True, metavar="TODO_ID")
+        if name == "supersede":
+            command.add_argument("--by", type=int, required=True, metavar="MSG",
+                                 help="Message where the newer decision was made")
+            command.add_argument("--to", metavar="ITEM", help="Item that replaces it, if any")
     ready = actions.add_parser("ready", help="List an agent's ready to-do IDs and revisions")
     ready.add_argument("--as", dest="actor", choices=store.AGENTS, required=True)
     ready.add_argument("--until-done", action="store_true", help="Read only work under the active marked request")
@@ -33,6 +58,8 @@ def _todo_parser(commands):
         command.add_argument("--as", dest="actor", choices=todo.PARTICIPANTS, required=True)
         command.add_argument("--request-id", help="Stable ID for retrying the same operation")
         if action == "add":
+            command.add_argument("--item", action="append", default=[], metavar="TEXT[@MSG]",
+                                 help="A checklist item, ending @message-id for its link; repeatable")
             command.add_argument("--source", type=int, required=True, help="Source chat message id")
             command.add_argument("--follow-request", action="store_true", default=argparse.SUPPRESS,
                                  help="Follow the claim and completion of the source request")
@@ -69,9 +96,31 @@ def _todo_parser(commands):
                                      action="store_const", const=None, default=argparse.SUPPRESS)
 
 
+def _item_text(value):
+    ""
+    match = re.fullmatch(r"(.*\S)\s*@([1-9][0-9]*)", value, re.DOTALL)
+    return (match[1], int(match[2])) if match else (value, None)
+
+
+def _item_command(args):
+    options = dict(revision=args.revision, request_id=args.request_id)
+    if args.item_action == "add":
+        text, link = _item_text(args.text)
+        return store.add_todo_item(args.actor, args.id, text, link=link, **options)
+    if args.item_action == "done":
+        return store.finish_todo_item(args.actor, args.id, args.result, **options)
+    if args.item_action == "move":
+        return store.move_todo_item(args.actor, args.id, args.to, **options)
+    return store.supersede_todo_item(args.actor, args.id, args.by, to_item=args.to, **options)
+
+
 def _todo_command(args):
     if args.todo_action == "list":
         return store.list_todos(include_done=args.all)
+    if args.todo_action == "show":
+        return store.get_todo(args.id)
+    if args.todo_action == "item":
+        return _item_command(args)
     if args.todo_action == "ready":
         return store.ready_todos(args.actor, until_done=args.until_done)
     if args.todo_action == "add-personal":
@@ -92,7 +141,8 @@ def _todo_command(args):
     if getattr(args, "clear_wait", False):
         fields["wait_for"] = None
     if args.todo_action == "add":
-        return store.add_todo(args.actor, args.source, request_id=args.request_id, **fields)
+        items = [dict(zip(("text", "link"), _item_text(value))) for value in args.item]
+        return store.add_todo(args.actor, args.source, request_id=args.request_id, items=items, **fields)
     return store.update_todo(args.actor, args.id, args.revision, request_id=args.request_id, **fields)
 
 

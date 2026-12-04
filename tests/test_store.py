@@ -1091,6 +1091,16 @@ class TodoItemTests(StoreFixture):
         self.assertEqual(closed['open_items'], [])
         self.assertEqual(self.states(closed)[old], 'superseded')
 
+    def test_finishing_the_request_does_not_close_a_following_to_do_with_open_items(self):
+        request = self.user('Check every point')['id']
+        store.take_task('codex', request)
+        following = store.add_todo('codex', request, 'AGI', 'Linked check', 'codex', 'Check it',
+                                   follow_request=True, items=['point one'])
+        store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        self.assertIsNone(store.get_todo(following['id'])['result'])
+        row = store.finish_todo_item('codex', following['items'][0]['id'], 'Checked')
+        self.assertEqual(store.complete_todo('codex', row['id'], row['revision'], 'Done')['result'], 'Done')
+
     def test_to_dos_without_items_and_replay_keep_working(self):
         source = self.user('plain')
         plain = store.add_todo('claude', source['id'], 'AGI', 'Plain', 'claude', 'Do it')
