@@ -768,13 +768,14 @@ def _summary(messages):
                           task_helpers=dict(old["task_helpers"]), task_actions=dict(old["task_actions"]),
                           next_todos=dict(old["next_todos"]), decisions=dict(old["decisions"]),
                           todo_answers=dict(old["todo_answers"]), task_names=dict(old["task_names"]),
-                          todo_pauses=dict(old["todo_pauses"]), resumed_checks=dict(old["resumed_checks"]))
+                          todo_pauses=dict(old["todo_pauses"]), resumed_checks=dict(old["resumed_checks"]),
+                          resumed_triage=dict(old["resumed_triage"]))
             tail = messages[len(previous[0]):]
         else:
             result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
                       "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
                       "todo_checks": {}, "task_helpers": {}, "task_actions": {}, "next_todos": {}, "decisions": {},
-                      "todo_answers": {}, "task_names": {}, "todo_pauses": {}, "resumed_checks": {}}
+                      "todo_answers": {}, "task_names": {}, "todo_pauses": {}, "resumed_checks": {}, "resumed_triage": {}}
             tail = messages
         now = time.time()
         helpers = result["task_helpers"]
@@ -795,6 +796,7 @@ def _summary(messages):
                 prior_due = items.get(message["todo_event"]["id"], {}).get("due_at")
                 item = todo.apply_event(items, message)
                 todo_answers.pop(item["id"], None)
+                result["resumed_triage"].pop(item["id"], None)
                 if "item_move" in message["todo_event"]["changes"]:
                     todo_answers.pop(message["todo_event"]["changes"]["item_move"]["to"], None)
                 if item["due_at"] is None or item["result"] is not None:
@@ -924,10 +926,15 @@ def _apply_todo_pause(summary, message):
         raise ValueError(f"Unknown to-do hold #{event['resume']}")
     hold = previous["todo_pause"]
     released_at = _timestamp(message, 0)
-    for number, schedule in summary["todo_checks"].items():
-        item = summary["todos"][number]
-        if item["due_at"] <= released_at and _hold_matches(hold, item) and not _todo_held(item, summary):
+    for number, item in summary["todos"].items():
+        if item["result"] is not None or not _hold_matches(hold, item) or _todo_held(item, summary):
+            continue
+        schedule = summary["todo_checks"].get(number)
+        if schedule is not None and item["due_at"] <= released_at:
             summary["resumed_checks"][number] = schedule
+        elif item["due_at"] is None and item["next_actor"] is None and not item.get("wait_for"):
+
+            summary["resumed_triage"][number] = message["id"]
 
 
 def _refresh_following_todos(summary, task_id, event):
@@ -953,6 +960,7 @@ def _refresh_following_todos(summary, task_id, event):
         if summary["next_todos"].get(item["owner"]) == number:
             del summary["next_todos"][item["owner"]]
         summary["todo_answers"].pop(number, None)
+        summary["resumed_triage"].pop(number, None)
         items[number] = dict(changed, revision=event["id"], updated_at=event["ts"])
 
 
@@ -2786,14 +2794,18 @@ def _idle_nudge_target(agent, messages, summary, now, triage_through):
 
     ready = _ordered_ready_work(agent, summary, now)
     if not ready:
-        parked = [item for item in summary["todos"].values()
-                  if item["owner"] == agent and item["result"] is None and item["next_actor"] is None
-                  and item["due_at"] is None and not item.get("wait_for")
-                  and item["revision"] > triage_through and _todo_can_dispatch(item, summary)]
+        parked = {}
+        for item in summary["todos"].values():
+            if (item["owner"] != agent or item["result"] is not None or item["next_actor"] is not None
+                    or item["due_at"] is not None or item.get("wait_for") or not _todo_can_dispatch(item, summary)):
+                continue
+            revision = max(item["revision"], summary["resumed_triage"].get(item["id"], 0))
+            if revision > triage_through:
+                parked[item["id"]] = revision
         if not parked:
             return None
-        revision = max(item["revision"] for item in parked)
-        ids = ", ".join(f"T{item['id']}" for item in sorted(parked, key=lambda item: item["id"]))
+        revision = max(parked.values())
+        ids = ", ".join(f"T{number}" for number in sorted(parked))
         lines = [f"@{agent} The ready list is empty.", f"Unassigned to-dos to review: {ids}.",
                  "Give each a next actor, record what it waits for, or close it if the work is done."]
         return lines, {"idle_triage": dict(owner=agent, through=revision)}, revision

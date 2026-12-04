@@ -854,6 +854,28 @@ class TodoTests(StoreFixture):
         digest, = [record for record in store.item_history("todo", item["id"]) if "todo_check" in record]
         self.assertEqual(digest["todo_check"]["checks"][0]["id"], item["id"])
 
+    def test_scoped_pause_resumed_triage_keeps_older_unassigned_work_visible(self):
+        membership.observe("claude", "session-a")
+        revision = membership.request_join("claude", "session-a")["revision"]
+        turn = ("claude", "stop_hook", "session-a", revision)
+        held = self.add_item()
+        source = self.user("Review this separate item when available")
+        later = store.add_todo("claude", source["id"], "AGI", "Other project", "claude", "Check this")
+        hold = store.pause_todos("Pause the earlier item", project="Editor")
+        token = store.observe_working_turn(*turn)["token"]
+        store.record_turn_end(*turn, ends=token)
+        notice, = store.dispatch_idle_nudges()
+        self.assertIn(f"T{later['id']}", notice["text"])
+        self.assertNotIn(f"T{held['id']}", notice["text"])
+        store.resume_todos(hold["id"])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*turn)["token"]
+        store.record_turn_end(*turn, ends=token)
+        notice, = store.dispatch_idle_nudges()
+        self.assertIn(f"T{held['id']}", notice["text"])
+        self.assertNotIn(f"T{later['id']}", notice["text"])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
     def test_timed_todo_interrupted_dispatch_retries_and_concurrent_listeners_do_not_duplicate(self):
         when = time.time()
         item = self.add_item(due_at=when)
