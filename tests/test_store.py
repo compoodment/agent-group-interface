@@ -698,6 +698,162 @@ class TodoTests(StoreFixture):
         self.assertTrue(store.addressed_to(notice, 'user'))
         self.assertFalse(store.addressed_to(notice, 'claude'))
 
+    def test_scoped_pause_digests_due_checks_after_transfer_restart_and_global_resume(self):
+        clock = self.policy_clock()
+        now = clock.return_value
+        deadline = now + 60
+        transferred = self.add_item(due_at=deadline, next_actor="claude")
+        retained = self.add_item(due_at=deadline, next_actor="claude")
+        pending = self.add_item(due_at=deadline + 600, next_actor="claude")
+        source = self.user("Check both projects")
+        incoming = store.add_todo("codex", source["id"], "Editor", "Review the update", "codex", "Check it", due_at=deadline)
+        unrelated = store.add_todo("claude", source["id"], "AGI", "Check the release", "claude", "Check it",
+                                   due_at=deadline, next_actor="claude")
+        store.take_task("claude", source["id"], until_done="Editor")
+        store.set_next_todo("claude", retained["id"])
+        pause = store.pause_todos("Waiting for the preview", project="  ediTOR ")
+        self.assertEqual(store.pause_todos("Waiting for the preview", project="EDITOR"), pause)
+        self.assertEqual(store.guard_status()["mode"], "normal")
+        self.assertEqual(store.list_todo_pauses(), [pause])
+
+        clock.return_value = deadline
+        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": source["id"], "todos": []})
+        self.assertEqual([item["id"] for item in store.ready_todos("claude")["todos"]], [unrelated["id"]])
+        ordinary, = store.dispatch_due_reminders()
+        self.assertEqual(ordinary["todo_check"]["id"], unrelated["id"])
+        self.assertIsNone(store.next_reminder_deadline())
+        self.assertEqual(store.get_todo(retained["id"])["due_at"], deadline)
+        self.assertTrue(store.get_todo(retained["id"])["is_next"])
+
+        moved = store.update_todo("user", transferred["id"], transferred["revision"], owner="codex", next_actor="codex")
+        store.set_policy("paused")
+        importlib.reload(store)
+        self.enterContext(mock.patch.object(store, "datetime", PolicyClock))
+        self.assertEqual(store.list_todo_pauses(), [pause])
+        resumed = store.resume_todos(pause["id"])
+        self.assertEqual(store.resume_todos(pause["id"]), resumed)
+        self.assertEqual(store.list_todo_pauses(), [])
+        self.assertEqual(store.guard_status()["mode"], "paused")
+        self.assertEqual(store.dispatch_due_reminders(), [])
+
+        importlib.reload(store)
+        self.enterContext(mock.patch.object(store, "datetime", PolicyClock))
+        store.resume_policy()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            batches = list(pool.map(lambda _: store.dispatch_due_reminders(), range(2)))
+        notices = {notice["todo_check"]["recipient"]: notice for batch in batches for notice in batch}
+        self.assertEqual(sum(map(len, batches)), 2)
+        self.assertEqual(set(notices), {"codex", "claude"})
+        checks = notices["codex"]["todo_check"]["checks"]
+        self.assertEqual([check["id"] for check in checks], [transferred["id"], incoming["id"]])
+        self.assertEqual(checks[0], dict(id=moved["id"], schedule_revision=transferred["revision"],
+                                         owner="codex", due_at=deadline))
+        self.assertEqual([check["id"] for check in notices["claude"]["todo_check"]["checks"]], [retained["id"]])
+        self.assertTrue(store.addressed_to(notices["codex"], "codex"))
+        self.assertFalse(store.addressed_to(notices["codex"], "claude"))
+        self.assertIn(notices["codex"], store.item_history("todo", transferred["id"]))
+        self.assertEqual(store.get_todo(transferred["id"]), moved)
+        self.assertEqual(store.dispatch_due_reminders(), [])
+        self.assertEqual(store.next_reminder_deadline(), pending["due_at"])
+        future, = store.dispatch_due_reminders(now=pending["due_at"])
+        self.assertEqual(future["todo_check"]["id"], pending["id"])
+
+    def test_scoped_pause_overlapping_lane_holds_checks_answers_and_prerequisites(self):
+        clock = self.policy_clock()
+        deadline = clock.return_value + 30
+        source = self.user("Waiting for my answer")
+        prerequisite = self.add_item()
+        waiting = self.add_item(wait_for=f"todo:{prerequisite['id']}")
+        answer = store.add_todo("claude", source["id"], "Editor", "Get the answer", "claude", "Check the reply",
+                                due_at=deadline, next_actor="user", remind_next_actor=True)
+        cleared = self.add_item(due_at=deadline)
+        overlap = store.pause_todos("Pause the project", project="Editor")
+        lane = store.pause_todos("Pause the preview lane", lane="Windows previews",
+                                 todo_ids=[answer["id"], waiting["id"], cleared["id"]])
+        self.user(f"↪ #{source['id']} Here is the answer")
+        store.complete_todo("claude", prerequisite["id"], prerequisite["revision"], "Prerequisite complete")
+        store.update_todo("claude", cleared["id"], cleared["revision"], due_at=None)
+        clock.return_value = deadline
+        store.resume_todos(overlap["id"])
+        self.assertEqual(store.dispatch_due_reminders(), [])
+        self.assertEqual(store.dispatch_todo_answers(), [])
+        self.assertEqual(store.dispatch_todo_waiters(), [])
+        self.assertEqual(store.get_todo(waiting["id"])["wait_for"], f"todo:{prerequisite['id']}")
+        self.assertIsNone(store.next_reminder_deadline())
+        store.resume_todos(lane["id"])
+        digest, = store.dispatch_due_reminders()
+        check, = digest["todo_check"]["checks"]
+        self.assertEqual(check["id"], answer["id"])
+        self.assertEqual(check["owner"], "claude")
+        self.assertEqual(check["recipient"], "user")
+        self.assertTrue(store.addressed_to(digest, "user"))
+        self.assertFalse(store.addressed_to(digest, "claude"))
+        cue, = store.dispatch_todo_answers()
+        self.assertEqual(cue["todo_answer"]["id"], answer["id"])
+        ready, = store.dispatch_todo_waiters()
+        self.assertEqual(ready["todo_event"]["id"], waiting["id"])
+
+    def test_scoped_pause_cli_keeps_global_pause_separate_and_rejects_bad_lanes(self):
+        from agi import cli as entrypoint
+
+        item = self.add_item(next_actor="claude")
+        def cli(*args, expected=0):
+            output, error = io.StringIO(), io.StringIO()
+            with mock.patch.object(sys, "stdout", output), mock.patch.object(sys, "stderr", error):
+                try:
+                    status = entrypoint.main(args)
+                except SystemExit as exit_status:
+                    status = exit_status.code
+            self.assertEqual(status, expected, error.getvalue())
+            return json.loads(output.getvalue()) if expected == 0 else None
+
+        hold = cli("todo", "pause", "--lane", "Windows previews", "--todo-id", str(item["id"]), "--reason", "Paused")
+        self.assertEqual(cli("todo", "pauses"), [hold])
+        self.assertEqual(cli("todo", "ready", "--as", "claude")["todos"], [])
+        before = store.last_id()
+        for args in [("--lane", "Empty"), ("--lane", "Unknown", "--todo-id", str(item["revision"] - 1)),
+                     ("--project", "Editor", "--todo-id", str(item["id"]))]:
+            cli("todo", "pause", *args, "--reason", "Invalid", expected=1)
+        self.assertEqual(store.last_id(), before)
+        self.assertEqual(cli("pause")["mode"], "paused")
+        self.assertEqual(cli("todo", "resume", str(hold["id"]))["id"], hold["id"])
+        self.assertEqual(cli("guard")["mode"], "paused")
+        self.assertEqual(cli("resume")["mode"], "normal")
+        self.assertEqual(cli("todo", "ready", "--as", "claude")["todos"][0]["id"], item["id"])
+
+    def test_scoped_pause_digest_survives_a_lost_receipt_and_suppresses_the_idle_nudge(self):
+        clock = self.policy_clock()
+        due_at = clock.return_value + 30
+        membership.observe("claude", "session-a")
+        revision = membership.request_join("claude", "session-a")["revision"]
+        turn = ("claude", "stop_hook", "session-a", revision)
+        item = self.add_item(due_at=due_at, next_actor="claude")
+        store.set_next_todo("claude", item["id"])
+        hold = store.pause_todos("Pause previews", project="Editor")
+        token = store.observe_working_turn(*turn)["token"]
+        clock.return_value = due_at
+        store.record_turn_end(*turn, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        store.resume_todos(hold["id"])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+        write = store._write_record
+        def lose_reply(*args, **kwargs):
+            record = write(*args, **kwargs)
+            if kwargs.get("todo_check", {}).get("checks"):
+                raise OSError("Lost the reply after writing the digest")
+            return record
+
+        with mock.patch.object(store, "_write_record", side_effect=lose_reply):
+            with self.assertRaisesRegex(OSError, "after writing"):
+                store.dispatch_due_reminders()
+        importlib.reload(store)
+        self.enterContext(mock.patch.object(store, "datetime", PolicyClock))
+        self.assertEqual(store.dispatch_due_reminders(), [])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        digest, = [record for record in store.item_history("todo", item["id"]) if "todo_check" in record]
+        self.assertEqual(digest["todo_check"]["checks"][0]["id"], item["id"])
+
     def test_timed_todo_interrupted_dispatch_retries_and_concurrent_listeners_do_not_duplicate(self):
         when = time.time()
         item = self.add_item(due_at=when)
