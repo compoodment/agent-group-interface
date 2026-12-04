@@ -241,23 +241,22 @@ def _find_item(todos, ident):
     return (entry, entries[number - 1]) if number <= len(entries) else (entry, None)
 
 
-def _is_open(todos, entry, seen):
+def _is_open(todos, entry):
     ""
-    state = entry["state"]
-    if state == "open":
-        return True
-    if state != "moved":
-        return False
-    if entry["id"] in seen:
-        return True
-    seen.add(entry["id"])
-    _, target = _find_item(todos, entry["moved_to"])
-    return target is None or _is_open(todos, target, seen)
+    seen = set()
+    while entry["state"] == "moved":
+        if entry["id"] in seen:
+            return True
+        seen.add(entry["id"])
+        _, entry = _find_item(todos, entry["moved_to"])
+        if entry is None:
+            return True
+    return entry["state"] == "open"
 
 
 def open_items(todos, item):
     ""
-    return [entry["id"] for entry in item.get("items", ()) if _is_open(todos, entry, set())]
+    return [entry["id"] for entry in item.get("items", ()) if _is_open(todos, entry)]
 
 
 def public_item(item, next_todos, todos=None):
@@ -289,11 +288,18 @@ def _apply_item_op(todos, prior, event, record):
     if op == "item_done":
         entry.update(state="done", result=arg["result"])
     elif op == "item_supersede":
-        if arg["to"] is not None:
-            if arg["to"] == entry["id"]:
-                raise ValueError("An item cannot replace itself")
-            if _find_item(todos, arg["to"])[1] is None:
-                raise ValueError(f"No item {arg['to']}")
+        if type(entry["link"]) is int and arg["by"] <= entry["link"]:
+            raise ValueError("Superseding an item requires a later decision than its linked message")
+        seen = {entry["id"]}
+        target = arg["to"]
+        while target is not None:
+            if target in seen:
+                raise ValueError("Replacing this item would make a cycle")
+            seen.add(target)
+            _, replacement = _find_item(todos, target)
+            if replacement is None:
+                raise ValueError(f"No item {target}")
+            target = replacement.get("moved_to") or replacement.get("superseded_to")
         entry.update(state="superseded", superseded_by=arg["by"], superseded_to=arg["to"])
     else:
         child = todos.get(arg["to"])

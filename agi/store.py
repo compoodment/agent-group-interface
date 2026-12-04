@@ -1911,7 +1911,9 @@ def _write_todo(actor, item_id, revision, changes, request_id):
         changes["next_actor"] = None
     event = dict(actor=actor, id=item_id, revision=revision, changes=changes, request_id=request_id)
     name_only = item_id is not None and name is not None and not changes
-    if not name_only:
+    implicit_item_revision = (item_id is not None and revision is None
+                              and len(changes) == 1 and next(iter(changes)) in todo.ITEM_OPS)
+    if not name_only and not implicit_item_revision:
         todo.validate_event(event)
     if wait is not _UNCHANGED_WAIT and wait is not None:
         kind, project, target = todo.wait_target(wait)
@@ -1925,7 +1927,7 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 prior = record.get("todo_event")
                 if prior is None or prior["request_id"] != request_id:
                     continue
-                expected = event
+                expected = dict(event, revision=prior["revision"]) if implicit_item_revision else event
                 if name_only:
                     previous = _summary(messages[:index])["todos"].get(item_id)
                     if previous is not None:
@@ -1938,6 +1940,13 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 return todo.public_item(at_write["todos"][item_id or record["id"]], at_write["next_todos"], at_write["todos"])
         summary = _summary(messages)
         items = summary["todos"]
+        if implicit_item_revision:
+            current = items.get(item_id)
+            if current is None:
+                raise ValueError(f"No to-do #{item_id}")
+            revision = current["revision"]
+            event["revision"] = revision
+            todo.validate_event(event)
         for ref in todo.event_refs(event):
             cited = _record_at(messages, ref)
             if cited is None or cited["kind"] != "msg" or cited["sender"] == "system":
@@ -2049,24 +2058,14 @@ def complete_todo(actor, todo_id, revision, result, *, request_id=None):
 
 def _item_operation(actor, item_ref, revision, build, request_id):
     todo_id, number = todo.parse_item_id(item_ref)
-    if revision is None:
-        with _locked():
-            current = _summary(_records())["todos"].get(todo_id)
-        if current is None:
-            raise ValueError(f"No to-do #{todo_id}")
-        revision = current["revision"]
     return _write_todo(actor, todo_id, revision, build(number), request_id)
 
 
 def add_todo_item(actor, todo_id, text, *, link=None, revision=None, request_id=None):
     ""
     todo.positive_id(todo_id, "To-do ID")
-    with _locked():
-        current = _summary(_records())["todos"].get(todo_id)
-    if current is None:
-        raise ValueError(f"No to-do #{todo_id}")
-    revision = current["revision"] if revision is None else revision
-    link = current["source_id"] if link is None else link
+    if link is None:
+        link = get_todo(todo_id)["source_id"]
     return _write_todo(actor, todo_id, revision, {"item_add": dict(text=text, link=link)}, request_id)
 
 

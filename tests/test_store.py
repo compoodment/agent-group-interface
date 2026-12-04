@@ -1091,6 +1091,36 @@ class TodoItemTests(StoreFixture):
         self.assertEqual(closed['open_items'], [])
         self.assertEqual(self.states(closed)[old], 'superseded')
 
+    def test_retrying_an_item_command_with_an_implicit_revision_returns_the_saved_result(self):
+        row = self.make('first')
+        request = 'd1742c86382d49a5bd911dbea21022fa'
+        added = store.add_todo_item('claude', row['id'], 'second', request_id=request)
+        retried = store.add_todo_item('claude', row['id'], 'second', request_id=request)
+        self.assertEqual(retried, added)
+        self.assertEqual(len(store.get_todo(row['id'])['items']), 2)
+        with self.assertRaisesRegex(ValueError, 'different change'):
+            store.add_todo_item('claude', row['id'], 'third', request_id=request)
+        request = 'deef07d399004d5cb1b308887a70b0bd'
+        closed = store.finish_todo_item('claude', row['items'][0]['id'], 'checked', request_id=request)
+        retried = store.finish_todo_item('claude', row['items'][0]['id'], 'checked', request_id=request)
+        self.assertEqual(retried, closed)
+
+    def test_the_original_request_cannot_be_its_own_superseding_decision(self):
+        row = self.make('keep the resolution')
+        entry = row['items'][0]['id']
+        with self.assertRaisesRegex(ValueError, 'later decision'):
+            store.supersede_todo_item('claude', entry, self.request['id'])
+        self.assertEqual(self.states(store.get_todo(row['id']))[entry], 'open')
+
+    def test_replacement_items_cannot_point_back_to_the_item_they_replaced(self):
+        row = self.make('old resolution rule', 'new resolution rule')
+        old, replacement = (entry['id'] for entry in row['items'])
+        decision = self.user('use the new resolution rule')
+        row = store.supersede_todo_item('claude', old, decision['id'], to_item=replacement)
+        with self.assertRaisesRegex(ValueError, 'cycle'):
+            store.supersede_todo_item('claude', replacement, decision['id'], to_item=old)
+        self.assertEqual(self.states(store.get_todo(row['id']))[replacement], 'open')
+
     def test_finishing_the_request_does_not_close_a_following_to_do_with_open_items(self):
         request = self.user('Check every point')['id']
         store.take_task('codex', request)
