@@ -24,6 +24,10 @@ STATUS_EVERY = 2
 NOTE_SECONDS = 20
 
 
+
+GATE_OUTCOMES = {"integrated": ("✓ Passed", "panel"), "passed": ("✓ Passed", "panel"),
+                 "failed": ("✗ Failed", "error"), "busy": ("– Busy", "dim")}
+
 class Writer(threading.Thread):
     ""
 
@@ -715,10 +719,9 @@ class Screen(Renderer, Composer):
         if last:
             rows.append(("Last runs", "dim", composer.UNTIL_KEY))
             for project, run in sorted(last.items()):
-                word = "✓ Passed" if run["outcome"] == "integrated" else "✗ Failed"
+                word, kind = GATE_OUTCOMES.get(run["outcome"], GATE_OUTCOMES["failed"])
                 when = panel_style.friendly(run["finished_at"])
-                rows.append((f"{project}\t{word} · {when}",
-                             "panel" if run["outcome"] == "integrated" else "error", composer.UNTIL_KEY))
+                rows.append((f"{project}\t{word} · {when}", kind, composer.UNTIL_KEY))
         if len(rows) == 1:
             rows.append(("Integration status unavailable", "dim", composer.UNTIL_KEY))
         changed = rows != self.gate_board
@@ -748,7 +751,7 @@ class Screen(Renderer, Composer):
             fields += [("Since", panel_style.friendly(since))] * (since is not None)
         fields.append(("Next", ", ".join(queued) if queued else "nobody waiting"))
         if run:
-            fields.append(("Last", ("passed" if run["outcome"] == "integrated" else "failed")
+            fields.append(("Last", GATE_OUTCOMES.get(run["outcome"], GATE_OUTCOMES["failed"])[0][2:].lower()
                            + f" · {panel_style.friendly(run['finished_at'])} · took {duration(run['duration'])}"))
             fields.append(("Of", run["branch"] + (f" {run['commit'][:9]}" if run.get("commit") else "")))
         for label, text in fields:

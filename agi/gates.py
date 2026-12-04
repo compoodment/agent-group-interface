@@ -26,6 +26,7 @@ ACTIVE = {
 FINISHED = ("integrated", "failed")
 LAPTOP = "Laptop"
 LAPTOP_ACTIVE = ("waiting", "running")
+LAPTOP_OUTCOMES = ("passed", "failed", "busy")
 SHOWN_TEXT = 60
 
 
@@ -210,7 +211,8 @@ def receipts(main):
         result.append(dict(project=row["project"], id=row["run_id"], outcome=row["state"], branch=row["branch"],
                            commit=row["candidate"], finished_at=row["updated_at"],
                            duration=row["updated_at"] - row["started_at"]))
-    return result
+    laptop = _laptop_last(_projects(main)[1][1])
+    return result + [laptop] * (laptop is not None)
 
 
 def _shown(value):
@@ -222,21 +224,40 @@ def _moment(value):
     return float(value) if type(value) in (int, float) and 0 <= value <= 253402300799 else None
 
 
+def _laptop_started(record):
+    ""
+    return _moment(record.get("running_at")) or _moment(record.get("updated_at")) or _moment(record.get("started_at")) or 0
+
+
 def _laptop_row(common, boot_id):
     ""
     records = _live_status(common / "laptop-status", boot_id, LAPTOP_ACTIVE)
-    running = sorted((record for record in records if record["state"] == "running"),
-                     key=lambda record: (_moment(record.get("running_at")) or _moment(record.get("started_at")) or 0,
-                                         record["run_id"]))
-    active = running[0] if running else None
+    running = [record for record in records if record["state"] == "running"]
+    active = max(running, key=lambda record: (_laptop_started(record), record["run_id"]), default=None)
     detail, stage = (), "Idle"
     if active is not None:
-        since = _moment(active.get("running_at")) or _moment(active.get("started_at"))
-        detail = (_shown(active["branch"]), _shown(active.get("filter")), _shown(active.get("agent")), since)
+        detail = (_shown(active["branch"]), _shown(active.get("filter")), _shown(active.get("agent")),
+                  _laptop_started(active) or None)
         stage = "Running"
-    queued = tuple(sorted(_shown(record["branch"]) for record in records if record is not active))
+    queued = tuple(sorted(_shown(record["branch"]) for record in records if record["state"] == "waiting"))
     return (LAPTOP, stage, detail, queued)
 
+
+def _laptop_last(common):
+    ""
+    best = None
+    for record in _status_records(common / "laptop-status"):
+        started, updated = _moment(record.get("running_at") or record.get("started_at")), _moment(record.get("updated_at"))
+        if (record["state"] != "finished" or record.get("outcome") not in LAPTOP_OUTCOMES
+                or started is None or updated is None or started > updated):
+            continue
+        candidate = record.get("candidate")
+        run = dict(project=LAPTOP, id=record["run_id"], outcome=record["outcome"], branch=_shown(record["branch"]),
+                   commit=candidate if isinstance(candidate, str) and CANDIDATE.fullmatch(candidate) else None,
+                   finished_at=updated, duration=updated - started)
+        if best is None or (run["finished_at"], run["id"]) > (best["finished_at"], best["id"]):
+            best = run
+    return best
 
 def snapshot(main):
     ""

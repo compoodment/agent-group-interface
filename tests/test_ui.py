@@ -2550,6 +2550,23 @@ class TaskTests(unittest.TestCase):
             self.assertIn(line, shown)
         self.assertTrue(any(line.startswith("Since   ") for line in shown))
 
+        for outcome, word, row in (("passed", "passed", "Laptop\t✓ Passed · "), ("failed", "failed", "Laptop\t✗ Failed · "),
+                                   ("busy", "busy", "Laptop\t– Busy · ")):
+            screen.gate_receipts = [{"project": "Laptop", "id": "r", "outcome": outcome, "branch": "claude/ruler-guides",
+                                     "commit": "ff2b4ae680ca0123", "finished_at": time.time() - 90, "duration": 75.0}]
+            screen.notes = screen.gate_board = [("Checking integration gates…", "dim", None)]
+            screen.panel_state = None
+            screen.apply_gates(running)
+            shown = [text for text, _, _ in screen.notes]
+            self.assertTrue(any(text.startswith(row) for text in shown), shown)
+            self.assertEqual(shown[shown.index("Last runs") + 1].split("\t")[0], "Laptop")
+            while screen.notes[screen.pick][0].split("\t")[0] != "Laptop":
+                screen.pick_key(curses.KEY_DOWN)
+            self.assertTrue(screen.pick_key("\r"))
+            shown = [text for text, _, _ in screen.notes]
+            self.assertTrue(any(line.startswith(f"Last    {word} · ") and line.endswith("took 1m") for line in shown), shown)
+            self.assertIn("Of      claude/ruler-guides ff2b4ae68", shown)
+
     def test_a_personal_to_do_has_no_source_to_go_to(self):
 
         import time
