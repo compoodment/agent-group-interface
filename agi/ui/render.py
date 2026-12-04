@@ -1139,7 +1139,10 @@ class Renderer:
                     (f" · {duration(now - since)}" if since else "")
                 attr = self.attr[agent]
             elif state == "unknown" and info.get("reachable"):
-                text = f"○ {agent} connected" + (f" · {task}" if task else "")
+
+
+                text = f"○ {agent} idle" + (f" · {task}" if task else "") + \
+                    (f" · {duration(now - since)}" if since else "")
                 attr = self.attr["dim"]
             elif info.get("reachable", state in ("idle", "listening")):
                 text = f"○ {agent} waiting · {task}" if task else f"○ {agent} idle"

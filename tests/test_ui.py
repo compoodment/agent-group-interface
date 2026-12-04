@@ -409,7 +409,21 @@ class MentionAndActivityTests(unittest.TestCase):
         screen.presence["codex"]["note"] = "reviewing\nthe batch"
         self.assertIn("reviewing the batch", screen.activity(80)[1][0])
         screen.presence["claude"] = {"state": "unknown", "reachable": True}
-        self.assertEqual(screen.activity(80)[0][0], "○ claude connected · #12")
+        self.assertEqual(screen.activity(80)[0][0], "○ claude idle · #12")
+
+    def test_an_expired_report_reads_idle_for_as_long_as_it_has_been_quiet_not_connected(self):
+
+        import sys, time
+        sys.path.insert(0, str(ROOT))
+        from agi import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.presence = {"claude": {"state": "unknown", "reachable": True, "since": time.time() - 40 * 60},
+                           "codex": {"state": "listening"}}
+        screen.claims = {}
+        screen.attr = {"claude": 0, "codex": 0, "dim": 0}
+        row = screen.activity(80)[0][0]
+        self.assertTrue(row.startswith("○ claude idle · 40"), row)
+        self.assertNotIn("connected", row)
 
 
 class WrapAndShiftTests(unittest.TestCase):
