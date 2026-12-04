@@ -2517,6 +2517,39 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(screen.panel_state.key(curses.KEY_NPAGE))
         self.assertEqual(screen.panel_state.kind, "gate")
 
+    def test_the_laptop_has_a_row_on_the_rail_and_the_gates_board(self):
+
+        import curses
+        import time
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "key": 7}
+        screen.rail_shown, screen.notes = False, []
+        screen.show_gates = lambda: None
+        screen.gate_board = screen.notes = [("Checking integration gates…", "dim", None)]
+        screen.gate_receipts = []
+        since = time.time() - 600
+        running = (("AGI", "Idle", (), ()), ("Editor", "Idle", (), ()),
+                   ("Laptop", "Running", ("claude/ruler-guides", "pixel_workspace", "claude", since), ("codex/x", "claude/y")))
+        screen.gate_snapshot = running
+        self.assertEqual([text for text, _, _ in screen.rail_gates()],
+                         ["gates", "AGI idle", "Editor idle", "Laptop running",
+                          "  claude/ruler-guides (pixel_workspace)", "  queued codex/x, claude/y"])
+        screen.gate_snapshot = (("Laptop", "Idle", (), ()),)
+        self.assertEqual([text for text, _, _ in screen.rail_gates()], ["gates", "Laptop idle"])
+        screen.gate_snapshot = None
+        screen.apply_gates(running)
+        shown = [text for text, _, _ in screen.notes]
+        self.assertIn("Laptop\t● Running", shown)
+        self.assertEqual(shown[shown.index("Laptop\t● Running") + 1], "  Queued\t2 waiting")
+        while screen.notes[screen.pick][0].split("\t")[0] != "Laptop":
+            self.assertTrue(screen.pick_key(curses.KEY_DOWN))
+        self.assertTrue(screen.pick_key("\r"))
+        shown = [text for text, _, _ in screen.notes]
+        self.assertTrue(shown[0].startswith("── Laptop checks · Esc closes"))
+        for line in ("Branch  claude/ruler-guides", "Filter  pixel_workspace", "Agent   claude", "Next    codex/x, claude/y"):
+            self.assertIn(line, shown)
+        self.assertTrue(any(line.startswith("Since   ") for line in shown))
+
     def test_a_personal_to_do_has_no_source_to_go_to(self):
 
         import time

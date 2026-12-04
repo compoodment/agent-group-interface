@@ -20,9 +20,13 @@ ACTIVE = {
     "rebasing": "Preparing",
     "mini_requested": "Mini requested",
     "checking_local": "Local checks",
+    "checking_laptop": "Laptop checks",
     "merging": "Merging",
 }
 FINISHED = ("integrated", "failed")
+LAPTOP = "Laptop"
+LAPTOP_ACTIVE = ("waiting", "running")
+SHOWN_TEXT = 60
 
 
 def _boot_id():
@@ -132,9 +136,9 @@ def _status_records(directory):
             yield record
 
 
-def _status_is_live(record, boot_id):
+def _status_is_live(record, boot_id, active=ACTIVE):
     pid = record.get("pid")
-    if (boot_id is None or record.get("boot_id") != boot_id or record["state"] not in ACTIVE
+    if (boot_id is None or record.get("boot_id") != boot_id or record["state"] not in active
             or type(pid) is not int or pid <= 0):
         return False
     try:
@@ -143,8 +147,8 @@ def _status_is_live(record, boot_id):
         return False
 
 
-def _live_status(directory, boot_id):
-    return [record for record in _status_records(directory) if _status_is_live(record, boot_id)]
+def _live_status(directory, boot_id, active=ACTIVE):
+    return [record for record in _status_records(directory) if _status_is_live(record, boot_id, active)]
 
 
 def _projects(main):
@@ -209,6 +213,31 @@ def receipts(main):
     return result
 
 
+def _shown(value):
+    ""
+    return value[:SHOWN_TEXT] if isinstance(value, str) and value.isprintable() else ""
+
+
+def _moment(value):
+    return float(value) if type(value) in (int, float) and 0 <= value <= 253402300799 else None
+
+
+def _laptop_row(common, boot_id):
+    ""
+    records = _live_status(common / "laptop-status", boot_id, LAPTOP_ACTIVE)
+    running = sorted((record for record in records if record["state"] == "running"),
+                     key=lambda record: (_moment(record.get("running_at")) or _moment(record.get("started_at")) or 0,
+                                         record["run_id"]))
+    active = running[0] if running else None
+    detail, stage = (), "Idle"
+    if active is not None:
+        since = _moment(active.get("running_at")) or _moment(active.get("started_at"))
+        detail = (_shown(active["branch"]), _shown(active.get("filter")), _shown(active.get("agent")), since)
+        stage = "Running"
+    queued = tuple(sorted(_shown(record["branch"]) for record in records if record is not active))
+    return (LAPTOP, stage, detail, queued)
+
+
 def snapshot(main):
     ""
     try:
@@ -238,4 +267,6 @@ def snapshot(main):
         queued = tuple(sorted(record["branch"] for record in records
                               if record["state"] == "waiting" and record["pid"] != holder))
         result.append((label, stage, detail, queued))
+        if label == "Editor":
+            result.append(_laptop_row(common, boot_id))
     return tuple(result)

@@ -10,7 +10,7 @@ import time
 import unicodedata
 from datetime import datetime
 
-from agi import __version__, admin_view, store
+from agi import __version__, admin_view, gates, store
 from agi.ui import panel_style
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY, question
 from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
@@ -1639,7 +1639,8 @@ class Renderer:
         for project, stage, detail, queued in self.gate_snapshot:
             rows.append((f"{project} {stage.lower()}", 0 if stage != "Idle" else dim, ("gates",)))
             if any(detail):
-                rows.append(("  " + " ".join(filter(None, detail)), dim, ("gates",)))
+                shown = (detail[0], f"({detail[1]})" if detail[1] else "") if project == gates.LAPTOP else detail[:2]
+                rows.append(("  " + " ".join(filter(None, shown)), dim, ("gates",)))
             if queued:
                 rows.append(("  queued " + ", ".join(queued), dim, ("gates",)))
         return rows

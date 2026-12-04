@@ -10,7 +10,7 @@ import textwrap
 import time
 from collections import deque
 
-from agi import store, ui_state, updates
+from agi import gates, store, ui_state, updates
 from agi.ui import composer
 from agi.ui.composer import QUIT_WINDOW, Composer
 from agi.ui import panel_style, pixbuf, sound
@@ -703,7 +703,7 @@ class Screen(Renderer, Composer):
         for project, stage, owner, queued in snapshot or ():
 
             what = ("– Idle" if stage == "Idle" else "? Unknown" if stage == "Status unavailable"
-                    else f"● Running · {stage.lower()}")
+                    else "● Running" if project == gates.LAPTOP else f"● Running · {stage.lower()}")
             line = f"{project}\t{what}"
             rows.append((line, "panel" if stage == "Idle" else "key", composer.UNTIL_KEY))
             if queued:
@@ -735,11 +735,17 @@ class Screen(Renderer, Composer):
     def open_gate(self, project, live, run):
         ""
         stage, owner, queued = live
-        branch, revision = (tuple(owner) + ("", ""))[:2]
-        lines = [("Idle" if stage == "Idle" else f"Running · {stage}", "dim"), ("", "panel")]
+        laptop = project == gates.LAPTOP
+        branch, revision = (tuple(owner) + ("", "", "", None))[:2]
+        lines = [("Idle" if stage == "Idle" else "Running" if laptop else f"Running · {stage}", "dim"), ("", "panel")]
         fields = [("Now", stage)]
         if branch:
-            fields.append(("Branch", branch + (f" {revision}" if revision else "")))
+            fields.append(("Branch", branch + (f" {revision}" if revision and not laptop else "")))
+        if laptop and branch:
+            agent, since = (tuple(owner) + ("", "", "", None))[2:4]
+            fields += [("Filter", revision or "workspace")]
+            fields += [("Agent", agent)] * bool(agent)
+            fields += [("Since", panel_style.friendly(since))] * (since is not None)
         fields.append(("Next", ", ".join(queued) if queued else "nobody waiting"))
         if run:
             fields.append(("Last", ("passed" if run["outcome"] == "integrated" else "failed")
@@ -748,7 +754,7 @@ class Screen(Renderer, Composer):
         for label, text in fields:
             lines += panel_style.field_rows(label, text, self.chat_width() - 6)
         self.pick, self.row_actions = None, {}
-        self.show_read("gate", f"{project} gate", lines)
+        self.show_read("gate", "Laptop checks" if laptop else f"{project} gate", lines)
 
     def set_guard(self, guard):
         ""
