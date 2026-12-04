@@ -435,6 +435,51 @@ class TranscriptTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "── #" in screen.term.text() or "Asked" in screen.term.text()))
         self.assertIn("the yak request", screen.term.text())
 
+    def test_the_todo_list_counts_items_left_and_opening_one_lists_them(self):
+
+
+        self.prefill([("user", "@claude the caps"), ("user", "@claude more caps"), ("user", "@claude later")])
+        screen = self.open(0, rows=24, cols=60)
+        screen.pump(1)
+        title = "Remove or raise every artificial limit that blocks making art for everyone"
+        added = screen.chat("todo", "add", "--as", "claude", "--owner", "claude", "--source", "1", "--project", "AGI",
+                            "--name", title[:24], "--title", title, "--next-action", "go", "--next-actor", "claude",
+                            *[arg for text in ("12 effects per object", "24 Record frames", "1,000 artboards",
+                                               "PDF 256 pages", "256 Paint strokes")
+                              for arg in ("--item", text)])
+        other = screen.chat("todo", "add", "--as", "claude", "--owner", "claude", "--source", "1", "--project", "AGI",
+                            "--name", "Receiving", "--title", "Receives a moved item", "--next-action", "go",
+                            "--next-actor", "claude")
+        item = lambda number: f"T{added['id']}.{number}"
+        screen.chat("todo", "item", "done", "--as", "claude", item(1), "--result", "7a84c6e1")
+        screen.chat("todo", "item", "done", "--as", "claude", item(2), "--result", "#15896")
+        screen.chat("todo", "item", "move", "--as", "claude", item(4), "--to", str(other["id"]))
+        screen.chat("todo", "item", "supersede", "--as", "claude", item(5), "--by", "3")
+        screen.type("/todo\r")
+        self.assertTrue(screen.until(lambda: "1/5 left" in screen.term.text()), screen.term.text())
+        listing = screen.term.text()
+        self.assertIn("1/5 left", listing)
+        self.assertNotIn("Receiving", next(line for line in listing.splitlines() if "left" in line))
+        row = next(line for line in listing.splitlines() if "left" in line)
+        self.assertTrue(row.rstrip(" ║").endswith("1/5 left"), row)
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "Items · 1/5 left" in screen.term.text()), screen.term.text())
+        opened = screen.term.text()
+        for line in ("✓ 12 effects per object", "✓ 24 Record frames", "☐ 1,000 artboards", "→ PDF 256 pages",
+                     "⤳ 256 Paint strokes"):
+            self.assertIn(line, opened)
+        self.assertLess(opened.index("12 effects"), opened.index("1,000 artboards"))
+        self.assertIn("7a84c6e1", opened)
+        self.assertIn(f"moved to T{other['id']}", opened)
+        self.assertIn("superseded #3", opened)
+        screen.type("\x1b")
+        self.assertTrue(screen.until(lambda: "Items ·" not in screen.term.text() and "1/5 left" in screen.term.text()))
+        screen.resize(24, 40)
+        screen.pump(0.5)
+        narrow = screen.term.text()
+        self.assertIn("1/5 left", narrow)
+        self.assertIn("…", next(line for line in narrow.splitlines() if "left" in line))
+
     def test_a_question_survives_a_resize_a_stray_release_and_a_paste(self):
 
         screen = self.open(0, rows=20, cols=70)

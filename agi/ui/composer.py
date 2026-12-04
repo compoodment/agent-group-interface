@@ -81,6 +81,34 @@ def timestamp(value):
     return float(value) if isinstance(value, (int, float)) else datetime.fromisoformat(value).timestamp()
 
 
+ITEM_MARKS = {"done": "✓", "open": "☐", "moved": "→", "superseded": "⤳"}
+ITEM_NOTE = 24
+
+
+def item_number(item):
+    ""
+    try:
+        return todo_state.parse_item_id(item.get("id"))[1]
+    except ValueError:
+        return 0
+
+
+def item_count(todo):
+    ""
+    items = todo.get("items") or ()
+    if not items:
+        return None
+    return sum(1 for item in items if item.get("state") == "open"), len(items)
+
+
+def todo_label(item_id):
+    ""
+    try:
+        return f"T{todo_state.parse_item_id(item_id)[0]}"
+    except ValueError:
+        return "another to-do"
+
+
 def since_days(value):
     ""
     seconds = max(0, int(time.time() - timestamp(value)))
@@ -2069,7 +2097,8 @@ class Composer:
         fact = self.todo_lines.get(todo["id"], "")
         if fact.startswith("gate running"):
             when = "gate running"
-        return f"  {name}\t{who}{up} · {when}"
+        count = item_count(todo)
+        return f"  {name}\t{who}{up} · {when}" + (f"\t{count[0]}/{count[1]} left" if count else "")
 
     def task_detail(self, task, width):
         ""
@@ -2129,6 +2158,7 @@ class Composer:
             status = "No next step yet"
         status += f" · {todo['project']}" + (" · up next" if todo.get("is_next") and not done else "")
         lines += [(status, "dim"), ("", "panel")]
+        lines += self.todo_item_rows(todo, width)
         fields = [("Done", clean(todo["result"]))] if done else []
         fields.append(("Next", clean(todo["next_action"])))
         if todo.get("due_at") is not None:
@@ -2168,6 +2198,42 @@ class Composer:
                 for at, part in enumerate(textwrap.wrap(line, max(10, width - 4 - column))):
                     lines.append(((date if at == 0 else "").ljust(column) + part, "panel"))
         return lines
+
+    @staticmethod
+    def todo_item_rows(todo, width):
+        ""
+        items = sorted(todo.get("items") or (), key=item_number)
+        if not items:
+            return []
+        left, total = item_count(todo)
+        rows = [(f"Items · {left}/{total} left", "dim")]
+        entries = []
+        for item in items:
+            state = item.get("state")
+            text = " ".join(clean(item.get("text") or "").split())
+            if state == "done":
+                note = " ".join(clean(item.get("result") or "").split())
+            elif state == "moved":
+                note = "moved to " + todo_label(item.get("moved_to"))
+            elif state == "superseded":
+                note = f"superseded #{item.get('superseded_by')}" + (
+                    f" · now {item['superseded_to']}" if item.get("superseded_to") else "")
+            else:
+                note = ""
+            entries.append((ITEM_MARKS.get(state, ITEM_MARKS["open"]), text, note))
+        room = max(10, width - 4) - 4
+        short = [(mark, text, note) for mark, text, note in entries if note and text_width(note) <= ITEM_NOTE]
+        column = max([len((textwrap.wrap(text, room) or [""])[-1]) for _, text, _ in short] + [0]) + 2
+        beside = all(column + text_width(note) <= room for _, _, note in short)
+        for mark, text, note in entries:
+            body = textwrap.wrap(text, room) or [""]
+            if beside and note and text_width(note) <= ITEM_NOTE:
+                body[-1] = body[-1].ljust(column) + note
+                note = ""
+            rows += [((f"  {mark} " if at == 0 else "    ") + part, "panel") for at, part in enumerate(body)]
+            if note:
+                rows += [("    " + part, "dim") for part in textwrap.wrap(note, room)]
+        return rows + [("", "panel")]
 
     def enter_todo(self):
         ""

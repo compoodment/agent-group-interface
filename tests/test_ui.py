@@ -2337,6 +2337,118 @@ class TaskTests(unittest.TestCase):
         self.assertFalse(any(text.startswith("Status") for text, _ in screen.todo_detail(screen.todo_list[1], 60)))
         screen.todo_lines = {}
 
+    def checklist_screen(self, *todos):
+        ""
+        import time
+        from datetime import datetime
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "key": 7, "panel": 0}
+        screen.notes, screen.board, screen.board_kind = [], None, "tasks"
+        made = datetime.fromtimestamp(time.time() - 600).astimezone().isoformat()
+        screen.todo_list = screen.todo_all = [
+            {"id": number, "source_id": 4000 + number, "project": "Editor", "title": title, "name": name,
+             "owner": "codex", "next_action": "go", "next_actor": "codex", "due_at": None, "reference": None,
+             "result": None, "created_at": made, "updated_at": made, "revision": 1, "items": items}
+            for number, title, name, items in todos]
+        return screen
+
+    @staticmethod
+    def states(number, *states):
+        ""
+        out = []
+        for at, state in enumerate(states, 1):
+            item = {"id": f"T{number}.{at}", "text": f"Point {at}", "link": 100, "state": state}
+            if state == "done":
+                item["result"] = "7a84c6e1"
+            elif state == "moved":
+                item["moved_to"] = "T15712.1"
+            elif state == "superseded":
+                item.update(superseded_by=15700, superseded_to=None)
+            out.append(item)
+        return out
+
+    def test_a_todo_row_ends_with_how_many_items_are_left_and_none_without_items(self):
+
+
+        screen = self.checklist_screen(
+            (653, "Remove remaining caps", "Remove caps",
+             self.states(653, "done", "done", "done", "open", "open", "open", "moved", "superseded")),
+            (655, "Effect drag areas", "Drag areas", self.states(655, "open", "open", "open", "open")),
+            (656, "All points closed", "Closed", self.states(656, "done", "moved", "superseded")),
+            (657, "No checklist", "Plain", []))
+        rows = {text.split("\t")[0].strip(): text for text, _ in screen.todo_rows() if "\t" in text}
+        self.assertTrue(rows["Remove caps"].endswith("\t3/8 left"), rows)
+        self.assertTrue(rows["Drag areas"].endswith("\t4/4 left"), rows)
+        self.assertTrue(rows["Closed"].endswith("\t0/3 left"), rows)
+        self.assertEqual(rows["Plain"].count("\t"), 1)
+        from agi.ui import panel_style
+        lines = [text for text, _ in panel_style.lay(screen.todo_rows(), 70)]
+        self.assertFalse(any("Plain" in line and "left" in line for line in lines), lines)
+        counted = [line for line in lines if line.endswith(" left")]
+        self.assertEqual(len(counted), 3)
+        self.assertEqual(len({line.rindex(" left") - 3 for line in counted}), 1, lines)
+
+    def test_the_count_stays_visible_and_the_title_is_cut_at_a_narrow_width(self):
+        from agi.ui import panel_style
+        title = "Remove or raise every artificial limit that blocks making art for everyone"
+        screen = self.checklist_screen((653, title, title, self.states(653, "open", "done", "open")),
+                                       (654, "Short", "Short", self.states(654, "open")))
+        for width in (80, 60, 40, 30, 24, 20, 14):
+            lines = [text for text, _ in panel_style.lay(screen.todo_rows(), width)]
+            for line in (line for line in lines if line.startswith("  ")):
+                self.assertLessEqual(len(line), width, (width, line))
+            long = next(line for line in lines if line.startswith(("  R", " …")))
+            self.assertTrue(long.endswith("2/3 left"), (width, long))
+            self.assertTrue(any(line.endswith("1/1 left") for line in lines), (width, lines))
+            if width <= 60:
+                self.assertIn("…", long)
+        view = [text for text, _ in screen.todo_view(40, 12)]
+        self.assertTrue(any(line.endswith("2/3 left") for line in view), view)
+
+    def test_an_opened_todo_lists_every_item_in_id_order_with_its_symbol_and_proof(self):
+        long = "On example main abc12345 (#12345) after the full test run passed 1,234 tests, 5 ignored"
+        items = [
+            {"id": "T653.3", "text": "64 brush presets", "link": 1, "state": "done", "result": "1add5d7d"},
+            {"id": "T653.1", "text": "12 effects per object", "link": 1, "state": "done", "result": "7a84c6e1"},
+            {"id": "T653.2", "text": "24 Record frames", "link": 1, "state": "done", "result": long},
+            {"id": "T653.4", "text": "128 kept versions and projects", "link": 1, "state": "open"},
+            {"id": "T653.5", "text": "PDF 256 pages", "link": 1, "state": "moved", "moved_to": "T15712.2"},
+            {"id": "T653.6", "text": "256 Paint strokes", "link": 1, "state": "superseded", "superseded_by": 15700,
+             "superseded_to": None},
+            {"id": "T653.7", "text": "Group depth", "link": 1, "state": "superseded", "superseded_by": 15701,
+             "superseded_to": "T653.4"}]
+        screen = self.checklist_screen((653, "Remove remaining caps", "Remove caps", items), (700, "Empty", "Empty", []))
+        detail = [text for text, _ in screen.todo_detail(screen.todo_all[0], 60)]
+        start = detail.index("Items · 1/7 left")
+        shown = detail[start + 1:detail.index("", start)]
+        self.assertEqual(shown[0].split("  ")[1:2], ["✓ 12 effects per object"])
+        self.assertTrue(shown[0].endswith("7a84c6e1"), shown)
+        marked = [row for row in shown if row[:4] in ("  ✓ ", "  ☐ ", "  → ", "  ⤳ ")]
+        self.assertEqual([row[:4] for row in marked], ["  ✓ ", "  ✓ ", "  ✓ ", "  ☐ ", "  → ", "  ⤳ ", "  ⤳ "])
+        self.assertEqual([row.split()[1:3] for row in marked[:3]],
+                         [["12", "effects"], ["24", "Record"], ["64", "brush"]])
+        self.assertTrue(any(row == "    On example main abc12345 (#12345) after the full" for row in shown), shown)
+        self.assertTrue(any(row.startswith("  ☐ 128 kept versions and projects") and "#" not in row for row in shown))
+        self.assertTrue(any("→ PDF 256 pages" in row and row.endswith("moved to T15712") for row in shown), shown)
+        self.assertTrue(any("⤳ 256 Paint strokes" in row and row.endswith("superseded #15700") for row in shown), shown)
+        self.assertIn("    superseded #15701 · now T653.4", shown)
+        self.assertNotIn("Items", " ".join(text for text, _ in screen.todo_detail(screen.todo_all[1], 60)))
+
+    def test_the_checklist_opens_and_closes_with_the_same_keys_as_any_to_do(self):
+        import curses
+        screen = self.checklist_screen((653, "Remove remaining caps", "Remove caps", self.states(653, "open", "done")))
+        screen.enter_todo()
+        self.assertTrue(screen.todo_key("\r"))
+        self.assertEqual(screen.todo_open, 653)
+        view = [text for text, _ in screen.todo_view(60, 14)]
+        self.assertIn("Items · 1/2 left", view)
+        self.assertTrue(screen.todo_key(curses.KEY_DOWN))
+        screen.escape()
+        self.assertIsNone(screen.todo_open)
+        self.assertEqual(screen.todo_focus, 653)
+        screen.escape()
+        self.assertIsNone(screen.todo_focus)
+
     def test_ctrl_f_finds_a_to_do_by_name_or_title_and_esc_clears_it_first(self):
 
 

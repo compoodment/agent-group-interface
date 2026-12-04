@@ -93,20 +93,33 @@ def boxed(title, rows, keys, width):
 
 def lay(rows, width):
     ""
-    names = [text.split("\t")[0] for text, _ in rows if "\t" in text]
-    values = [text_width(text.split("\t", 1)[1]) for text, _ in rows if "\t" in text]
+    parts = [text.split("\t") for text, _ in rows if "\t" in text]
+    names = [part[0] for part in parts]
+    tails = [text_width(part[2]) for part in parts if len(part) > 2]
+    tail = max(tails + [0])
+    values = [text_width(part[1]) + (tail + 2 if tail else 0) for part in parts]
     column = max([text_width(name) for name in names] + [0]) + 3
     floor = min(column, max(12, width * 9 // 20))
     column = max(floor, min(column, width - max(values + [0]) - 1))
+    if tail:
+        column = min(column, max(2, width - tail - 2))
+    value_width = max([text_width(part[1]) for part in parts] + [0])
     laid = []
     for text, kind in rows:
         if "\t" not in text:
             laid.append((text, kind))
             continue
-        name, value = text.split("\t", 1)
+        name, value, *count = text.split("\t")
         at = column
         name = fit(name, at - 2)
-        laid.append((fit(name + " " * (at - text_width(name)) + value, width), kind))
+        line = name + " " * (at - text_width(name))
+        if count:
+            room = width - at - tail - 2
+            value = fit(value, room) if 0 < room < text_width(value) else (value if room > 0 else "")
+            laid.append((line + value + " " * (min(value_width, max(room, 0)) - text_width(value))
+                         + "  " + count[0], kind))
+            continue
+        laid.append((fit(line + value, width), kind))
     return laid
 
 
