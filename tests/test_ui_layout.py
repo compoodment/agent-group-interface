@@ -628,6 +628,83 @@ class LinkTests(ScreenCase):
     click = TranscriptTests.click
 
 
+class TodoColourTests(unittest.TestCase):
+    ""
+
+    GREEN, AMBER, DIM, BASE, REVERSE = 100, 200, 300, 0, 1 << 30
+
+    class Win:
+        def __init__(self):
+            self.calls = []
+
+        def getmaxyx(self):
+            return 30, 80
+
+        def addstr(self, y, x, text, attr=0):
+            self.calls.append((y, x, text, attr))
+
+    def drawn(self, todo_open=None, width=80):
+        import curses
+        from datetime import datetime
+        from unittest import mock
+        from agi import ui
+        from agi.ui import panel_style
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": self.DIM, "menu_on": self.REVERSE, "rule": 6,
+                       "key": 7, "panel": 0, "ok": self.GREEN, "warn": self.AMBER}
+        for name, value in (("A_REVERSE", self.REVERSE), ("A_DIM", self.DIM)):
+            patcher = mock.patch.object(curses, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        screen.win, screen.left, screen.pick, screen.notes_first, screen.notes = self.Win(), 0, None, 0, []
+        screen.todo_scroll, screen.todo_said, screen.todo_filter = 0, None, None
+        screen.messages, screen.confirming, screen.panel_state = [], None, None
+        made = datetime.now().astimezone().isoformat()
+        item = lambda number, state, **more: dict(id=f"T1.{number}", text=f"Point {number}", link=1, state=state, **more)
+        todos = [{"id": number, "source_id": 5, "project": "AGI", "title": name, "name": name, "owner": "codex",
+                  "next_action": "go", "next_actor": "codex", "due_at": None, "reference": None, "result": None,
+                  "created_at": made, "updated_at": made, "revision": 1, "items": items}
+                 for number, name, items in (
+                     (1, "Some left", [item(1, "done", result="7a84c6e1"), item(2, "open"), item(3, "moved", moved_to="T9.1"),
+                                       item(4, "done", result="A longer result sentence that goes under its item")]),
+                     (2, "None left", [item(1, "done", result="x"), item(2, "superseded", superseded_by=7, superseded_to=None)]),
+                     (3, "No items", []))]
+        screen.todo_list = screen.todo_all = todos
+        screen.todo_open = screen.todo_focus = todo_open if todo_open else 1
+        if not todo_open:
+            screen.todo_open = None
+        rows = screen.todo_view(width, 14)
+        screen.panel = panel_style.shape(rows, todo=True, command="/todo")
+        screen.panel_lead = 1
+        screen._draw_box(24, width)
+        return screen.win.calls
+
+    def test_the_count_is_amber_while_items_are_left_dim_at_none_and_absent_without_items(self):
+        calls = self.drawn()
+        counts = {text: (x, attr) for _, x, text, attr in calls if text.endswith(" left")}
+        self.assertEqual(set(counts), {"1/4 left", "0/2 left"})
+        self.assertEqual(counts["1/4 left"][1], self.AMBER | self.REVERSE)
+        self.assertEqual(counts["0/2 left"][1], self.DIM)
+        for y, x, text, attr in calls:
+            if text in counts:
+                line = next(t for yy, xx, t, a in calls if yy == y and xx == 2)
+                self.assertEqual(line[x - 2:x - 2 + len(text)], text, line)
+
+    def test_an_opened_checklist_has_green_ticks_and_dim_references(self):
+        calls = self.drawn(todo_open=1)
+        rows = {}
+        for y, x, text, attr in calls:
+            rows.setdefault(y, []).append((x, text, attr))
+        ticks = [(x, attr) for items in rows.values() for x, text, attr in items if text == "✓"]
+        self.assertEqual(len(ticks), 2)
+        self.assertTrue(all(attr == self.GREEN for _, attr in ticks), ticks)
+        notes = [attr for items in rows.values() for x, text, attr in items if text in ("7a84c6e1", "moved to T9")]
+        self.assertEqual(notes, [self.DIM, self.DIM])
+        under = [attr for items in rows.values() for x, text, attr in items
+                 if text.startswith("A longer result") or text.startswith("    A longer result")]
+        self.assertTrue(under)
+
+
 class ActivityTests(unittest.TestCase):
     def test_the_task_in_hand_is_the_newest_with_older_ones_counted(self):
         from agi import ui

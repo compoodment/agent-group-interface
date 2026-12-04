@@ -1057,6 +1057,7 @@ class Renderer:
                 own = (0 if kind in ("panel", "dim") else curses.A_BOLD if kind == "heading"
                        else self.attr.get(kind, 0))
                 self._put(y + number, 1, text, self.attr["menu_on"] if chosen else own)
+                self._put_spans(y + number, 1, text, kind, chosen)
             if keys_row:
                 self._put(y + len(lines), 1, panel_style.key_row(keys, width - 2), self.attr["dim"])
             return
@@ -1075,7 +1076,15 @@ class Renderer:
             own = (0 if kind in ("panel", "dim") else curses.A_BOLD if kind in ("heading", "buttons")
                    else self.attr["dim"] if kind == "keys" else self.attr.get(kind, 0))
             self._put(y + 1 + number, x + 2, line[2:-2], self.attr["menu_on"] if chosen else own)
+            self._put_spans(y + 1 + number, x + 2, line[2:-2], kind, chosen)
         self._put(y + 1 + len(lines), x, bottom, self.attr["key"])
+
+    def _put_spans(self, y, x, text, kind, chosen):
+        ""
+        for start, end, name in panel_style.spans_of(kind):
+            piece, at = panel_style.cut_cells(text, start, end)
+            if piece:
+                self._put(y, x + at, piece, self.attr.get(name, 0) | (curses.A_REVERSE if chosen else 0))
 
     def _put_row(self, y, row, width):
         if getattr(self, "scrim", False):
@@ -1583,7 +1592,8 @@ class Renderer:
             want -= 1
         lines = [(("› " + text[2:] if todo and todo["id"] == self.todo_focus else text),
                   "menu_on" if todo and todo["id"] == self.todo_focus else style) for text, style, todo in entries]
-        lines = panel_style.lay(lines, width - 4)
+        lines = panel_style.lay(lines, width - 4,
+                                tail_style=lambda count: "dim" if count.startswith("0/") else "warn")
         room = max(1, want - 1)
         chosen = next((at for at, (_, _, todo) in enumerate(entries) if todo and todo["id"] == self.todo_focus), 0)
         first = max(0, min(chosen - room + 1, len(lines) - room))

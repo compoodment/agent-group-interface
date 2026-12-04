@@ -1,5 +1,34 @@
 ""
-from .text import fit, text_width
+from .text import cell_width, fit, text_width
+
+
+class Spanned(str):
+    ""
+
+    def __new__(cls, kind, spans):
+        self = super().__new__(cls, kind)
+        self.spans = tuple(spans)
+        return self
+
+
+def spanned(kind, spans):
+    return Spanned(kind, spans) if spans else kind
+
+
+def spans_of(kind):
+    return getattr(kind, "spans", ())
+
+
+def cut_cells(text, start, end):
+    ""
+    out, at, first = "", 0, None
+    for ch in text:
+        width = cell_width(ch)
+        if at >= start and at + width <= end:
+            first = at if first is None else first
+            out += ch
+        at += width
+    return out, (start if first is None else first)
 
 KEY_WORDS = ("esc", "enter", "↑", "↓", "←", "→", "ctrl+", "tab", "choose", "closes", "back", "click")
 
@@ -39,7 +68,7 @@ def shape(rows, menu=False, help=False, todo=False, command=None):
     if tab == "settings":
         rows = [("\t".join(text.rsplit(": ", 1)), kind) for text, kind in rows]
 
-    rows = [(text, "panel" if kind == "dim" else kind) for text, kind in rows]
+    rows = [(text, spanned("panel", spans_of(kind)) if kind == "dim" else kind) for text, kind in rows]
     if keys and "esc" not in keys.casefold():
         keys += " · Esc closes"
     return title or "Panel", rows, keys or "Esc closes", tab
@@ -91,7 +120,7 @@ def boxed(title, rows, keys, width):
     return top, body, bottom
 
 
-def lay(rows, width):
+def lay(rows, width, tail_style=None):
     ""
     parts = [text.split("\t") for text, _ in rows if "\t" in text]
     names = [part[0] for part in parts]
@@ -116,8 +145,10 @@ def lay(rows, width):
         if count:
             room = width - at - tail - 2
             value = fit(value, room) if 0 < room < text_width(value) else (value if room > 0 else "")
-            laid.append((line + value + " " * (min(value_width, max(room, 0)) - text_width(value))
-                         + "  " + count[0], kind))
+            line += value + " " * (min(value_width, max(room, 0)) - text_width(value)) + "  "
+            start = text_width(line)
+            spans = [(start, start + text_width(count[0]), tail_style(count[0]))] if tail_style else []
+            laid.append((line + count[0], spanned(kind, spans)))
             continue
         laid.append((fit(line + value, width), kind))
     return laid

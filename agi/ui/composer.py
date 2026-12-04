@@ -2227,10 +2227,15 @@ class Composer:
         beside = all(column + text_width(note) <= room for _, _, note in short)
         for mark, text, note in entries:
             body = textwrap.wrap(text, room) or [""]
+            spans = [(2, 3, "ok")] if mark == ITEM_MARKS["done"] else []
+            beside_at = None
             if beside and note and text_width(note) <= ITEM_NOTE:
                 body[-1] = body[-1].ljust(column) + note
-                note = ""
-            rows += [((f"  {mark} " if at == 0 else "    ") + part, "panel") for at, part in enumerate(body)]
+                beside_at, note = column + 4, ""
+            for at, part in enumerate(body):
+                own = (spans if at == 0 else []) + ([(beside_at, 4 + len(part), "dim")]
+                                                    if beside_at is not None and at == len(body) - 1 else [])
+                rows.append((("  " + mark + " " if at == 0 else "    ") + part, panel_style.spanned("panel", own)))
             if note:
                 rows += [("    " + part, "dim") for part in textwrap.wrap(note, room)]
         return rows + [("", "panel")]
