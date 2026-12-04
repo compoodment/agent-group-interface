@@ -863,6 +863,10 @@ class Renderer:
         if spot is None:
             return True
         kind, value = spot
+        if kind == "todo":
+            self.todo_focus = value
+            self.todo_key("\r")
+            return True
         if kind == "buttons" and getattr(self, "confirming", None):
             start, text = value
             at = x - start
@@ -1052,7 +1056,8 @@ class Renderer:
                 text, _, kind = line
                 at = number - titled
                 self.box_rows[y + number] = ("buttons", (1, text)) if kind == "buttons" else (
-                    "row", self.notes_first + first + at + lead)
+                    ("todo", panel_style.todo_of(kind)) if panel_style.todo_of(kind) is not None else
+                    ("row", self.notes_first + first + at + lead))
                 chosen = kind == "menu_on" or (self.pick is not None and self.pick == self.notes_first + first + at + lead)
                 own = (0 if kind in ("panel", "dim") else curses.A_BOLD if kind == "heading"
                        else self.attr.get(kind, 0))
@@ -1072,7 +1077,8 @@ class Renderer:
             self._put(y + 1 + number, x, line, self.attr["rule"])
             if kind != "keys":
                 self.box_rows[y + 1 + number] = ("buttons", (x + 2, line[2:-2])) if kind == "buttons" else (
-                    "row", self.notes_first + first + number + lead)
+                    ("todo", panel_style.todo_of(kind)) if panel_style.todo_of(kind) is not None else
+                    ("row", self.notes_first + first + number + lead))
             own = (0 if kind in ("panel", "dim") else curses.A_BOLD if kind in ("heading", "buttons")
                    else self.attr["dim"] if kind == "keys" else self.attr.get(kind, 0))
             self._put(y + 1 + number, x + 2, line[2:-2], self.attr["menu_on"] if chosen else own)
@@ -1591,7 +1597,8 @@ class Renderer:
             rule = rule + [(fit(f"Find: {finding}▏", width - 2), "key")]
             want -= 1
         lines = [(("› " + text[2:] if todo and todo["id"] == self.todo_focus else text),
-                  "menu_on" if todo and todo["id"] == self.todo_focus else style) for text, style, todo in entries]
+                  panel_style.Spanned("menu_on" if todo and todo["id"] == self.todo_focus else style, (),
+                                      todo["id"] if todo else None)) for text, style, todo in entries]
         lines = panel_style.lay(lines, width - 4,
                                 tail_style=lambda count: "dim" if count.startswith("0/") else "warn")
         room = max(1, want - 1)

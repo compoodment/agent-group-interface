@@ -5,18 +5,24 @@ from .text import cell_width, fit, text_width
 class Spanned(str):
     ""
 
-    def __new__(cls, kind, spans):
+    def __new__(cls, kind, spans=(), todo=None):
         self = super().__new__(cls, kind)
-        self.spans = tuple(spans)
+        self.spans, self.todo = tuple(spans), todo
         return self
 
 
 def spanned(kind, spans):
-    return Spanned(kind, spans) if spans else kind
+    ""
+    todo = getattr(kind, "todo", None)
+    return Spanned(kind, spans, todo) if spans or todo is not None else kind
 
 
 def spans_of(kind):
     return getattr(kind, "spans", ())
+
+
+def todo_of(kind):
+    return getattr(kind, "todo", None)
 
 
 def cut_cells(text, start, end):
@@ -68,7 +74,7 @@ def shape(rows, menu=False, help=False, todo=False, command=None):
     if tab == "settings":
         rows = [("\t".join(text.rsplit(": ", 1)), kind) for text, kind in rows]
 
-    rows = [(text, spanned("panel", spans_of(kind)) if kind == "dim" else kind) for text, kind in rows]
+    rows = [(text, Spanned("panel", spans_of(kind), todo_of(kind)) if kind == "dim" else kind) for text, kind in rows]
     if keys and "esc" not in keys.casefold():
         keys += " · Esc closes"
     return title or "Panel", rows, keys or "Esc closes", tab

@@ -2434,6 +2434,24 @@ class TaskTests(unittest.TestCase):
         self.assertIn("    superseded #15701 · now T653.4", shown)
         self.assertNotIn("Items", " ".join(text for text, _ in screen.todo_detail(screen.todo_all[1], 60)))
 
+    def test_a_needs_you_todo_shows_next_and_asked_above_a_long_checklist(self):
+
+        screen = self.checklist_screen((653, "Pick the caps", "Pick caps", self.states(653, *["open"] * 12)))
+        todo = screen.todo_all[0]
+        todo.update(next_actor="user", next_action="Pick 12a or 12b", asked_id=700)
+        screen.by_id = {700: {"text": "Which cap first?"}}
+        detail = [text for text, _ in screen.todo_detail(todo, 60)]
+        heading = detail.index("Items · 12/12 left")
+        self.assertEqual(detail[0], "Pick the caps")
+        self.assertIn("Needs you · Editor", detail[1])
+        self.assertLess(detail.index("Next    Pick 12a or 12b"), heading)
+        self.assertLess(next(at for at, row in enumerate(detail) if row.startswith("Asked   #700")), heading)
+        self.assertEqual(sum(row.startswith(("Next ", "Asked ")) for row in detail), 2)
+        self.assertIn("Owner   Codex", detail[heading:])
+        agents = dict(todo, next_actor="codex")
+        detail = [text for text, _ in screen.todo_detail(agents, 60)]
+        self.assertLess(detail.index("Items · 12/12 left"), detail.index("Next    Pick 12a or 12b"))
+
     def test_the_checklist_opens_and_closes_with_the_same_keys_as_any_to_do(self):
         import curses
         screen = self.checklist_screen((653, "Remove remaining caps", "Remove caps", self.states(653, "open", "done")))

@@ -632,6 +632,7 @@ class TodoColourTests(unittest.TestCase):
     ""
 
     GREEN, AMBER, DIM, BASE, REVERSE = 100, 200, 300, 0, 1 << 30
+    WIDE = "中文示例 😀"
 
     class Win:
         def __init__(self):
@@ -643,66 +644,166 @@ class TodoColourTests(unittest.TestCase):
         def addstr(self, y, x, text, attr=0):
             self.calls.append((y, x, text, attr))
 
-    def drawn(self, todo_open=None, width=80):
+    def setUp(self):
         import curses
-        from datetime import datetime
         from unittest import mock
-        from agi import ui
-        from agi.ui import panel_style
-        screen = ui.Screen.__new__(ui.Screen)
-        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": self.DIM, "menu_on": self.REVERSE, "rule": 6,
-                       "key": 7, "panel": 0, "ok": self.GREEN, "warn": self.AMBER}
+        from agi import store
         for name, value in (("A_REVERSE", self.REVERSE), ("A_DIM", self.DIM)):
             patcher = mock.patch.object(curses, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(store, "item_history", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def item(number, state, text=None, **more):
+        return dict(id=f"T1.{number}", text=text or f"Point {number}", link=1, state=state, **more)
+
+    def screen(self, todos, width=80):
+        from datetime import datetime
+        from agi import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": self.DIM, "menu_on": self.REVERSE, "rule": 6,
+                       "key": 7, "panel": 0, "ok": self.GREEN, "warn": self.AMBER}
         screen.win, screen.left, screen.pick, screen.notes_first, screen.notes = self.Win(), 0, None, 0, []
         screen.todo_scroll, screen.todo_said, screen.todo_filter = 0, None, None
-        screen.messages, screen.confirming, screen.panel_state = [], None, None
+        screen.messages, screen.confirming, screen.panel_state, screen.writer = [], None, None, None
+        screen.by_id, screen.todo_lines, screen.board_kind = {}, {}, "todo"
+        screen.request_status = lambda: None
         made = datetime.now().astimezone().isoformat()
-        item = lambda number, state, **more: dict(id=f"T1.{number}", text=f"Point {number}", link=1, state=state, **more)
-        todos = [{"id": number, "source_id": 5, "project": "AGI", "title": name, "name": name, "owner": "codex",
+        screen.todo_list = screen.todo_all = [
+            dict({"id": number, "source_id": 5, "project": "AGI", "title": name, "name": name, "owner": "codex",
                   "next_action": "go", "next_actor": "codex", "due_at": None, "reference": None, "result": None,
-                  "created_at": made, "updated_at": made, "revision": 1, "items": items}
-                 for number, name, items in (
-                     (1, "Some left", [item(1, "done", result="7a84c6e1"), item(2, "open"), item(3, "moved", moved_to="T9.1"),
-                                       item(4, "done", result="A longer result sentence that goes under its item")]),
-                     (2, "None left", [item(1, "done", result="x"), item(2, "superseded", superseded_by=7, superseded_to=None)]),
-                     (3, "No items", []))]
-        screen.todo_list = screen.todo_all = todos
-        screen.todo_open = screen.todo_focus = todo_open if todo_open else 1
-        if not todo_open:
-            screen.todo_open = None
-        rows = screen.todo_view(width, 14)
-        screen.panel = panel_style.shape(rows, todo=True, command="/todo")
+                  "created_at": made, "updated_at": made, "revision": 1, "items": items}, **more)
+            for number, name, items, more in todos]
+        return screen
+
+    def draw(self, screen, want=14, body=24, width=80):
+        ""
+        from agi.ui import panel_style
+        screen.win.calls.clear()
+        screen.panel = panel_style.shape(screen.todo_view(width, want), todo=True, command="/todo")
         screen.panel_lead = 1
-        screen._draw_box(24, width)
+        screen._draw_box(body, width)
         return screen.win.calls
 
-    def test_the_count_is_amber_while_items_are_left_dim_at_none_and_absent_without_items(self):
-        calls = self.drawn()
-        counts = {text: (x, attr) for _, x, text, attr in calls if text.endswith(" left")}
-        self.assertEqual(set(counts), {"1/4 left", "0/2 left"})
-        self.assertEqual(counts["1/4 left"][1], self.AMBER | self.REVERSE)
-        self.assertEqual(counts["0/2 left"][1], self.DIM)
+    @staticmethod
+    def cells(calls):
+        ""
+        from agi.ui.text import cell_width
+        shown = {}
         for y, x, text, attr in calls:
-            if text in counts:
-                line = next(t for yy, xx, t, a in calls if yy == y and xx == 2)
-                self.assertEqual(line[x - 2:x - 2 + len(text)], text, line)
+            for ch in text:
+                shown[(y, x)] = (ch, attr)
+                if cell_width(ch) == 2:
+                    shown[(y, x + 1)] = ("", attr)
+                x += cell_width(ch)
+        return shown
 
-    def test_an_opened_checklist_has_green_ticks_and_dim_references(self):
-        calls = self.drawn(todo_open=1)
-        rows = {}
-        for y, x, text, attr in calls:
-            rows.setdefault(y, []).append((x, text, attr))
-        ticks = [(x, attr) for items in rows.values() for x, text, attr in items if text == "✓"]
-        self.assertEqual(len(ticks), 2)
-        self.assertTrue(all(attr == self.GREEN for _, attr in ticks), ticks)
-        notes = [attr for items in rows.values() for x, text, attr in items if text in ("7a84c6e1", "moved to T9")]
-        self.assertEqual(notes, [self.DIM, self.DIM])
-        under = [attr for items in rows.values() for x, text, attr in items
-                 if text.startswith("A longer result") or text.startswith("    A longer result")]
-        self.assertTrue(under)
+    def where(self, calls, needle):
+        ""
+        from agi.ui.text import cell_width
+        shown = self.cells(calls)
+        for y in sorted({y for y, _ in shown}, reverse=True):
+            line = "".join(ch for (yy, _), (ch, _) in sorted(shown.items()) if yy == y)
+            at = line.find(needle)
+            if at >= 0:
+                cell = sum(cell_width(ch) for ch in line[:at])
+                return y, cell, cell + sum(cell_width(ch) for ch in needle)
+        self.fail(f"{needle!r} was not drawn")
+
+    def attrs(self, calls, needle):
+        y, start, end = self.where(calls, needle)
+        shown = self.cells(calls)
+        return [shown[(y, cell)][1] for cell in range(start, end)]
+
+    def test_the_count_is_amber_while_items_are_left_dim_at_none_and_absent_without_items(self):
+        some = [self.item(1, "done", result="7a84c6e1"), self.item(2, "open"), self.item(3, "moved", moved_to="T9.1")]
+        none = [self.item(1, "done", result="x"), self.item(2, "superseded", superseded_by=7, superseded_to=None)]
+        screen = self.screen([(1, "Some left", some, {}), (2, "None left", none, {}), (3, "No items", [], {})])
+        screen.todo_open = None
+        screen.todo_focus = 1
+        calls = self.draw(screen)
+        self.assertEqual(self.attrs(calls, "1/3 left"), [self.AMBER | self.REVERSE] * 8)
+        self.assertEqual(self.attrs(calls, "0/2 left"), [self.DIM] * 8)
+        self.assertFalse([1 for _, _, text, _ in calls if "No items" in text and "left" in text])
+        y, start, end = self.where(calls, "1/3 left")
+        self.assertEqual((end - start, self.cells(calls)[(y, start - 1)][0]), (8, " "))
+
+    def test_ticks_are_green_and_references_dim_on_the_exact_cells_with_wide_characters(self):
+
+        items = [self.item(1, "done", f"{self.WIDE} first", result="#123 👍"),
+                 self.item(2, "done", "plain", result="7a84c6e1"),
+                 self.item(3, "moved", f"{self.WIDE} moved", moved_to="T9.1"),
+                 self.item(4, "open", self.WIDE),
+                 self.item(5, "superseded", "最后", superseded_by=7, superseded_to=None)]
+        screen = self.screen([(1, "Wide", items, {})])
+        screen.todo_open = screen.todo_focus = 1
+        calls = self.draw(screen)
+        self.assertEqual(self.attrs(calls, "#123 👍"), [self.DIM] * 7)
+        self.assertEqual(self.attrs(calls, "7a84c6e1"), [self.DIM] * 8)
+        self.assertEqual(self.attrs(calls, "moved to T9"), [self.DIM] * 11)
+        self.assertEqual(self.attrs(calls, "superseded #7"), [self.DIM] * 13)
+        for text in (f"{self.WIDE} first", "plain", f"{self.WIDE} moved", "最后"):
+            self.assertEqual(set(self.attrs(calls, text)), {self.BASE}, text)
+        ticks = [self.cells(calls)[(y, start)] for y, start, _ in (self.where(calls, "✓ " + t) for t in ("中", "plain"))]
+        self.assertEqual([attr for _, attr in ticks], [self.GREEN, self.GREEN])
+        self.assertEqual({self.attrs(calls, "☐")[0], self.attrs(calls, "→")[0]}, {self.BASE})
+
+    def test_a_long_result_is_dim_over_its_cells_in_the_box_and_in_the_short_compact_box(self):
+
+        long = "On private main da5db76a after the full Mini gate passed 1,969 tests 中文结果 😀 and 8 were ignored"
+        items = [self.item(1, "done", "Point", result=long), self.item(2, "open")]
+        for body, want in ((24, 14), (6, 5)):
+            screen = self.screen([(1, "Long", items, {})])
+            screen.todo_open = screen.todo_focus = 1
+            seen = []
+            for scroll in range(0, 12):
+                screen.todo_scroll = scroll
+                calls = self.draw(screen, want=want, body=body, width=40)
+                seen += [text for text in ("On private main", "中文结果", "ignored")
+                         if any(text in t for _, _, t, _ in calls)]
+                for text in ("On private main", "中文结果", "ignored"):
+                    if any(text in t for _, _, t, _ in calls):
+                        self.assertEqual(set(self.attrs(calls, text)), {self.DIM}, (body, scroll, text))
+            self.assertEqual({"On private main", "中文结果", "ignored"}, set(seen), body)
+
+    def test_clicking_a_rows_name_or_count_opens_that_to_do_also_after_scrolling_and_a_filter(self):
+
+        names = ["Alpha", "Bravo", "Charlie", "Delta zeta", "Echo zeta", "Foxtrot zeta"]
+        screen = self.screen([(number, name, [self.item(1, "open")], {}) for number, name in enumerate(names, 1)])
+
+        def click(name, on_count, **view):
+            screen.todo_open = None
+            calls = self.draw(screen, **view)
+            y, start, _ = self.where(calls, name)
+            x = self.where(calls, "1/1 left")[1] + 2 if on_count else start + 1
+            self.assertEqual(self.where(calls, name)[0], y)
+            self.assertTrue(screen.clicked(y, x))
+            return screen.todo_open
+
+        screen.todo_focus = 1
+        self.assertEqual(click("Bravo", False), 2)
+        self.assertEqual(click("Charlie", True), 3)
+
+        screen.todo_focus = 6
+        calls = self.draw(screen, want=5)
+        self.assertFalse([1 for _, _, text, _ in calls if "Alpha" in text])
+        self.assertEqual(click("Foxtrot zeta", False, want=5), 6)
+        self.assertEqual(click("Echo zeta", True, want=5), 5)
+
+        screen.todo_filter, screen.todo_focus = "zeta", 4
+        self.assertEqual(click("Delta zeta", False), 4)
+        self.assertEqual(click("Echo zeta", True), 5)
+        self.assertEqual(click("Foxtrot zeta", False), 6)
+
+        calls = self.draw(screen)
+        y, start, _ = self.where(calls, "Items · 1/1 left")
+        screen.todo_open, screen.todo_focus = 6, 6
+        calls = self.draw(screen)
+        self.assertTrue(screen.clicked(self.where(calls, "Items · 1/1 left")[0], 4))
+        self.assertEqual(screen.todo_open, 6)
 
 
 class ActivityTests(unittest.TestCase):

@@ -24,6 +24,7 @@ from agi.ui.shiftkey import shift_held
 from agi.ui_state import CHIP_FIRST, is_chip
 from agi.ui.text import (REPLY, cell_width, clean, clusters, duration, fit, held_over_a_day, helpers_tag,
                          parse_duration, text_width, waiting_for)
+from agi.ui.text import wrap as text_wrap
 
 
 QUIT_WINDOW = 2
@@ -2158,7 +2159,7 @@ class Composer:
             status = "No next step yet"
         status += f" · {todo['project']}" + (" · up next" if todo.get("is_next") and not done else "")
         lines += [(status, "dim"), ("", "panel")]
-        lines += self.todo_item_rows(todo, width)
+        items = self.todo_item_rows(todo, width)
         fields = [("Done", clean(todo["result"]))] if done else []
         fields.append(("Next", clean(todo["next_action"])))
         if todo.get("due_at") is not None:
@@ -2184,8 +2185,13 @@ class Composer:
             fields.append(("Asked", f"#{todo['asked_id']}" + (f" · {words}" if words else "")))
         if todo.get("reference"):
             fields.append(("Report", os.path.basename(todo["reference"].rstrip("/")) or todo["reference"]))
-        for label, text in fields:
+        first = [field for field in fields if field[0] in ("Next", "Asked")] if items and actor == store.USER and not done else []
+        for label, text in first:
             lines += panel_style.field_rows(label, text, width - 4)
+        lines += ([("", "panel")] if first else []) + items
+        for label, text in fields:
+            if (label, text) not in first:
+                lines += panel_style.field_rows(label, text, width - 4)
         saved = getattr(self, "todo_history", {}).get(todo["id"])
         source = saved if saved is not None else reversed(getattr(self, "messages", None) or [])
         history = [(message, line) for message in source
@@ -2221,23 +2227,43 @@ class Composer:
             else:
                 note = ""
             entries.append((ITEM_MARKS.get(state, ITEM_MARKS["open"]), text, note))
-        room = max(10, width - 4) - 4
-        short = [(mark, text, note) for mark, text, note in entries if note and text_width(note) <= ITEM_NOTE]
-        column = max([len((textwrap.wrap(text, room) or [""])[-1]) for _, text, _ in short] + [0]) + 2
-        beside = all(column + text_width(note) <= room for _, _, note in short)
-        for mark, text, note in entries:
-            body = textwrap.wrap(text, room) or [""]
-            spans = [(2, 3, "ok")] if mark == ITEM_MARKS["done"] else []
-            beside_at = None
+        full = max(14, width - 4)
+
+        def laid(segments, first, base):
+            ""
+            out = []
+            for row in text_wrap(first, "    ", segments, full):
+                spans, at, text = [], 0, ""
+                for piece, name in row:
+                    name = name if isinstance(name, str) else base
+                    size = text_width(piece)
+                    if name != "panel":
+                        if spans and spans[-1][1] == at and spans[-1][2] == name:
+                            spans[-1] = (spans[-1][0], at + size, name)
+                        else:
+                            spans.append((at, at + size, name))
+                    text, at = text + piece, at + size
+                text = text.rstrip()
+                out.append((text, [(a, min(b, text_width(text)), name) for a, b, name in spans if a < text_width(text)]))
+            return out
+
+        def lead(mark):
+            return [("  ", "panel"), (mark, "ok" if mark == ITEM_MARKS["done"] else "panel"), (" ", "panel")]
+
+        wrapped = [laid([(text, "panel")], lead(mark), "panel") for mark, text, _ in entries]
+        short = [(at, note) for at, (_, _, note) in enumerate(entries) if note and text_width(note) <= ITEM_NOTE]
+        column = max([text_width(wrapped[at][-1][0]) for at, _ in short] + [0]) + 2
+        beside = all(column + text_width(note) <= full for _, note in short)
+        for (mark, text, note), body in zip(entries, wrapped):
             if beside and note and text_width(note) <= ITEM_NOTE:
-                body[-1] = body[-1].ljust(column) + note
-                beside_at, note = column + 4, ""
-            for at, part in enumerate(body):
-                own = (spans if at == 0 else []) + ([(beside_at, 4 + len(part), "dim")]
-                                                    if beside_at is not None and at == len(body) - 1 else [])
-                rows.append((("  " + mark + " " if at == 0 else "    ") + part, panel_style.spanned("panel", own)))
+                last, spans = body[-1]
+                last += " " * (column - text_width(last))
+                body[-1] = (last + note, spans + [(text_width(last), text_width(last + note), "dim")])
+                note = ""
+            rows += [(text, panel_style.spanned("panel", spans)) for text, spans in body]
             if note:
-                rows += [("    " + part, "dim") for part in textwrap.wrap(note, room)]
+                rows += [(text, panel_style.spanned("panel", spans))
+                         for text, spans in laid([(note, "dim")], [("    ", "dim")], "dim")]
         return rows + [("", "panel")]
 
     def enter_todo(self):
