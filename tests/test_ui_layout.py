@@ -607,9 +607,10 @@ class LinkTests(ScreenCase):
         with open(second, "w") as file:
             file.write("# second\n")
         screen.chat("say", "--from", "codex", f"`[Audit]({report})` then [Audit]({report}) then [Audit]({second})")
-        self.assertTrue(screen.until(lambda: screen.term.text().count("Audit ↗") == 2))
+
+        self.assertTrue(screen.until(lambda: len(re.findall(r"Audit\s+↗", screen.term.text())) == 2))
         lines = screen.term.text().splitlines()
-        row = [n for n, line in enumerate(lines) if "Audit ↗" in line][-1]
+        row = [n for n, line in enumerate(lines) if re.search(r"(?<!\[)\bAudit\b(?!\])", line)][-1]
         self.click(screen, row, lines[row].rindex("Audit") + 1)
         self.assertTrue(screen.until(lambda: Path(opened).read_text().split() == [report, second]))
         screen.chat("say", "--from", "codex", "the [page](https://example.com/a/very/long/path/4) itself")
