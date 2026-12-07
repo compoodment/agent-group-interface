@@ -16,6 +16,8 @@ def _todo_parser(commands):
     actions = parser.add_subparsers(dest="todo_action", required=True)
     listing = actions.add_parser("list", help="List open commitments")
     listing.add_argument("--all", action="store_true", help="Include completed commitments")
+    lint = actions.add_parser("lint", help="List open to-dos that need an assignment, deadline or prerequisite")
+    lint.add_argument("--owner", choices=store.AGENTS, help="Limit the review to one agent's to-dos")
     show = actions.add_parser("show", help="Show one to-do, open or finished, with its items")
     show.add_argument("id", type=int)
     item = actions.add_parser("item", help="Add or tick a to-do's checklist items")
@@ -126,6 +128,8 @@ def _item_command(args):
 def _todo_command(args):
     if args.todo_action == "list":
         return store.list_todos(include_done=args.all)
+    if args.todo_action == "lint":
+        return store.lint_todos(args.owner)
     if args.todo_action == "show":
         return store.get_todo(args.id)
     if args.todo_action == "item":

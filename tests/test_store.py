@@ -411,12 +411,26 @@ class TodoTests(StoreFixture):
         waiting = add("Handoff", next_actor="user")
         add("Dependency", wait_for=f"todo:{waiting['id']}")
         add("Scheduled", due_at=time.time() + 3600)
+        self.assertEqual(store.lint_todos(), [])
         token = store.observe_working_turn(*scope)["token"]
         store.record_turn_end(*scope, ends=token)
         self.assertEqual(store.dispatch_idle_nudges(), [])
 
         parked = add("First unassigned item")
         other = add("Second unassigned item")
+        held = add("Held item")
+        store.pause_todos("Wait for review", lane="fixture", todo_ids=[held["id"]])
+        self.assertEqual([item["id"] for item in store.lint_todos("claude")], [parked["id"], other["id"]])
+        self.assertEqual(store.lint_todos("codex"), [])
+        store.set_next_todo("claude", other["id"])
+        self.assertEqual([item["id"] for item in store.lint_todos()], [parked["id"]])
+        launcher = Path(store.__file__).resolve().parents[1] / "bin/agi"
+        before = store.last_id()
+        result = subprocess.run([str(launcher), "todo", "lint", "--owner", "claude"],
+                                check=True, capture_output=True, text=True)
+        self.assertEqual([item["id"] for item in json.loads(result.stdout)], [parked["id"]])
+        self.assertEqual(store.last_id(), before)
+        store.set_next_todo("claude", None)
         self.assertEqual(store.dispatch_idle_nudges(), [])
         token = store.observe_working_turn(*scope)["token"]
         store.record_turn_end(*scope, ends=token)

@@ -2640,6 +2640,24 @@ def _ordered_ready_work(agent, summary, now, *, project=None):
     return [(item, "next" if item["id"] == pinned else "actor") for item in items]
 
 
+def _unassigned_todos(summary, owners):
+    return [item for item in summary["todos"].values()
+            if (item["owner"] in owners and item["result"] is None
+                and summary["next_todos"].get(item["owner"]) != item["id"]
+                and item["next_actor"] is None and item["due_at"] is None
+                and not item.get("wait_for") and _todo_can_dispatch(item, summary))]
+
+
+def lint_todos(owner=None):
+    ""
+    if owner is not None:
+        _agent(owner)
+    with _locked():
+        summary = _summary(_records())
+        return [todo.public_item(item, summary["next_todos"], summary["todos"])
+                for item in _unassigned_todos(summary, AGENTS if owner is None else (owner,))]
+
+
 def ready_todos(agent, *, until_done=False, now=None):
     ""
     from agi import ui_state
@@ -2799,10 +2817,7 @@ def _idle_nudge_target(agent, messages, summary, now, triage_through):
     ready = _ordered_ready_work(agent, summary, now)
     if not ready:
         parked = {}
-        for item in summary["todos"].values():
-            if (item["owner"] != agent or item["result"] is not None or item["next_actor"] is not None
-                    or item["due_at"] is not None or item.get("wait_for") or not _todo_can_dispatch(item, summary)):
-                continue
+        for item in _unassigned_todos(summary, (agent,)):
             revision = max(item["revision"], summary["resumed_triage"].get(item["id"], 0))
             if revision > triage_through:
                 parked[item["id"]] = revision
