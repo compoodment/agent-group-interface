@@ -2267,24 +2267,40 @@ def open_task_checklist(task_id):
     ""
     todo.positive_id(task_id, "Task ID")
     with _locked():
-        items = _summary(_records())["todos"]
-        checklist = []
-        for item in items.values():
-            if item["source_id"] == task_id and item["result"] is None:
-                open_ids = todo.open_items(items, item)
-                if open_ids:
-                    checklist.append({"todo_id": item["id"], "owner": item["owner"], "items": open_ids})
-        return checklist
+        return _open_task_checklist(_summary(_records())["todos"], task_id)
+
+
+def _open_task_checklist(items, task_id):
+    checklist = []
+    for item in items.values():
+        if item["source_id"] == task_id and item["result"] is None:
+            open_ids = todo.open_items(items, item)
+            if open_ids:
+                checklist.append({"todo_id": item["id"], "owner": item["owner"], "items": open_ids})
+    return checklist
 
 
 def request_reminders(task_id):
     ""
-    from agi import asks as request_asks
+    from agi import asks as request_asks, skills as skill_receipts
 
     todo.positive_id(task_id, "Task ID")
-    messages = read_messages(task_id - 1, limit=1)
-    text = messages[0].get("text", "") if messages and messages[0].get("id") == task_id else ""
-    return dict(asks=request_asks.candidates(text), checklist=open_task_checklist(task_id))
+    with _locked():
+        messages = _records()
+        summary = _summary(messages)
+        source = _record_at(messages, task_id)
+        checklist = _open_task_checklist(summary["todos"], task_id)
+        claim = summary["tasks"].get(f"task:{task_id}", {})
+    text = source["text"] if source else ""
+    result = dict(asks=request_asks.candidates(text), checklist=checklist)
+    declared = claim.get("skills", "")
+    if claim.get("done") and declared and not declared.startswith("none,"):
+        named = set(re.findall(r"[a-zA-Z0-9_-]+", declared))
+        try:
+            result["stale_skills"] = skill_receipts.stale(claim["sender"], named=named)
+        except (OSError, KeyError, TypeError, ValueError):
+            result["skill_receipts_error"] = "Could not read the skill receipts"
+    return result
 
 
 def reminder_text(task_id):
@@ -2296,6 +2312,10 @@ def reminder_text(task_id):
         lines += [f"- {ask}" for ask in found["asks"]]
     for row in found["checklist"]:
         lines.append(f"Open in T{row['todo_id']} ({row['owner']}): {', '.join(row['items'])}")
+    if found.get("stale_skills"):
+        lines.append("Skill changed after the recorded read · " + ", ".join(row["name"] for row in found["stale_skills"]))
+    if found.get("skill_receipts_error"):
+        lines.append(found["skill_receipts_error"])
     return "\n".join(lines)
 
 

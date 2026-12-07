@@ -1357,6 +1357,21 @@ class TodoItemTests(StoreFixture):
         self.assertEqual(store.request_reminders(short), {'asks': [], 'checklist': []})
         self.assertEqual(store.reminder_text(short), '')
 
+        from agi import skills
+
+        root = Path(self.directory.name) / "skill-fixtures"
+        fixture = root / "claim-skill-fixture" / "SKILL.md"
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text("First version", encoding="utf-8")
+        with mock.patch.dict(os.environ, AGI_SKILLS_DIR=str(root)):
+            _, receipt = skills.read("codex", "claim-skill-fixture")
+            fixture.write_text("Second version", encoding="utf-8")
+            store.release_task("codex", request, done=True, result=TASK_RESULT, check=TASK_CHECK,
+                               skills="claim-skill-fixture")
+            stale, = store.request_reminders(request)["stale_skills"]
+            self.assertEqual(stale["read_sha256"], receipt["sha256"])
+            self.assertIn("Skill changed after the recorded read · claim-skill-fixture", store.reminder_text(request))
+
     def test_to_dos_without_items_and_replay_keep_working(self):
         source = self.user('plain')
         plain = store.add_todo('claude', source['id'], 'AGI', 'Plain', 'claude', 'Do it')
