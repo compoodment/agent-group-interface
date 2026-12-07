@@ -1340,6 +1340,23 @@ class TodoItemTests(StoreFixture):
         self.assertEqual(store.complete_todo('codex', row['id'], row['revision'], 'Done')['result'], 'Done')
         self.assertEqual(store.ready_todos('codex', now=when)['todos'], [])
 
+    def test_request_reminders_list_the_asks_and_the_open_checklist(self):
+        text = ("please make the layer list clearer. " + "also add a few brush presets i can pick from. " * 3
+                + "hold a discussion about all of this. " + "and the saved layouts should be easy to find. " * 6)
+        request = self.user(text)['id']
+        short = self.user('please fix the brush')['id']
+        store.take_task('codex', request)
+        following = store.add_todo('codex', request, 'AGI', 'Linked check', 'codex', 'Check it',
+                                   follow_request=True, items=['point one'])
+        found = store.request_reminders(request)
+        self.assertIn('hold a discussion about all of this.', found['asks'])
+        self.assertEqual(found['checklist'], [{'todo_id': following['id'], 'owner': 'codex',
+                                               'items': [following['items'][0]['id']]}])
+        self.assertIn('hold a discussion about all of this.', store.reminder_text(request))
+        self.assertIn(f"Open in T{following['id']} (codex)", store.reminder_text(request))
+        self.assertEqual(store.request_reminders(short), {'asks': [], 'checklist': []})
+        self.assertEqual(store.reminder_text(short), '')
+
     def test_to_dos_without_items_and_replay_keep_working(self):
         source = self.user('plain')
         plain = store.add_todo('claude', source['id'], 'AGI', 'Plain', 'claude', 'Do it')

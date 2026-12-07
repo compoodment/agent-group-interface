@@ -2277,6 +2277,28 @@ def open_task_checklist(task_id):
         return checklist
 
 
+def request_reminders(task_id):
+    ""
+    from agi import asks as request_asks
+
+    todo.positive_id(task_id, "Task ID")
+    messages = read_messages(task_id - 1, limit=1)
+    text = messages[0].get("text", "") if messages and messages[0].get("id") == task_id else ""
+    return dict(asks=request_asks.candidates(text), checklist=open_task_checklist(task_id))
+
+
+def reminder_text(task_id):
+    ""
+    found = request_reminders(task_id)
+    lines = []
+    if found["asks"]:
+        lines.append(f"Asks in #{task_id}, each handled, split out or said to wait:")
+        lines += [f"- {ask}" for ask in found["asks"]]
+    for row in found["checklist"]:
+        lines.append(f"Open in T{row['todo_id']} ({row['owner']}): {', '.join(row['items'])}")
+    return "\n".join(lines)
+
+
 def _hold_row(record):
     return dict(_copy_message(record)["todo_pause"], id=record["id"], paused_at=record["ts"])
 
@@ -2313,6 +2335,18 @@ def pause_todos(reason, *, project=None, lane=None, todo_ids=()):
                 raise ValueError(f"No open to-do T{number}")
         record = _write_record("system", f"To-do hold added for {label}.", "system", messages, todo_pause=event)
         return _hold_row(record)
+
+
+def held_todos():
+    ""
+    with _locked():
+        summary = _summary(_records())
+        held = {}
+        for record in summary["todo_pauses"].values():
+            for item in summary["todos"].values():
+                if item["result"] is None and item["id"] not in held and _hold_matches(record["todo_pause"], item):
+                    held[item["id"]] = record["todo_pause"].get("reason") or "held"
+        return held
 
 
 def list_todo_pauses():

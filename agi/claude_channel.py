@@ -385,7 +385,8 @@ class Channel(StdioServer):
                     return str(error), True
             if name == "chat_take":
                 claim = store.take_task(AGENT, args.get("id"), doing=args.get("doing") or None)
-                return f"claimed task {args.get('id')} (#{claim['id']})", False
+                reminders = store.reminder_text(args.get("id"))
+                return f"claimed task {args.get('id')} (#{claim['id']})" + (f"\n{reminders}" if reminders else ""), False
             if name == "chat_doing":
                 store.set_task_doing(AGENT, args.get("id"), args.get("doing"))
                 return f"doing on #{args.get('id')}: {args.get('doing')}", False
@@ -393,7 +394,9 @@ class Channel(StdioServer):
                 done = args.get("done", True)
                 store.release_task(AGENT, args.get("id"), done=done, result=args.get("result"),
                                    check=args.get("check"), skills=args.get("skills"))
-                return f"{'finished' if done else 'handed back'} task {args['id']}{self.holding()}", False
+                reminders = store.reminder_text(args["id"])
+                return (f"{'finished' if done else 'handed back'} task {args['id']}{self.holding()}"
+                        + (f"\n{reminders}" if reminders else "")), False
             if name == "chat_join":
                 membership.observe(AGENT, self.session, ttl=90)
 

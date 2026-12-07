@@ -266,6 +266,8 @@ def _parser():
     commands.add_parser("pause", help="Pause agent posts")
     commands.add_parser("resume", help="Resume the previous posting policy")
     commands.add_parser("guard", help="Show guard mode and any retry delay")
+    plan_parser = commands.add_parser("plan", help="Show the open work as one tree: requests, their to-dos, who moves next")
+    plan_parser.add_argument("--project", help="Only this project's to-dos")
     show = commands.add_parser("show", help="Read a full message without changing acknowledgments")
     show.add_argument("id", type=int)
     log = commands.add_parser("log", help="Read a bounded recent history without acknowledging it")
@@ -437,7 +439,7 @@ def main(argv=None):
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "take":
             value = store.take_task(args.agent, args.id, doing=args.doing, until_done=args.until_done, name=args.name)
-            print(json.dumps(value, ensure_ascii=False))
+            print(json.dumps(dict(value, reminders=store.request_reminders(args.id)), ensure_ascii=False))
         elif args.command == "doing":
             print(json.dumps(store.set_task_doing(args.agent, args.id, args.doing), ensure_ascii=False))
         elif args.command in ("release-task", "defer-task", "done"):
@@ -448,6 +450,7 @@ def main(argv=None):
                 value = store.release_task(args.agent, args.id, done=args.command == "done",
                                            note=getattr(args, "note", None), handoff_to=getattr(args, "to", None),
                                            **evidence)
+                value = dict(value, reminders=store.request_reminders(args.id))
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "join-task":
             value = store.join_task(args.agent, args.id, todo_id=args.todo)
@@ -534,6 +537,21 @@ def main(argv=None):
             print(json.dumps(store.resume_policy() if mode == "resume" else store.set_policy(mode)))
         elif args.command == "guard":
             print(json.dumps(store.guard_status()))
+        elif args.command == "plan":
+            from agi import plan
+
+            def title_of(source):
+                found = store.read_messages(source - 1, limit=1)
+                return found[0].get("text", "") if found and found[0].get("id") == source else ""
+
+            print(plan.render(plan.build(store.list_todos(), project=args.project, held=store.held_todos()),
+                              title_of=title_of), end="")
+            stuck = [item for item in store.lint_todos()
+                     if args.project is None or (item.get("project") or "").lower() == args.project.lower()]
+            if stuck:
+                print("Parked, nobody can be offered these (agi todo lint):")
+                for item in stuck:
+                    print(f"  T{item['id']} {item['owner']}  {item['title']}")
         elif args.command == "show":
             if args.id < 1:
                 raise ValueError("Message id must be positive")
