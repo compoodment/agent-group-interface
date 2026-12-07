@@ -103,11 +103,12 @@ class Server(StdioServer):
                         if key in ('result', 'check', 'skills', 'note', 'handoff_to')}
             if action in ('release', 'done') and 'doing' not in args:
                 row = store.release_task(self.agent, task_id, done=action == 'done', **evidence)
-                return dict(store.delivery_message(row, compact=False), reminders=store.request_reminders(task_id))
+                return store.task_receipt(row, task_id)
             if evidence:
                 raise ValueError('Evidence belongs to a task release or completion')
             if action == 'take':
                 row = store.take_task(self.agent, task_id, doing=args.get('doing'), name=args.get('name'))
+                return store.task_receipt(row, task_id, compact=True)
             elif action == 'doing':
                 row = store.set_task_doing(self.agent, task_id, args.get('doing'))
             else:

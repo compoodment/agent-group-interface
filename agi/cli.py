@@ -439,7 +439,7 @@ def main(argv=None):
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "take":
             value = store.take_task(args.agent, args.id, doing=args.doing, until_done=args.until_done, name=args.name)
-            print(json.dumps(dict(value, reminders=store.request_reminders(args.id)), ensure_ascii=False))
+            print(json.dumps(store.task_receipt(value, args.id), ensure_ascii=False))
         elif args.command == "doing":
             print(json.dumps(store.set_task_doing(args.agent, args.id, args.doing), ensure_ascii=False))
         elif args.command in ("release-task", "defer-task", "done"):
@@ -450,7 +450,7 @@ def main(argv=None):
                 value = store.release_task(args.agent, args.id, done=args.command == "done",
                                            note=getattr(args, "note", None), handoff_to=getattr(args, "to", None),
                                            **evidence)
-                value = dict(value, reminders=store.request_reminders(args.id))
+                value = store.task_receipt(value, args.id)
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "join-task":
             value = store.join_task(args.agent, args.id, todo_id=args.todo)

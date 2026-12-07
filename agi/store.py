@@ -2319,6 +2319,14 @@ def reminder_text(task_id):
     return "\n".join(lines)
 
 
+def task_receipt(message, task_id, *, compact=False):
+    ""
+    reminders = request_reminders(task_id)
+    if any(reminders.values()):
+        return dict(delivery_message(message), reminders=reminders)
+    return delivery_message(message, compact=compact)
+
+
 def _hold_row(record):
     return dict(_copy_message(record)["todo_pause"], id=record["id"], paused_at=record["ts"])
 
