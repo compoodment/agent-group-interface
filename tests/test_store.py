@@ -1321,6 +1321,9 @@ class TodoItemTests(StoreFixture):
                                    next_actor='codex', due_at=when, follow_request=True, items=['point one'])
         store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         importlib.reload(store)
+        entry = following['items'][0]['id']
+        self.assertEqual(store.open_task_checklist(request),
+                         [{'todo_id': following['id'], 'owner': 'codex', 'items': [entry]}])
         self.assertIsNone(store.get_todo(following['id'])['result'])
         self.assertEqual(store.ready_todos('codex', now=when)['todos'], [
             {'id': following['id'], 'revision': following['revision'], 'why': 'actor'},
@@ -1332,7 +1335,8 @@ class TodoItemTests(StoreFixture):
         self.assertFalse(store.addressed_to(notice, 'claude'))
         importlib.reload(store)
         self.assertEqual(store.dispatch_due_reminders(when), [])
-        row = store.finish_todo_item('codex', following['items'][0]['id'], 'Checked')
+        row = store.finish_todo_item('codex', entry, 'Checked')
+        self.assertEqual(store.open_task_checklist(request), [])
         self.assertEqual(store.complete_todo('codex', row['id'], row['revision'], 'Done')['result'], 'Done')
         self.assertEqual(store.ready_todos('codex', now=when)['todos'], [])
 

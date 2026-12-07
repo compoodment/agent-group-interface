@@ -2263,6 +2263,20 @@ def list_todos(*, include_done=False):
                 if include_done or item["result"] is None]
 
 
+def open_task_checklist(task_id):
+    ""
+    todo.positive_id(task_id, "Task ID")
+    with _locked():
+        items = _summary(_records())["todos"]
+        checklist = []
+        for item in items.values():
+            if item["source_id"] == task_id and item["result"] is None:
+                open_ids = todo.open_items(items, item)
+                if open_ids:
+                    checklist.append({"todo_id": item["id"], "owner": item["owner"], "items": open_ids})
+        return checklist
+
+
 def _hold_row(record):
     return dict(_copy_message(record)["todo_pause"], id=record["id"], paused_at=record["ts"])
 
