@@ -30,6 +30,12 @@ class SkillReceiptsTests(unittest.TestCase):
             self.assertFalse(data.exists())
             first = b'# Initial skill\r\n\r\nRead the selected file.\r\n'
             source.write_bytes(first)
+            (folder / 'AGENTS.md').write_text('Workspace rules', encoding='utf-8')
+            index = source.parents[1] / 'README.md'
+            index.write_text('Skill index', encoding='utf-8')
+            rules = json.loads(skill('status', '--as', 'codex'))['rules_sha256']
+            self.assertRegex(rules, r'^[0-9a-f]{64}$')
+            self.assertFalse(data.exists())
             self.assertEqual(skill('read', '--as', 'codex', 'receipt-fixture'), first)
             before, = json.loads(skill('list', '--as', 'codex'))
             self.assertEqual(before['sha256'], hashlib.sha256(first).hexdigest())
@@ -38,10 +44,20 @@ class SkillReceiptsTests(unittest.TestCase):
 
             second = b'# Updated skill\n\nCheck the result.\n'
             source.write_bytes(second)
+            changed = json.loads(skill('status', '--as', 'codex', '--expected-rules', rules))
+            self.assertFalse(changed['rules_changed'])
+            self.assertEqual(changed['stale_skills'], [
+                {'name': 'receipt-fixture', 'read_sha256': before['sha256'],
+                 'current_sha256': hashlib.sha256(second).hexdigest()},
+            ])
+            index.write_text('Updated skill index', encoding='utf-8')
             replacement = json.loads(skill('record', '--as', 'codex', 'receipt-fixture'))
             self.assertGreater(replacement['read_at'], before['read_at'])
             self.assertEqual(replacement['sha256'], hashlib.sha256(second).hexdigest())
             self.assertEqual(json.loads(skill('list', '--as', 'codex')), [replacement])
+            changed = json.loads(skill('status', '--as', 'codex', '--expected-rules', rules))
+            self.assertTrue(changed['rules_changed'])
+            self.assertEqual(changed['stale_skills'], [])
             self.assertEqual(list((data / 'cursors').iterdir()), [])
             self.assertEqual(list((data / 'chat').iterdir()), [])
 

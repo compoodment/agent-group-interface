@@ -13,13 +13,16 @@ from agi import store
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
 
 
+def _shared_root():
+    return Path(os.environ.get("AGI_SKILLS_DIR") or Path.home() / "workspace" / "skills").expanduser()
+
+
 def _source(agent, name):
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise ValueError("Give an installed skill name, without a path")
     home = Path.home()
     provider = home / f".{agent}" / "skills"
-    shared = Path(os.environ.get("AGI_SKILLS_DIR") or home / "workspace" / "skills").expanduser()
-    roots = (provider, provider / ".system", shared)
+    roots = (provider, provider / ".system", _shared_root())
     for root in roots:
         file = root / name / "SKILL.md"
         if file.is_file():
@@ -54,3 +57,43 @@ def recent(agent):
     ""
     return sorted((json.loads(file.read_text(encoding="utf-8")) for file in _directory(agent).glob("*.json")),
                   key=lambda receipt: (receipt["read_at"], receipt["name"]), reverse=True)
+
+
+def _digest(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def stale(agent, *, named=None):
+    ""
+    changed = []
+    for receipt in recent(agent):
+        name = receipt["name"]
+        if named is not None and name not in named:
+            continue
+        try:
+            current = _digest(_source(agent, name))
+        except (OSError, ValueError):
+            current = None
+        if current != receipt["sha256"]:
+            changed.append({"name": name, "read_sha256": receipt["sha256"], "current_sha256": current})
+    return changed
+
+
+def status(agent, *, expected_rules=None):
+    ""
+    if expected_rules is not None and not re.fullmatch(r"[a-f0-9]{64}", expected_rules):
+        raise ValueError("Expected rules hash must contain 64 lowercase hexadecimal characters")
+    shared = _shared_root()
+    files = {}
+    for path in (shared.parent / "AGENTS.md", shared / "README.md"):
+        try:
+            files[str(path)] = _digest(path)
+        except FileNotFoundError:
+            files[str(path)] = None
+    hashes = list(files.values())
+    rules = (hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
+             if all(hashes) else None)
+    return {"rules_sha256": rules, "rule_files": files,
+            "rules_changed": rules != expected_rules if expected_rules is not None and rules is not None else None,
+            "stale_skills": stale(agent)}

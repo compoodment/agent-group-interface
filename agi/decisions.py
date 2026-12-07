@@ -15,6 +15,39 @@ _AMBIGUOUS = re.compile(r"^(?:(?:or|maybe|probably|perhaps|unsure|no|not)\b|[/+?
 _ALTERNATIVE = re.compile(rf"\bor\s+(?:[a-z]|{_CODE})\b", re.ASCII | re.IGNORECASE)
 
 
+_SOURCE_MESSAGE = re.compile(r"#([1-9][0-9]{0,14})")
+_SOURCE_LINE = re.compile(r"(docs/Decisions\.md|AGENTS\.md):([1-9][0-9]{0,6})")
+
+
+def consulted_text(project, text, references, *, verify=True):
+    ""
+    from itertools import islice
+
+    from agi import gate_reminders, store
+
+    links = []
+    for reference in dict.fromkeys(references):
+        if message := _SOURCE_MESSAGE.fullmatch(reference):
+            number = int(message[1])
+            if verify:
+                row = store.read_messages(number - 1, limit=1)
+                if not row or row[0]["id"] != number or row[0].get("removed"):
+                    raise ValueError(f"No available message {reference}")
+            links.append(reference)
+            continue
+        line = _SOURCE_LINE.fullmatch(reference)
+        if line is None:
+            raise ValueError("Use #MESSAGE, docs/Decisions.md:LINE or AGENTS.md:LINE as a consulted source")
+        filename, number = line.groups()
+        path = gate_reminders._repository(gate_reminders.project_id(project)) / filename
+        if verify:
+            with path.open(encoding="utf-8") as source:
+                if not next(islice(source, int(number) - 1, None), "").strip():
+                    raise ValueError(f"No text at {reference} in {project}")
+        links.append(f"[{reference}]({path}:{number})")
+    return text if not links else text.rstrip() + "\n\nConsulted " + " · ".join(links)
+
+
 def validate_prompt(prompt):
     if not isinstance(prompt, dict) or set(prompt) != {"project", "choices"}:
         raise ValueError("A decision needs a project and choice codes")

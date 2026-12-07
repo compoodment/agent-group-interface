@@ -173,6 +173,8 @@ def _decision_parser(commands):
     ask.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     ask.add_argument("--project", required=True)
     ask.add_argument("--choice", action="append", required=True, help="Repeat for each code, such as 1a and 1b")
+    ask.add_argument("--consulted", action="append", default=[], metavar="SOURCE",
+                     help="Add an existing #message, docs/Decisions.md:LINE or AGENTS.md:LINE. Repeat for more.")
     ask.add_argument("--request-id")
     ask.add_argument("text")
 
@@ -319,11 +321,13 @@ def _parser():
     _todo_parser(commands)
     skill = commands.add_parser("skill", help="Read a skill and keep its local receipt")
     skill_actions = skill.add_subparsers(dest="skill_action", required=True)
-    for action in ("read", "record", "list"):
+    for action in ("read", "record", "list", "status"):
         command = skill_actions.add_parser(action)
         command.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
-        if action != "list":
+        if action in ("read", "record"):
             command.add_argument("name", metavar="NAME")
+        if action == "status":
+            command.add_argument("--expected-rules", metavar="SHA256", help="Compare with a hash from an earlier skill status")
     whatsnew = commands.add_parser("whatsnew", help="Read the installed release notes or acknowledge a version")
     whatsnew.add_argument("--as", dest="reader", choices=(store.USER, *store.AGENTS), required=True)
     whatsnew.add_argument("--ack", metavar="VERSION", help="Acknowledge this version after reading the notes")
@@ -471,6 +475,8 @@ def main(argv=None):
             from agi import skills
             if args.skill_action == "list":
                 print(json.dumps(skills.recent(args.agent), ensure_ascii=False))
+            elif args.skill_action == "status":
+                print(json.dumps(skills.status(args.agent, expected_rules=args.expected_rules), ensure_ascii=False))
             else:
                 contents, receipt = skills.read(args.agent, args.name)
                 if args.skill_action == "record":
@@ -479,8 +485,12 @@ def main(argv=None):
                     sys.stdout.buffer.write(contents)
         elif args.command == "decision":
             if args.decision_action == "ask":
+                from agi import decisions
+
                 prompt = {"project": args.project, "choices": args.choice}
-                value = store.append_message(args.agent, args.text, request_id=args.request_id, decision_prompt=prompt)
+                retry = args.consulted and args.request_id is not None and store.find_request(args.request_id) is not None
+                question = decisions.consulted_text(args.project, args.text, args.consulted, verify=not retry)
+                value = store.append_message(args.agent, question, request_id=args.request_id, decision_prompt=prompt)
             else:
                 value = store.list_decisions()
             print(json.dumps(value, ensure_ascii=False))

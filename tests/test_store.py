@@ -1352,6 +1352,27 @@ class TodoItemTests(StoreFixture):
 
 
 class DecisionTests(StoreFixture):
+    def test_decision_command_links_consulted_sources_and_can_retry(self):
+        source = self.user("Use the existing project rule.")["id"]
+        repo = Path(self.directory.name) / "project"
+        repo.mkdir()
+        (repo / "AGENTS.md").write_text("The rule.\n", encoding="utf-8")
+        launcher = Path(store.__file__).resolve().parents[1] / "bin/agi"
+        base = [str(launcher), "decision", "ask", "--as", "codex", "--project", "AGI",
+                "--choice", "1a", "--choice", "1b", "--request-id", "a" * 32]
+        environment = dict(os.environ, AGI_GATE_REPO=str(repo))
+        question = "Which review timing?"
+        rejected = subprocess.run([*base, "--consulted", "AGENTS.md:2", question], env=environment,
+                                  text=True, capture_output=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("No text at AGENTS.md:2", rejected.stderr)
+        self.assertEqual(store.last_id(), source)
+        command = [*base, "--consulted", f"#{source}", "--consulted", "AGENTS.md:1", question]
+        asked = json.loads(subprocess.check_output(command, env=environment, text=True))
+        self.assertTrue(asked["text"].endswith(f"Consulted #{source} · [AGENTS.md:1]({repo}/AGENTS.md:1)"))
+        (repo / "AGENTS.md").write_text("", encoding="utf-8")
+        self.assertEqual(json.loads(subprocess.check_output(command, env=environment, text=True)), asked)
+
     def ask(self, request_id=None):
         prompt = {'project': 'AGI', 'choices': ['1a', '1b', '2a', '2b', '3a', '3b']}
         return store.append_message('codex', 'Choose the review, timing and record format.',
