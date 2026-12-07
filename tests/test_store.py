@@ -1302,12 +1302,25 @@ class TodoItemTests(StoreFixture):
     def test_finishing_the_request_does_not_close_a_following_to_do_with_open_items(self):
         request = self.user('Check every point')['id']
         store.take_task('codex', request)
+        when = 1_796_000_000
         following = store.add_todo('codex', request, 'AGI', 'Linked check', 'codex', 'Check it',
-                                   follow_request=True, items=['point one'])
+                                   next_actor='codex', due_at=when, follow_request=True, items=['point one'])
         store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        importlib.reload(store)
         self.assertIsNone(store.get_todo(following['id'])['result'])
+        self.assertEqual(store.ready_todos('codex', now=when)['todos'], [
+            {'id': following['id'], 'revision': following['revision'], 'why': 'actor'},
+        ])
+        self.assertEqual(store.next_reminder_deadline(when), when)
+        notice, = store.dispatch_due_reminders(when)
+        self.assertEqual(notice['todo_check']['id'], following['id'])
+        self.assertTrue(store.addressed_to(notice, 'codex'))
+        self.assertFalse(store.addressed_to(notice, 'claude'))
+        importlib.reload(store)
+        self.assertEqual(store.dispatch_due_reminders(when), [])
         row = store.finish_todo_item('codex', following['items'][0]['id'], 'Checked')
         self.assertEqual(store.complete_todo('codex', row['id'], row['revision'], 'Done')['result'], 'Done')
+        self.assertEqual(store.ready_todos('codex', now=when)['todos'], [])
 
     def test_to_dos_without_items_and_replay_keep_working(self):
         source = self.user('plain')

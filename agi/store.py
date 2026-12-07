@@ -2612,8 +2612,12 @@ def cancel_reminder(actor, task_id, reminder_id=None):
 
 
 def _todo_can_notify(item, summary):
-    return (not item.get("follow_request")
-            or summary["claims"].get(f"task:{item['source_id']}") == item["owner"])
+    if not item.get("follow_request"):
+        return True
+    key = f"task:{item['source_id']}"
+
+    return (summary["claims"].get(key) == item["owner"]
+            or summary["tasks"].get(key, {}).get("done", False))
 
 
 def _todo_can_dispatch(item, summary):
