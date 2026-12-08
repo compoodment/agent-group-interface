@@ -503,6 +503,38 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.dispatch_idle_nudges(now + 15), [])
         self.assertEqual(len(store.dispatch_idle_nudges(now + 31)), 1)
 
+    def test_the_next_actor_sees_a_todo_another_agent_owns(self):
+
+        request = self.user("Finish all Editor to-dos")
+        item = self.add_item(next_actor='codex')
+        self.assertEqual(store.ready_todos('codex')['todos'],
+                         [{"id": item["id"], "revision": item["revision"], "why": "actor"}])
+        self.assertEqual(store.ready_todos('claude')['todos'], [])
+        store.take_task('codex', request['id'], until_done='Editor')
+        self.assertEqual([row['id'] for row in store.ready_todos('codex', until_done=True)['todos']], [item['id']])
+
+        with self.assertRaisesRegex(ValueError, 'owned by claude'):
+            store.update_todo('codex', item['id'], item['revision'], next_action='Codex took the step.')
+
+        store.update_todo('claude', item['id'], item['revision'], next_actor=None)
+        store.set_next_todo('claude', item['id'])
+        self.assertEqual([row['id'] for row in store.ready_todos('claude')['todos']], [item['id']])
+        self.assertEqual(store.ready_todos('codex')['todos'], [])
+
+    def test_the_idle_nudge_brings_a_handed_step_at_the_next_actors_next_end(self):
+        membership.observe('codex', 'session-b')
+        revision = membership.request_join('codex', 'session-b')['revision']
+        scope = ('codex', 'native', 'session-b', revision)
+        item = self.add_item()
+        handed = store.update_todo('claude', item['id'], item['revision'], next_actor='codex')
+        store.record_turn_end(*scope, ends=store.observe_working_turn(*scope)['token'])
+        nudge, = store.dispatch_idle_nudges()
+        self.assertEqual(nudge['idle_nudge'], dict(owner='codex', todo_id=item['id'], todo_revision=handed['revision']))
+        self.assertTrue(store.addressed_to(nudge, 'codex'))
+        self.assertFalse(store.addressed_to(nudge, 'claude'))
+        store.record_turn_end(*scope, ends=store.observe_working_turn(*scope)['token'])
+        self.assertEqual(store.dispatch_idle_nudges(), [], "once per revision")
+
     def test_conversation_deadline_waits_for_a_speaker_and_cues_them_once(self):
         when = 1_796_000_000
         item = self.add_item(due_at=when, remind_next_actor=True)

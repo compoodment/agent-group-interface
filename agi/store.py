@@ -2701,9 +2701,12 @@ def _todo_can_dispatch(item, summary):
 
 
 def _todo_is_ready(item, agent, next_id, summary, now):
-    return (item is not None and item["owner"] == agent and item["result"] is None
-            and not item.get("wait_for")
-            and (item["next_actor"] == agent or (item["next_actor"] is None and item["id"] == next_id))
+
+
+
+    return (item is not None and item["result"] is None and not item.get("wait_for")
+            and (item["next_actor"] == agent
+                 or (item["next_actor"] is None and item["owner"] == agent and item["id"] == next_id))
             and (item["due_at"] is None or item["due_at"] <= now) and _todo_can_dispatch(item, summary))
 
 
