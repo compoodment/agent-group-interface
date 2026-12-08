@@ -138,6 +138,56 @@ class BridgeTests(unittest.TestCase):
         self.controller.tick()
         self.assertEqual(self.calls[0][1]['through'], released['id'])
 
+    def test_a_to_do_naming_an_idle_codex_next_wakes_it_after_a_pause_and_a_retry_wakes_once(self):
+
+
+        source = self.user('Claude, take this')
+        store.take_task('claude', source['id'])
+        item = store.add_todo('claude', source['id'], 'AGI', 'Wake check', 'claude', 'Start it')
+        store.set_ack('codex', store.last_id())
+        self.controller.tick()
+        self.assertEqual(self.calls, [])
+        store.set_policy('paused')
+        retry_id = 'e' * 32
+        handed = store.update_todo('claude', item['id'], item['revision'], next_actor='codex',
+                                   next_action='Codex reviews', request_id=retry_id)
+        self.assertEqual(store.update_todo('claude', item['id'], item['revision'], next_actor='codex',
+                                           next_action='Codex reviews', request_id=retry_id), handed)
+        self.controller.tick()
+        self.assertEqual(self.calls, [])
+        store.resume_policy()
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+        event = store.read_messages(self.calls[0][1]['through'] - 1, limit=1)[0]
+        self.assertEqual(event['todo_event']['changes']['next_actor'], 'codex')
+        self.assertEqual(len([m for m in store.read_messages(source['id']) if m.get('todo_event')
+                              and m['todo_event']['changes'].get('next_actor') == 'codex']), 1, 'one record, one cue')
+
+    def test_a_new_to_do_that_names_an_idle_codex_next_wakes_it(self):
+
+        source = self.user('Claude, take this')
+        store.take_task('claude', source['id'])
+        store.set_ack('codex', store.last_id())
+        item = store.add_todo('claude', source['id'], 'AGI', 'Wake check', 'claude', 'Codex reviews',
+                              next_actor='codex')
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][1]['through'], item['id'])
+
+    def test_a_handoff_not_yet_due_or_superseded_before_delivery_does_not_wake_codex(self):
+
+        source = self.user('Claude, take this')
+        store.take_task('claude', source['id'])
+        item = store.add_todo('claude', source['id'], 'AGI', 'Wake check', 'claude', 'Start it')
+        store.set_ack('codex', store.last_id())
+        store.set_policy('paused')
+        handed = store.update_todo('claude', item['id'], item['revision'], next_actor='codex',
+                                   next_action='Codex reviews', due_at=time.time() + 3600)
+        store.update_todo('claude', item['id'], handed['revision'], next_actor='claude')
+        store.resume_policy()
+        self.controller.tick()
+        self.assertEqual(self.calls, [])
+
     def test_active_turn_prevents_queue_and_ack_clears_one_wake(self):
         message=self.user();self.native.status.return_value='active';self.controller.tick()
         self.assertEqual(self.calls,[])

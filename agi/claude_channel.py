@@ -93,7 +93,7 @@ def split(batch):
 def urgent(message):
     ""
     return (message["sender"] == "user" or store.addressed_to(message, AGENT)
-            or taken_back(message))
+            or taken_back(message) or store.handoff_ready(message, AGENT))
 
 
 def handed_over(message):
@@ -109,7 +109,7 @@ def wakes(message):
 
 def carried(message):
     ""
-    if taken_back(message) or handed_over(message):
+    if taken_back(message) or handed_over(message) or store.handoff_ready(message, AGENT):
         return True
     reminder = any(key in message for key in ("task_reminder_ids", "todo_ready", "todo_check", "todo_answer"))
     return (message["sender"] != AGENT and (message["kind"] == "msg" or bool(message.get("todo_ready")))

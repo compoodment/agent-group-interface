@@ -986,6 +986,22 @@ class HoldTest(unittest.TestCase):
         self.assertEqual(self.hold.add([record(2, sender="system", kind="system", text="@codex T6 is ready.",
                                                **ready)], self.NOW), [])
 
+    def test_a_to_do_codex_names_claude_next_wakes_it_only_while_ready_and_current(self):
+
+        source = self.store.append_message("user", "Codex, take this")
+        self.store.take_task("codex", source["id"])
+        item = self.store.add_todo("codex", source["id"], "AGI", "Wake check", "codex", "Start it")
+        handed = self.store.update_todo("codex", item["id"], item["revision"], next_actor="claude",
+                                        next_action="Claude reviews")
+        event = self.store.read_messages(handed["revision"] - 1, limit=1)[0]
+        self.assertWakes(event)
+        later = self.store.update_todo("codex", item["id"], handed["revision"], due_at=time.time() + 3600)
+        self.assertEqual(self.hold.add([event], self.NOW), [], "superseded by a later edit")
+        due = self.store.read_messages(later["revision"] - 1, limit=1)[0]
+        self.assertEqual(self.hold.add([due], self.NOW), [], "not due yet: not carried")
+        own = self.store.update_todo("codex", item["id"], later["revision"], next_actor="codex", due_at=None)
+        self.assertEqual(self.hold.add([self.store.read_messages(own["revision"] - 1, limit=1)[0]], self.NOW), [])
+
     def test_a_request_handed_to_claude_wakes_it_and_other_releases_are_not_carried(self):
         self.assertWakes(record(1, kind="release", text="task:9", handoff_to="claude", note="yours"))
         self.assertEqual(self.hold.add([record(2, kind="release", text="task:9"),

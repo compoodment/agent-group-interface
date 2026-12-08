@@ -1551,8 +1551,32 @@ def reply_target(message, *, lookup=None):
     return None
 
 
+def named_next(message):
+    ""
+    event = message.get("todo_event")
+    if message["kind"] != "system" or not event or message.get("todo_ready"):
+        return None
+    named = (event.get("changes") or {}).get("next_actor")
+    return named if named in AGENTS and event.get("actor") != named else None
+
+
+def handoff_ready(message, agent, *, now=None):
+    ""
+    if named_next(message) != agent:
+        return False
+    now = time.time() if now is None else _reminder_time(now)
+    with _locked():
+        summary = _summary(_records())
+    created = message["todo_event"]["id"]
+    item = summary["todos"].get(message["id"] if created is None else created)
+    return (item is not None and item["revision"] == message["id"]
+            and _todo_is_ready(item, agent, summary["next_todos"].get(agent), summary, now))
+
+
 def addressed_to(message, recipient, *, lookup=None):
     ""
+    if named_next(message) is not None:
+        return False
     if (message["kind"] != "msg" and not message.get("todo_ready")) or message["sender"] == recipient:
         return False
     if "todo_check" in message:
@@ -3484,6 +3508,8 @@ def _wake_endpoint(message, agent):
         return True
     if message.get("todo_ready"):
         return message["todo_event"]["actor"] == agent
+    if named_next(message) == agent:
+        return True
     return message.get("handoff_to") == agent or (message.get("task_revocation") or {}).get("owner") == agent
 
 

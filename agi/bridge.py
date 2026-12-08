@@ -164,7 +164,8 @@ def queue_codex(thread, pending):
 def relevant(message):
     return (message.get('task_revocation', {}).get('owner') == 'codex'
             or (message['kind'] == 'msg' and message['sender'] == store.USER)
-            or store.addressed_to(message, 'codex'))
+            or store.addressed_to(message, 'codex')
+            or store.handoff_ready(message, 'codex'))
 
 
 def _retire_wake(state, **changes):
