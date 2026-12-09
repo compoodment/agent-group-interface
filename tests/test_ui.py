@@ -2661,11 +2661,25 @@ class TaskTests(unittest.TestCase):
         running = (("AGI", "Idle", (), ()), ("Editor", "Idle", (), ()),
                    ("Laptop", "Running", ("claude/ruler-guides", "pixel_workspace", "claude", since), ("codex/x", "claude/y")))
         screen.gate_snapshot = running
+
         self.assertEqual([text for text, _, _ in screen.rail_gates()],
-                         ["gates", "AGI idle", "Editor idle", "Laptop running",
-                          "  claude/ruler-guides (pixel_workspace)", "  queued codex/x, claude/y"])
+                         ["gates", "AGI: idle", "Editor: testing", "  ruler-guides", "  2 waiting"])
         screen.gate_snapshot = (("Laptop", "Idle", (), ()),)
-        self.assertEqual([text for text, _, _ in screen.rail_gates()], ["gates", "Laptop idle"])
+        self.assertEqual([text for text, _, _ in screen.rail_gates()], ["gates"])
+        merging = (("Editor", "Laptop checks", ("claude/hints-dialogs", "8c81135"), ("codex/effect-registry",)),
+                   ("Laptop", "Running", ("claude/two-lanes", "workspace", "claude", since), ("claude/hints-dialogs",)))
+        screen.gate_snapshot = merging
+        rows = [text for text, _, _ in screen.rail_gates()]
+        self.assertEqual(rows, ["gates", "Editor: testing", "  hints-dialogs", "  test two-lanes", "  1 waiting"])
+        self.assertTrue(all(len(row) <= 25 for row in rows))
+        from agi.ui.text import text_width
+
+        screen.gate_snapshot = (("Editor", "Merging", ("codex/artwork-coverage-reference-check", "84d49f9"), ()),
+                                ("Laptop", "Running", ("claude/图层-history-step-key-測試", "", "claude", since), ()))
+        rows = [text for text, _, _ in screen.rail_gates()]
+        self.assertEqual(rows[1:3], ["Editor: merging", "  artwork-cov…rence-check"])
+        self.assertTrue(rows[3].startswith("  test 图层") and rows[3].endswith("測試"), rows[3])
+        self.assertTrue(all(text_width(row) <= 25 for row in rows), [text_width(row) for row in rows])
         screen.gate_snapshot = None
         screen.apply_gates(running)
         shown = [text for text, _, _ in screen.notes]

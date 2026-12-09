@@ -1653,13 +1653,25 @@ class Renderer:
             return []
         dim = self.attr["dim"]
         rows = [("gates", dim, ("gates",))]
+        laptop = next((row for row in self.gate_snapshot if row[0] == gates.LAPTOP), None)
         for project, stage, detail, queued in self.gate_snapshot:
-            rows.append((f"{project} {stage.lower()}", 0 if stage != "Idle" else dim, ("gates",)))
-            if any(detail):
-                shown = (detail[0], f"({detail[1]})" if detail[1] else "") if project == gates.LAPTOP else detail[:2]
-                rows.append(("  " + " ".join(filter(None, shown)), dim, ("gates",)))
-            if queued:
-                rows.append(("  queued " + ", ".join(queued), dim, ("gates",)))
+            if project == gates.LAPTOP:
+                continue
+            active = stage not in ("Idle", "Status unavailable")
+            merging = stage == "Merging"
+            branch = detail[0] if active and detail else None
+            testing = laptop[2][0] if project == "Editor" and laptop and laptop[1] != "Idle" and laptop[2] else None
+            waiting = set(queued) | (set(laptop[3]) if project == "Editor" and laptop else set())
+            waiting.discard(branch)
+            state = ("merging" if merging else "testing" if active or testing
+                     else "unknown" if stage == "Status unavailable" else "idle")
+            rows.append((f"{project}: {state}", 0 if state != "idle" else dim, ("gates",)))
+            if branch:
+                rows.append((rail_name("  ", branch), dim, ("gates",)))
+            if testing and testing != branch:
+                rows.append((rail_name("  test " if branch else "  ", testing), dim, ("gates",)))
+            if waiting:
+                rows.append((f"  {len(waiting)} waiting", dim, ("gates",)))
         return rows
 
     def _show(self):
@@ -1671,6 +1683,25 @@ class Renderer:
             os.write(sys.stdout.fileno(), self.drag_mode.encode())
             self.drag_mode = None
         os.write(sys.stdout.fileno(), FRAME_END)
+
+
+def rail_name(lead, branch):
+    ""
+    name = branch.split("/", 1)[1] if branch.startswith(("claude/", "codex/")) else branch
+    room = RAIL_WIDTH - 1 - text_width(lead)
+    if text_width(name) <= room:
+        return lead + name
+    def take(chars, cells):
+        taken, used = [], 0
+        for ch in chars:
+            if used + cell_width(ch) > cells:
+                break
+            taken.append(ch)
+            used += cell_width(ch)
+        return taken, used
+    tail, used = take(reversed(name), (room - 1) // 2)
+    head, _ = take(name, room - 1 - used)
+    return lead + "".join(head) + "…" + "".join(reversed(tail))
 
 
 class LinkAttr(int):
