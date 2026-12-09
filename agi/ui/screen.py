@@ -101,7 +101,7 @@ class Screen(Renderer, Composer):
         self.force_quit = False
         self.unsaved = ""
         self.cache = {}
-        self.cache_width = None
+        self.cache_width = self.cache_day = None
         self.last_id = 0
         self.guard = {"mode": None}
         self.retry_deadline = None

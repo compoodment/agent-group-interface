@@ -139,7 +139,7 @@ class NarrowScreenTests(ScreenCase):
         screen.type("\x1b[<64;30;5M" * 40)
         self.assertTrue(screen.until(lambda: "Esc" in screen.term.text()))
         screen.pump(0.5)
-        shown = [int(n) for n in re.findall(r"#(\d+) \d\d:\d\d", screen.term.text())]
+        shown = [int(n) for n in re.findall(r"#(\d+) (?:\d+ \w{3} )?\d\d:\d\d", screen.term.text())]
         self.assertLess(max(shown), 400 - 15, shown)
 
     def test_scrolled_hint_with_new_arrivals_is_cut_not_dropped(self):

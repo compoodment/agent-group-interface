@@ -120,6 +120,9 @@ def recipients(sender, kind, text):
     return tuple(name for name in PARTICIPANTS if name in names)
 
 
+DATED_WIDTH = 60
+
+
 class Meta(str):
     ""
 
@@ -469,9 +472,12 @@ class Renderer:
         grid.append(border("└", "┘", None))
         return grid
 
-    def _meta(self, message):
+    def _meta(self, message, width=None):
+        ""
         try:
-            stamp = datetime.fromisoformat(message["ts"]).strftime("%H:%M")
+            when = datetime.fromisoformat(message["ts"])
+            dated = (width is None or width >= DATED_WIDTH) and when.astimezone().date() != datetime.now().astimezone().date()
+            stamp = when.strftime("%-d %b %H:%M" if dated else "%H:%M")
         except ValueError:
             stamp = "--:--"
         return Meta(f"#{message['id']} {stamp}", self.marks.get(message["id"], ()))
@@ -571,7 +577,7 @@ class Renderer:
         rows = self.cache.get(message["id"])
         if rows is not None:
             return rows
-        meta = self._meta(message)
+        meta = self._meta(message, width)
         room = width - text_width(meta) - 2
         sender, kind = message["sender"], message["kind"]
         text, quote = self._reply(message, width) if kind == "msg" else (message["text"], [])
@@ -670,9 +676,11 @@ class Renderer:
 
     def blocks_backward(self, width):
         ""
-        if width != self.cache_width:
+
+        day = datetime.now().astimezone().date()
+        if width != self.cache_width or day != getattr(self, "cache_day", None):
             self.cache.clear()
-            self.cache_width = width
+            self.cache_width, self.cache_day = width, day
             self.selection = None
         messages = self.view if self.view is not None else self.messages
         for index in range(len(messages) - 1, -1, -1):

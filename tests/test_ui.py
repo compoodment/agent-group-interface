@@ -725,6 +725,27 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(all(attr & curses.A_REVERSE for _, attr in drawn))
         self.assertTrue(any(attr & curses.A_BOLD for _, attr in drawn))
 
+    def test_a_header_drawn_before_midnight_is_dated_after_it_at_the_same_width(self):
+
+        from datetime import datetime, timedelta
+        from unittest.mock import patch
+        evening = datetime(2026, 12, 9, 23, 59).astimezone()
+        screen = self.screen()
+        screen._add({"id": 42, "ts": evening.isoformat(), "sender": "user", "kind": "msg", "text": "late"})
+
+        class Clock(datetime):
+            moment = evening
+            @classmethod
+            def now(cls, tz=None):
+                return cls.moment if tz is None else cls.moment.astimezone(tz)
+        headers = lambda: [row[1] for _, rows in screen.blocks_backward(80) for row in rows if row[1]]
+        with patch("agi.ui.render.datetime", Clock):
+            before = headers()
+            Clock.moment = evening + timedelta(minutes=2)
+            after = headers()
+        self.assertIn("#42 23:59", str(before))
+        self.assertIn("#42 9 Dec 23:59", str(after))
+
     def test_part_of_a_line_is_the_words_shown_joined_where_they_wrapped(self):
         screen = self.screen(("user", "alpha beta gamma delta epsilon"), width=24)
         rows = self.rows(screen, 24)
@@ -3339,17 +3360,28 @@ class ReadMarkLogicTests(unittest.TestCase):
     def message(number, sender="user", text="hi", kind="msg"):
         return {"id": number, "ts": "2026-11-20T09:00:00+01:00", "sender": sender, "kind": kind, "text": text}
 
+    def test_a_message_from_another_day_shows_its_date_where_the_window_has_room(self):
+
+
+        from datetime import datetime
+        today = datetime.now().astimezone().replace(hour=9, minute=0, second=0, microsecond=0).isoformat()
+        old, new = self.message(1), dict(self.message(2), ts=today)
+        screen = self.screen([old, new])
+        self.assertEqual(screen._meta(old, 80), "#1 20 Nov 09:00")
+        self.assertEqual(screen._meta(new, 80), "#2 09:00")
+        self.assertEqual(screen._meta(old, 40), "#1 09:00")
+
     def test_a_user_message_gets_a_dot_per_agent_once_delivered_then_their_check_once_acked(self):
         log = [self.message(1)]
         self.assertEqual(self.screen(log).marks, {})
         screen = self.screen(log, wakes={"claude": ((1, 1),)})
         self.assertEqual(screen.marks, {1: (("claude", False),)})
-        self.assertEqual(screen._meta(log[0]), "○ #1 09:00")
+        self.assertEqual(screen._meta(log[0]), "○ #1 20 Nov 09:00")
         screen = self.screen(log, {"claude": 1}, {"claude": ((1, 1),), "codex": ((1, 1),)})
         self.assertEqual(screen.marks, {1: (("claude", True), ("codex", False))})
-        self.assertEqual(screen._meta(log[0]), "✓ ○ #1 09:00")
+        self.assertEqual(screen._meta(log[0]), "✓ ○ #1 20 Nov 09:00")
         screen = self.screen(log, {"claude": 1, "codex": 1})
-        self.assertEqual(screen._meta(log[0]), "✓ ✓ #1 09:00")
+        self.assertEqual(screen._meta(log[0]), "✓ ✓ #1 20 Nov 09:00")
 
     def test_marks_stay_on_older_messages_and_a_batch_receipt_covers_its_whole_range(self):
         log = [self.message(1), self.message(2, "claude", "chatter"), self.message(3)]
@@ -3387,20 +3419,20 @@ class ReadMarkLogicTests(unittest.TestCase):
         screen.wakes = {"codex": ((2, 2),)}
         screen.update_marks()
         self.assertEqual(screen.cache, {1: "rows"})
-        self.assertEqual(screen._meta(log[1]), "○ #2 09:00")
+        self.assertEqual(screen._meta(log[1]), "○ #2 20 Nov 09:00")
         screen.cache[2] = "rows"
         screen.acks = {"codex": 2}
         screen.update_marks()
         self.assertEqual(screen.marks, {1: (("codex", True),), 2: (("codex", True),)})
         self.assertEqual(screen.cache, {1: "rows"})
-        self.assertEqual(screen._meta(log[1]), "✓ #2 09:00")
+        self.assertEqual(screen._meta(log[1]), "✓ #2 20 Nov 09:00")
 
         screen = self.screen(log, {"codex": 1}, {"codex": ((2, 2),)})
         screen.cache.update({1: "rows", 2: "rows"})
         screen.wakes = {}
         screen.update_marks()
         self.assertEqual(screen.cache, {1: "rows"})
-        self.assertEqual(screen._meta(log[1]), "#2 09:00")
+        self.assertEqual(screen._meta(log[1]), "#2 20 Nov 09:00")
 
 
 class ScreenCase(unittest.TestCase):
