@@ -629,6 +629,41 @@ class LinkTests(ScreenCase):
     click = TranscriptTests.click
 
 
+class LinkOpenerTests(unittest.TestCase):
+    ""
+
+    def test_a_web_page_under_wsl_opens_in_windows_and_the_rest_with_xdg_open(self):
+        from unittest import mock
+        from agi.ui import composer
+        page, report = "https://example.com/a", "/home/example/report.md"
+        with mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": "Debian"}, clear=False):
+            os.environ.pop("AGI_OPEN", None)
+            with mock.patch("shutil.which", return_value=None):
+                self.assertEqual(composer.link_command(page), ["explorer.exe", page])
+            with mock.patch("shutil.which", return_value="/usr/bin/wslview"):
+                self.assertEqual(composer.link_command(page), ["wslview", page])
+            self.assertEqual(composer.link_command(report), ["xdg-open", report], "a file isn't Windows'")
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(composer, "on_wsl", return_value=False):
+            os.environ.pop("AGI_OPEN", None)
+            self.assertEqual(composer.link_command(page), ["xdg-open", page])
+
+    def test_an_opener_that_fails_at_once_says_not_opened(self):
+        import tempfile, stat
+        from unittest import mock
+        from agi.ui import composer
+        root = tempfile.mkdtemp()
+        failing = os.path.join(root, "opener")
+        with open(failing, "w") as file:
+            file.write("#!/bin/sh\nexit 3\n")
+        os.chmod(failing, stat.S_IRWXU)
+        said = []
+        fake = mock.Mock(note=lambda words, *rest, **more: said.append(words))
+        with mock.patch.dict(os.environ, {"AGI_OPEN": failing}), \
+             mock.patch("agi.ui.render.safe_target", return_value=("https://example.com/", None)):
+            composer.Composer.open_link(fake, "https://example.com/")
+        self.assertEqual(said, ["Not opened: opener couldn't open it"])
+
+
 class TodoColourTests(unittest.TestCase):
     ""
 

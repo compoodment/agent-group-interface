@@ -756,13 +756,23 @@ class Composer:
         if refused:
             self.note(f"Not opened: {refused}", "error")
             return
+        command = link_command(path)
         try:
-            opener = os.environ.get("AGI_OPEN", "xdg-open")
-            subprocess.Popen([opener, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError as error:
             self.note(f"Not opened: {error.strerror or error}", "error")
             return
+
+
+        if os.path.basename(command[0]) != "explorer.exe":
+            try:
+                failed = child.wait(timeout=0.4) != 0
+            except subprocess.TimeoutExpired:
+                failed = False
+            if failed:
+                self.note(f"Not opened: {os.path.basename(command[0])} couldn't open it", "error")
+                return
         site = urllib.parse.urlsplit(path).hostname if re.match(r"https?://", path) else None
         self.note(f"Opening {site or os.path.basename(path.rstrip('/')) or path}")
 
@@ -2746,6 +2756,28 @@ def _attach_file(path):
     if not data:
         raise ValueError(f"{os.path.basename(path)} couldn't be read as an image")
     return store.attach(data)
+
+
+def on_wsl():
+    ""
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        with open("/proc/sys/kernel/osrelease", encoding="utf-8") as release:
+            return "microsoft" in release.read().lower()
+    except OSError:
+        return False
+
+
+def link_command(path):
+    ""
+    chosen = os.environ.get("AGI_OPEN")
+    if chosen:
+        return [chosen, path]
+    if re.match(r"https?://", path) and on_wsl():
+        import shutil
+        return ["wslview", path] if shutil.which("wslview") else ["explorer.exe", path]
+    return ["xdg-open", path]
 
 
 def _open_checks(request):
