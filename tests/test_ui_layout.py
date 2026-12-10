@@ -638,10 +638,10 @@ class LinkOpenerTests(unittest.TestCase):
         page, report = "https://example.com/a", "/home/example/report.md"
         with mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": "Debian"}, clear=False):
             os.environ.pop("AGI_OPEN", None)
-            with mock.patch("shutil.which", return_value=None):
-                self.assertEqual(composer.link_command(page), ["explorer.exe", page])
             with mock.patch("shutil.which", return_value="/usr/bin/wslview"):
-                self.assertEqual(composer.link_command(page), ["wslview", page])
+                self.assertEqual(composer.link_command(page), ["explorer.exe", page], "never through wslview's shells")
+            fancy = "https://example.com/a?b=1&c=two%20words#part"
+            self.assertEqual(composer.link_command(fancy), ["explorer.exe", fancy], "a query and fragment as one argument")
             self.assertEqual(composer.link_command(report), ["xdg-open", report], "a file isn't Windows'")
         with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(composer, "on_wsl", return_value=False):
             os.environ.pop("AGI_OPEN", None)
@@ -656,12 +656,18 @@ class LinkOpenerTests(unittest.TestCase):
         with open(failing, "w") as file:
             file.write("#!/bin/sh\nexit 3\n")
         os.chmod(failing, stat.S_IRWXU)
-        said = []
-        fake = mock.Mock(note=lambda words, *rest, **more: said.append(words))
+        said, later = [], []
+        fake = mock.Mock(note=lambda words, *rest, **more: said.append(words),
+                         in_background=lambda work, then: later.append((work, then)))
         with mock.patch.dict(os.environ, {"AGI_OPEN": failing}), \
              mock.patch("agi.ui.render.safe_target", return_value=("https://example.com/", None)):
+            started = time.monotonic()
             composer.Composer.open_link(fake, "https://example.com/")
-        self.assertEqual(said, ["Not opened: opener couldn't open it"])
+            self.assertLess(time.monotonic() - started, 0.3, "the click doesn't wait for the opener")
+        self.assertEqual(said, ["Opening example.com"])
+        work, then = later[0]
+        then(work())
+        self.assertEqual(said, ["Opening example.com", "Not opened: opener couldn't open it"])
 
 
 class TodoColourTests(unittest.TestCase):

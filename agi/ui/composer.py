@@ -765,14 +765,18 @@ class Composer:
             return
 
 
+
         if os.path.basename(command[0]) != "explorer.exe":
-            try:
-                failed = child.wait(timeout=0.4) != 0
-            except subprocess.TimeoutExpired:
-                failed = False
-            if failed:
-                self.note(f"Not opened: {os.path.basename(command[0])} couldn't open it", "error")
-                return
+            name = os.path.basename(command[0])
+
+            def watch():
+                try:
+                    return child.wait(timeout=2) != 0
+                except subprocess.TimeoutExpired:
+                    return False
+
+            self.in_background(watch, lambda failed: failed is True
+                               and self.note(f"Not opened: {name} couldn't open it", "error"))
         site = urllib.parse.urlsplit(path).hostname if re.match(r"https?://", path) else None
         self.note(f"Opening {site or os.path.basename(path.rstrip('/')) or path}")
 
@@ -2775,8 +2779,9 @@ def link_command(path):
     if chosen:
         return [chosen, path]
     if re.match(r"https?://", path) and on_wsl():
-        import shutil
-        return ["wslview", path] if shutil.which("wslview") else ["explorer.exe", path]
+
+
+        return ["explorer.exe", path]
     return ["xdg-open", path]
 
 
