@@ -169,6 +169,9 @@ class MenuChoice:
     runnable: bool
 
 
+BACKGROUND_LOCK = threading.Lock()
+
+
 class Composer:
     ""
     confirming = None
@@ -1088,16 +1091,19 @@ class Composer:
                 result = work()
             except Exception as error:
                 result = error
-            self.background = (then, result)
+
+            with BACKGROUND_LOCK:
+                self.background = (self.background or []) + [(then, result)]
         threading.Thread(target=run, daemon=True).start()
 
     def take_background(self):
         ""
-        if self.background is None:
+        with BACKGROUND_LOCK:
+            finished, self.background = self.background, None
+        if not finished:
             return False
-        then, result = self.background
-        self.background = None
-        then(result)
+        for then, result in finished:
+            then(result)
         return True
 
     def update_check(self):

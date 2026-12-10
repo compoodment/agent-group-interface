@@ -1723,7 +1723,8 @@ class UpdateAndBackupTests(unittest.TestCase):
     def screen(self):
         screen = JoinLeaveTests.screen(self)
 
-        screen.in_background = lambda work, then: setattr(screen, "background", (then, self.attempt(work)))
+        screen.in_background = lambda work, then: setattr(screen, "background",
+                                                          (screen.background or []) + [(then, self.attempt(work))])
         return screen
 
     def settle(self, screen):

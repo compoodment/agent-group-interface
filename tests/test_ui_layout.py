@@ -647,6 +647,36 @@ class LinkOpenerTests(unittest.TestCase):
             os.environ.pop("AGI_OPEN", None)
             self.assertEqual(composer.link_command(page), ["xdg-open", page])
 
+    def test_two_background_results_before_one_ui_turn_are_both_taken(self):
+
+        import threading
+        from agi.ui import composer
+        box = composer.Composer.__new__(composer.Composer)
+        box.background = None
+        got, done = [], threading.Event()
+        count = [0]
+
+        def finished(name):
+            def then(result):
+                got.append((name, result))
+            return then
+
+        def work(value):
+            def run():
+                count[0] += 1
+                return value
+            return run
+
+        composer.Composer.in_background(box, work("opened"), finished("link"))
+        composer.Composer.in_background(box, work("saved"), finished("backup"))
+        for _ in range(200):
+            if box.background and len(box.background) == 2:
+                break
+            time.sleep(0.01)
+        self.assertTrue(composer.Composer.take_background(box))
+        self.assertEqual(sorted(got), [("backup", "saved"), ("link", "opened")])
+        self.assertFalse(composer.Composer.take_background(box), "nothing twice")
+
     def test_an_opener_that_fails_at_once_says_not_opened(self):
         import tempfile, stat
         from unittest import mock
