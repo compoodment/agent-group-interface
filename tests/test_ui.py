@@ -411,6 +411,23 @@ class MentionAndActivityTests(unittest.TestCase):
         screen.presence["claude"] = {"state": "unknown", "reachable": True}
         self.assertEqual(screen.activity(80)[0][0], "○ claude idle · #12")
 
+    def test_a_third_participant_draws_in_the_shared_participant_style(self):
+
+        import sys
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from agi import store, ui
+        from agi.ui.screen import Attrs
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.presence = {"claude": {"state": "listening"}, "codex": {"state": "listening"},
+                           "gemini": {"state": "working"}}
+        screen.claims = {}
+        screen.attr = Attrs({"claude": 1, "codex": 2, "dim": 3, "participant": 9, "participant_mention": 10})
+        with mock.patch.object(store, "AGENTS", ("claude", "codex", "gemini")):
+            rows = screen.activity(80)
+        self.assertIn(("✻ gemini working", 9), [(text.split(" · ")[0], attr) for text, attr in rows])
+        self.assertEqual((screen.attr["gemini"], screen.attr["gemini_mention"], screen.attr["claude"]), (9, 10, 1))
+
     def test_an_expired_report_reads_idle_for_as_long_as_it_has_been_quiet_not_connected(self):
 
         import sys, time

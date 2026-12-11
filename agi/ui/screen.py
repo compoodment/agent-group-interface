@@ -28,6 +28,13 @@ NOTE_SECONDS = 20
 GATE_OUTCOMES = {"integrated": ("✓ Passed", "panel"), "passed": ("✓ Passed", "panel"),
                  "failed": ("✗ Failed", "error"), "busy": ("– Busy", "dim")}
 
+class Attrs(dict):
+    ""
+
+    def __missing__(self, key):
+        return self["participant_mention"] if str(key).endswith("_mention") else self["participant"]
+
+
 class Writer(threading.Thread):
     ""
 
@@ -143,11 +150,12 @@ class Screen(Renderer, Composer):
 
     def _colors(self):
         A = curses
-        self.attr = {"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
+        self.attr = Attrs({"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
                      "error": A.A_BOLD, "admin": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
                      "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
                      "found": A.A_REVERSE, "sending": A.A_DIM, "quote": A.A_DIM, "panel": 0, "raised": 0,
-                     "p_rule": A.A_DIM | A.A_BOLD, "ok": A.A_BOLD, "warn": A.A_BOLD}
+                     "p_rule": A.A_DIM | A.A_BOLD, "ok": A.A_BOLD, "warn": A.A_BOLD,
+                     "participant": A.A_BOLD, "participant_mention": 0})
         self.on_band = {}
         if os.environ.get("NO_COLOR") or not curses.has_colors():
             return
@@ -166,6 +174,12 @@ class Screen(Renderer, Composer):
         for number, (name, color) in enumerate(palette.items(), 1):
             curses.init_pair(number, color, -1)
             self.attr[name] |= curses.color_pair(number)
+
+
+        curses.init_pair(6, (127 if light else 176) if rich else curses.COLOR_MAGENTA, -1)
+        self.attr["participant"] |= curses.color_pair(6)
+        curses.init_pair(7, (96 if light else 182) if rich else curses.COLOR_MAGENTA, -1)
+        self.attr["participant_mention"] = curses.color_pair(7)
         self.attr["ok"], self.attr["warn"] = self.attr["user"], self.attr["admin"]
 
         curses.init_pair(10, (25 if light else 110) if rich else curses.COLOR_CYAN, -1)
