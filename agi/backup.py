@@ -18,7 +18,8 @@ from agi import __version__, store, todo
 
 
 DIRECTORIES = ("admin-mentions", "attachments", "chat", "cursors", "recovery", "skills", "ui", "updates")
-FILES = ("autonomy.json", "membership.json", "policy.json", "seq", "session-workspaces.json")
+FILES = ("autonomy.json", "delivery-settings.json", "membership.json", "participants.json",
+         "policy.json", "seq", "session-workspaces.json")
 TRANSIENT = {Path("ui/sounds.log")}
 
 

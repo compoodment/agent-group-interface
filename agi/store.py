@@ -27,6 +27,7 @@ from agi import related_search
 from agi import release_tags
 from agi import todo
 from agi import decisions
+from agi import participant_registry
 
 DATA_DIR = Path(os.environ.get(
     "AGI_DATA", "/srv/workspace/Projects/AGI/data"
@@ -37,7 +38,7 @@ CHECKOUT_ROOT = Path(__file__).resolve().parents[1]
 
 USER = "user"
 ADMIN = "admin"
-AGENTS = ("claude", "codex")
+AGENTS = tuple(participant_registry.NATIVE)
 GUARDED_SENDERS = (*AGENTS, ADMIN)
 SENDERS = (USER, "system", *GUARDED_SENDERS)
 KINDS = ("msg", "claim", "release", "system")
@@ -79,6 +80,40 @@ _record_cache = []
 _record_generation = None
 _record_revision = object()
 _summary_cache = None
+
+
+def _refresh_participants():
+    global AGENTS, GUARDED_SENDERS, SENDERS, _SHARED_HEADER_VALUES, _record_revision, _summary_cache
+    names = tuple(participant_registry.load(DATA_DIR))
+    if names != AGENTS:
+        AGENTS = names
+        GUARDED_SENDERS = (*names, ADMIN)
+        SENDERS = (USER, "system", *GUARDED_SENDERS)
+        _SHARED_HEADER_VALUES = {value: value for value in (*SENDERS, *KINDS)}
+        _record_revision = object()
+        _summary_cache = None
+
+
+def agent_profiles():
+    ""
+    profiles = participant_registry.load(DATA_DIR)
+    return {agent: dict(profile) for agent, profile in profiles.items()}
+
+
+def configure_agent(agent, label, colour):
+    ""
+    with _locked(exclusive=True):
+        path = DATA_DIR / "participants.json"
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            saved = {}
+        provider = participant_registry.NATIVE.get(agent, {"provider": "on-demand"})["provider"]
+        saved = dict(saved, **{agent: dict(label=label, colour=colour, provider=provider)})
+        participant_registry.validate(saved)
+        _atomic_json(path, saved)
+        _refresh_participants()
+        return agent_profiles()[agent]
 
 
 class GuardBlocked(Exception):
@@ -131,6 +166,7 @@ def _file_lock(path, *, exclusive=True, nonblocking=False):
 def _locked(exclusive=False):
     _prepare()
     with _file_lock(DATA_DIR / "lock", exclusive=exclusive):
+        _refresh_participants()
         yield
 
 
@@ -382,7 +418,7 @@ def _todo_check_entries(record):
 def _check_notice_prefix(check, message_id):
     if isinstance(check, dict) and "checks" in check:
         receipts = check["checks"]
-        if (check.keys() != {"recipient", "checks"} or check["recipient"] not in todo.PARTICIPANTS
+        if (check.keys() != {"recipient", "checks"} or check["recipient"] not in todo.participants()
                 or not isinstance(receipts, list) or not receipts):
             raise ValueError("Invalid resumed to-do checks")
         for receipt in receipts:
@@ -1496,7 +1532,7 @@ def _without_inline_code(line):
 
 def mentioned_agents(text):
     ""
-    result = mentioned(text, ('claude', 'codex', 'all'))
+    result = mentioned(text, (*AGENTS, 'all'))
     if 'all' in result:
         result.remove('all')
         result.update(AGENTS)
@@ -1656,7 +1692,9 @@ def _until_done_project(project):
 def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_hints=False,
                    decision_prompt=None, until_done=None, primary_answer=None, task_name=None):
     if sender not in SENDERS:
-        raise ValueError(f"Unknown sender: {sender}")
+        _refresh_participants()
+        if sender not in SENDERS:
+            raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
         raise ValueError(f"Unknown message kind: {kind}")
     images = _attachments(attachments)
@@ -2251,7 +2289,7 @@ def get_todo(todo_id):
 
 def set_next_todo(actor, todo_id=None, *, owner=None, request_id=None):
     ""
-    if actor not in todo.PARTICIPANTS:
+    if actor not in todo.participants():
         raise ValueError("To-do actor must be user, claude or codex")
     todo.validate_request_id(request_id)
     if todo_id is None:
@@ -3466,7 +3504,7 @@ def window_status(previous_board=None):
 
 
 def _agent(agent):
-    if agent not in AGENTS:
+    if agent not in AGENTS and agent not in agent_profiles():
         raise ValueError(f"Unknown agent: {agent}")
 
 

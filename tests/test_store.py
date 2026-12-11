@@ -1711,6 +1711,9 @@ class StoreTests(StoreFixture):
                 store.release_task('codex', request['id'], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertEqual(store.mentioned_agents('@ClAuDe please act'), {'claude'})
         self.assertEqual(store.mentioned_agents('@all please act'), {'claude', 'codex'})
+        store.configure_agent('gemini', 'Gemini', 'violet')
+        self.assertEqual(store.mentioned_agents('@all please act'), {'claude', 'codex', 'gemini'})
+        self.assertEqual(store.mentioned_agents('@gemini please act'), {'gemini'})
         self.assertEqual(store.mentioned_agents('`@claude` example; @codex act'), {'codex'})
         self.assertEqual(store.mentioned_agents('```\n@codex unclosed'), set())
         for text in ('(@claude), please act', '+@claude please act', 'again-@claude.', '   @claude please act'):

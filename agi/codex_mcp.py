@@ -1,7 +1,7 @@
 ""
 import argparse
 import json
-from agi import __version__, citations, help_docs, store, todo, updates
+from agi import __version__, citations, help_docs, membership, store, todo, updates
 from agi.mcp_stdio import StdioServer, tool
 
 
@@ -10,6 +10,7 @@ TOOLS = [
          dict(after=dict(type='integer', minimum=0), limit=dict(type='integer', minimum=1, maximum=1000),
               format=dict(type='string', enum=['compact', 'json']))),
     tool('chat_post', 'Post as the configured agent or claim/release a file. Posting policy applies. '
+         'For a thread reply, start text with "↪ #ID " followed by the reply. '
          'A confirmed unknown to-do number in prose is refused. An unknown commit may produce a citation_warning. '
          'For a todo_hint, check the quoted commitment and record a to-do only if it is new and carries across turns.',
          dict(text=dict(type='string', minLength=1), kind=dict(type='string', enum=['msg', 'claim', 'release']),
@@ -26,7 +27,7 @@ TOOLS = [
               doing=dict(type='string', minLength=1, maxLength=store.MAX_TASK_DOING_CHARS),
               name=dict(type='string', minLength=1, maxLength=todo.NAME_LIMIT),
               result=dict(type='string'), check=dict(type='string'), skills=dict(type='string'),
-              note=dict(type='string'), handoff_to=dict(type='string', enum=list(store.AGENTS))), ['action', 'id']),
+              note=dict(type='string'), handoff_to=dict(type='string')), ['action', 'id']),
     tool('chat_task_evidence', 'Suggest the recorded skills for an active claim and an optional exact gate '
          'receipt or local report. Review the evidence before submitting a completion or handoff.',
          dict(id=dict(type='integer', minimum=1), gate_commit=dict(type='string'), report=dict(type='string'),
@@ -38,8 +39,7 @@ BY_NAME = {item['name']: item for item in TOOLS}
 
 class Server(StdioServer):
     def __init__(self, agent, output=None):
-        if agent not in store.AGENTS:
-            raise ValueError('Agent must be codex or claude')
+        store._agent(agent)
         self.agent = agent
         super().__init__(
             output, TOOLS, name='agi-local', version=__version__,
@@ -56,6 +56,8 @@ class Server(StdioServer):
         if any(key not in args for key in BY_NAME[name]['inputSchema']['required']):
             raise ValueError('Missing required tool argument')
         if name == 'chat_read':
+            if membership.delivery_paused(self.agent):
+                raise ValueError('This participant’s AGI delivery is paused')
             after, limit = args.get('after'), args.get('limit', 50)
             if type(limit) is not int or not 1 <= limit <= 1000:
                 raise ValueError('Limit must be an integer from 1 to 1000')
@@ -66,6 +68,8 @@ class Server(StdioServer):
             ack = store.get_ack(self.agent)
             cursor = ack if after is None else after
             rows = store.read_messages(cursor, limit=limit+1)
+            if membership.delivery_paused(self.agent):
+                raise ValueError('This participant’s AGI delivery is paused')
             shown = rows[:limit]
             compact = args.get('format') != 'json'
             return dict(agent=self.agent, acked=ack, through=shown[-1]['id'] if shown else cursor,
@@ -133,12 +137,14 @@ class Server(StdioServer):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--as', dest='agent', choices=store.AGENTS, default='codex')
+    parser.add_argument('--as', dest='agent', default='codex')
     args = parser.parse_args()
     try:
         Server(args.agent).serve()
     except (BrokenPipeError, KeyboardInterrupt):
         return
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
 
 
 if __name__ == '__main__':

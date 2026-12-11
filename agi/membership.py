@@ -31,7 +31,7 @@ def _read():
     except FileNotFoundError:
         return {}
     if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
-            or not isinstance(data.get("agents"), dict) or set(data["agents"]) - set(store.AGENTS)):
+            or not isinstance(data.get("agents"), dict) or set(data["agents"]) - store.agent_profiles().keys()):
         raise ValueError("Invalid AGI session membership.")
     for entry in data["agents"].values():
         if (not isinstance(entry, dict) or entry.keys() != EMPTY.keys()
@@ -57,12 +57,66 @@ def _status(agent, entry):
     contact = store._lease(_lease_path(agent, entry["session"])) if entry["session"] is not None else None
     return dict(entry, reachable=store._live_contact(contact, time.time()),
                 last_contact=contact["updated_at"] if contact is not None else None,
-                pending_reachable=_reachable(agent, entry["pending"]))
+                pending_reachable=_reachable(agent, entry["pending"]),
+                **delivery_settings(agent))
 
 
 def status(agent):
     store._agent(agent)
     return _status(agent, _read().get(agent, EMPTY))
+
+
+def _delivery_path():
+    return store.DATA_DIR / "delivery-settings.json"
+
+
+def _saved_delivery_settings():
+    try:
+        value = json.loads(_delivery_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(value, dict) or set(value) - store.agent_profiles().keys():
+        raise ValueError("Invalid AGI delivery settings")
+    for settings in value.values():
+        if (not isinstance(settings, dict) or set(settings) - {"delivery_paused", "all_user_messages"}
+                or any(type(choice) is not bool for choice in settings.values())):
+            raise ValueError("Invalid participant delivery settings")
+    return value
+
+
+def delivery_settings(agent):
+    store._agent(agent)
+    return dict({"delivery_paused": False, "all_user_messages": store.agent_profiles()[agent]["provider"] != "on-demand"},
+                **_saved_delivery_settings().get(agent, {}))
+
+
+def delivery_paused(agent):
+    return delivery_settings(agent)["delivery_paused"]
+
+
+def set_delivery_paused(agent, paused):
+    ""
+    if type(paused) is not bool:
+        raise ValueError("Delivery pause must be true or false")
+    return _set_delivery(agent, delivery_paused=paused)
+
+
+def set_all_user_messages(agent, enabled):
+    if type(enabled) is not bool:
+        raise ValueError("Ordinary user-message wakes must be true or false")
+    return _set_delivery(agent, all_user_messages=enabled)
+
+
+def _set_delivery(agent, **changes):
+    store._agent(agent)
+    with store._locked(exclusive=True):
+        saved = _saved_delivery_settings()
+        previous = saved.get(agent, {})
+        desired = dict(previous, **changes)
+        if desired != previous:
+            saved[agent] = desired
+            store._atomic_json(_delivery_path(), saved)
+    return status(agent)
 
 
 def _workspaces_path():
@@ -78,7 +132,7 @@ def _workspaces():
         data = json.loads(_workspaces_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    if not isinstance(data, dict) or set(data) - set(store.AGENTS):
+    if not isinstance(data, dict) or set(data) - store.agent_profiles().keys():
         raise ValueError("Invalid AGI session workspaces.")
     for sessions in data.values():
         if not isinstance(sessions, dict) or len(sessions) > 2:
@@ -135,7 +189,10 @@ def resume_arguments(agent, *, session):
             return None
     except ValueError:
         return None
-    command = connect.find(agent)
+    provider = store.agent_profiles()[agent]["provider"]
+    if provider == "on-demand":
+        return None
+    command = connect.find(provider)
     if command is None:
         return None
     if agent == "claude":

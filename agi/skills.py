@@ -31,8 +31,8 @@ def _source(agent, name):
 
 
 def _directory(agent):
-    if agent not in store.AGENTS:
-        raise ValueError("Skill reader must be claude or codex")
+    if agent not in store.agent_profiles():
+        raise ValueError(f"Unknown skill reader: {agent}")
     return store.DATA_DIR / "skills" / agent
 
 

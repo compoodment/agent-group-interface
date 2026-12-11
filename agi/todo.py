@@ -4,9 +4,12 @@ import math
 import re
 
 from agi import gate_reminders
+from agi import participant_registry
 
 
-PARTICIPANTS = ("user", "claude", "codex")
+def participants():
+    return ("user", *participant_registry.ids())
+
 TEXT_LIMITS = {"project": 80, "title": 120, "next_action": 500, "reference": 1000, "result": 1000}
 ITEM_TEXT_LIMIT = 300
 ITEM_OPS = ("item_add", "item_done", "item_move", "item_supersede")
@@ -135,7 +138,7 @@ def event_refs(event):
 def validate_event(event):
     if not isinstance(event, dict) or set(event) != {"actor", "id", "revision", "changes", "request_id"}:
         raise ValueError("Invalid to-do event fields")
-    if event["actor"] not in PARTICIPANTS:
+    if event["actor"] not in participants():
         raise ValueError("To-do actor must be user, claude or codex")
     validate_request_id(event["request_id"])
     changes = event["changes"]
@@ -171,9 +174,9 @@ def validate_event(event):
         if field in TEXT_LIMITS and not (field == "reference" and value is None):
             if not isinstance(value, str) or not value.strip() or len(value) > TEXT_LIMITS[field]:
                 raise ValueError(f"{field} must contain 1–{TEXT_LIMITS[field]} characters")
-        if field == "owner" and value not in PARTICIPANTS:
+        if field == "owner" and value not in participants():
             raise ValueError("To-do owner must be user, claude or codex")
-        if field == "next_actor" and value not in (*PARTICIPANTS, None):
+        if field == "next_actor" and value not in (*participants(), None):
             raise ValueError("To-do next actor must be user, claude or codex, or empty")
         if field == "due_at" and value is not None and not _valid_deadline(value):
             raise ValueError("To-do deadline must be Unix seconds within the supported date range")
@@ -188,8 +191,8 @@ def validate_event(event):
 def validate_check(check, message_id):
     fields = {"id", "schedule_revision", "due_at", "owner"}
     if (not isinstance(check, dict) or not fields <= check.keys() <= fields | {"recipient"}
-            or not _valid_deadline(check["due_at"]) or check["owner"] not in PARTICIPANTS
-            or check.get("recipient", check["owner"]) not in PARTICIPANTS):
+            or not _valid_deadline(check["due_at"]) or check["owner"] not in participants()
+            or check.get("recipient", check["owner"]) not in participants()):
         raise ValueError("Invalid timed to-do check")
     positive_id(check["id"], "To-do ID")
     positive_id(check["schedule_revision"], "To-do schedule revision")
@@ -214,7 +217,7 @@ def validate_answer_target(target, answer_id):
         raise ValueError("Invalid to-do answer target")
     positive_id(target["id"], "To-do ID")
     positive_id(target["revision"], "To-do revision")
-    if not target["id"] <= target["revision"] < answer_id or target["owner"] not in ("claude", "codex"):
+    if not target["id"] <= target["revision"] < answer_id or target["owner"] not in participant_registry.ids():
         raise ValueError("A to-do answer needs an earlier revision and an agent owner")
 
 
@@ -227,7 +230,7 @@ def validate_next(event):
     if not isinstance(event, dict) or set(event) != {"actor", "owner", "todo_id", "request_id"}:
         raise ValueError("Invalid next to-do record")
     actor, owner = event["actor"], event["owner"]
-    if owner not in PARTICIPANTS or actor not in ("user", owner):
+    if owner not in participants() or actor not in ("user", owner):
         raise ValueError("Only the owner or exampleuser can change the next to-do")
     if event["todo_id"] is not None:
         positive_id(event["todo_id"], "To-do ID")

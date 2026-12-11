@@ -1,0 +1,54 @@
+""
+
+import json
+import re
+
+
+NATIVE = {
+    "claude": {"label": "Claude", "colour": "yellow", "provider": "claude"},
+    "codex": {"label": "Codex", "colour": "blue", "provider": "codex"},
+}
+AGENT_ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+COLOUR = re.compile(r"(?:[a-z]{3,16}|#[0-9a-f]{6})")
+RESERVED = {"user", "system", "admin", "all", "you", "exampleuser"}
+_cached = None
+
+
+def validate(value):
+    if not isinstance(value, dict):
+        raise ValueError("Participant configuration must map IDs to profiles")
+    for agent, profile in value.items():
+        if not isinstance(agent, str) or not AGENT_ID.fullmatch(agent) or agent in RESERVED:
+            raise ValueError("Invalid AGI participant ID")
+        if not isinstance(profile, dict) or set(profile) != {"label", "colour", "provider"}:
+            raise ValueError(f"Participant {agent} needs a label, colour and provider")
+        label = profile["label"]
+        if not isinstance(label, str) or not label.strip() or len(label) > 40 or not label.isprintable():
+            raise ValueError(f"Invalid display label for {agent}")
+        if not isinstance(profile["colour"], str) or not COLOUR.fullmatch(profile["colour"]):
+            raise ValueError(f"Invalid display colour for {agent}")
+        expected = NATIVE.get(agent, {"provider": "on-demand"})["provider"]
+        if profile["provider"] != expected:
+            raise ValueError(f"Participant {agent} uses provider {expected}")
+    return value
+
+
+def load(data_dir):
+    global _cached
+    path = data_dir / "participants.json"
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        signature = None
+    else:
+        signature = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    if _cached is not None and _cached[:2] == (path, signature):
+        return _cached[2]
+    saved = validate(json.loads(path.read_text(encoding="utf-8"))) if signature is not None else {}
+    profiles = {**NATIVE, **saved}
+    _cached = (path, signature, profiles)
+    return profiles
+
+
+def ids():
+    return tuple(_cached[2] if _cached is not None else NATIVE)

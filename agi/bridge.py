@@ -161,9 +161,11 @@ def queue_codex(thread, pending):
     return result.stderr.strip()[:500]
 
 
-def relevant(message):
+def relevant(message, *, all_user_messages=None):
+    if all_user_messages is None:
+        all_user_messages = membership.delivery_settings('codex')['all_user_messages']
     return (message.get('task_revocation', {}).get('owner') == 'codex'
-            or (message['kind'] == 'msg' and message['sender'] == store.USER)
+            or (all_user_messages and message['kind'] == 'msg' and message['sender'] == store.USER)
             or store.addressed_to(message, 'codex')
             or store.handoff_ready(message, 'codex'))
 
@@ -235,6 +237,13 @@ class Controller:
                         membership.observe('codex', state['thread'], ttl=ACTIVITY_TTL)
                 self.session.close()
             return ACTIVITY_REFRESH
+        if selected['delivery_paused']:
+            if state['pending'] or state.get('probe_requested'):
+                self._discard_wake(state, 'delivery_paused')
+            elif state['status'] != 'delivery_paused':
+                _update(status='delivery_paused')
+            self.session.close()
+            return ACTIVITY_REFRESH
         if selected['session'] != state['thread']:
             session_id(selected['session'])
             self._discard_wake(state, 'listening', thread=selected['session'])
@@ -251,7 +260,7 @@ class Controller:
         if pending and pending['kind'] == 'messages' and ack >= pending['through']:
             state = _update(pending=None, error='')
             pending = None
-        unread = [m for m in store.read_messages(ack) if relevant(m)]
+        unread = [m for m in store.read_messages(ack) if relevant(m, all_user_messages=selected['all_user_messages'])]
         if pending and pending['phase'] == 'failed' and any(
                 m['sender'] == store.USER and m['id'] > pending['through'] for m in unread):
             state = _update(pending=None, error='')
@@ -288,6 +297,8 @@ class Controller:
             if (current['thread'] != state['thread'] or current['pending'] != pending
                     or current.get('probe_requested') != state.get('probe_requested')
                     or not membership.can_deliver('codex', state['thread'], revision=revision)
+                    or membership.delivery_settings('codex') != {key: selected[key] for key in
+                                                                 ('delivery_paused', 'all_user_messages')}
                     or store._ack('codex') != ack or store._guard_state(store._records())[0]['blocked']):
                 self.session.close()
                 return 0
@@ -603,6 +614,8 @@ def probe():
         state = _state()
         if not state['enabled'] or not membership.can_deliver('codex', state['thread']):
             raise ValueError('Join the Codex session before requesting a probe')
+        if membership.delivery_paused('codex'):
+            raise ValueError('Resume Codex delivery before requesting a probe')
         if state['pending']:
             raise ValueError('Finish the outstanding wake before probing')
         if not state.get('probe_requested'):
@@ -614,7 +627,8 @@ def probe():
 def _accepts(state, wake_id, caller):
     pending = state['pending']
     return (state['enabled'] and caller == state['thread'] and pending is not None
-            and pending['id'] == wake_id and membership.can_deliver('codex', caller, revision=pending.get('revision')))
+            and pending['id'] == wake_id and not membership.delivery_paused('codex')
+            and membership.can_deliver('codex', caller, revision=pending.get('revision')))
 
 
 def accepts(wake_id):

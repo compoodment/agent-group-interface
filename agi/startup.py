@@ -171,7 +171,7 @@ def _matches_agent(args, environment, agent, session):
 
 
 def _capture_workspaces(processes):
-    for agent in store.AGENTS:
+    for agent in connect.CLIENTS:
         state = membership.status(agent)
         if not state["joined"]:
             continue
@@ -204,7 +204,7 @@ def _launch_plan(processes):
     launcher = str(_launcher())
     if not _chat_running(processes, launcher):
         yield "AGI", [sys.executable, "-P", "-m", "agi.cli", "ui"], Path.home()
-    for agent in store.AGENTS:
+    for agent in connect.CLIENTS:
         state = membership.status(agent)
         session = state["session"]
         if not state["joined"] or any(_matches_agent(args, env, agent, session) for args, env, _ in processes):
@@ -239,3 +239,5 @@ def launch():
             prefix = [terminal, *(title if arg == "{title}" else arg for arg in arguments)]
             subprocess.Popen([*prefix, *command], cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
                              start_new_session=True)
+        from agi import on_demand
+        on_demand.login_start()

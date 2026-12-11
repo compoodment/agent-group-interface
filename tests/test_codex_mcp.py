@@ -14,7 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = os.environ.get('AGI_SCRATCH', '/var/tmp')
 sys.path.insert(0, str(ROOT))
-from agi import codex_mcp, store
+from agi import codex_mcp, membership, store
 
 
 TOOL_NAMES = {"chat_read", "chat_post", "chat_ack", "chat_release_notes", "chat_help", "chat_task",
@@ -49,6 +49,32 @@ class MCPTests(unittest.TestCase):
         lease = store.set_presence('codex', 'working', 'Watcher saw an active turn')
         self.assertEqual(self.server.call('chat_read', {})['messages'], [])
         self.assertEqual(store.get_presence()['codex'], lease)
+
+    def test_gemini_uses_the_same_tools_with_its_own_sender_and_cursor(self):
+        store.configure_agent("gemini", "Gemini", "violet")
+        gemini = codex_mcp.Server('gemini', io.StringIO())
+        request = store.append_message('user', '@gemini Please check this example.')
+        self.assertTrue(store.addressed_to(request, 'gemini'))
+        self.assertFalse(store.addressed_to(request, 'codex'))
+        self.assertEqual(gemini.call('chat_read', {'format': 'json'})['messages'], [request])
+        gemini.call('chat_task', {'action': 'take', 'id': request['id'], 'doing': 'Checking the example'})
+        self.assertEqual(store.list_tasks()[0]['owner'], 'gemini')
+        with self.assertRaisesRegex(ValueError, 'Invalid tool arguments'):
+            gemini.call('chat_post', {'sender': 'codex', 'text': 'Checked'})
+        reply = gemini.call('chat_post', {'text': f'↪ #{request["id"]} Checked the example.'})
+        self.assertEqual(reply['sender'], 'gemini')
+        gemini.call('chat_ack', {'id': reply['id']})
+        self.assertEqual(store.get_ack('gemini'), reply['id'])
+        self.assertEqual(store.get_ack('codex'), 0)
+
+    def test_delivery_pause_holds_mcp_inbox_without_advancing_it(self):
+        request = store.append_message('user', 'Keep this unread while Codex is paused.')
+        membership.set_delivery_paused('codex', True)
+        with self.assertRaisesRegex(ValueError, 'delivery is paused'):
+            self.server.call('chat_read', {})
+        self.assertEqual(store.get_ack('codex'), 0)
+        membership.set_delivery_paused('codex', False)
+        self.assertEqual(self.server.call('chat_read', {})['through'], request['id'])
 
     def test_sender_bound_guard_claims_and_tasks_match_store(self):
         request = store.append_message('user','please work')
