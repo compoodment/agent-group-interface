@@ -107,6 +107,17 @@ class StatusThread(threading.Thread):
         self.todo_visible = todo_visible
         self.todo_lines = {}
         self.todo_collector = None
+        self.board = None
+
+    def read_status(self):
+        ""
+
+
+
+
+        guard, claims, latest, self.board = store.window_status(self.board)
+        return (guard, claims, with_membership(store.get_presence()), latest, self.board.tasks, self.board.todos,
+                read_acks(), read_wakes())
 
     def run(self):
 
@@ -117,12 +128,7 @@ class StatusThread(threading.Thread):
         while True:
             try:
                 reminders.wait_limit(STATUS_EVERY)
-                self.result = (store.guard_status(), store.active_claims(), with_membership(store.get_presence()),
-                               store.last_id(),
-                               store.list_tasks(),
-                               store.list_todos(include_done=True),
-
-                               read_acks(), read_wakes())
+                self.result = self.read_status()
             except Exception as error:
                 self.result = error
             if self.gates_visible():

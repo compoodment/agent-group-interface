@@ -4897,6 +4897,39 @@ def _selected(latency, shard=None):
     return unittest.TestSuite(tests)
 
 
+
+class StatusPassTests(unittest.TestCase):
+    ""
+
+    def test_the_whole_log_lists_are_read_again_only_after_a_new_record(self):
+        from unittest import mock
+        from agi import store
+        from agi.ui import app
+        status = app.StatusThread(threading_event(), None, lambda: 0.0, lambda: False)
+        with mock.patch.object(store, "_task_rows", wraps=store._task_rows) as tasks, \
+                mock.patch.object(store, "_todo_rows", wraps=store._todo_rows) as todos:
+            first = status.read_status()
+            second = status.read_status()
+            self.assertEqual((tasks.call_count, todos.call_count), (1, 1), "an unchanged log is not read again")
+            self.assertIs(second[4], first[4], "the same tasks, so the screen compares them by identity")
+            self.assertIs(second[5], first[5])
+            store.append_message(store.USER, "a new request")
+            third = status.read_status()
+            self.assertEqual((tasks.call_count, todos.call_count), (2, 2), "a new record reads them again")
+            self.assertGreater(third[3], first[3])
+            removed = store.append_message(store.USER, "a request to take back")
+            status.read_status()
+            store.remove_message(removed["id"] if isinstance(removed, dict) else removed)
+            fourth = status.read_status()
+            self.assertEqual(tasks.call_count, 4, "a removal rewrites the log, so they are read again")
+            self.assertIsNot(fourth[4], third[4])
+
+
+def threading_event():
+    import threading
+    return threading.Event()
+
+
 if __name__ == "__main__":
     import sys
     if sys.argv[1:] in (["--functional"], ["--latency"]):
