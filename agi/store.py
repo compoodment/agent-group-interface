@@ -55,6 +55,8 @@ _REMOVAL_INTENT = ".message-removal.json"
 _REMOVAL_GENERATION = ".message-removal-generation"
 _REMOVAL_TEMP = ".agi-remove-"
 _CORE_FIELDS = {"id", "ts", "sender", "kind", "text"}
+_SHARED_FIELD_NAMES = {key: key for key in _CORE_FIELDS | {"reply_to", "request_id", "attachments", "todo_hint", "todo_event"}}
+_SHARED_HEADER_VALUES = {value: value for value in (*SENDERS, *KINDS)}
 _REPLY_PREFIX = re.compile(r"^↪ #([0-9]{1,12})\s+")
 _PROMISE_PREFIX = re.compile(r"^(?:(?:↪ #\d+|@\w+|[-*]|\d+[.)])\s+)+")
 _PROMISE = re.compile(
@@ -315,7 +317,12 @@ def _read_file(path, messages, offset, line_number):
             if not line.endswith(b"\n"):
                 break
             line_number += 1
-            messages.append(_parse_record(line, f"{path.name}:{line_number}"))
+            record = _parse_record(line, f"{path.name}:{line_number}")
+
+
+            record["sender"] = _SHARED_HEADER_VALUES[record["sender"]]
+            record["kind"] = _SHARED_HEADER_VALUES[record["kind"]]
+            messages.append({_SHARED_FIELD_NAMES.get(key, key): value for key, value in record.items()})
             offset += len(line)
     return messages, offset, line_number
 

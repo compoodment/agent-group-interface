@@ -1607,6 +1607,17 @@ class StoreTests(StoreFixture):
         self.user('reset')
         self.assertEqual(store.guard_status()['agent_streak'], 0)
 
+    def test_cached_log_shares_common_schema_strings_across_records(self):
+        first = self.user("First fixture text")
+        second = self.user("Second fixture text")
+        rows = store.read_messages()
+        self.assertEqual(rows, [first, second])
+        first_keys = {key: key for key in rows[0]}
+        for key in rows[1]:
+            self.assertIs(key, first_keys[key])
+        for key in ("sender", "kind"):
+            self.assertIs(rows[0][key], rows[1][key])
+
     def test_cache_unchanged_and_independent_results(self):
         msg = self.user()
         with mock.patch.object(store, '_read_file', wraps=store._read_file) as read:
