@@ -1277,6 +1277,21 @@ class JoinLeaveTests(unittest.TestCase):
             self.assertIn("Claude joined", screen.notes[0][0])
         self.assertEqual(calls, [("leave", "claude"), ("resume", "claude")])
 
+    def test_join_and_leave_route_to_the_configured_participant(self):
+        from unittest import mock
+        from agi import on_demand, store
+
+        screen = self.screen()
+        participant = mock.Mock()
+        with mock.patch.object(store, "AGENTS", ("claude", "codex", "reviewer")), \
+                mock.patch.object(on_demand, "Participant", return_value=participant) as profile:
+            self.assertIn("/join reviewer", [item.draft for item in screen._argument_menu("/join", "rev")])
+            self.run_command(screen, "/join reviewer")
+            self.run_command(screen, "/leave reviewer")
+        self.assertEqual(profile.call_args_list, [mock.call("reviewer"), mock.call("reviewer")])
+        participant.resume.assert_called_once_with()
+        participant.stop.assert_called_once_with()
+
     def test_join_without_a_live_session_says_how_to_start_one(self):
         from unittest import mock
         from agi import membership

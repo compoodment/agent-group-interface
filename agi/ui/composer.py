@@ -65,8 +65,6 @@ ARGUMENT_CHOICES = {
     "/custom": (("off", "return to the default posting rate"),),
     "/connect": (("claude", "Claude Code"), ("codex", "Codex")),
     "/who": (("test claude", "check that messages reach Claude's session"),),
-    "/join": (("claude", "Claude's session"), ("codex", "Codex's session")),
-    "/leave": (("claude", "Claude's session"), ("codex", "Codex's session")),
 }
 START_LINE = {"claude": "start Claude with `claude --dangerously-load-development-channels server:agi` and say "
                         "\"join the chat\"",
@@ -125,7 +123,6 @@ UNTIL_KEY = float("inf")
 
 WAKE_LATE = 180
 
-NAMES = ("@claude", "@codex", "@all")
 COMMANDS = tuple(COMMAND_HELP)
 PASTE_START, PASTE_END = "[200~", "[201~"
 PASTE_IDLE = 2.0
@@ -710,6 +707,9 @@ class Composer:
         if command == "/release":
             available = [(path, "release your claim") for path, owner in sorted(self.claims.items())
                          if owner == store.USER and not path.startswith("task:")]
+        elif command in ("/join", "/leave"):
+            available = [(name, f"{name.capitalize()}'s session") for name in store.AGENTS]
+            partial = partial.casefold()
         else:
             available = ARGUMENT_CHOICES.get(command, ())
             partial = partial.casefold()
@@ -1253,9 +1253,17 @@ class Composer:
 
     def membership_command(self, command, agent):
         if agent not in store.AGENTS:
-            self.note(f"Usage: {command} claude · {command} codex", "error")
+            choices = " · ".join(f"{command} {name}" for name in store.AGENTS)
+            self.note(f"Usage: {choices}", "error")
             return False
         name = agent.capitalize()
+        if agent not in START_LINE:
+            from agi import on_demand
+
+            participant = on_demand.Participant(agent)
+            action = participant.resume if command == "/join" else participant.stop
+            done = f"{name} rejoined the saved session" if command == "/join" else f"{name} left · its claims stay"
+            return self.membership_step(lambda _agent: action(), agent, done)
         try:
             state = membership.status(agent)
         except ValueError as error:
@@ -1569,7 +1577,7 @@ class Composer:
             start -= 1
         token = self.draft[start:self.cursor]
         if token.startswith("@"):
-            pool = NAMES
+            pool = tuple(f"@{agent}" for agent in (*store.AGENTS, "all"))
         elif token.startswith("/") and start == 0:
             pool = COMMANDS
         else:

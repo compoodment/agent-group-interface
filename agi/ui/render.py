@@ -86,7 +86,6 @@ SHORTCUTS_HINT = "? for shortcuts · ctrl+j newline"
 
 PARTICIPANTS = ("claude", "codex", "admin")
 ADMIN = store.ADMIN
-POSTERS = (*store.AGENTS, ADMIN)
 MARK_GLYPHS = {"claude": "✓", "codex": "✓", "admin": "✓"}
 RAIL_WIDTH, RAIL_FROM = 26, 80
 
@@ -110,7 +109,7 @@ def glyph(name, acked):
 @functools.lru_cache(maxsize=4096)
 def recipients(sender, kind, text):
     ""
-    if kind != "msg" or sender not in (store.USER, *POSTERS):
+    if kind != "msg" or sender not in (store.USER, ADMIN, *store.AGENTS):
         return ()
     names = set(store.AGENTS) if sender == store.USER else set()
     if "@" in text:
@@ -296,8 +295,11 @@ class Renderer:
                         continue
                     if MENTION.fullmatch(piece):
                         name = piece.lower()[1:]
+                        fallback = attr | curses.A_BOLD
+                        if name in store.AGENTS:
+                            fallback = self.attr.get("participant_mention", fallback)
                         out.append((piece, self.attr["me"] if piece.lower() in ME else
-                                    self.attr.get(f"{name}_mention", attr | curses.A_BOLD)))
+                                    self.attr.get(f"{name}_mention", fallback)))
                     elif REF.search(piece):
                         at = 0
                         for found in REF.finditer(piece):
@@ -596,7 +598,7 @@ class Renderer:
             if events:
                 rows.append(([("  └  ", self.attr["dim"]),
                               (self._task_summary(events), self.attr["dim"])], None, False))
-        elif kind == "msg" and sender in POSTERS:
+        elif kind == "msg" and sender in (ADMIN, *store.AGENTS):
             header = [("● " + sender, self.attr[sender])]
             mine = self.addressed_to_me(message)
             rows = [(header, meta, False)] + quote
@@ -715,7 +717,7 @@ class Renderer:
     def _continues(self, previous, message):
         ""
         if not (message["kind"] == previous["kind"] == "msg" and message["sender"] == previous["sender"]
-                and message["sender"] in POSTERS and not self.addressed_to_me(message)):
+                and message["sender"] in (ADMIN, *store.AGENTS) and not self.addressed_to_me(message)):
             return False
         try:
             gap = datetime.fromisoformat(message["ts"]) - datetime.fromisoformat(previous["ts"])
