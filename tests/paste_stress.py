@@ -70,7 +70,7 @@ def main():
     Terminal=runpy.run_path(str(Path(__file__).with_name('test_ui.py')))['Terminal']
     payload='\n'.join(f'line {n} '+'x'*60 for n in range(200))
     results=[];load=None;load_codes=[]
-    with tempfile.TemporaryDirectory(prefix='agi-paste-stress-',dir=os.environ.get('AGI_SCRATCH')) as directory:
+    with tempfile.TemporaryDirectory(prefix='agi-paste-stress-',dir=os.environ.get("AGI_SCRATCH")) as directory:
         root=Path(directory);wrapper=root/'traced-chat'
         write_traced_launcher(wrapper,repo)
         with (root/'store-load.txt').open('w+') as load_output:

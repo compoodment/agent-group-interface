@@ -72,6 +72,19 @@ class MembershipTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "No selected"):
                 membership.resume("claude")
 
+    def test_each_join_keeps_its_own_project_directory(self):
+        first = str(store.DATA_DIR / "first project")
+        second = str(store.DATA_DIR / "second project")
+        for session, directory in ((FIRST, first), (SECOND, second)):
+            membership.observe("claude", session)
+            membership.request_join("claude", session, workspace=directory)
+        self.assertEqual(membership.workspace("claude", FIRST), first)
+        self.assertEqual(membership.workspace("claude", SECOND), second)
+        self.assertEqual(membership.resume("claude", SECOND)["session"], SECOND)
+        self.assertEqual(membership.workspace("claude", SECOND), second)
+        with self.assertRaisesRegex(ValueError, "session or its directory changed"):
+            membership.remember_workspace("claude", FIRST, second)
+
     def test_user_releases_only_the_claim_shown_for_confirmation(self):
         task = store.append_message("user", "@claude Check the idea.")["id"]
         claim = store.take_task("claude", task)

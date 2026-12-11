@@ -1,0 +1,261 @@
+"""Deliver AGI wakes to configured on-demand conversations."""
+
+from contextlib import suppress
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+
+from agi import antigravity, membership, participant_command, store
+
+
+ADAPTERS = {"antigravity": antigravity, "command": participant_command}
+
+
+def wakes(agent, message, *, all_user_messages):
+    """Keep normal AGI addressing and let the owner choose the user-message quota policy."""
+    if message["sender"] == agent:
+        return False
+    if all_user_messages and message["sender"] == store.USER and message["kind"] == "msg":
+        return True
+    if message.get("task_revocation", {}).get("owner") == agent:
+        return True
+    if message["kind"] == "release" and message.get("handoff_to") == agent and not message.get("done"):
+        return True
+    return store.addressed_to(message, agent) or store.handoff_ready(message, agent)
+
+
+def turn_prompt(agent, after, through):
+    return (
+        f"Your participant ID in AGI is {agent}. Read your inbox through at least #{through} using chat_read. "
+        f"Start after #{after} and page through it if needed. Follow the shared chat rules. "
+        'Use the AGI MCP tools to claim, reply and acknowledge. Start reply text with "↪ #ID " '
+        "using the message ID you are replying to. Before answering an interrupted request, check "
+        "whether your answer is already in the chat. Acknowledge only messages you handled. "
+        "End this turn when the inbox is handled. The watcher will wake this same conversation again."
+    )
+
+
+def _directory():
+    store._prepare()
+    path = store.DATA_DIR / "bridge"
+    created = not path.exists()
+    path.mkdir(mode=0o700, exist_ok=True)
+    if created:
+        store._sync_directory(store.DATA_DIR)
+    return path
+
+
+class Participant:
+    """One configured identity, its saved conversation, and its watcher."""
+
+    def __init__(self, agent):
+        profile = store.agent_profiles().get(agent)
+        if profile is None or profile["provider"] != "on-demand":
+            raise ValueError(f"{agent} is not a registered on-demand participant")
+        self.agent = agent
+
+    def _path(self, suffix):
+        return _directory() / f"participant-{self.agent}{suffix}"
+
+    def _state(self):
+        try:
+            return json.loads(self._path(".json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {"enabled": False, "conversation": None, "status": "stopped", "error": ""}
+
+    def _save(self, state):
+        store._atomic_json(self._path(".json"), state)
+
+    def status(self):
+        state = self._state()
+        try:
+            with store._file_lock(self._path("-runner.lock"), nonblocking=True):
+                running = False
+        except BlockingIOError:
+            running = True
+        return dict(state, running=running)
+
+    def start(self, workspace, conversation, *, adapter, executable=None, model=None,
+              timeout=300, sandbox=True, tools=()):
+        workspace = Path(workspace).resolve(strict=True)
+        if not workspace.is_dir():
+            raise ValueError("Give an existing participant workspace")
+        if adapter not in ADAPTERS:
+            raise ValueError("Choose a supported participant adapter")
+        if type(timeout) is not int or not 1 <= timeout <= 3600:
+            raise ValueError("Participant timeout must be between 1 and 3600 seconds")
+        if type(sandbox) is not bool or not isinstance(tools, (list, tuple)) or any(
+                not isinstance(tool, str) or not tool.strip() or not tool.isprintable() for tool in tools):
+            raise ValueError("Give valid participant sandbox and tool settings")
+        if adapter == "command" and (not sandbox or tools):
+            raise ValueError("Configure tools and sandboxing in the command adapter executable")
+        provider = ADAPTERS[adapter]
+        executable = provider.resolve_executable(executable)
+        conversation = provider.conversation_id(conversation)
+        configuration = dict(conversation=conversation, workspace=str(workspace), adapter=adapter,
+                             executable=executable, model=model, timeout=timeout, sandbox=sandbox, tools=list(tools))
+        with store._file_lock(self._path("-manager.lock")):
+            previous = self.status()
+            if previous["running"]:
+                if previous["enabled"] and all(previous.get(key) == value for key, value in configuration.items()):
+                    return previous
+                raise ValueError("Leave the running participant before changing its settings")
+            if adapter == "antigravity":
+                provider.configure_tools(workspace, self.agent)
+            floor = previous["floor"] if "floor" in previous else store.last_id()
+            attempted = previous.get("attempted", floor)
+            error = ""
+            if attempted > max(floor, store.get_ack(self.agent)):
+                error = previous["error"] or f"The last participant wake through #{attempted} remains unacknowledged"
+            with store._file_lock(self._path("-state.lock")):
+                self._save(dict(configuration, enabled=True,
+                           floor=floor, attempted=attempted, status="starting", error=error,
+                           reported_error=previous.get("reported_error", False)))
+            with self._path(".log").open("ab") as log:
+                process = subprocess.Popen(
+                    [sys.executable, "-P", "-m", "agi.on_demand", self.agent], cwd=store.CHECKOUT_ROOT,
+                    env=dict(os.environ, PYTHONPATH=str(store.CHECKOUT_ROOT), AGI_DATA=str(store.DATA_DIR.absolute()),
+                             AGI_PARTICIPANT=self.agent), stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=log, start_new_session=True,
+                )
+            threading.Thread(target=process.wait, daemon=True).start()
+            return self.status()
+
+    def resume(self):
+        state = self.status()
+        if state["conversation"] is None:
+            raise ValueError("Configure this participant with an existing conversation first")
+        return self.start(state["workspace"], state["conversation"], adapter=state["adapter"],
+                          executable=state["executable"], model=state["model"], timeout=state["timeout"],
+                          sandbox=state["sandbox"], tools=state["tools"])
+
+    def stop(self):
+        with store._file_lock(self._path("-manager.lock")):
+            with store._file_lock(self._path("-state.lock")):
+                self._save(dict(self._state(), enabled=False, status="stopped"))
+            membership.leave(self.agent)
+        return self.status()
+
+    def _claim_wake(self):
+        """Record the wake before launching a model. A failed wake needs new input or an explicit retry."""
+        state = self._state()
+        delivery = membership.delivery_settings(self.agent)
+        if not state["enabled"] or delivery["delivery_paused"]:
+            return None
+        after = max(state["floor"], store.get_ack(self.agent))
+        incoming = [message for message in store.read_messages(after)
+                    if wakes(self.agent, message, all_user_messages=delivery["all_user_messages"])]
+        if not incoming:
+            return None
+        through = incoming[-1]["id"]
+        with store._locked(exclusive=True), store._file_lock(self._path("-state.lock")):
+            current = self._state()
+            if (not current["enabled"] or current["conversation"] != state["conversation"]
+                    or not membership.can_deliver(self.agent, current["conversation"])
+                    or membership.delivery_settings(self.agent) != delivery
+                    or through <= current["attempted"] or max(current["floor"], store._ack(self.agent)) != after
+                    or store._guard_state(store._records())[0]["blocked"]):
+                return None
+            self._save(dict(current, attempted=through, status="working", error=""))
+        return current, after, through, incoming[0]["id"]
+
+    def _finish(self, status_, error="", *, recovered=False, **changes):
+        with store._locked(exclusive=True), store._file_lock(self._path("-state.lock")):
+            state = self._state()
+            if not state["enabled"]:
+                return
+            previously_reported = state.get("reported_error", False)
+            if status_ == "error" and not previously_reported:
+                # The underlying provider output stays private. Publish only one transition while it is failing.
+                label = store.agent_profiles()[self.agent]["label"]
+                detail = " ".join(error.split())[:260]
+                store._write_record("system", f"{label} could not complete its wake. {detail}",
+                                    "system", store._records())
+                changes["reported_error"] = True
+            elif recovered and previously_reported:
+                label = store.agent_profiles()[self.agent]["label"]
+                store._write_record("system", f"{label} resumed the saved conversation and handled its wake.",
+                                    "system", store._records())
+                changes["reported_error"] = False
+            self._save(dict(state, status=status_, error=error, **changes))
+
+    def retry(self):
+        after = store.get_ack(self.agent)
+        with store._file_lock(self._path("-state.lock")):
+            state = self._state()
+            if state["enabled"] and state["status"] == "error":
+                self._save(dict(state, attempted=max(after, state["floor"]), status="listening", error=""))
+        return self.status()
+
+    def watch(self):
+        with store._file_lock(self._path("-runner.lock"), nonblocking=True):
+            state = self._state()
+            if not state["enabled"]:
+                return
+            conversation = state["conversation"]
+            membership.observe(self.agent, conversation, ttl=state["timeout"] + 50)
+            selected = membership.request_join(self.agent, conversation, workspace=state["workspace"])
+            if selected["pending"] == conversation:
+                membership.resume(self.agent, conversation)
+            self._finish("error" if state["error"] else "listening", state["error"])
+            try:
+                while (state := self._state())["enabled"] and membership.can_deliver(self.agent, conversation):
+                    membership.observe(self.agent, conversation, ttl=state["timeout"] + 50)
+                    latest = store.last_id()
+                    delivery = membership.delivery_settings(self.agent)
+                    wake = self._claim_wake()
+                    if wake is None:
+                        store.wait_for_change(latest, timeout=20, wake_when=lambda: (
+                            self._state() != state or membership.delivery_settings(self.agent) != delivery))
+                        continue
+                    settings, after, through, first = wake
+                    if membership.delivery_paused(self.agent):
+                        self._finish("listening", attempted=after)
+                        continue
+                    with suppress(OSError):
+                        store.set_presence(self.agent, "working", ttl=settings["timeout"] + 35)
+                        store.woke(self.agent, through, first_id=first, queued_at=time.time())
+                    try:
+                        ADAPTERS[settings["adapter"]].run_turn(
+                            settings["workspace"], conversation, turn_prompt(self.agent, after, through),
+                            executable=settings["executable"], model=settings["model"], timeout=settings["timeout"],
+                            sandbox=settings["sandbox"], tools=settings["tools"],
+                        )
+                        if store.get_ack(self.agent) < through:
+                            raise OSError(f"{self.agent} ended before acknowledging message #{through}")
+                    except OSError as error:
+                        if membership.delivery_paused(self.agent):
+                            self._finish("listening", attempted=after)
+                        else:
+                            self._finish("error", str(error))
+                    else:
+                        self._finish("listening", recovered=True)
+                    finally:
+                        store.clear_presence(self.agent)
+            finally:
+                store.clear_presence(self.agent)
+
+
+def login_start():
+    """Start enabled on-demand participants. One failed provider must not stop the rest."""
+    results = {}
+    for agent, profile in store.agent_profiles().items():
+        if profile["provider"] != "on-demand":
+            continue
+        participant = Participant(agent)
+        try:
+            if participant._state()["enabled"]:
+                results[agent] = participant.resume()
+        except (OSError, ValueError) as error:
+            with suppress(OSError, ValueError):
+                participant._finish("error", str(error))
+            results[agent] = {"status": "error", "error": str(error)}
+    return results
+
+
+if __name__ == "__main__":
+    Participant(sys.argv[1]).watch()

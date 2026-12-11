@@ -1,4 +1,5 @@
 """Claude channel tests: the MCP server runs as a subprocess on a throwaway data root."""
+import io
 import json
 import os
 import queue
@@ -12,22 +13,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-SCRATCH = os.environ.get("AGI_SCRATCH")
+SCRATCH = os.environ.get("AGI_SCRATCH") or tempfile.gettempdir()
+                                                                                                  # runner gives each run its own
 
 
 ARRIVES = 10      # a notification that must come: returns when it does, so a loaded machine never fails it
+QUIET = 1.5       # how long a notification that must NOT come is waited for: three times the channel's 0.5 s
+                  # settle; these waits were 3-4 s and made up most of the file's 74 s on the Mini (T6663)
 
 class ChannelTest(unittest.TestCase):
     # tests that prove a message is NOT held: routine messages wait a minute there, so an arrival within ARRIVES
     # can only be the immediate path, however slow the machine (a 2.5 s race flaked under integration load)
     LONG_HOLD = {"test_user_message_notifies_quickly_and_ack_works", "test_code_and_quoted_mentions_do_not_wake",
-                 "test_an_answer_to_claude_wakes_it_like_a_mention"}
+                 "test_an_answer_to_claude_wakes_it_like_a_mention", "test_a_peer_message_waits_for_the_next_wake",
+                 "test_a_held_note_acked_by_hand_does_not_come_with_the_next_wake",
+                 "test_a_request_handed_to_claude_wakes_it"}
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="agi-channel-", dir=SCRATCH)
-        quiet, hold = ("60", "120") if self._testMethodName in self.LONG_HOLD else ("1", "3")
-        self.env = dict(os.environ, AGI_DATA=self.directory.name, CHANNEL_QUIET_S=quiet,
-                        CHANNEL_HOLD_S=hold, PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
+        cap = "120" if self._testMethodName in self.LONG_HOLD else "3"   # how long a held message may wait
+        self.env = dict(os.environ, AGI_DATA=self.directory.name, CHANNEL_HOLD_MAX_S=cap,
+                        PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
         for inherited in ("CLAUDE_CODE_SESSION_ID", "AGI_CHANNEL_SESSION"):   # run from inside a Claude session, the
             self.env.pop(inherited, None)                                    # tests mustn't share its ID
         self.proc = subprocess.Popen([sys.executable, "-m", "agi.claude_channel"], cwd=ROOT, env=self.env,
@@ -93,6 +99,7 @@ class ChannelTest(unittest.TestCase):
                 return message
 
     def test_chat_help_lists_the_installed_topics_and_reads_one(self):
+        # the docs decision (#6291, #6353 2a): the running version's docs, a list first, then one section
         from agi import __version__, help_docs
         reply = self.start(join=False)
         self.assertIn("chat_help", reply["result"]["instructions"])
@@ -138,6 +145,13 @@ class ChannelTest(unittest.TestCase):
         self.assertIn("are you there?", delivered)
         self.assertIn("1 message arrived while this session was away", delivered)
 
+    def test_joining_records_the_folder_the_session_runs_in(self):
+        # login startup resumes Claude in its own folder (#6605, Codex #6631): the server runs where Claude started it
+        from agi import membership
+        self.start()
+        session = membership.status("claude")["session"]
+        self.assertEqual(membership.workspace("claude", session), str(ROOT))
+
     def test_a_resumed_claude_session_is_still_the_joined_one_after_a_restart(self):
         # #6032: after a reboot, claude --continue resumes the same conversation with the same CLAUDE_CODE_SESSION_ID;
         # the chat still delivers to it without anyone approving it again, and a session left before stays quiet
@@ -158,7 +172,7 @@ class ChannelTest(unittest.TestCase):
         boot()
         self.start()
         self.assertEqual(membership.status("claude")["session"], conversation)
-        self.proc.stdin.close()
+        self.proc.stdin.close()                                         # the laptop goes down
         self.proc.wait(5)
         self.proc.stdout.close()
         boot()
@@ -170,9 +184,9 @@ class ChannelTest(unittest.TestCase):
         # #6036: /unclaim writes a system record; Claude must not keep working on a request no longer its own
         self.start()
         request = self.store.append_message("user", "please look at the footer")
+        # seen first, then taken, as Claude does: a take's reply read first would consume the notification (Codex, #10296)
+        self.assertIn("please look at the footer", json.dumps(self.notification(ARRIVES)))   # the request itself
         self.call("chat_take", id=request["id"])
-        while self.notification(2):                                     # the request itself, delivered first
-            pass
         claim = self.store.task_claim(request["id"])
         self.store.release_task_claim(request["id"], claim["claim_id"])
         delivered = json.dumps(self.notification(ARRIVES))
@@ -187,7 +201,7 @@ class ChannelTest(unittest.TestCase):
         self.assertIn("are waiting, but no Claude session has joined the chat", notice)
         self.assertNotIn("are you there?", notice)                      # the messages only after joining
         self.store.append_message("user", "@claude still?")
-        self.assertIsNone(self.notification(3))                         # once, not per message
+        self.assertIsNone(self.notification(QUIET))                         # once, not per message
         self.call("chat_join")
         self.assertIn("still?", json.dumps(self.notification(ARRIVES)))
 
@@ -195,9 +209,10 @@ class ChannelTest(unittest.TestCase):
         self.start()
         self.call("chat_leave")
         self.store.append_message("user", "@claude anything?")
-        self.assertIsNone(self.notification(3))
+        self.assertIsNone(self.notification(QUIET))
 
     def test_a_delivery_test_reaches_the_joined_session_and_comes_back_confirmed(self):
+        # /who test claude (#6020, Codex #6097): one notice, confirmed by chat_confirm_delivery, no post and no ack moved
         from agi import delivery_probe
         self.start()
         before = self.store.get_ack("claude")
@@ -265,14 +280,14 @@ class ChannelTest(unittest.TestCase):
         self.reboot_into(conversation)
         self.start(join=False)
         self.store.append_message("user", "@claude are you back?")
-        self.assertIsNone(self.notification(3))
+        self.assertIsNone(self.notification(QUIET))
 
     def test_leaving_stops_delivery_and_rejoining_brings_the_missed_ones(self):
         self.start()
         self.assertIn("left", self.call("chat_leave"))
         self.store.append_message("user", "@claude one")
         self.store.append_message("user", "@claude two")
-        self.assertIsNone(self.notification(3))
+        self.assertIsNone(self.notification(QUIET))
         from agi import membership
         status = membership.status("claude")
         self.assertFalse(status["joined"])
@@ -336,7 +351,7 @@ class ChannelTest(unittest.TestCase):
             self.assertIsNotNone(pending)
             membership.resume("claude", session=pending)                    # the person says yes in the chat screen
             self.store.append_message("user", "@claude which one of you gets this?")
-            self.assertIsNone(self.notification(3))                         # the first session no longer
+            self.assertIsNone(self.notification(QUIET))                         # the first session no longer
             while True:
                 message = json.loads(lines.get(timeout=ARRIVES))
                 if message.get("method") == "notifications/claude/channel":
@@ -373,7 +388,8 @@ class ChannelTest(unittest.TestCase):
         return {tool["name"] for tool in self.request("tools/list")["result"]["tools"]}
 
     def test_new_code_on_disk_takes_over_the_same_connection(self):
-        # The new code keeps the transport and announces the changed tool list.
+        # the user (#5588): the channel ran day-old code until a manual /mcp reconnect (#5577). Now it replaces
+        # itself in place: same process, same pipes, no new handshake, the new tools announced (Codex, #5593)
         source = self.relaunch_from_a_copy()
         self.start()
         pid = self.proc.pid
@@ -395,6 +411,42 @@ class ChannelTest(unittest.TestCase):
         delivered = self.notification(ARRIVES)
         self.assertIn("after the restart", json.dumps(delivered))
         self.assertNotIn("before the change", json.dumps(delivered))    # nothing handed over twice
+
+    def test_a_reload_sends_a_held_message_once_and_nothing_twice(self):
+        # the audit (#6817) and Codex (#6823, #6830, #6844): a peer message read and held for its batch was lost when
+        # new code reloaded the channel; an earlier, delivered and still unacked one mustn't come again either
+        marker = Path(self.directory.name) / "held"
+        self.env.update(CHANNEL_HOLD_MAX_S="120", AGI_TEST_HELD=str(marker))   # only the barrier releases it (#10296)
+
+        def instrument(copy):                           # the copy names the IDs it holds (test only), before it starts
+            source = copy / "agi" / "claude_channel.py"
+            source.write_text(source.read_text().replace("            self.held += fresh\n",
+                "            self.held += fresh\n            __import__('pathlib').Path(__import__('os').environ"
+                "['AGI_TEST_HELD']).write_text(' '.join(str(m['id']) for m in self.held))\n", 1))
+            return copy
+        source = self.relaunch_from_a_copy(run_from=instrument)
+        self.start()
+        self.store.append_message("user", "@claude delivered first")
+        self.assertIn("delivered first", json.dumps(self.notification(ARRIVES)))   # handed over, left unacked
+        peer = self.store.append_message("codex", "peer note while held")
+        deadline = time.time() + 10
+        while time.time() < deadline and str(peer["id"]) not in (marker.read_text().split() if marker.exists() else []):
+            time.sleep(0.1)
+        self.assertIn(str(peer["id"]), marker.read_text().split(), "the peer message itself is held, not sent")
+        code = source.read_text()
+        source.write_text(code.replace('TOOLS = [\n', 'TOOLS = [\n    tool("chat_probe", "New code.", {}),\n', 1))
+        deadline = time.time() + 20
+        while time.time() < deadline and "chat_probe" not in self.tool_names():
+            time.sleep(0.3)
+        self.assertIn("chat_probe", self.tool_names())  # reloaded in place
+        # a wake carries everything held or still owed, in order (T9713), so the next one shows at once what the
+        # new code holds, instead of waiting out the hold and then a quiet stretch (T6663: 28 s of this file's run)
+        barrier = self.store.append_message("user", "@claude anything else?")
+        note = self.notification(ARRIVES)
+        after = json.dumps(note)
+        self.assertEqual(after.count("peer note while held"), 1)   # the held one, once
+        self.assertNotIn("delivered first", after)                  # and not the one already handed over
+        self.assertEqual(note["params"]["meta"]["last_id"], str(barrier["id"]))
 
     def test_an_update_that_moves_the_current_link_takes_over(self):
         # an install keeps versions side by side and switches `current` in one step (#5968, Codex #5963). A channel
@@ -493,6 +545,7 @@ class ChannelTest(unittest.TestCase):
         self.assertIn(f"posted #{copies[0]['id']}", text)
 
     def test_a_reply_into_codexs_request_says_whose_it_is_and_what_codex_is_doing(self):
+        # the user (#5215-#5218): Codex offered a GitHub rename Claude was already doing; the reply's result says
         # whose request it went into and what they're doing, and Claude's own claims carry what Claude is doing
         self.start()
         asked = self.store.append_message("user", "rename the repo")
@@ -508,6 +561,7 @@ class ChannelTest(unittest.TestCase):
         self.assertNotIn("note:", own["content"][0]["text"])           # Claude's own request: nothing to warn about
 
     def test_a_promise_for_later_comes_back_as_a_question_not_a_todo(self):
+        # the user (#5297): AGI asks whether a promise is a to-do; the agent checks; nothing is created by itself
         self.start()
         asked = self.store.append_message("user", "fix the footer")
         call = lambda text: self.request("tools/call", {"name": "chat_reply",
@@ -532,6 +586,83 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(self.store.get_ack("claude"), user["id"])
         bad = self.request("tools/call", {"name": "chat_ack", "arguments": {"id": 999}})["result"]
         self.assertTrue(bad["isError"])
+
+    def test_a_restart_skips_only_what_was_handed_over(self):
+        # the audit (#6817, Codex #6823): a peer message read and held for its batch was lost on a reload, because
+        # the cursor the restart exports moved when it was read; and a split batch must send its second page once
+        from agi.claude_channel import notified_through
+        row = lambda n: {"id": n}
+        self.assertEqual(notified_through(12, []), 12, "nothing held: everything read was handed over")
+        self.assertEqual(notified_through(12, [row(11), row(12)]), 10, "held 11 and 12 come again after a reload")
+        # page one (7, 8) sent, page two (9, 12) still held, 10 and 11 were filtered (claims): page two once
+        self.assertEqual(notified_through(12, [row(9), row(12)]), 8)
+
+    def test_an_answer_is_one_per_request_and_only_from_its_holder(self):
+        # T10422/T10442: #10302 got two status answers; the request's holder gives the one answer
+        self.start()
+        asked = self.store.append_message("user", "did y'all do it?")
+        self.store.take_task("codex", asked["id"])
+        refused = self.call("chat_reply", text="Not all of them.", answer=asked["id"])
+        self.assertTrue(refused.startswith("refused:"), refused)
+        mine = self.store.append_message("user", "and the docs?")
+        self.store.take_task("claude", mine["id"])
+        posted = self.call("chat_reply", text="Yes, both pages.", answer=mine["id"])
+        self.assertTrue(posted.startswith("posted #"), posted)
+        stored = self.store.read_messages()[-1]
+        self.assertEqual((stored["primary_answer"], stored["text"]), (mine["id"], f"↪ #{mine['id']} Yes, both pages."))
+        self.assertTrue(self.call("chat_reply", text="And again.", answer=mine["id"]).startswith("refused:"))
+        self.assertTrue(self.call("chat_reply", text=f"↪ #{mine['id']} A correction.").startswith("posted #"))
+
+    def test_a_reply_citing_a_missing_todo_is_refused_and_a_missing_commit_warned(self):
+        # T9939: numbers typed from memory (#9318, #10030) were in the chat before the note came; a missing to-do now
+        # refuses the post, nothing stored; a commit only warns (Codex, #10226)
+        self.start()
+        before = len(self.store.read_messages())
+        refused = self.call("chat_reply", text="see T99999 for that")
+        self.assertIn("not posted: no to-do T99999", refused)
+        self.assertEqual(len(self.store.read_messages()), before, "nothing stored")
+        quoted = self.call("chat_reply", text="Correction: it's not `T99999`.\n> see T99999")
+        self.assertRegex(quoted, r"^posted #\d+$", "a quoted or inline-code number is someone's words")
+        head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=8", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+        self.assertNotIn("not found", self.call("chat_reply", text=f"merged as `{head}`"))
+        warned = self.call("chat_reply", text="fixup `3a0f1d0e`, DEB `5e5e92bd…929c`, SHA-256 `25b31bce`")
+        self.assertRegex(warned, r"^posted #\d+ · check: 3a0f1d0e not found as a commit here")
+
+    def test_a_retry_of_a_stored_post_returns_its_receipt_whatever_it_cites(self):
+        # Codex (#10224): the same request id after the post was stored returns that post, not a refusal
+        from unittest import mock
+        from agi import claude_channel
+        channel = claude_channel.Channel(out=io.StringIO())
+        request = "a" * 32
+        with mock.patch.object(claude_channel.citations, "unknown_todos", return_value=[]):
+            first, error = channel.call_tool("chat_reply", {"text": "see T99999", "request_id": request})
+        self.assertFalse(error, first)
+        again, error = channel.call_tool("chat_reply", {"text": "see T99999", "request_id": request})
+        self.assertFalse(error, again)
+        self.assertEqual(again.split(" ")[:2], first.split(" ")[:2])
+        self.assertEqual([m["text"] for m in self.store.read_messages()].count("see T99999"), 1)
+
+    def test_a_citation_lookup_out_of_time_refuses_nothing_and_posts_once(self):
+        # Codex (#6975, #10201): an undecided lookup stays undecided: the post goes out as before
+        from unittest import mock
+        from agi import citations, claude_channel
+        channel = claude_channel.Channel(out=io.StringIO())
+        slow = subprocess.TimeoutExpired(["git"], 0.1)
+        with mock.patch.object(citations.subprocess, "run", side_effect=slow):
+            text, error = channel.call_tool("chat_reply", {"text": "merged as 3a0f1d0"})
+        self.assertFalse(error, text)
+        self.assertRegex(text, r"^posted #\d+$")
+        self.assertEqual([m["text"] for m in self.store.read_messages()].count("merged as 3a0f1d0"), 1)
+        with mock.patch.object(citations.threading.Thread, "start", side_effect=RuntimeError("can't start")):
+            text, error = channel.call_tool("chat_reply", {"text": "see T99999"})   # no worker: not refused
+        self.assertFalse(error, text)
+        self.assertRegex(text, r"^posted #\d+$")
+        # the to-do list behind a busy lock: gives up at the deadline instead of waiting (#6978)
+        with mock.patch.object(citations.store, "list_todos", side_effect=lambda **_: time.sleep(3) or []):
+            started = time.monotonic()
+            self.assertEqual(citations.preflight("claude", "see T99999", deadline=time.monotonic() + 0.3), "")
+            self.assertLess(time.monotonic() - started, 1.0)
 
     def test_restart_replays_unacked(self):
         user = self.store.append_message("user", "before start")
@@ -594,6 +725,7 @@ class ChannelTest(unittest.TestCase):
         self.assertTrue(text.startswith("#1 user:"), text[:30])
 
     def test_delivery_and_acks_leave_the_work_state_alone(self):
+        # the user (#1500, #1505): a status must be true. Deliveries and acks said nothing about whether Claude
         # was working (they marked "working" until an ack, then "listening" through hours of work); now the
         # channel only keeps Claude reachable, and work comes from Claude's own turns
         self.start()
@@ -677,7 +809,7 @@ class ChannelTest(unittest.TestCase):
         self.assertIsNone(self.notification(1.2))
 
     def test_an_answer_cue_wakes_only_the_to_dos_owner(self):
-        # The answer cue reaches only the to-do's owner.
+        # Codex's T5654: the user answers a to-do's question; the owner gets a cue, the other agent isn't woken
         items = {}
         for owner in ("codex", "claude"):
             question = self.store.append_message(owner, f"{owner}'s question: 1a or 1b?")
@@ -722,6 +854,43 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(note["params"]["meta"]["count"], "3")
         self.assertIsNone(self.notification(1))
 
+    def test_a_peer_message_waits_for_the_next_wake(self):
+        # T9713: an unaddressed peer message no longer goes out after 45 s on its own; it waits, in order, for the
+        # next message that wakes Claude, and that one event carries both
+        self.start()
+        peer = self.store.append_message("codex", "a note for nobody in particular")
+        self.assertIsNone(self.notification(QUIET))         # past the old 1 s quiet these tests used
+        user = self.store.append_message("user", "anything new?")
+        note = self.notification(ARRIVES)
+        self.assertEqual((note["params"]["meta"]["first_id"], note["params"]["meta"]["last_id"]),
+                         (str(peer["id"]), str(user["id"])))
+        self.assertIsNone(self.notification(1))
+
+    def test_a_held_note_acked_by_hand_does_not_come_with_the_next_wake(self):
+        # Codex's review of 332948f (#9764): Claude read a held peer note with chat_read and acked it; the next wake
+        # carried it again, as if unhandled
+        self.start()
+        peer = self.store.append_message("codex", "a note Claude reads by hand")
+        self.assertIn("a note Claude reads by hand", self.call("chat_read", after=peer["id"] - 1))
+        self.call("chat_ack", id=peer["id"])
+        user = self.store.append_message("user", "anything new?")
+        note = self.notification(ARRIVES)
+        self.assertEqual(note["params"]["meta"]["first_id"], str(user["id"]))
+        self.assertNotIn("a note Claude reads by hand", note["params"]["content"])
+
+    def test_a_request_handed_to_claude_wakes_it(self):
+        # T9713: a handover by name is an assignment, so it wakes Claude at once and says what it means
+        self.start()
+        request = self.store.append_message("user", "@codex build it")
+        note = self.notification(ARRIVES)                   # the user wakes Claude too
+        self.store.take_task("codex", request["id"])
+        self.store.release_task("codex", request["id"], handoff_to="claude", note="the window part is yours",
+                                result="core done", check="its tests", skills="none, because a test")
+        note = self.notification(ARRIVES)
+        self.assertIsNotNone(note)
+        self.assertIn(f"codex handed request #{request['id']} to you", note["params"]["content"])
+        self.assertIn("the window part is yours", note["params"]["content"])
+
     def test_own_messages_not_echoed(self):
         self.start()
         self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "mine"}})
@@ -760,6 +929,210 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(self.get()["error"]["code"], -32700)
         for raw in self.raw:
             self.assertEqual(json.loads(raw)["jsonrpc"], "2.0")
+
+
+def record(number, sender="codex", text="a note", kind="msg", ago=0.0, **fields):
+    """A chat record as the store returns it, posted `ago` seconds before NOW."""
+    from datetime import datetime, timezone
+    stamp = datetime.fromtimestamp(HoldTest.NOW - ago, timezone.utc).isoformat()
+    return dict(id=number, ts=stamp, sender=sender, kind=kind, text=text, **fields)
+
+
+class HoldTest(unittest.TestCase):
+    """The hold rule itself (T9713), in this process with set clocks: what wakes Claude, what waits, and the caps."""
+    NOW = 1_800_000_000.0
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="agi-hold-", dir=SCRATCH)
+        os.environ["AGI_DATA"] = self.directory.name
+        import importlib
+        from agi import store
+        self.store = importlib.reload(store)
+        from agi import claude_channel
+        self.channel = claude_channel
+        self.hold = claude_channel.Hold()
+
+    def tearDown(self):
+        os.environ.pop("AGI_DATA", None)
+        self.directory.cleanup()
+
+    def assertWakes(self, message):
+        hold, now = self.channel.Hold(), self.channel.posted_at(message, self.NOW)   # read as it's posted
+        self.assertEqual(hold.add([message], now), [message], "carried")
+        self.assertLessEqual(hold.due(now), now + self.channel.SETTLE, "due at once")
+
+    def assertHeld(self, message):
+        hold, now = self.channel.Hold(), self.channel.posted_at(message, self.NOW)
+        self.assertEqual(hold.add([message], now), [message], "carried")
+        self.assertGreater(hold.due(now), now + 600, "held, not due soon")
+
+    def test_the_user_wakes_claude(self):
+        self.assertWakes(record(1, sender="user", text="anything"))
+
+    def test_a_real_mention_of_claude_or_all_wakes_it_and_a_code_one_does_not(self):
+        self.assertWakes(record(1, text="@claude please look"))
+        self.assertWakes(record(1, text="@all heads up"))
+        self.assertHeld(record(1, text="the `@claude` tag"))
+
+    def test_an_answer_to_claudes_own_message_wakes_it(self):
+        mine = self.store.append_message("claude", "a question")
+        theirs = self.store.append_message("codex", "codex's own note")
+        self.assertWakes(self.store.append_message("codex", f"↪ #{mine['id']} the answer"))
+        self.assertHeld(self.store.append_message("codex", f"↪ #{theirs['id']} more of mine"))
+
+    def test_a_to_do_ready_for_claude_wakes_it_and_one_for_codex_is_not_carried(self):
+        ready = dict(todo_ready=True, todo_event={"id": 5, "changes": {"next_actor": "claude"}})
+        self.assertWakes(record(1, sender="system", kind="system", text="@claude T5 is ready.", **ready))
+        self.assertEqual(self.hold.add([record(2, sender="system", kind="system", text="@codex T6 is ready.",
+                                               **ready)], self.NOW), [])
+
+    def test_a_to_do_codex_names_claude_next_wakes_it_only_while_ready_and_current(self):
+        # T18766.12 (Codex #18876, #19514): the committed event is the cue, delivered by the ready list's own rule
+        source = self.store.append_message("user", "Codex, take this")
+        self.store.take_task("codex", source["id"])
+        item = self.store.add_todo("codex", source["id"], "AGI", "Wake check", "codex", "Start it")
+        handed = self.store.update_todo("codex", item["id"], item["revision"], next_actor="claude",
+                                        next_action="Claude reviews")
+        event = self.store.read_messages(handed["revision"] - 1, limit=1)[0]
+        self.assertWakes(event)
+        later = self.store.update_todo("codex", item["id"], handed["revision"], due_at=time.time() + 3600)
+        self.assertEqual(self.hold.add([event], self.NOW), [], "superseded by a later edit")
+        due = self.store.read_messages(later["revision"] - 1, limit=1)[0]
+        self.assertEqual(self.hold.add([due], self.NOW), [], "not due yet: not carried")
+        own = self.store.update_todo("codex", item["id"], later["revision"], next_actor="codex", due_at=None)
+        self.assertEqual(self.hold.add([self.store.read_messages(own["revision"] - 1, limit=1)[0]], self.NOW), [])
+
+    def test_a_request_handed_to_claude_wakes_it_and_other_releases_are_not_carried(self):
+        self.assertWakes(record(1, kind="release", text="task:9", handoff_to="claude", note="yours"))
+        self.assertEqual(self.hold.add([record(2, kind="release", text="task:9"),
+                                        record(3, kind="claim", text="task:9"),
+                                        record(4, sender="claude", kind="release", text="task:9", handoff_to="codex")],
+                                       self.NOW), [])
+
+    def test_a_claim_taken_back_from_claude_wakes_it(self):
+        self.assertWakes(record(1, sender="system", kind="system", text="You released claude's claim on task #9.",
+                                task_revocation={"task_id": 9, "claim_id": 10, "owner": "claude"}))
+
+    def test_a_rejoin_brings_everything_held_at_once(self):
+        self.hold.add([record(1), record(2)], self.NOW)
+        self.assertGreater(self.hold.due(self.NOW), self.NOW + 600)
+        self.hold.call(self.NOW)
+        self.assertLessEqual(self.hold.due(self.NOW), self.NOW + self.channel.SETTLE)
+
+    def test_held_messages_go_out_with_the_next_wake_in_order(self):
+        peers = [record(1), record(2, text="another"), record(3, sender="system", text="@codex T5 is due.",
+                                                               todo_check={"id": 5, "owner": "codex"})]
+        self.assertEqual(self.hold.add(peers, self.NOW), peers[:2], "codex's reminder isn't Claude's")
+        wake = record(4, sender="user", text="go")
+        self.hold.add([wake], self.NOW + 300)
+        self.assertLessEqual(self.hold.due(self.NOW + 300), self.NOW + 300 + self.channel.SETTLE)
+        self.assertEqual([m["id"] for m in self.hold.take()], [1, 2, 4])   # one event: one ack covers them all
+        self.assertIsNone(self.hold.due(self.NOW + 300))
+
+    def test_nothing_waits_longer_than_the_time_cap(self):
+        self.hold.add([record(1, ago=10)], self.NOW)
+        self.assertEqual(self.hold.due(self.NOW), self.NOW - 10 + self.channel.HOLD_MAX_S)
+
+    def test_the_time_cap_counts_from_posting_so_a_restart_does_not_reset_it(self):
+        self.hold.add([record(1, ago=self.channel.HOLD_MAX_S + 5)], self.NOW)   # read again after a reload
+        self.assertLessEqual(self.hold.due(self.NOW), self.NOW)
+
+    def test_a_full_hold_goes_out_at_once(self):
+        cap = self.channel.HOLD_MAX_COUNT
+        self.hold.add([record(n) for n in range(1, cap)], self.NOW)
+        self.assertGreater(self.hold.due(self.NOW), self.NOW + 600)
+        self.hold.add([record(cap)], self.NOW)
+        self.assertEqual(self.hold.due(self.NOW), self.NOW)
+        self.assertEqual(len(self.hold.take()), cap)
+
+    def test_what_claude_acked_by_hand_leaves_the_hold_and_the_restart_cursor(self):
+        # Codex #9764: the acked prefix is dropped before sending; a restart resumes at the earliest unacked one
+        self.hold.add([record(1), record(2), record(3)], self.NOW)
+        self.hold.drop_through(2)
+        self.assertEqual([m["id"] for m in self.hold.held], [3])
+        self.assertEqual(self.channel.notified_through(3, self.hold.held), 2)
+        self.hold.drop_through(3)
+        self.assertIsNone(self.hold.due(self.NOW))
+        self.hold.add([record(4)], self.NOW)
+        self.assertGreater(self.hold.due(self.NOW), self.NOW + 600, "an emptied hold isn't left called")
+
+    def test_an_ack_returned_before_the_send_keeps_the_note_out_of_the_wake(self):
+        # Codex's review of 8d00cde (#9767): paused at still_joined(), a chat_ack(1) through the channel completed,
+        # and the wake still carried [1, 2]: the ack was read, and the batch taken, before the send's lock
+        out = io.StringIO()
+        channel = self.channel.Channel(out=out)
+        paused, resume = threading.Event(), threading.Event()
+
+        def still_joined():
+            paused.set()
+            self.assertTrue(resume.wait(10))
+            return True
+        channel.joined, channel.answer_probe, channel.still_joined = (lambda: True), (lambda: None), still_joined
+        note = self.store.append_message("codex", "a note Claude reads by hand")
+        watcher = threading.Thread(target=channel.watch, daemon=True)
+        watcher.start()
+        try:
+            user = self.store.append_message("user", "anything new?")
+            self.assertTrue(paused.wait(10), "the wake didn't start")
+            acking = threading.Thread(target=channel.call_tool, args=("chat_ack", {"id": note["id"]}), daemon=True)
+            acking.start()
+            acking.join(1)
+            returned_first = not acking.is_alive()
+            resume.set()
+            acking.join(10)
+            deadline = time.time() + 10
+            while time.time() < deadline and "notifications/claude/channel" not in out.getvalue():
+                time.sleep(0.05)
+        finally:
+            channel.stopping.set()
+            resume.set()
+            self.store.append_message("claude", "a post that ends the watcher's wait")
+            watcher.join(10)                                # done writing before the folder goes
+        wake = json.loads(out.getvalue().splitlines()[0])["params"]
+        self.assertEqual(self.store.get_ack("claude"), note["id"])
+        if returned_first:                                  # Claude was told "acked" before the wake went out
+            self.assertEqual(wake["meta"]["first_id"], str(user["id"]))
+            self.assertNotIn("a note Claude reads by hand", wake["content"])
+
+    def test_what_did_not_fit_one_event_follows_at_once(self):
+        self.hold.add([record(1, text="x" * 16050), record(2, text="small")], self.NOW)
+        self.hold.call(self.NOW)
+        self.assertEqual([m["id"] for m in self.hold.take()], [1])
+        self.assertEqual(self.hold.due(self.NOW), self.NOW, "the rest was due too")
+        self.assertEqual([m["id"] for m in self.hold.take()], [2])
+        self.assertIsNone(self.hold.due(self.NOW))
+
+
+class ReplayTest(unittest.TestCase):
+    """tests/channel_hold_replay.py on a made-up stretch: the numbers it reports for both rules."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="agi-replay-", dir=SCRATCH)
+        os.environ["AGI_DATA"] = self.directory.name
+        import importlib
+        from agi import store
+        self.store = importlib.reload(store)
+
+    def tearDown(self):
+        os.environ.pop("AGI_DATA", None)
+        self.directory.cleanup()
+
+    def test_the_new_rule_wakes_less_and_delivers_the_same_once(self):
+        sys.path.insert(0, str(ROOT / "tests"))
+        import channel_hold_replay as replay
+        from agi import claude_channel as channel
+        times = iter(range(0, 10_000, 200))                 # one message every 200 s: the old rule wakes for each
+        texts = [("codex", "progress 1"), ("codex", "progress 2"), ("user", "a question"), ("codex", "progress 3"),
+                 ("codex", "@claude a review"), ("codex", "progress 4")]
+        records = [record(n, sender=sender, text=text, ago=-next(times)) for n, (sender, text) in enumerate(texts, 1)]
+        old = replay.simulate(records, replay.OldHold(channel), channel.urgent)
+        new = replay.simulate(records, channel.Hold(), channel.wakes)
+        self.assertEqual(len(old), 6)
+        self.assertEqual([[m["id"] for m in batch] for _, batch, _ in new], [list(range(1, 4)), [4, 5], [6]])
+        self.assertEqual(new[-1][2], "held only")           # the last one waited for its cap
+        result = replay.check(records, new, channel.carried, channel.wakes)
+        self.assertTrue(result["once"])
+        self.assertEqual(result["acked_before_delivery"], [])
 
 
 if __name__ == "__main__":

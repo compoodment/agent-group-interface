@@ -2,20 +2,45 @@
 
 import ctypes
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import stat
+import struct
 import tempfile
 import zipfile
+import zlib
 
-from agi import __version__, store
+from agi import __version__, store, todo
 
 
 DIRECTORIES = ("admin-mentions", "attachments", "chat", "cursors", "recovery", "skills", "ui", "updates")
-FILES = ("autonomy.json", "membership.json", "policy.json", "seq")
+FILES = ("autonomy.json", "delivery-settings.json", "membership.json", "participants.json",
+         "policy.json", "seq", "session-workspaces.json")
 TRANSIENT = {Path("ui/sounds.log")}
+
+
+_ARCHIVE_NAME = re.compile(r"agi-[0-9]{8}T[0-9]{6}\.[0-9]{6}Z\.zip")
+_CHAT_MEMBER = re.compile(r"conversation/chat/([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl")
+_INVENTORY_LIMIT = 8 << 20
+
+
+class _InventoryReader(io.BufferedReader):
+    """Bound ZipFile's central-directory read as well as bounding individual JSON lines."""
+
+    def read(self, size=-1):
+        if size < 0:
+            size = max(0, os.fstat(self.fileno()).st_size - self.tell())
+        if size > _INVENTORY_LIMIT:
+            raise ValueError("ZIP metadata exceeds inventory limit")
+        return super().read(size)
+
+
+def _managed_directory(source):
+    return source.with_name(source.name + "-backups")
 
 
 def _identity(info):
@@ -51,6 +76,7 @@ def _snapshot(source, archive):
     # their identities around the copy so a moving snapshot is never published.
     try:
         with store._locked(exclusive=True):
+            store._recover_message_removal_locked()
             files = _collect(source)
             for relative, identity in sorted(files.items()):
                 fd = os.open(source / relative, os.O_RDONLY | os.O_NOFOLLOW)
@@ -68,13 +94,44 @@ def _snapshot(source, archive):
     return {path.as_posix(): files[path][3] for path in sorted(files)}
 
 
+def _contains_original(path, target):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("Not a regular backup")
+    found = None
+    with _InventoryReader(path.open("rb", buffering=0)) as stream, zipfile.ZipFile(stream) as archive:
+        for info in archive.infolist():
+            match = _CHAT_MEMBER.fullmatch(info.orig_filename)
+            if not match:
+                continue
+            datetime.strptime(match[1], "%Y-%m-%d")
+            if (stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG) or info.external_attr & 0x10
+                    or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                raise ValueError("Not a regular managed day file")
+            with archive.open(info) as member:
+                while line := member.readline(_INVENTORY_LIMIT + 1):
+                    if len(line) > _INVENTORY_LIMIT:
+                        raise ValueError("Log record exceeds inventory limit")
+                    if not line.endswith(b"\n"):
+                        break
+                    row = store._parse_record(line, "backup")
+                    if row["id"] != target["id"]:
+                        continue
+                    if found is not None:
+                        raise ValueError("Duplicate target ID")
+                    keys = ("sender", "kind", "ts", "request_id", "primary_answer")
+                    found = (not row.get("removed") and all(row.get(k) == target.get(k) for k in keys)
+                             and ("reply_to" not in target
+                                  or target["reply_to"] == store._reply_id(row["text"])))
+    return found is True
+
+
 def create(destination=None):
     source = store.DATA_DIR.resolve(strict=True)
     if not source.is_dir():
         raise ValueError("The AGI conversation directory does not exist.")
     now = datetime.now(timezone.utc)
     if destination is None:
-        destination = source.with_name(source.name + "-backups") / f"agi-{now:%Y%m%dT%H%M%S.%fZ}.zip"
+        destination = _managed_directory(source) / f"agi-{now:%Y%m%dT%H%M%S.%fZ}.zip"
     path = Path(destination).expanduser()
     parent = path.parent.resolve()
     if parent.is_relative_to(source):
@@ -104,6 +161,35 @@ def create(destination=None):
         return destination
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def message_removal_copies(message_id):
+    """Inventory compatible original day records in default managed archives, without extracting."""
+    todo.positive_id(message_id, "Message ID")
+    with store._locked():
+        target = store._removal_target(store._records(), message_id)
+    directory = _managed_directory(store.DATA_DIR.resolve())
+    result = {"matches": [], "unreadable": []}
+    try:
+        mode = directory.lstat().st_mode
+    except FileNotFoundError:
+        return result
+    if not stat.S_ISDIR(mode):
+        raise ValueError("Managed backup location must be a directory, not a link")
+    for path in sorted(directory.iterdir()):
+        if not _ARCHIVE_NAME.fullmatch(path.name):
+            continue
+        try:
+            datetime.strptime(path.name, "agi-%Y%m%dT%H%M%S.%fZ.zip")
+        except ValueError:
+            continue
+        try:
+            if _contains_original(path, target):
+                result["matches"].append(path)
+        except (OSError, EOFError, ValueError, TypeError, KeyError, OverflowError, RuntimeError,
+                zipfile.BadZipFile, zlib.error, struct.error):
+            result["unreadable"].append(path)
+    return result
 
 
 def _restore_file(archive, name, mtime, root):

@@ -1,8 +1,9 @@
 """Same-session delivery, restart, rate-policy and native transport tests; no real model calls."""
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 import hashlib
 import importlib
+from io import StringIO
 import json
 import os
 import select
@@ -17,11 +18,11 @@ import unittest
 from unittest import mock
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import bridge, membership, reminders, store
+from agi import bridge, cli, membership, reminders, store
 from agi.codex_client import CodexSession, MAX_MESSAGE, session_id
 
 THREAD = '11111111-1111-4111-8111-111111111111'
-SCRATCH = os.environ.get('AGI_SCRATCH')
+SCRATCH = os.environ.get("AGI_SCRATCH")
 
 
 class BridgeTests(unittest.TestCase):
@@ -137,6 +138,56 @@ class BridgeTests(unittest.TestCase):
         self.controller.tick()
         self.assertEqual(self.calls[0][1]['through'], released['id'])
 
+    def test_a_to_do_naming_an_idle_codex_next_wakes_it_after_a_pause_and_a_retry_wakes_once(self):
+        # T18766.12 (Codex #18876): Codex is idle with nothing unread; Claude names Codex next on its to-do while the
+        # chat is paused. Nothing wakes during the pause; after resume, the committed event itself is the wake.
+        source = self.user('Claude, take this')
+        store.take_task('claude', source['id'])
+        item = store.add_todo('claude', source['id'], 'AGI', 'Wake check', 'claude', 'Start it')
+        store.set_ack('codex', store.last_id())
+        self.controller.tick()
+        self.assertEqual(self.calls, [])
+        store.set_policy('paused')
+        retry_id = 'e' * 32
+        handed = store.update_todo('claude', item['id'], item['revision'], next_actor='codex',
+                                   next_action='Codex reviews', request_id=retry_id)
+        self.assertEqual(store.update_todo('claude', item['id'], item['revision'], next_actor='codex',
+                                           next_action='Codex reviews', request_id=retry_id), handed)
+        self.controller.tick()
+        self.assertEqual(self.calls, [])
+        store.resume_policy()
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+        event = store.read_messages(self.calls[0][1]['through'] - 1, limit=1)[0]
+        self.assertEqual(event['todo_event']['changes']['next_actor'], 'codex')
+        self.assertEqual(len([m for m in store.read_messages(source['id']) if m.get('todo_event')
+                              and m['todo_event']['changes'].get('next_actor') == 'codex']), 1, 'one record, one cue')
+
+    def test_a_new_to_do_that_names_an_idle_codex_next_wakes_it(self):
+        # Codex #19531: a create event has no to-do id yet; the record's id becomes the to-do's
+        source = self.user('Claude, take this')
+        store.take_task('claude', source['id'])
+        store.set_ack('codex', store.last_id())
+        item = store.add_todo('claude', source['id'], 'AGI', 'Wake check', 'claude', 'Codex reviews',
+                              next_actor='codex')
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][1]['through'], item['id'])
+
+    def test_a_handoff_not_yet_due_or_superseded_before_delivery_does_not_wake_codex(self):
+        # Codex #19514: the cue follows the ready list's rule; a later edit replaces the earlier handoff
+        source = self.user('Claude, take this')
+        store.take_task('claude', source['id'])
+        item = store.add_todo('claude', source['id'], 'AGI', 'Wake check', 'claude', 'Start it')
+        store.set_ack('codex', store.last_id())
+        store.set_policy('paused')
+        handed = store.update_todo('claude', item['id'], item['revision'], next_actor='codex',
+                                   next_action='Codex reviews', due_at=time.time() + 3600)
+        store.update_todo('claude', item['id'], handed['revision'], next_actor='claude')
+        store.resume_policy()
+        self.controller.tick()
+        self.assertEqual(self.calls, [])
+
     def test_active_turn_prevents_queue_and_ack_clears_one_wake(self):
         message=self.user();self.native.status.return_value='active';self.controller.tick()
         self.assertEqual(self.calls,[])
@@ -162,6 +213,40 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertIsNone(bridge._state()['pending'])
         self.assertEqual(store.get_ack('codex'), message['id'])
+
+    def tick_with_change_before_admission(self, change):
+        original = store._locked
+        injected = False
+
+        @contextmanager
+        def locked(exclusive=False):
+            nonlocal injected
+            if exclusive and not injected:
+                injected = True
+                change()
+            with original(exclusive=exclusive):
+                yield
+
+        # Skip presence updates so the first exclusive lock is wake admission.
+        with mock.patch.object(self.controller, '_observe'), mock.patch.object(store, '_locked', locked):
+            self.controller.tick()
+        self.assertTrue(injected)
+
+    def test_ack_before_admission_does_not_queue_an_already_handled_message(self):
+        message = self.user()
+        self.tick_with_change_before_admission(lambda: store.set_ack('codex', message['id']))
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(bridge._state()['pending'])
+        self.assertEqual(store.get_ack('codex'), message['id'])
+
+    def test_pause_before_admission_does_not_queue_unread_messages(self):
+        message = self.user()
+        self.tick_with_change_before_admission(lambda: store.set_policy('paused'))
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(bridge._state()['pending'])
+        self.assertTrue(store.guard_status()['blocked'])
+        self.assertEqual(store.get_ack('codex'), 0)
+        self.assertEqual(store.read_messages(limit=1), [message])
 
     def test_disable_during_native_status_does_not_queue(self):
         self.user()
@@ -332,6 +417,111 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(store.get_presence()['codex']['state'], 'idle')
         self.assertEqual(self.calls, [])
 
+    def test_fresh_native_status_recovers_working_after_lease_expiry(self):
+        self.now = time.time()
+        with mock.patch.object(store.time, 'time', side_effect=lambda: self.now):
+            self.native.status.return_value = 'active'
+            self.controller.tick()
+            expired_token = self.controller.turn_token
+            self.assertEqual(store.get_presence()['codex']['state'], 'working')
+
+            self.now += bridge.ACTIVITY_REFRESH
+            self.native.status.side_effect = TimeoutError('timed out')
+            with self.assertRaises(TimeoutError):
+                self.controller.tick()
+
+            self.now += bridge.ACTIVITY_TTL
+            self.assertEqual(store.get_presence()['codex']['state'], 'unknown')
+            self.native.status.side_effect = None
+            self.controller.tick()
+            self.assertEqual(store.get_presence()['codex']['state'], 'working')
+            renewed_token = self.controller.turn_token
+            self.assertIsNotNone(renewed_token)
+            self.assertNotEqual(renewed_token, expired_token)
+            scope = ('codex', 'native', THREAD, membership.status('codex')['revision'])
+            self.assertIsNone(store.observe_working_turn(*scope, token=expired_token, recover_expired=True))
+            self.assertIsNone(store.record_turn_end(*scope, ends=expired_token))
+
+            self.now += bridge.ACTIVITY_REFRESH
+            self.controller.tick()
+            self.assertEqual(self.controller.turn_token, renewed_token)
+            self.native.status.return_value = 'idle'
+            self.now += bridge.ACTIVITY_REFRESH
+            self.controller.tick()
+            self.assertEqual(store.get_presence()['codex']['state'], 'idle')
+            presence = json.loads((store.DATA_DIR / 'presence/codex.json').read_text())
+            self.assertEqual(presence['transition']['ends'], renewed_token)
+        self.assertEqual(self.calls, [])
+
+    def test_native_idle_receipt_needs_an_active_observation_in_this_membership(self):
+        path = store.DATA_DIR / 'presence/codex.json'
+
+        def observed(status):
+            self.native.status.return_value = status
+            self.now += bridge.ACTIVITY_REFRESH
+            self.controller.tick()
+            return json.loads(path.read_text())
+
+        self.assertNotIn('transition', observed('idle'))
+        first = observed('active')['turn']
+        self.assertEqual(observed('active')['turn'], first)
+        self.assertNotIn('transition', observed('notLoaded'))
+        self.assertNotIn('transition', observed('idle'))
+        second = observed('active')['turn']
+        self.assertNotEqual(first['token'], second['token'])
+
+        membership.leave('codex', THREAD)
+        membership.request_join('codex', THREAD)
+        self.assertNotIn('transition', observed('idle'))
+        third = observed('active')['turn']
+        transition = observed('idle')['transition']
+        self.assertEqual(transition['ends'], third['token'])
+        self.assertEqual(transition['membership_revision'], third['membership_revision'])
+        self.assertEqual(observed('idle')['transition'], transition)
+        self.assertNotIn('transition', observed('notLoaded'))
+
+    def test_pending_fallback_idle_nudge_survives_watcher_restart_without_repeating(self):
+        source = self.user()
+        item = store.add_todo('codex', source['id'], 'AGI', 'Check receipt', 'codex', 'Read the fixture.',
+                              next_actor='codex')
+        store.set_ack('codex', store.last_id())
+        self.native.status.return_value = 'active'
+        self.controller.tick()
+        self.now += bridge.ACTIVITY_REFRESH
+        self.native.status.return_value = 'idle'
+        self.controller.tick()
+        self.assertEqual(self.calls, [])
+
+        self.controller = bridge.Controller(self.native, enqueue=self.enqueue, clock=lambda: self.now)
+        self.controller.tick()
+        reminders.wait_limit(20)
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+        through = self.calls[0][1]['through']
+        notice, = store.read_messages(through - 1, limit=1)
+        self.assertEqual(notice['idle_nudge'], dict(owner='codex', todo_id=item['id'], todo_revision=item['revision']))
+        store.set_ack('codex', through)
+        self.controller.tick()
+        reminders.wait_limit(20)
+        self.controller.tick()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_verified_turn_cli_returns_proof_and_refuses_a_delayed_end(self):
+        revision = membership.status('codex')['revision']
+        cmd = ['status', '--as', 'codex', '--session', THREAD, '--membership-revision', revision]
+
+        def run(*arguments):
+            with redirect_stdout(StringIO()) as output:
+                cli.main(cmd + list(arguments))
+            return json.loads(output.getvalue())
+
+        first = run('working', '--turn-working', 'native')['token']
+        newer = run('working', '--turn-working', 'native')['token']
+        self.assertNotEqual(first, newer)
+        self.assertEqual(run('idle', '--turn-end', 'native', '--ends', first), {'transition': None})
+        self.assertEqual(store.get_presence()['codex']['state'], 'working')
+        self.assertEqual(run('idle', '--turn-end', 'native', '--ends', newer)['transition']['ends'], newer)
+
     def test_probe_confirmation_cannot_be_resurrected_by_queue_return(self):
         token='a'*32;bridge._update(probe_requested=token)
         def immediate(thread,pending):bridge.confirm(pending['id']);return ''
@@ -383,11 +573,12 @@ class BridgeTests(unittest.TestCase):
 
     def test_code_and_quoted_mentions_do_not_wake_but_real_mentions_do(self):
         store.set_policy("custom", limit=100, window_s=60, duration_s=3600)
-        for text in ('`@codex` is an example', '> @all quoted', '```\n@codex\n```'):
+        for text in ('`@codex` is an example', '> @all quoted', '```\n@codex\n```',
+                     ' \t@codex code', 'Team contact: support-@codex.example'):
             store.append_message('claude', text)
             self.controller.tick()
         self.assertEqual(self.calls, [])
-        store.append_message('claude', '@codex please review')
+        store.append_message('claude', '(@codex), please review')
         self.controller.tick()
         self.assertEqual(len(self.calls), 1)
 
@@ -544,6 +735,47 @@ class ProcessDeliveryTests(unittest.TestCase):
         self.assertEqual(result.returncode,code,result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines()]
 
+    def test_launch_does_not_probe_runner_after_spawn(self):
+        runner = bridge._directory() / 'runner.lock'
+        watcher = [sys.executable, '-m', 'agi.bridge']
+        file_lock = store._file_lock
+
+        # The fixture records the child before Popen returns to the manager.
+        def checked_lock(path, **kwargs):
+            if path == runner and any(p.args == watcher for p in self.children):
+                self.fail('manager probed the runner lease after spawning its watcher')
+            return file_lock(path, **kwargs)
+
+        with mock.patch.object(store, '_file_lock', checked_lock):
+            started = bridge.start(THREAD)
+        self.assertTrue(started['running'])
+        self.assertEqual([p.pid for p in self.children if p.args == watcher], [started['pid']])
+        self.assertEqual(started['membership']['session'], THREAD)
+        self.assertTrue(started['membership']['joined'])
+
+    def test_launch_rejects_foreign_pid_and_exited_child(self):
+        child = mock.Mock(pid=12345)
+        child.poll.side_effect = [None, 1]
+        bridge._update(pid=child.pid)  # Stale state from before launch, even with PID reuse.
+
+        def spawn(*args, **kwargs):
+            self.assertIsNone(bridge._state()['pid'])
+            bridge._update(pid=child.pid + 1)
+            return child
+
+        # A busy lease throughout. First snapshot: wrong pid, live child.
+        # Second: matching publication left behind by a child that exited.
+        with (store._file_lock(bridge._directory() / 'runner.lock'),
+              mock.patch.object(bridge.subprocess, 'Popen', side_effect=spawn),
+              mock.patch.object(bridge, 'time') as clock):
+            clock.monotonic.side_effect = (0, 0, 0, 6)
+            clock.sleep.side_effect = lambda _: bridge._update(pid=child.pid)
+            with self.assertRaisesRegex(OSError, 'Watcher failed to start'):
+                bridge._launch_locked(THREAD)
+        self.assertEqual(child.poll.call_count, 2)
+        clock.sleep.assert_called_once()
+        self.assertFalse(bridge._state()['enabled'])
+
     def test_real_wake_inbox_ack_restart_and_new_arrival_during_active_turn(self):
         first=store.append_message('user','first request')
         started=bridge.start(THREAD)
@@ -601,6 +833,58 @@ class ProcessDeliveryTests(unittest.TestCase):
         self.cli('ack','--as','codex',str(message['id']))
         self.until(lambda:bridge.status()['pending'] is None)
         self.assertEqual(self.native.errors,[])
+
+    def persist_failed_wake(self, message):
+        membership.observe('codex', THREAD)
+        selected = membership.request_join('codex', THREAD)
+        pending = dict(id='a' * 32, kind='messages', through=message['id'], attempts=bridge.MAX_ATTEMPTS,
+                       phase='failed', retry_at=0, revision=selected['revision'])
+        bridge._update(enabled=True, thread=THREAD, pending=pending, status='error', error='No acknowledgment')
+        self.assertFalse(bridge.running())
+        return pending
+
+    def join_codex(self):
+        output, error = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(error):
+            code = cli.main(['session', 'join', 'codex'])
+        if code:
+            try:
+                with (store.DATA_DIR / 'bridge/codex.log').open('rb') as source:
+                    size = source.seek(0, 2)
+                    source.seek(max(0, size - 4096))
+                    tail = source.read().decode(errors='replace')
+            except OSError as unavailable:
+                tail = f'No watcher log: {unavailable.strerror}'
+            exits = [(child.pid, child.poll()) for child in self.children]
+            self.fail(f'Session join exited {code}: {error.getvalue()}'
+                      f'\nFixture child exits (None means running): {exits}\nWatcher log tail:\n{tail}')
+        return json.loads(output.getvalue())
+
+    def test_join_with_stopped_watcher_retries_the_original_failed_wake(self):
+        message = store.append_message('user', 'Pending while the watcher was stopped')
+        original = self.persist_failed_wake(message)
+        selected = self.join_codex()
+        self.assertEqual(selected['revision'], original['revision'])
+        self.until(lambda: (bridge.status()['pending'] or {}).get('phase') == 'queued')
+        queued = bridge.status()['pending']
+        self.assertEqual((queued['id'], queued['through'], queued['attempts']), (original['id'], message['id'], 1))
+        self.assertEqual(store.get_ack('codex'), 0)
+        queues = self.native.queues()
+        self.assertEqual(len(queues), 1)
+        self.assertEqual(queues[0][2], THREAD)
+        self.assertIn(original['id'], queues[0][4])
+        self.assertEqual(self.native.errors, [])
+
+    def test_join_with_stopped_watcher_clears_an_already_acknowledged_failed_wake(self):
+        message = store.append_message('user', 'Handled while the watcher was stopped')
+        original = self.persist_failed_wake(message)
+        store.set_ack('codex', message['id'])
+        selected = self.join_codex()
+        self.assertEqual(selected['revision'], original['revision'])
+        self.until(lambda: bridge.status()['pending'] is None)
+        self.assertEqual(store.get_ack('codex'), message['id'])
+        self.assertEqual(self.native.queues(), [])
+        self.assertEqual(self.native.errors, [])
 
     def test_refresh_keeps_the_session_and_pending_inbox_and_respects_stop(self):
         question = store.append_message('user', 'Pending review')

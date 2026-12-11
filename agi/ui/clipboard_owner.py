@@ -1,5 +1,6 @@
 """The process that holds copied text on the X clipboard, speaking to X directly through libX11 and ctypes so it
-does not load GTK in the process that holds the clipboard.
+stays small: under 10 MB resident on a test display, where GTK's owner held 99 MB (46 MB on the user's
+terminal; #5493), plus the text itself. Owner: Claude.
 
 clipboard.copy() runs this file by its path, `python3 -I -S clipboard_owner.py <address space>`, with the text on
 stdin: by path, not with -m, so the agi.ui package (the whole screen, ~15 MB) never loads here. It forks the owner

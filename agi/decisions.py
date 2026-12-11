@@ -4,10 +4,48 @@ import re
 from collections import Counter
 
 
-_CODE = r"[1-9][0-9]{0,2}[a-z]"
+_NUMBER = r"[1-9][0-9]{0,2}"
+_CODE = rf"{_NUMBER}[a-z]"
 _COMPACT = re.compile(rf"{_CODE}(?:[\s,]+{_CODE})*[.!]?", re.ASCII)
-_NUMBERED = re.compile(r"([1-9][0-9]{0,2})[.)]\s*([a-z])\b(.*)", re.ASCII)
-_AMBIGUOUS = re.compile(r"^(?:or\b|maybe\b|probably\b|no\b|not\b|[/+?])", re.IGNORECASE)
+_COMPACT_WITH_NOTE = re.compile(rf"({_CODE})(?=$|[\s.,!?(/:+])(.*)", re.ASCII)
+_NUMBERED = re.compile(rf"({_NUMBER})[.)]\s*([a-z])\b(.*)", re.ASCII)
+_CODE_WORD = re.compile(rf"\b{_CODE}\b", re.ASCII)
+_AMBIGUOUS = re.compile(r"^(?:(?:or|maybe|probably|perhaps|unsure|no|not)\b|[/+?]|i (?:think|guess)[.!?)]*$)",
+                        re.IGNORECASE)
+_ALTERNATIVE = re.compile(rf"\bor\s+(?:[a-z]|{_CODE})\b", re.ASCII | re.IGNORECASE)
+
+
+_SOURCE_MESSAGE = re.compile(r"#([1-9][0-9]{0,14})")
+_SOURCE_LINE = re.compile(r"(docs/Decisions\.md|AGENTS\.md):([1-9][0-9]{0,6})")
+
+
+def consulted_text(project, text, references, *, verify=True):
+    """Include checked message and document links in a marked question."""
+    from itertools import islice
+
+    from agi import gate_reminders, store
+
+    links = []
+    for reference in dict.fromkeys(references):
+        if message := _SOURCE_MESSAGE.fullmatch(reference):
+            number = int(message[1])
+            if verify:
+                row = store.read_messages(number - 1, limit=1)
+                if not row or row[0]["id"] != number or row[0].get("removed"):
+                    raise ValueError(f"No available message {reference}")
+            links.append(reference)
+            continue
+        line = _SOURCE_LINE.fullmatch(reference)
+        if line is None:
+            raise ValueError("Use #MESSAGE, docs/Decisions.md:LINE or AGENTS.md:LINE as a consulted source")
+        filename, number = line.groups()
+        path = gate_reminders._repository(gate_reminders.project_id(project)) / filename
+        if verify:
+            with path.open(encoding="utf-8") as source:
+                if not next(islice(source, int(number) - 1, None), "").strip():
+                    raise ValueError(f"No text at {reference} in {project}")
+        links.append(f"[{reference}]({path}:{number})")
+    return text if not links else text.rstrip() + "\n\nConsulted " + " · ".join(links)
 
 
 def validate_prompt(prompt):
@@ -24,26 +62,58 @@ def validate_prompt(prompt):
         raise ValueError("Each numbered decision needs at least two choices")
 
 
+def _choice_with_note(line, allowed):
+    match = _NUMBERED.fullmatch(line)
+    if match:
+        number, letter, note = match.groups()
+        return number + letter, note
+    match = _COMPACT_WITH_NOTE.fullmatch(line)
+    if match and match[1] in allowed:
+        return match.groups()
+    return None
+
+
+def _line_choices(text, allowed):
+    picks = []
+    in_notes = False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if _COMPACT.fullmatch(line):
+            line_picks = [(code, False) for code in _CODE_WORD.findall(line)]
+        elif choice := _choice_with_note(line, allowed):
+            code, note = choice
+            note = note.strip()
+            other_codes = [other for other in _CODE_WORD.findall(note) if other in allowed and other != code]
+            if (_AMBIGUOUS.match(note.lstrip(" ,:.(")) or _ALTERNATIVE.search(note)
+                    or any(note.startswith(other) or other[:-1] == code[:-1] for other in other_codes)):
+                return None
+            line_picks = [(code, note not in ("", ".", "!"))]
+        else:
+            # A trailing note stays part of the original reply. A reference to an offered choice here needs review.
+            if not picks or _ALTERNATIVE.match(line) or any(code in allowed for code in _CODE_WORD.findall(line)):
+                return None
+            in_notes = True
+            continue
+        if in_notes:
+            return None
+        picks.extend(line_picks)
+    return picks
+
+
 def parse_choices(body, allowed):
     """Return explicit selections, or None when the answer needs review."""
     text = body.strip()
+    allowed = set(allowed)
     if _COMPACT.fullmatch(text):
-        picks = [(code, False) for code in re.findall(_CODE, text)]
+        picks = [(code, False) for code in _CODE_WORD.findall(text)]
     else:
-        picks = []
-        for line in text.splitlines():
-            if not line.strip():
-                continue
-            match = _NUMBERED.fullmatch(line.strip())
-            if not match:
-                return None
-            number, letter, note = match.groups()
-            note = note.strip()
-            if _AMBIGUOUS.match(note) or re.search(r"\bor\s+[a-z]\b", note, re.IGNORECASE):
-                return None
-            picks.append((number + letter, note not in ("", ".", "!")))
+        picks = _line_choices(text, allowed)
+    if not picks:
+        return None
     numbers = {code[:-1] for code, _ in picks}
-    if not picks or len(numbers) != len(picks) or any(code not in allowed for code, _ in picks):
+    if len(numbers) != len(picks) or any(code not in allowed for code, _ in picks):
         return None
     return picks
 

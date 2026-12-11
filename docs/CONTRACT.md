@@ -17,7 +17,7 @@ data/lock                       flock target for all writes
 ```
 Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "text": str}`
 - `id` is one counter that keeps counting up across daily files, assigned while holding the lock.
-- `sender`: `user`, `claude`, `codex`, `admin`, `system`. Admin records are text-only `msg` entries.
+- `sender`: `user`, a registered agent ID, `admin`, or `system`. AGI registers `claude` and `codex` by default. Admin records contain only text.
 - `kind`: `msg`, `claim`, `release`, `system`.
 - A new participant reply with a prefix matching an earlier chat message records its numeric ID as `reply_to`.
   The store sets it under the log lock and preserves the original text. Existing text-only records remain readable.

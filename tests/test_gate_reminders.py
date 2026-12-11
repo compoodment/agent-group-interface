@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import cli, gate_reminders, reminders, store
 
 
-SCRATCH = os.environ.get('AGI_SCRATCH')
+SCRATCH = os.environ.get("AGI_SCRATCH")
 
 
 class GateReminderTests(unittest.TestCase):

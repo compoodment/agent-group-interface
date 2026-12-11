@@ -98,7 +98,7 @@ class StatusThread(threading.Thread):
     QUIET = 1.5                             # seconds without a key before the cold first scan
     QUIET_AT_MOST = 4.0                     # how long the first scan waits for that, at most
 
-    def __init__(self, wanted, wake_fd, last_key_at, gates_visible):
+    def __init__(self, wanted, wake_fd, last_key_at, gates_visible, todo_visible=lambda: False):
         super().__init__(daemon=True)
         self.wanted = wanted
         self.wake_fd = wake_fd
@@ -106,6 +106,20 @@ class StatusThread(threading.Thread):
         self.result = None
         self.gates_visible = gates_visible
         self.gate_result = None
+        self.todo_visible = todo_visible
+        self.todo_lines = {}                # /todo's status line per open to-do (T9729), while /todo is shown
+        self.todo_collector = None
+        self.board = None                   # store.window_status's board, handed back so an unchanged log is reused
+
+    def read_status(self):
+        """One pass: (guard, claims, presence, latest id, tasks, to-dos, acks, wakes)."""
+        # The whole log's requests and to-dos (the rail's count, /todo, a clicked T# that's done, #4092, #4257) come
+        # from the store's board, rebuilt only when its record snapshot changes, removals under the same id included
+        # (Codex, #22264, #22268). Reading them on every pass was most of an idle window's CPU at 22k messages
+        # (the user, #22255); the same objects come back, so the screen compares them by identity.
+        guard, claims, latest, self.board = store.window_status(self.board)
+        return (guard, claims, with_membership(store.get_presence()), latest, self.board.tasks, self.board.todos,
+                read_acks(), read_wakes())
 
     def run(self):
         # The first pass parses the whole log in pure Python and competes with typing for the GIL
@@ -116,12 +130,7 @@ class StatusThread(threading.Thread):
         while True:
             try:
                 reminders.wait_limit(STATUS_EVERY)
-                self.result = (store.guard_status(), store.active_claims(), with_membership(store.get_presence()),
-                               store.last_id(),
-                               store.list_tasks(),   # the whole log's requests: the transcript keeps only a tail
-                               store.list_todos(include_done=True),   # the rail's count, /todo, and a clicked T#
-                                                                      # that's done (#4092, #4257)
-                               read_acks(), read_wakes())
+                self.result = self.read_status()
             except Exception as error:      # shown on screen by apply_status
                 self.result = error
             if self.gates_visible():
@@ -130,8 +139,18 @@ class StatusThread(threading.Thread):
                     # whenever one of our merges ran (a rail that "moved" in a flicker test, #5537)
                     live = os.environ.get("AGI_GATES") != "0"
                     self.gate_result = gates.snapshot(store._main_root()) if live else []
+                    self.gate_receipts = gates.receipts(store._main_root()) if live else []   # /gates' last runs
                 except (OSError, ValueError):
-                    self.gate_result = None
+                    self.gate_result = self.gate_receipts = None
+            if self.todo_visible() and not isinstance(self.result, Exception) and os.environ.get("AGI_GATES") != "0":
+                try:
+                    from agi.ui import todo_status
+                    self.todo_collector = self.todo_collector or todo_status.Collector(store._main_root())
+                    self.todo_lines = self.todo_collector.lines(self.result[5])
+                except Exception:           # noqa: BLE001 - a status line must never stop the status thread (Opus F1)
+                    self.todo_lines = {}
+            elif self.todo_lines:
+                self.todo_lines = {}        # closed: no stale "gate running" when /todo opens again (Opus F4)
             os.write(self.wake_fd, b"s")
             self.wanted.wait(STATUS_EVERY)
             self.wanted.clear()
@@ -146,11 +165,21 @@ def _run(win, screen_box):
     win.keypad(True)
     curses.mouseinterval(0)                 # wheel steps arrive at once, no click-detection delay
     # paste mode, focus reports, title; and modified-key reports, so Shift+Enter can be told from Enter
-    sys.stdout.write("\x1b[?2004h\x1b[?1004h\x1b]0;AGI\x07" + (modified.ENABLE if MODIFIED_KEYS else ""))
+    # ?1007: save, then turn off the terminal's "wheel sends arrows" while AGI runs; with mouse scrolling off the
+    # wheel walked the sent history (the user, #11032; Codex's probe, #11043). Restored on the way out.
+    sys.stdout.write("\x1b[?1007s\x1b[?1007l\x1b[?2004h\x1b[?1004h\x1b]0;AGI\x07"
+                     + (modified.ENABLE if MODIFIED_KEYS else ""))
     sys.stdout.flush()
     screen = Screen(win)
     screen_box.append(screen)
+    recovery = None
+    try:                                    # a removal cut off last time finishes before anything is read (T6551)
+        store.recover_message_removal()
+    except (OSError, ValueError) as error:
+        recovery = f"An interrupted message removal didn't finish: {error}"
     screen.refresh_data(initial=True)
+    if recovery:
+        screen.note(recovery, "error")
     try:                                    # the saved /settings; AGI_MOUSE and AGI_NOTIFY still override them
         settings = ui_state.user_settings()
     except (OSError, ValueError):
@@ -215,7 +244,8 @@ def _loop(win, screen):
     screen.writer = Writer(writes_write)
     screen.writer.start()
     status = StatusThread(screen.status_wanted, status_write, lambda: screen.last_key_at,
-                          lambda: screen.gates_visible() or screen.rail_shown)
+                          lambda: screen.gates_visible() or screen.rail_shown,
+                          lambda: screen.todo_focus is not None)
     status.start()
     screen.draw()                           # first paint: messages only; status arrives from its thread
     stdin = sys.stdin.fileno()
@@ -282,7 +312,10 @@ def _loop(win, screen):
         if status_read in ready:
             _drain(status_read)
             dirty |= screen.apply_status(status.result)
+            screen.gate_receipts = getattr(status, "gate_receipts", None)
             dirty |= screen.apply_gates(status.gate_result)
+            if status.todo_lines != screen.todo_lines:
+                screen.todo_lines, dirty = status.todo_lines, True
         if screen.notes and any(expiry and expiry <= time.monotonic() for _, _, expiry in screen.notes):
             dirty = True
         title = f"AGI ({screen.away})" if screen.away else "AGI"
@@ -358,7 +391,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        sys.stdout.write("\x1b[?2004l\x1b[?1004l" + DRAG_OFF + (modified.DISABLE if MODIFIED_KEYS else ""))
+        sys.stdout.write("\x1b[?2004l\x1b[?1004l\x1b[?1007r" + DRAG_OFF + (modified.DISABLE if MODIFIED_KEYS else ""))
         sys.stdout.flush()
         if screen_box:                      # also on SIGTERM/SIGHUP, whose SystemExit skips code after this block
             _goodbye(screen_box[0])

@@ -25,7 +25,9 @@ class InstallationTests(unittest.TestCase):
         self.prefix = self.root / "app"
         self.commands = self.root / "commands"
         self.data = self.root / "conversation"
-        self.env = {**os.environ, "AGI_DATA": str(self.data), "PYTHONDONTWRITEBYTECODE": "1"}
+        self.config = self.root / "config"
+        self.env = {**os.environ, "AGI_DATA": str(self.data), "XDG_CONFIG_HOME": str(self.config),
+                    "PYTHONDONTWRITEBYTECODE": "1"}
         self.wrapper = installation.SOURCE / "bin/agi"
         self.installed = self.commands / "agi"
         self.installed_root = self.prefix / "versions" / __version__
@@ -69,9 +71,28 @@ class InstallationTests(unittest.TestCase):
 
     def uninstall(self, **options):
         with (mock.patch.object(installation, "SOURCE", self.installed_root),
+              mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.config)),
               mock.patch.object(store, "DATA_DIR", self.data), redirect_stdout(io.StringIO()) as output):
             installation.uninstall(**options)
         return output.getvalue()
+
+    def test_install_leaves_login_opt_in_and_uninstall_removes_its_entry(self):
+        self.install()
+        self.assertFalse(json.loads(self.run_agi(self.installed, "startup", "status"))["enabled"])
+        terminal = self.commands / "xfce4-terminal"
+        terminal.write_text("#!/bin/sh\nexit 1\n")
+        terminal.chmod(0o700)
+        self.env["PATH"] = f'{self.commands}{os.pathsep}{os.environ.get("PATH", os.defpath)}'
+        result = json.loads(self.run_agi(self.installed, "startup", "enable"))
+        self.assertTrue(result["enabled"])
+        entry = Path(result["path"])
+        self.assertIn(f'{self.prefix / "current/bin/agi"}', entry.read_text())
+        other = entry.with_name("unrelated.desktop")
+        other.write_text("keep me\n")
+        with mock.patch.object(connect, "find", return_value=None):
+            self.uninstall(yes=True)
+        self.assertFalse(entry.exists())
+        self.assertEqual(other.read_text(), "keep me\n")
 
     def test_uninstall_previews_then_preserves_data_and_other_registration(self):
         self.install()
@@ -90,7 +111,10 @@ class InstallationTests(unittest.TestCase):
 
         def provider_run(command, **kwargs):
             if command[1:3] == ["mcp", "get"]:
-                stdout = json.dumps({"transport": foreign_registration})
+                stdout = json.dumps({
+                    "name": "agi", "enabled": True,
+                    "transport": {"type": "stdio", "env_vars": [], "cwd": None, **foreign_registration},
+                })
             else:
                 self.assertEqual(command, ["claude", "mcp", "remove", "--scope", "user", "agi"])
                 settings.write_text(json.dumps({"mcpServers": {}}))

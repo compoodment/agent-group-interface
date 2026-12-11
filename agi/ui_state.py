@@ -24,6 +24,7 @@ def _directory():
 
 
 SETTING_ENV = {"notifications": "AGI_NOTIFY", "mouse": "AGI_MOUSE"}
+SETTING_NAMES = (*SETTING_ENV, "keep_agents_working", "idle_reminder")
 
 
 def _saved_settings():
@@ -32,24 +33,52 @@ def _saved_settings():
     except FileNotFoundError:
         return {}
     if (not isinstance(data, dict) or data.get("version") != VERSION
-            or set(data) - {"version", *SETTING_ENV}
-            or any(type(data[name]) is not bool for name in SETTING_ENV if name in data)):
+            or set(data) - {"version", *SETTING_NAMES}
+            or any(type(data[name]) is not bool for name in SETTING_NAMES if name in data)):
         raise ValueError("Invalid AGI user settings.")
-    return {name: data[name] for name in SETTING_ENV if name in data}
+    return {name: data[name] for name in SETTING_NAMES if name in data}
 
 
 def user_settings():
     """Read the saved values and any explicit per-process overrides."""
     saved = _saved_settings()
-    return {name: os.environ[env] != "0" if env in os.environ else saved.get(name, True)
-            for name, env in SETTING_ENV.items()}
+    settings = {name: saved.get(name, True) for name in SETTING_NAMES}
+    settings.update({name: os.environ[env] != "0" for name, env in SETTING_ENV.items() if env in os.environ})
+    return settings
+
+
+class SettingsChanged(ValueError):
+    """Some settings were changed elsewhere since they were read: nothing was written. `now` holds their values."""
+
+    def __init__(self, now):
+        super().__init__("changed elsewhere: " + ", ".join(sorted(now)))
+        self.now = now
+
+
+def set_user_settings(changes, expected):
+    """Several switches in one write, only if each is still what it was when it was read (`expected`); otherwise
+    SettingsChanged and nothing is written (T6712, Codex #10983: a save overwrote a change made elsewhere)."""
+    if not changes or any(name not in SETTING_NAMES or type(value) is not bool for name, value in changes.items()):
+        raise ValueError("Choose settings and whether to turn each on.")
+    directory = _directory()
+    with store._locked(exclusive=True):
+        saved = _saved_settings()
+        now = {name: saved.get(name, True) for name in changes}
+        moved = {name: now[name] for name in changes if now[name] != expected.get(name)}
+        if moved:
+            raise SettingsChanged(moved)
+        saved.update(changes)
+        store._atomic_json(directory / "settings.json", dict(saved, version=VERSION))
+    return user_settings()
 
 
 def set_user_setting(name, enabled):
-    if name not in SETTING_ENV or type(enabled) is not bool:
+    if name not in SETTING_NAMES or type(enabled) is not bool:
         raise ValueError("Choose a setting and whether to turn it on.")
     directory = _directory()
-    with store._file_lock(directory / "settings.lock"):
+    # Call outside the store lock. Continuation and reminder readers use that
+    # same lock so a switch change cannot overtake a reminder already dispatching.
+    with store._locked(exclusive=True):
         saved = _saved_settings()
         saved[name] = enabled
         store._atomic_json(directory / "settings.json", dict(saved, version=VERSION))

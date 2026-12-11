@@ -10,8 +10,9 @@ import time
 import unicodedata
 from datetime import datetime
 
-from agi import __version__, admin_view, store
-from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY
+from agi import __version__, admin_view, gates, store
+from agi.ui import panel_style
+from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY, question
 from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
                          helpers_tag, text_width, waiting_for, wrap)
 
@@ -26,22 +27,72 @@ STYLE_BITS = curses.A_BOLD | curses.A_UNDERLINE | ITALIC   # what a selection ke
 COMPOSER_ROWS = 5           # the composer grows up to this many rows, then scrolls
 FRAME_START = b"\x1b[?2026h\x1b[?25l"   # begin synchronized output, hide the cursor (unknown modes are ignored)
 FRAME_END = b"\x1b[?25h\x1b[?2026l"
-HELP = ["Enter send · Ctrl+J or Alt+Enter new line (continues 1. and - lists) · Tab completes names and commands",
-        "↑↓ move a row, at the top or bottom jump to the start or end · Shift+↑↓ sent messages",
-        "Scroll/PgUp/PgDn · drag selects, Ctrl+C copies · Esc to latest · Ctrl+W word · Ctrl+C ×2",
-        "Ctrl+V pastes text or an image; a dropped file attaches · Backspace at the start drops the last",
-        "/reply N · /find · /custom 10 1 60 · /mode normal|wait · /pause · /export"]
+# a heading is (name, None). The site's Guide shows the same list (site/build.py help_overlay).
+HELP = [("Writing", None),
+        ("Enter", "send"),
+        ("Ctrl+J or Alt+Enter", "a new line (continues 1. and - lists)"),
+        ("Tab", "complete a name or a command"),
+        ("@", "mention claude or codex"),
+        ("Ctrl+W", "delete the word before the cursor"),
+        ("Esc Esc", "clear the message (↑ brings it back)"),
+        ("Moving around", None),
+        ("↑ ↓", "move in your message, or between lines"),
+        ("Shift+↑ ↓", "your sent messages, to send again"),
+        ("PgUp PgDn, wheel", "scroll the chat"),
+        ("Esc", "back to the latest message"),
+        ("Copy and paste", None),
+        ("drag", "select text in the chat"),
+        ("Ctrl+C", "copy the selection"),
+        ("Ctrl+V", "paste text or an image"),
+        ("drop a file", "attach it"),
+        ("Backspace at the start", "drop the last attachment"),
+        ("Boxes and lists", None),
+        ("↑ ↓", "choose a row"),
+        ("Enter", "open it, or confirm"),
+        ("Esc", "back one step, changing nothing"),
+        ("Ctrl+F", "find a to-do in /todo"),
+        ("Commands", None),
+        ("/", "every command, with what it does"),
+        ("/reply N", "answer message N"),
+        ("/find", "search the chat"),
+        ("/todo /tasks /gates", "what's promised, in hand and merging"),
+        ("/settings", "sound, notifications, mouse, posting"),
+        ("Leaving", None),
+        ("Ctrl+C twice", "quit")]
+
+
+def help_rows(inner):
+    """HELP as box rows `inner` cells wide: every key whole (Codex, #10987: a narrow box cut the chords). Wide enough,
+    keys in a column and each description wrapped beside its key; narrower, the key on its own row and its
+    description wrapped under it."""
+    column = max(text_width(name) for name, what in HELP if what is not None) + 4
+    beside = inner - column >= 18
+    rows = []
+    for name, what in HELP:
+        if what is None:
+            rows.append((name, "heading"))
+        elif beside:
+            lines = textwrap.wrap(what, inner - column) or [""]
+            rows.append((("  " + name).ljust(column) + lines[0], "panel"))
+            rows += [(" " * column + line, "panel") for line in lines[1:]]
+        else:
+            rows.append(("  " + name, "key"))
+            rows += [("    " + line, "panel") for line in textwrap.wrap(what, max(8, inner - 4))]
+    return rows
+
+
 PLACEHOLDER = "Message claude and codex · @ to mention"
 SHORTCUTS_HINT = "? for shortcuts · ctrl+j newline"   # once on screen: the bottom line, or the empty box when narrow
 
 
 PARTICIPANTS = ("claude", "codex", "admin")     # the order marks are drawn in
-ADMIN = store.ADMIN
-POSTERS = (*store.AGENTS, ADMIN)                # senders drawn with a name header, like an agent
+ADMIN = store.ADMIN                             # the user's admin session: posts too, reads only its mentions (#3581)
 MARK_GLYPHS = {"claude": "✓", "codex": "✓", "admin": "✓"}   # one check, told apart by each reader's colour (#4212)
-RAIL_WIDTH, RAIL_FROM = 26, 80
+RAIL_WIDTH, RAIL_FROM = 26, 80                  # the rail (the user picked it, #3302): people, tasks and gates
                                                 # beside the chat from 80 columns; narrower keeps today's look
-REF = re.compile(r"(?<![\w#&/])([#T])(\d{1,9})\b")
+REF = re.compile(r"(?<![\w#&/])([#T])(\d{1,9})\b")      # "#3433" a message, "T4157" a to-do (the user, #4257)
+TABLE_ROW = re.compile(r"\s*\|.*\|\s*")                                     # | a | b |
+TABLE_RULE = re.compile(r"\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*")   # |---|:--:|
 LEADING_NAMES = re.compile(r"^(?:@[\w-]+[\s,:]*)+")   # "@claude @codex: …" in front of a request's words
 DELIVERED = "○"                                 # a hollow dot in the agent's colour: handed over, not yet acked
 
@@ -61,7 +112,7 @@ def recipients(sender, kind, text):
     """Who a message is for, in mark order: you write to both agents (and the admin when you say @admin); an
     agent's message goes to the agents it mentions, never itself. Nothing for chatter and system lines.
     Cached: the mention scan is the slow part and a message never changes."""
-    if kind != "msg" or sender not in (store.USER, *POSTERS):
+    if kind != "msg" or sender not in (store.USER, ADMIN, *store.AGENTS):
         return ()
     names = set(store.AGENTS) if sender == store.USER else set()
     if "@" in text:                         # the cheap test first: most messages mention no one
@@ -69,6 +120,9 @@ def recipients(sender, kind, text):
     if "@" in text and store.mentioned(text, ("admin",)) and sender != ADMIN:
         names.add("admin")
     return tuple(name for name in PARTICIPANTS if name in names)
+
+
+DATED_WIDTH = 60                                # a message from another day shows its date from this width up
 
 
 class Meta(str):
@@ -84,7 +138,7 @@ class Meta(str):
 
 
 class Mark(int):
-    """A drawing attribute for what the screen adds inside a message's own rows (a bullet, a code gutter, a link's
+    """A drawing attribute for what the screen adds inside a message's own rows (a bullet, a link's
     ↗ and site): drawn as any other, left out when part of a line is copied."""
 
 
@@ -94,9 +148,59 @@ class Source(list):
     text.RowInfo. Rows the screen makes up (names, quotes, rules, task lines) are plain lists and never copied."""
 
 
-def _sourced(body, info, lines):
+class CodeCopy(list):
+    """A separate action row beneath a fenced block, outside selected transcript text."""
+    label = "Copy code"
+
+    def __init__(self, segments, code):
+        super().__init__(segments + [(self.label, curses.A_UNDERLINE)])
+        self.column = sum(text_width(text) for text, _ in segments)
+        self.code = code
+
+
+def _table_cells(line):
+    """A pipe-table row's cells, trimmed; an escaped \\| stays inside its cell."""
+    inner = line.strip()
+    inner = inner[1:] if inner.startswith("|") else inner
+    inner = inner[:-1] if inner.endswith("|") and not inner.endswith("\\|") else inner
+    return [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", inner)]
+
+
+def _tables(lines):
+    """(first, last) source line of each pipe table outside fences: a | row, a |---| rule with as many cells under
+    it, then the | rows that follow."""
+    found, fence, number = [], False, 0
+    while number < len(lines):
+        line = lines[number]
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        elif (not fence and number + 1 < len(lines) and TABLE_ROW.fullmatch(line)
+              and TABLE_RULE.fullmatch(lines[number + 1])
+              and len(_table_cells(lines[number + 1])) == len(_table_cells(line))):
+            last = number + 1
+            while last + 1 < len(lines) and TABLE_ROW.fullmatch(lines[last + 1]):
+                last += 1
+            found.append((number, last))
+            number = last + 1
+            continue
+        number += 1
+    return found
+
+
+def _sourced(body, info, lines, code_rows=None):
     rows = []
     for segments, (line, joint, lead) in zip(body, info):
+        if line is None:                            # a table's top or bottom border: drawn, never copied
+            rows.append(segments)
+            continue
+        code_row = code_rows.get(line) if code_rows is not None else None
+        if isinstance(code_row, range):
+            code = "\n".join(lines[code_row.start:code_row.stop])
+            rows.append(CodeCopy(segments, code) if code.strip() else segments)
+            continue
+        if code_row is False:
+            rows.append(segments)                   # a fence occupies a blank row but contributes no copied text
+            continue
         row = Source(segments)
         row.line, row.joint, row.lead = line, joint, lead
         row.text = lines[line] if line < len(lines) else ""
@@ -202,8 +306,11 @@ class Renderer:
                         continue
                     if MENTION.fullmatch(piece):
                         name = piece.lower()[1:]
+                        fallback = attr | curses.A_BOLD
+                        if name in store.AGENTS:
+                            fallback = self.attr.get("participant_mention", fallback)
                         out.append((piece, self.attr["me"] if piece.lower() in ME else
-                                    self.attr.get(f"{name}_mention", attr | curses.A_BOLD)))
+                                    self.attr.get(f"{name}_mention", fallback)))
                     elif REF.search(piece):   # "#3433" goes there (#3458); "T4157" opens that to-do (#4257)
                         at = 0
                         for found in REF.finditer(piece):
@@ -227,23 +334,25 @@ class Renderer:
                     else:
                         out.append((piece, attr))
 
-    def _spans(self, text, attr=0, hangs=None):
+    def _spans(self, text, attr=0, hangs=None, code_rows=None):
         """Light markdown: fenced code, inline styles, - and 1. lists, [ ] tasks, > quotes, # headings, ---.
 
-        `hangs`, when given, receives what each line's wrapped rows continue with (see `wrap`)."""
-        out, fenced, hangs = [], False, [] if hangs is None else hangs
+        `hangs` receives continuation styles (see `wrap`). `code_rows` maps source lines to True for literal code,
+        False for an opening delimiter, or the range of body lines for a closing delimiter."""
+        out, fence_start, hangs = [], None, [] if hangs is None else hangs
         for number, line in enumerate(clean(text).split("\n")):
             if number:
                 out.append(("\n", attr))
             hangs.append([])
             if line.lstrip().startswith("```"):
-                fenced = not fenced
-                label = line.strip()[3:].strip()
-                out.append((f"── {label} " if fenced and label else "──", Mark(self.attr["dim"])))
+                if code_rows is not None:
+                    code_rows[number] = False if fence_start is None else range(fence_start + 1, number)
+                fence_start = number if fence_start is None else None
                 continue
-            if fenced:
-                out += [("│ ", Mark(self.attr["dim"])), (line, self.attr["code"])]
-                hangs[-1] = [("│ ", self.attr["dim"])]   # a wrapped code line keeps its gutter
+            if fence_start is not None:
+                if code_rows is not None:
+                    code_rows[number] = True
+                out.append((line, self.attr["code"]))
                 continue
             heading = re.match(r"#{1,4} (.*)", line)
             task = re.match(r"(\s*)[-*] \[([ xX])\] (.*)", line)
@@ -266,7 +375,7 @@ class Renderer:
                 out.append((f"{numbered.group(1)}{numbered.group(2)} ", self.attr["dim"]))
                 hangs[-1] = [(" " * text_width(f"{numbered.group(1)}{numbered.group(2)} "), 0)]
                 self._inline(numbered.group(3), attr, out)
-            elif re.match(r"Skills:\s", line):
+            elif re.match(r"skills:\s", line, re.IGNORECASE):   # the skills used, under a post: grey (#4620); lowercase (#8316)
                 self._inline(line, self.attr["dim"], out)
             elif quote:                     # a quoted line: a dim bar, the words in italics
                 out.append(("▎ ", Mark(self.attr["dim"])))
@@ -276,9 +385,122 @@ class Renderer:
                 self._inline(line, attr, out)
         return out
 
-    def _meta(self, message):
+    def _gridded(self, text, body, info, width, room):
+        """The wrapped rows with each pipe table drawn as a box grid in their place (the user, #10138). A table
+        that can't fit even with its columns narrowed keeps its written rows."""
+        lines = clean(text).split("\n")
+        for first, last in reversed(_tables(lines)):
+            at = [n for n, row in enumerate(info) if row.line is not None and first <= row.line <= last]
+            if not at:
+                continue
+            start = at[0]
+            lead = body[start][0] if start == 0 else ("  ", 0)   # the ❯ of a message that opens with a table
+            grid = self._grid(lines, first, last, (room if start == 0 else width) - text_width(lead[0]), lead)
+            if grid is not None:
+                body[start:at[-1] + 1] = [segments for segments, _ in grid]
+                info[start:at[-1] + 1] = [row for _, row in grid]
+        return body, info
+
+    def _grid(self, lines, first, last, room, lead):
+        """One table as (segments, RowInfo) rows within `room` cells: ┌─┬─┐ borders, the header bold over a ├─┼─┤
+        rule standing for the |---| line, each cell's words wrapped inside its column. A row copies as its written
+        line; the top and bottom borders copy as nothing. Too narrow for its columns' words, the table stacks: each
+        row its own section of "header: value" lines. None when even that doesn't fit."""
+        from agi.ui.text import RowInfo
+        count = len(_table_cells(lines[first]))
+        sources = [first] + list(range(first + 2, last + 1))
+        cells = []
+        if any(len(_table_cells(lines[number])) > count for number in sources):
+            return None                     # a row with more cells than the header: shown as written, all of it
+        for number in sources:
+            written = (_table_cells(lines[number]) + [""] * count)[:count]
+            row = []
+            for cell in written:
+                out = []
+                self._inline(cell, curses.A_BOLD if number == first else 0, out)
+                row.append(out)
+            cells.append(row)
+        widths = [max(1, max(sum(text_width(t) for t, _ in row[column]) for row in cells)) for column in range(count)]
+        # the longest word of each column: columns of long prose narrow to that first, so a short column's words
+        # stay whole; only then does the widest column cut its words
+        words = [max(1, max((text_width(word) for row in cells for word in "".join(t for t, _ in row[column]).split()),
+                            default=1)) for column in range(count)]
+        while 1 + sum(size + 3 for size in widths) > room:
+            slack = [column for column in range(count) if widths[column] > words[column]]
+            if not slack:
+                return self._stacked(cells, sources, first, room, lead)
+            widest = max(slack, key=lambda column: widths[column] - words[column])
+            widths[widest] -= 1
+        dim = Mark(self.attr["dim"])
+        indent = text_width(lead[0])
+
+        def border(left, middle, right):
+            return [lead, (left + middle.join("─" * (size + 2) for size in widths) + right, dim)]
+
+        grid = [(border("┌", "┬", "┐"), RowInfo(None, None, indent))]
+        for index, (number, row) in enumerate(zip(sources, cells)):
+            wrapped = [wrap([], "", segments, size) if segments else [[]] for segments, size in zip(row, widths)]
+            for part in range(max(len(rows) for rows in wrapped)):
+                segments = [lead, ("│", dim)]
+                for rows, size in zip(wrapped, widths):
+                    piece = [(t, a) for t, a in (rows[part] if part < len(rows) else [])]
+                    while piece and piece[-1][0].isspace():
+                        piece.pop()
+                    segments += [(" ", 0)] + piece + [(" " * (size - sum(text_width(t) for t, _ in piece) + 1), 0),
+                                                      ("│", dim)]
+                grid.append((segments, RowInfo(number, None if part == 0 else " ", indent)))
+            if index == 0:                  # under the header, standing for its |---| line, rows or not
+                grid.append((border("├", "┼", "┤"), RowInfo(first + 1, None, indent)))
+        grid.append((border("└", "┴", "┘"), RowInfo(None, None, indent)))
+        return grid
+
+    def _stacked(self, cells, sources, first, room, lead):
+        """A table too narrow for a grid: the header's names over a rule, then each row's cells as "name: value"
+        lines, the rows a rule apart, all inside one box."""
+        from agi.ui.text import RowInfo
+        size = room - 4                     # "│ " … " │"
+        if size < 8:
+            return None
+        dim = Mark(self.attr["dim"])
+        indent = text_width(lead[0])
+
+        def boxed(segments, line, top=False):
+            out = []
+            for part, row in enumerate(wrap([], "", segments, size) if segments else [[]]):
+                while row and row[-1][0].isspace():
+                    row = row[:-1]
+                out.append(([lead, ("│ ", dim)] + row + [(" " * (size - sum(text_width(t) for t, _ in row)), 0),
+                                                         (" │", dim)],
+                            RowInfo(line, None if part == 0 else " ", indent)))
+            return out
+
+        def border(left, right, line):
+            return [lead, (left + "─" * (size + 2) + right, dim)], RowInfo(line, None, indent)
+
+        names = cells[0]
+        header = []
+        for number, name in enumerate(names):
+            header += ([(" · ", self.attr["dim"])] if number else []) + name
+        grid = [border("┌", "┐", None)] + boxed(header, first) + [border("├", "┤", first + 1)]
+        for index, (number, row) in enumerate(zip(sources[1:], cells[1:])):
+            if index:
+                grid.append(border("├", "┤", None))
+            lines = []
+            for name, value in zip(names, row):
+                lines += name + [(": ", 0)] + value + [("\n", 0)]    # the header's spans: bold, links kept
+            section = boxed(lines[:-1], number)
+            grid += section
+        grid.append(border("└", "┘", None))
+        return grid
+
+    def _meta(self, message, width=None):
+        """The message's number and time, and its date when it isn't from today, so how old it is shows without scrolling
+        up to the day's line (the user, #20287). A window under DATED_WIDTH keeps the time alone: a date there pushes
+        the read marks and the words out of their room."""
         try:
-            stamp = datetime.fromisoformat(message["ts"]).strftime("%H:%M")
+            when = datetime.fromisoformat(message["ts"])
+            dated = (width is None or width >= DATED_WIDTH) and when.astimezone().date() != datetime.now().astimezone().date()
+            stamp = when.strftime("%-d %b %H:%M" if dated else "%H:%M")
         except ValueError:
             stamp = "--:--"
         return Meta(f"#{message['id']} {stamp}", self.marks.get(message["id"], ()))
@@ -307,7 +529,7 @@ class Renderer:
             row = []
             names = recipients(message["sender"], message["kind"], message["text"])
             if ADMIN not in names and "reply_to" in message and admin_view.addressed_to_admin(message, lookup=self.by_id.get):
-                names += (ADMIN,)
+                names += (ADMIN,)           # a direct reply to admin's post reaches admin (the user, #3654)
             for name in names:
                 if self.acks.get(name, 0) >= number:
                     row.append((name, True))
@@ -352,7 +574,7 @@ class Renderer:
 
     @staticmethod
     def _todo_text(message, text):
-        """A to-do's record as one short line after its ◷: what was promised and by whom,
+        """A to-do's record as one short line after its ◷ (the user, #4186, #4208): what was promised and by whom,
         that it's done and how, or whose next it is. None for any other record."""
         event, selection = message.get("todo_event"), message.get("todo_next")
         if event:
@@ -383,7 +605,7 @@ class Renderer:
         rows = self.cache.get(message["id"])
         if rows is not None:
             return rows
-        meta = self._meta(message)
+        meta = self._meta(message, width)
         room = width - text_width(meta) - 2
         sender, kind = message["sender"], message["kind"]
         text, quote = self._reply(message, width) if kind == "msg" else (message["text"], [])
@@ -393,24 +615,28 @@ class Renderer:
             text = f"{text}\n{links}" if text.strip() else links
         if kind == "msg" and sender == store.USER:
             arrow = self.attr.get("user_band", self.attr["user"])
-            hangs, info = [], []
-            body = wrap([("❯ ", arrow)], "  ", self._spans(text, hangs=hangs), room, hangs=hangs, info=info)
-            rows = quote + _rows(_sourced(body, info, _written(text)), meta, band=True)
+            hangs, info, code_rows = [], [], {}
+            body = wrap([("❯ ", arrow)], "  ", self._spans(text, hangs=hangs, code_rows=code_rows),
+                        room, hangs=hangs, info=info)
+            body, info = self._gridded(text, body, info, room, room)
+            rows = quote + _rows(_sourced(body, info, _written(text), code_rows), meta, band=True)
             events = self.tasks.get(message["id"], [])
             if events:
                 rows.append(([("  └  ", self.attr["dim"]),
                               (self._task_summary(events), self.attr["dim"])], None, False))
-        elif kind == "msg" and sender in POSTERS:
+        elif kind == "msg" and sender in (ADMIN, *store.AGENTS):
             header = [("● " + sender, self.attr[sender])]
             mine = self.addressed_to_me(message)    # marked by the bar below, not a badge as well
             rows = [(header, meta, False)] + quote
             # the first row leaves room for '#id time', so a grouped message can drop its header
-            hangs, info = [], []
-            body = wrap([("  ", 0)], "  ", self._spans(text, hangs=hangs), width, first_width=room, hangs=hangs,
-                        info=info)
+            hangs, info, code_rows = [], [], {}
+            body = wrap([("  ", 0)], "  ", self._spans(text, hangs=hangs, code_rows=code_rows),
+                        width, first_width=room, hangs=hangs, info=info)
+            body, info = self._gridded(text, body, info, width, room)
             if mine:                        # a bar down the left edge marks messages addressed to you
-                body = [[("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:] for row in body]
-            rows += _rows(_sourced(body, info, _written(text)))
+                body = [row if line in code_rows else [("▌", self.attr["user"]), (row[0][0][1:], row[0][1])] + row[1:]
+                        for row, (line, _, _) in zip(body, info)]
+            rows += _rows(_sourced(body, info, _written(text), code_rows))
         elif self._folded(message, self.by_id):
             rows = []                       # folded under the request it refers to
         else:
@@ -479,9 +705,11 @@ class Renderer:
 
     def blocks_backward(self, width):
         """Yield (message, rows) from newest to oldest; rows include the separator above the message."""
-        if width != self.cache_width:
+        # a header dates messages not from today, so a new local day redraws them as a new width does (Codex, #20362)
+        day = datetime.now().astimezone().date()
+        if width != self.cache_width or day != getattr(self, "cache_day", None):
             self.cache.clear()
-            self.cache_width = width
+            self.cache_width, self.cache_day = width, day
             self.selection = None           # its rows are numbered for the old width
         messages = self.view if self.view is not None else self.messages
         for index in range(len(messages) - 1, -1, -1):
@@ -516,7 +744,7 @@ class Renderer:
     def _continues(self, previous, message):
         """True when `message` continues `previous`: same agent, both plain messages, close in time."""
         if not (message["kind"] == previous["kind"] == "msg" and message["sender"] == previous["sender"]
-                and message["sender"] in POSTERS and not self.addressed_to_me(message)):
+                and message["sender"] in (ADMIN, *store.AGENTS) and not self.addressed_to_me(message)):
             return False
         try:
             gap = datetime.fromisoformat(message["ts"]) - datetime.fromisoformat(previous["ts"])
@@ -553,6 +781,7 @@ class Renderer:
         self.row_offsets = offsets[max(0, end - height):end]  # and where in its rows: a selection stays on its words
         return rows[max(0, end - height):end]                 # while the chat scrolls or grows
 
+    # -- selection: drag over the transcript, Ctrl+C copies (the user, #4320) ----------------------------
 
     def spot(self, y, x, clamp=False):
         """The transcript cell at screen (y, x) as (message id, row in its block, column), or None off the
@@ -579,9 +808,9 @@ class Renderer:
         return (start, end) if start < end else None
 
     def selected_text(self):
-        """The selection as written: a line selected whole is its source line, markdown and all; part of a line
-        is the words shown, without bullets, gutters or a link's ↗; wrapped rows join back into their line. Only a
-        message's own words: never names, times, marks, quotes or the rail. Messages are a blank line apart."""
+        """Whole lines copy as written, with fence delimiters omitted. A partial line copies the words shown without
+        bullets or a link's ↗. Wrapped rows join back into their line. Names, times, quotes and the rail are outside
+        the selection; messages are a blank line apart."""
         if not self.selection:
             return ""
         first, last = sorted(self.selection)
@@ -623,6 +852,10 @@ class Renderer:
     def clicked(self, y, x):
         """A click on the transcript: '#N time' starts '/reply N', a quoted '↪ #N' line jumps to #N. On the rail:
         a task jumps to its request and shows all its words, a person what they're on, the gates their detail."""
+        area = getattr(self, "box_area", None)
+        if area is not None:                # an open box owns every click, the rail's too (Codex, #10969, #10976)
+            inside = area[0] <= y <= area[1] and x >= self.left
+            return self.box_clicked(y, x - self.left) if inside else (self.escape() or True)
         if self.rail_shown and x < RAIL_WIDTH:
             return self.rail_clicked(self.rail_actions.get(y))
         index, x = y - self.rows_top, x - self.left
@@ -637,6 +870,9 @@ class Renderer:
         if x < 0 or not 0 <= index < len(self.shown_rows):
             return False
         segments, right, _ = self.shown_rows[index]
+        if isinstance(segments, CodeCopy) and segments.column <= x < segments.column + len(segments.label):
+            self.copy_text(segments.code)
+            return True
         width = self.chat_width()
         if right and x >= width - text_width(right) - 1:
             self.start_reply(self.row_owners[index])
@@ -662,6 +898,45 @@ class Renderer:
                 break
         return False
 
+    def box_clicked(self, y, x):
+        """A click in the open box does what Enter would on that row, or presses the button under it; anywhere else
+        in the box it does nothing, never what lies behind it."""
+        spot = (getattr(self, "box_rows", None) or {}).get(y)
+        if spot is None:
+            return True
+        kind, value = spot
+        if kind == "todo":                  # a to-do's row in /todo's list, its name or its count: Enter's open (#16119)
+            self.todo_focus = value
+            self.todo_key("\r")
+            return True
+        if kind == "buttons" and getattr(self, "confirming", None):
+            start, text = value                # each button's own cells; a click between them does nothing (#10976)
+            at = x - start
+            for number, label in enumerate(getattr(self, "confirm_labels", ())):
+                cell = f"▸ {label} ◂" if number == getattr(self, "confirm_focus", 1) else f"  {label}  "
+                begin = text.find(cell)
+                if begin >= 0 and begin <= at < begin + len(cell):
+                    self.answer(number == 1)
+                    return True
+            return True
+        panel = getattr(self, "panel_state", None)
+        if panel is not None and self.notes == getattr(self, "panel_notes", None):   # the shared state's row
+            if 1 <= value <= len(panel.rows) and panel.rows[value - 1].open is not None and panel.kind == "settings":
+                panel.chosen = panel.rows[value - 1].item   # a setting: a click chooses it; saving stays on Enter
+                self.sync_panel()                          # (a click saved a staged Sound edit, Codex's audit)
+                return True
+            if 1 <= value <= len(panel.rows) and panel.rows[value - 1].open is not None:
+                panel.chosen = panel.rows[value - 1].item
+                shown = self.notes
+                panel.open_chosen()
+                if self.panel_state is panel and self.notes == shown and not self.confirming:
+                    self.sync_panel()           # only when the click left the panel showing (#11007)
+            return True
+        if value in getattr(self, "row_actions", {}) or value in [index for index, _, _ in self.linked_rows()]:
+            self.pick = value
+            self.pick_key("\r")
+        return True
+
     def rail_clicked(self, action):
         if not action:
             return False
@@ -670,6 +945,8 @@ class Renderer:
             self.go_to(action[1])
         elif action[0] == "todo":
             self.enter_todo()
+        elif action[0] == "tasks":          # "+N more": the whole list, in the rail
+            self.enter_rail()
         elif action[0] == "person":         # all of it, not the rail's cut: their task, time and note
             lines = textwrap.wrap(action[1], max(10, self.chat_width() - 3), subsequent_indent="  ")
             self.notes = [(line, "dim", UNTIL_KEY) for line in lines]
@@ -770,7 +1047,113 @@ class Renderer:
             return (attr & ~curses.A_COLOR) | curses.color_pair(self.on_band[pair])
         return attr
 
+    def _draw_box(self, body, width):
+        """T6712 direction C: the panel as a double-bordered box over the bottom of the chat, which stays put."""
+        title, rows, keys, tab = self.panel
+        box_width = panel_style.box_width(width)
+        x = (width - box_width) // 2
+        if len(rows) > body - 3 and tab != "help":   # short of room: rows over headings (the ? box scrolls instead)
+            rows = [row for row in rows if row[1] != "heading"]
+        compact = body < 7                  # a very short window: no borders, so rows and keys still fit (#10957)
+        titled = compact and body >= 4
+        asking = bool(getattr(self, "confirming", None))
+        if asking:                          # a question: all of its words and its item, wrapped; the buttons are
+            inner = (width - 2) if compact else (box_width - 4)   # its keys, so its key row goes first (#10977)
+            rows = [(line, kind) for text, kind in rows
+                    for line in (textwrap.wrap(text, max(10, inner)) if kind == "user" else [text]) or [""]]
+        keys_row = True                     # a question keeps its key row too: its warnings and "more" go there (#10999)
+        room = max(0, body - (1 + titled) if compact else body - 3)
+        lead = getattr(self, "panel_lead", 0)
+        chosen = next((at for at, row in enumerate(rows) if row[1] in ("menu_on", "buttons")),   # buttons stay in view
+                      self.pick - self.notes_first - lead if self.pick is not None else 0)   # a board's chosen row
+        first = max(0, min(chosen - room + 1, len(rows) - room)) if chosen >= room else 0   # the choice stays in view
+        if tab == "help":                   # the ? box: where it's scrolled to, clamped to the rows that fit
+            first = self.help_scroll = max(0, min(getattr(self, "help_scroll", 0), len(rows) - room))
+        if asking:                          # a question taller than the box: ↑↓ scroll its words, the buttons stay;
+            words = [row for row in rows if row[1] != "buttons"]   # its action works once its last line has shown
+            buttons = [row for row in rows if row[1] == "buttons"]
+            space = max(1, room - len(buttons))
+            scroll = self.confirm_scroll = max(0, min(getattr(self, "confirm_scroll", 0), len(words) - space))
+            shown_all = scroll + space >= len(words)
+            if shown_all or getattr(self, "confirm_seen", None) is not True:   # once its end showed, it stays read
+                self.confirm_seen = shown_all or getattr(self, "confirm_seen", None) is True
+            more = len(words) - scroll - space
+            rows = words[scroll:scroll + space] + buttons   # at least one row of its own words, every frame
+            said = [getattr(self, "confirm_warning", None)] if getattr(self, "confirm_warning", None) else []
+            if shown_all:
+                self.confirm_warning, said = None, []
+            keys = " · ".join(said + ([f"↓ {more} more"] if more > 0 else []) + [keys])
+            first, chosen = 0, 0
+        panel = getattr(self, "panel_state", None)
+        if panel is not None and self.pick is None and self.notes == getattr(self, "panel_notes", None):
+            panel.offset = max(0, min(panel.offset, len(rows) - room))   # a board to read: where it's scrolled to
+            first = panel.offset
+        rows = panel_style.lay(rows[first:first + room], box_width - 4)
+        if compact:                         # title, rows, keys, each a plain line across the chat
+            lines = ([(fit(title, width), curses.A_BOLD)] if titled else []) + [
+                (fit(text, width - 2), None, kind) for text, kind in rows]
+            y = max(0, body - len(lines) - 1)
+            self.box_area, self.box_rows = (y, y + len(lines)), {}   # where a click lands in the box (#10969)
+            for row in range(y, y + len(lines) + 1):   # the whole rectangle, cleared: nothing of the chat shows (#10970)
+                self._put(row, 0, " " * width, 0)
+            for number, line in enumerate(lines):
+                if len(line) == 2:
+                    self._put(y + number, 0, line[0], line[1])
+                    continue
+                text, _, kind = line
+                at = number - titled
+                self.box_rows[y + number] = ("buttons", (1, text)) if kind == "buttons" else (
+                    ("todo", panel_style.todo_of(kind)) if panel_style.todo_of(kind) is not None else
+                    ("row", self.notes_first + first + at + lead))
+                chosen = kind == "menu_on" or (self.pick is not None and self.pick == self.notes_first + first + at + lead)
+                own = (0 if kind in ("panel", "dim") else curses.A_BOLD if kind == "heading"
+                       else self.attr.get(kind, 0))
+                self._put(y + number, 1, text, self.attr["menu_on"] if chosen else own)
+                self._put_spans(y + number, 1, text, kind, chosen)
+            if keys_row:
+                self._put(y + len(lines), 1, panel_style.key_row(keys, width - 2), self.attr["dim"])
+            return
+        top, lines, bottom = panel_style.boxed(title, rows, keys if keys_row else None, box_width)
+        y = max(0, body - len(lines) - 2)
+        self.box_area, self.box_rows = (y, y + len(lines) + 1), {}   # where a click lands in the box (#10969)
+        self._put(y, x, top, self.attr["key"])
+        rows = rows + [("", "keys")] * keys_row   # the key row, inside the box (#10954), unless a question needs it
+        for number, (line, (_, kind)) in enumerate(zip(lines, rows)):
+            chosen = kind == "menu_on" or (self.pick is not None   # a board's chosen row (/settings, /tasks, /gates)
+                                           and self.pick == self.notes_first + first + number + lead)
+            self._put(y + 1 + number, x, line, self.attr["rule"])
+            if kind != "keys":
+                self.box_rows[y + 1 + number] = ("buttons", (x + 2, line[2:-2])) if kind == "buttons" else (
+                    ("todo", panel_style.todo_of(kind)) if panel_style.todo_of(kind) is not None else
+                    ("row", self.notes_first + first + number + lead))
+            own = (0 if kind in ("panel", "dim") else curses.A_BOLD if kind in ("heading", "buttons")
+                   else self.attr["dim"] if kind == "keys" else self.attr.get(kind, 0))
+            self._put(y + 1 + number, x + 2, line[2:-2], self.attr["menu_on"] if chosen else own)
+            self._put_spans(y + 1 + number, x + 2, line[2:-2], kind, chosen)
+        self._put(y + 1 + len(lines), x, bottom, self.attr["key"])
+
+    def _put_spans(self, y, x, text, kind, chosen):
+        """The cells of a row that take a style of their own (a to-do's "3/8 left", a ✓): drawn over the row, with the
+        chosen row's reverse video kept."""
+        for start, end, name in panel_style.spans_of(kind):
+            piece, at = panel_style.cut_cells(text, start, end)
+            if piece:
+                self._put(y, x + at, piece, self.attr.get(name, 0) | (curses.A_REVERSE if chosen else 0))
+
     def _put_row(self, y, row, width):
+        if getattr(self, "scrim", False):   # T6712 B and C: the chat behind an open panel steps back
+            original = self._put
+
+            def dimmed(y, x, text, attr=0):
+                original(y, x, text, attr | curses.A_DIM)
+            self._put = dimmed
+            try:
+                return self._put_row_plain(y, row, width)
+            finally:
+                del self._put
+        return self._put_row_plain(y, row, width)
+
+    def _put_row_plain(self, y, row, width):
         segments, right, band = row
         if band and self.attr["band"]:
             self._put(y, 0, " " * width, self.attr["band"])
@@ -794,6 +1177,7 @@ class Renderer:
         for characters, attr, column, size in _clusters(segments):
             if column >= segments.lead and column + size > start and column < end:
                 # one colour for the whole selection: a coloured span (`code`, a link) reversed kept its own
+                # colour, so it read as not selected (the user's screen, #5491); bold and underline stay
                 self._put(y, column, characters, attr & STYLE_BITS | curses.A_REVERSE)
 
     def activity(self, width):
@@ -802,8 +1186,9 @@ class Renderer:
         parts = []
         now = time.time()
         for agent in store.AGENTS:
+            # Each word is true or it isn't shown (the user, #1500, #1505): "working" only while the agent's own
             # turn is running (its hooks or bridge report it, with a lease), "waiting" when it holds a task
-            # between turns, "connected" after work reporting expires, "idle" when reachable with nothing held,
+            # between turns, "idle · 40m" after its report expires, "idle" when reachable with nothing held,
             # and "away" when it isn't reachable.
             info = self.presence.get(agent, {})
             state = info.get("state", "unknown")
@@ -818,7 +1203,10 @@ class Renderer:
                     (f" · {duration(now - since)}" if since else "")
                 attr = self.attr[agent]
             elif state == "unknown" and info.get("reachable"):
-                text = f"○ {agent} connected" + (f" · {task}" if task else "")
+                # reachable, but its last report's lease ran out: it went quiet, so it's idle, for as long as it's been
+                # quiet (Claude's promise, #11324: "connected" was the wrong word for a real state, #11321)
+                text = f"○ {agent} idle" + (f" · {task}" if task else "") + \
+                    (f" · {duration(now - since)}" if since else "")
                 attr = self.attr["dim"]
             elif info.get("reachable", state in ("idle", "listening")):
                 text = f"○ {agent} waiting · {task}" if task else f"○ {agent} idle"
@@ -920,13 +1308,15 @@ class Renderer:
         if options:                         # the / menu: matching commands, the selected one highlighted
             want = min(len(options), MENU_ROWS)
         else:
-            want = len(HELP) + 1 if self.help else len(self.notes)
+            want = len(HELP) + 2 if self.help else len(self.notes)
             if self.todo_focus is not None:     # /todo: its list and hint, or one to-do in full; the room caps it
                 want = max(want + 1, 12)
         # a single note goes on the rule above the composer, as "sending…" does, so nothing above moves: with a row
         # of its own, the chat jumped up a row and back when it cleared, and a click right after landed a row off
+        # (the user's screen, #5491). Boards, help, the menu and /todo keep their rows
         rule_note = None
         # the message a reply answers stays a row of its own, just above the box: long, on the rule it read as part of
+        # the chat (the user, #5517)
         if (not options and not self.help and self.todo_focus is None and len(self.notes) == 1
                 and self.notes[0][1] != "quote" and not (self.notes == self.board or self.gates_visible())):
             rule_note, want = self.notes[0][:2], 0
@@ -949,7 +1339,10 @@ class Renderer:
                 line = f"{marker}{choice.title} · {choice.description}"
                 note_rows.append((fit(line, width - 2), "menu_on" if number == selected else "dim"))
         elif self.help:
-            note_rows = [(fit(line, width - 2), "dim") for line in (HELP + [f"AGI {__version__}"])[:want]]
+            inner = panel_style.box_width(width) - 4   # the box's inside (a short window's has 2 more)
+            rows = help_rows(inner) + [("", "panel"), (f"AGI {__version__}", "dim")]
+            self.help_scroll = max(0, getattr(self, "help_scroll", 0))
+            note_rows = rows                # whole: the box scrolls it to help_scroll, clamped to its real room (#10991)
         else:
             # On a short terminal, keep the first task or gate rows visible.
             board_visible = (self.notes == self.board or self.gates_visible()
@@ -958,17 +1351,29 @@ class Renderer:
             first = 0 if board_visible else max(0, len(self.notes) - want)
             if self.pick is not None and want > 0:  # a list's chosen row stays in view in a short window (#6096)
                 first = min(max(first, self.pick - want + 1), self.pick)
+            if self.notes == getattr(self, "panel_notes", None):   # a panel: all of it; the box's viewport
+                first, want = 0, len(self.notes)                    # scrolls it (Codex, #10992)
             visible = self.notes[first:first + want]
             self.notes_first = first
-            if self.notes == getattr(self, "release_board", None) and len(self.notes) > want > 1:
-                visible = visible[:want - 1] + [(f"… {len(self.notes) - want + 1} more lines: a taller window shows "
-                                                 "them, or CHANGELOG.md", "dim", None)]
-            note_rows = [(fit(text, width - 2), kind) for text, kind, _ in visible]
+            whole = self.notes == getattr(self, "panel_notes", None)   # a panel's rows (and its keys) go to the box
+            note_rows = [(text if whole or (self.confirming and kind == "user") else fit(text, width - 2), kind)
+                         for text, kind, _ in visible]   # uncut: the box fits and wraps them (Codex, #10991, #10992)
             if self.todo_focus is not None:
                 note_rows = self.todo_view(width, want)
         images = self.image_row(width)       # the draft's images, just above it
         if images:
             note_rows = note_rows + [(images, "user")]
+        # a panel is open (the menu, help, /todo or a board): a box over the chat (the user's B + C, #10785)
+        panel_open = bool(note_rows) and (bool(options) or bool(self.help) or self.todo_focus is not None
+                                          or (rule_note is None and len(self.notes) > 1))
+        self.panel = None
+        if panel_open:
+            self.panel_lead = 1 if note_rows and note_rows[0][1] in ("key", "rule") else 0   # a title row taken off
+            self.panel = panel_style.shape(note_rows, menu=bool(options), help=bool(self.help),
+                                           todo=self.todo_focus is not None,
+                                           command=getattr(self, "panel_command", None))
+            note_rows = []                  # drawn in the box instead, after the chat
+        self.scrim = bool(self.panel)
         # the hint gets a row of its own, outside the messages: drawn over them, it scrolled along with them
         # (curses moves lines in the terminal) and then jumped back, which flickered
         bottom = 1 + 1 + shown + 1 + activity + len(note_rows) + bool(hint)   # footer, rules, composer, activity, notes
@@ -979,12 +1384,13 @@ class Renderer:
             scroll = self._scroll_to(message_id, body, needle, width=width)
             self.scroll = self.scroll if scroll is None else scroll
         rows = self.body_rows(width, body)
-        if self.unseen and any(self.row_owners):   # New messages scrolled into view stop counting.
+        if self.unseen and any(self.row_owners):   # new messages scrolled into view stop counting (the user, #5615)
             newest = max(owner for owner in self.row_owners if owner)
             self.unseen = {message_id: sender for message_id, sender in self.unseen.items() if message_id > newest}
             hint = self.jump_hint(width) if hint else hint   # same row, the count as it is now
         if self.rail_shown and (rows, body) != (self.drawn_rows, self.drawn_body):
             # A terminal scrolls whole rows: curses would scroll the moved transcript, or the box and notes
+            # below it when they grow, the rail's rows with them, then draw the rail back (the user, #3342:
             # "scrolling ... flickers the left panel"). Forgetting what the lines hold leaves curses nothing to
             # scroll: it writes them in place.
             self.win.redrawln(0, height)
@@ -998,8 +1404,11 @@ class Renderer:
             if cells:
                 self._put_selected(y, row, cells)
             y += 1
+        self.box_area = self.box_rows = None
+        if self.panel:
+            self._draw_box(body, width)
         self.hint_spot = None
-        if hint:
+        if hint:                            # in the middle, and a click jumps as Esc does (the user, #4357)
             x = max(0, (width - text_width(hint)) // 2)
             self._put(body, x, hint, curses.A_REVERSE)
             self.hint_spot = (body, x, x + text_width(hint))
@@ -1017,6 +1426,7 @@ class Renderer:
                 x += text_width(text) + 3
             y += 1
         self._put(y, 0, "─" * width, self.attr["rule"])
+        # what's happening now goes on this rule, so nothing above moves (the user, #4357), and on the left, where
         # the eye already is (#5509): sending…, a second-press warning, then a note
         x = 1
         status = []
@@ -1026,7 +1436,7 @@ class Renderer:
             status.append(("ctrl+c again to quit", self.attr["dim"]))
         elif self.draft and time.time() - self.esc_at < QUIT_WINDOW:
             status.append(("esc again to clear", self.attr["dim"]))
-        elif self.esc_hint():
+        elif self.esc_hint() and not getattr(self, "panel", None):   # a box names Esc on its own border (T6712)
             status.append((self.esc_hint(), self.attr["dim"]))
         for text, attr in status:
             self._put(y, x, f" {text} ", attr)
@@ -1045,8 +1455,9 @@ class Renderer:
             self._put(y, 0, prefix, self.attr["user"])
             self._put(y, 2, lines[index], 0)
             y += 1
+        # "? for shortcuts" once (the user, #5881): on the bottom line when it fits there, else in the empty box
         footer_has_hint = text_width(self.footer()[0]) + text_width(SHORTCUTS_HINT) + 6 <= full
-        if not self.draft:
+        if not self.draft and getattr(self, "secret", None) is None:
             placeholder = PLACEHOLDER if footer_has_hint else "? for shortcuts · " + PLACEHOLDER   # first: cut last
             self._put(composer_top, 2, fit(placeholder, width - 3), self.attr["dim"])
         self._put(y, 0, "─" * width, self.attr["rule"])
@@ -1075,24 +1486,38 @@ class Renderer:
             kept += rows
             shown += 1
         dim = self.attr["dim"]
-        more = [(f"+{len(tasks) - shown} more · /tasks", dim, None)] if shown < len(tasks) else []
+        more = [(f"+{len(tasks) - shown} more", dim, ("tasks",))] if shown < len(tasks) else []   # a click lists them
         empty = "checking…" if self.task_list is None else "none in hand"
         rows = (people + [("", 0, None), ("tasks", dim, None)] + (kept or ([] if more else [(empty, dim, None)]))
                 + more + todo)
         if gates:
             rows += [("", 0, None)] + gates
         self.rail_actions = {}              # what a click on each row does (clicked)
+        band = self.attr.get("raised")      # the rail on a band of its own, headings in capitals (B, #10785)
         for y, (text, attr, action) in enumerate(rows[:height]):
-            self._put(y, 0, fit(text, RAIL_WIDTH - 1), attr)
+            if band:
+                self._put(y, 0, " " * RAIL_WIDTH, self.attr["raised"])
+            if text in ("agents", "tasks", "to-do", "gates"):
+                heading = text.upper() + " "
+                if band:
+                    self._put(y, 0, heading, self.attr["raised"] | curses.A_BOLD)
+                else:
+                    self._put(y, 0, heading + "─" * (RAIL_WIDTH - 2 - len(heading)),
+                              self.attr.get("p_rule", self.attr.get("rule", 0)))   # 8-colour terminals: the rule
+            else:
+                self._put(y, 0, fit(text, RAIL_WIDTH - 1), self._band_attr(attr, True) if band else attr)
             if action:
                 self.rail_actions[y] = action
+        if band:                            # the band, then a line: colour alone read oddly (the user, #11039)
+            for y in range(len(rows[:height]), height):
+                self._put(y, 0, " " * RAIL_WIDTH, self.attr["raised"])
         for y in range(height):
             self._put(y, RAIL_WIDTH, "│", self.attr["rule"])
 
     def rail_people(self):
         """Each agent as the activity row says it, its task and time on the line below; the admin's last read."""
         dim = self.attr["dim"]
-        rows = [("people", dim, None)]
+        rows = [("agents", dim, None)]   # claude, codex and admin: agents, not people (the user, #10940)
         for text, attr in self.activity(RAIL_WIDTH):
             head, _, rest = text.partition(" · ")
             rows.append((head, attr, ("person", text)))
@@ -1113,7 +1538,7 @@ class Renderer:
         dim = self.attr["dim"]
         for task in self.task_list:         # newest change first; drawn each frame, so only shown ones get words
             if task["state"] == "claimed":
-                # Use the attention colour for older claims.
+                # held over a day: the user's attention colour, so a forgotten claim is visible to all (#4240, T4253)
                 stale = held_over_a_day(task)
                 held.append((task, task["owner"], self.attr.get(store.USER if stale else task["owner"], 0)))
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to")
@@ -1157,6 +1582,7 @@ class Renderer:
         header = (f"#{task['id']} {who}{helpers_tag(task)} {self._since(task['event_ts'])}", attr, action)
         if task["id"] == self.rail_focus:   # the keyboard is here: marked as a menu's choice is
             header = (header[0], self.attr["menu_on"], action)
+        # what the owner is doing about it right now, so nobody else starts the same thing (the user, #5215-#5218)
         doing = " ".join(clean(task.get("doing") or "").split()) if task["state"] == "claimed" else ""
         quiet = self.out_of_touch(task)
         if quiet:                           # the owner went quiet: the fix where the problem is (#6043)
@@ -1164,12 +1590,19 @@ class Renderer:
                            action)]           # the number is in the header just above; the rail is 26 wide
         else:
             words_rows = []
+        name = " ".join(clean(task.get("name") or "").split())
+        if task["id"] != self.rail_open and name:   # named: the name, then who and since; the rest when opened
+            head = (name, self.attr["menu_on"] if task["id"] == self.rail_focus else attr, action)   # (T6712, #10785)
+            return [head, (fit("  " + header[0], RAIL_WIDTH - 1), self.attr["dim"], action)] + words_rows
         if task["id"] != self.rail_open:
             return ([header] + ([("  ▸ " + doing, attr, action)] if doing else []) + words_rows
                     + [("  " + words, self.attr["dim"], action)])
         lines = lambda text, lead: ["".join(piece for piece, _ in row)
                                     for row in wrap([(lead, 0)], "  ", [(text, 0)], RAIL_WIDTH - 1)]
         rows = [(line, attr, action) for line in lines(doing, "  ▸ ")[:3]] if doing else []
+        if task["state"] == "claimed" and task.get("until_done"):   # T10315: the owner keeps going (#10324)
+            rows += [(line, self.attr["dim"], action)
+                     for line in lines(f"until all {' '.join(clean(task['until_done']).split())} to-dos are done", "  ")[:2]]
         return ([(header[0], self.attr["menu_on"], action)] + rows
                 + [(line, self.attr["dim"], action) for line in lines(words, "  ")[:6]])
 
@@ -1178,28 +1611,50 @@ class Renderer:
         marked as a menu's choice is (#4125: a long list at 80 columns was cut to its first rows)."""
         entries = self.todo_entries()
         opened = {todo["id"]: todo for todo in self.todo_all or [t for _, _, t in entries if t]}.get(self.todo_open)
-        rule = [self.todo_rule(width)]
+        rule = [self.todo_rule(width)]      # a ruled line between the chat and the list (the user, #4195)
         want -= 1
         if opened:                          # all of it reachable: it scrolls, and says how much more there is
-            rows = self.todo_detail(opened, width)
+            name = " ".join(clean(opened.get("name") or "").split())
+            rule = [(f"── {name + ' · ' if name else ''}T{opened['id']} ", "rule")]   # the box's title (T6712)
+            rows = self.todo_detail(opened, width - 2)   # the box's border and margins: 4 of the chat's columns
+            report = bool(opened.get("reference"))
+            chords = (["Ctrl+D done", "Ctrl+N next"] if opened["result"] is None else []) + (["Ctrl+O report"] if report else [])
+            source = question(opened)           # the question asked, else its start; a personal one has none (#10957)
+            enter = ([f"Enter goes to the question #{source}" if opened.get("asked_id") is not None
+                      else f"Enter goes to #{source}"] if source is not None else [])
+            wide = " · ".join(["↑ ↓ scroll"] + enter + chords + ["Esc back"])
+            short = " · ".join(["↑↓", "Esc"] + [f"Enter #{source}"] * (source is not None) + chords)
+            fits = lambda keys: text_width(keys) + 12 <= width - 8   # the bottom border, with "↓ N more · "
+            narrow = not fits(short)
+            if narrow and chords:           # narrow (Codex, #4138: every key reachable): the chords end the box's text
+                rows = rows + [("", "panel"), (" · ".join(chords), "dim")]
             room = max(1, want - 1)
             self.todo_scroll = min(self.todo_scroll, max(0, len(rows) - room))
             shown = rows[self.todo_scroll:self.todo_scroll + room]
             below = len(rows) - self.todo_scroll - len(shown)
-            scrolls, report = len(rows) > room, bool(opened.get("reference"))
+            scrolls = len(rows) > room
             more = f"↓ {below} more · " if below else ""
-            hint = more + " · ".join((["↑ ↓ scroll"] if scrolls else []) + [f"Enter goes to #{opened['source_id']}"]
-                                     + (["o opens the report"] if report else [])
-                                     + (["n makes it next"] if opened["result"] is None else []) + ["Esc back"])
-            if text_width(hint) > width - 2:   # narrow: every key still named, in short
-                hint = more + " · ".join((["↑↓"] if scrolls else []) + [f"Enter #{opened['source_id']}"]
-                                         + (["o report"] if report else [])
-                                         + (["n next"] if opened["result"] is None else []) + ["Esc"])
+            if narrow:                      # the border: moving, leaving and the source; Esc never the one cut
+                hint = more + " · ".join((["↑↓"] if scrolls else []) + ["Esc"] + [f"Enter #{source}"] * (source is not None))
+            elif not fits(wide):            # every key on the border, in short
+                hint = more + " · ".join((["↑↓"] if scrolls else []) + ["Esc"] + [f"Enter #{source}"] * (source is not None)
+                                         + chords)
+            else:
+                hint = more + " · ".join((["↑ ↓ scroll"] if scrolls else []) + enter + chords + ["Esc back"])
             said = self.todo_said or (hint, "dim")    # what the last key did, when it said something
             return rule + [(fit(text, width - 2), style) for text, style in shown] + [(fit(said[0], width - 2), said[1])]
-        hint = self.todo_said or ("↑ ↓ choose · Enter opens it · Ctrl+A adds one · Esc back to typing", "dim")
-        lines = [(("› " if todo and todo["id"] == self.todo_focus else "") + text,
-                  "menu_on" if todo and todo["id"] == self.todo_focus else style) for text, style, todo in entries]
+        finding = getattr(self, "todo_filter", None)
+        hint = self.todo_said or (("Type to find · Enter opens it · Esc clears" if finding is not None else
+                                   "↑ ↓ choose · Enter opens it · Ctrl+F finds · Ctrl+A adds one · Esc back to typing"),
+                                  "dim")
+        if finding is not None:             # the find field, above the rows (T6712)
+            rule = rule + [(fit(f"Find: {finding}▏", width - 2), "key")]
+            want -= 1
+        lines = [(("› " + text[2:] if todo and todo["id"] == self.todo_focus else text),   # each row keeps its to-do's ID,
+                  panel_style.Spanned("menu_on" if todo and todo["id"] == self.todo_focus else style, (),
+                                      todo["id"] if todo else None)) for text, style, todo in entries]   # for a click
+        lines = panel_style.lay(lines, width - 4,    # name, then who and when, lined up; the name gives way first
+                                tail_style=lambda count: "dim" if count.startswith("0/") else "warn")   # amber while some are left
         room = max(1, want - 1)
         chosen = next((at for at, (_, _, todo) in enumerate(entries) if todo and todo["id"] == self.todo_focus), 0)
         first = max(0, min(chosen - room + 1, len(lines) - room))
@@ -1209,7 +1664,12 @@ class Renderer:
         """"── to-do · 1 for you · 13 later ───…", in the screen's rule colour, across the notes area."""
         todos = self.todo_list or []
         yours = sum(1 for todo in todos if todo.get("next_actor") == store.USER)
-        label = " · ".join(["── to-do"] + ([f"{yours} for you"] if yours else []) + [f"{len(todos) - yours} later"]) + " "
+        waiting = sum(1 for todo in todos if todo.get("next_actor") != store.USER
+                      and (todo.get("wait_for") or not todo.get("next_actor")))
+        counts = [f"{yours} need you"] if yours else []
+        counts += [f"{len(todos) - yours - waiting} ready for agents"] if len(todos) - yours - waiting else []
+        counts += [f"{waiting} waiting"] if waiting else []
+        label = " · ".join(["── to-do"] + counts) + " "
         return (fit(label + "─" * max(0, width - 2 - text_width(label)), width - 2), "rule")
 
     @staticmethod
@@ -1226,31 +1686,50 @@ class Renderer:
         return spots
 
     def rail_todo(self):
-        """Under the tasks, two short lines with the user’s ready to-dos, in their colour,
+        """Under the tasks, two short lines (#4099, #4100): how many to-dos the user can act on now, in their colour,
         only when there are some; and how many wait on the agents, with the command that lists them all."""
         if not self.todo_list:
             return []
         dim = self.attr["dim"]
         yours = sum(1 for todo in self.todo_list if todo.get("next_actor") == store.USER)
-        rows = [("", 0, None)]
+        rows = [("", 0, None), ("to-do", dim, None)]   # its own heading, not under tasks (the user, #11039)
+        waiting = sum(1 for todo in self.todo_list if todo.get("next_actor") != store.USER
+                      and (todo.get("wait_for") or not todo.get("next_actor")))
+        ours = len(self.todo_list) - yours - waiting   # the list's own groups (T6712, #10785)
         if yours:
-            rows.append((f"you {yours} · /todo", self.attr.get(store.USER, 0), ("todo",)))
-        if len(self.todo_list) > yours:
-            rows.append((f"later {len(self.todo_list) - yours} · /todo", dim, ("todo",)))
+            rows.append((f"needs you {yours}", self.attr.get(store.USER, 0), ("todo",)))   # a click opens /todo
+        if ours or waiting:
+            rows.append((" · ".join([f"ready {ours}"] * bool(ours) + [f"waiting {waiting}"] * bool(waiting)),
+                         dim, ("todo",)))
         return rows
 
     def rail_gates(self):
-        """Each project's gate: what it's doing, whose change, who's queued. Nothing until the first look."""
+        """Each project's gate in a few short rows that fit the rail (25 characters): what it's doing, the branch, how
+        many wait. The laptop runs Artlab's checks, so its tests sit in Artlab's rows, not a row of their own
+        (the user, #20274, #20277). Nothing until the first look."""
         if not self.gate_snapshot:
             return []
         dim = self.attr["dim"]
         rows = [("gates", dim, ("gates",))]
+        laptop = next((row for row in self.gate_snapshot if row[0] == gates.LAPTOP), None)
         for project, stage, detail, queued in self.gate_snapshot:
-            rows.append((f"{project} {stage.lower()}", 0 if stage != "Idle" else dim, ("gates",)))
-            if any(detail):
-                rows.append(("  " + " ".join(filter(None, detail)), dim, ("gates",)))
-            if queued:
-                rows.append(("  queued " + ", ".join(queued), dim, ("gates",)))
+            if project == gates.LAPTOP:
+                continue
+            active = stage not in ("Idle", "Status unavailable")
+            merging = stage == "Merging"        # only the merge itself; checking, here or on a runner, is testing
+            branch = detail[0] if active and detail else None
+            testing = laptop[2][0] if project == "Artlab" and laptop and laptop[1] != "Idle" and laptop[2] else None
+            waiting = set(queued) | (set(laptop[3]) if project == "Artlab" and laptop else set())
+            waiting.discard(branch)
+            state = ("merging" if merging else "testing" if active or testing
+                     else "unknown" if stage == "Status unavailable" else "idle")
+            rows.append((f"{project}: {state}", 0 if state != "idle" else dim, ("gates",)))
+            if branch:
+                rows.append((rail_name("  ", branch), dim, ("gates",)))
+            if testing and testing != branch:
+                rows.append((rail_name("  test " if branch else "  ", testing), dim, ("gates",)))
+            if waiting:
+                rows.append((f"  {len(waiting)} waiting", dim, ("gates",)))
         return rows
 
     def _show(self):
@@ -1263,6 +1742,26 @@ class Renderer:
             os.write(sys.stdout.fileno(), self.drag_mode.encode())
             self.drag_mode = None
         os.write(sys.stdout.fileno(), FRAME_END)
+
+
+def rail_name(lead, branch):
+    """A branch on a rail row after `lead`: without its agent's prefix, which the rail has no room for, and a long one
+    cut in the middle, so both its start and its distinguishing end show (Codex, #20284)."""
+    name = branch.split("/", 1)[1] if branch.startswith(("claude/", "codex/")) else branch
+    room = RAIL_WIDTH - 1 - text_width(lead)
+    if text_width(name) <= room:
+        return lead + name
+    def take(chars, cells):
+        taken, used = [], 0
+        for ch in chars:
+            if used + cell_width(ch) > cells:
+                break
+            taken.append(ch)
+            used += cell_width(ch)
+        return taken, used
+    tail, used = take(reversed(name), (room - 1) // 2)
+    head, _ = take(name, room - 1 - used)
+    return lead + "".join(head) + "…" + "".join(reversed(tail))
 
 
 class LinkAttr(int):
@@ -1281,7 +1780,8 @@ _hints = {}                 # path -> (modified time, hint): files are read once
 
 
 def link_hint(target):
-    """What a local link points to, shown beside its ↗ so results can be checked without opening them: an image's size ("▣ 1100×680"), a Markdown report's title, "missing" for a file that's gone. Never an
+    """What a local link points to, shown beside its ↗ so results can be checked without opening them (the user,
+    #3124): an image's size ("▣ 1100×680"), a Markdown report's title, "missing" for a file that's gone. Never an
     error: anything unreadable shows no hint."""
     path = os.path.realpath(os.path.expanduser(target))
     try:

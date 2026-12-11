@@ -10,6 +10,13 @@ def wait_limit(default):
     store.dispatch_todo_answers()
     store.dispatch_gate_reminders()
     store.dispatch_todo_waiters()
+    limit = timed_wait_limit(default)
+    store.dispatch_idle_nudges()
+    return limit
+
+
+def timed_wait_limit(default):
+    """Check local timed work without polling gate or release prerequisites."""
     now = time.time()
     deadline = store.next_reminder_deadline(now)
     if deadline is not None and deadline <= now:

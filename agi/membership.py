@@ -2,6 +2,7 @@
 
 import json
 import math
+from pathlib import Path
 import re
 import shlex
 import time
@@ -30,7 +31,7 @@ def _read():
     except FileNotFoundError:
         return {}
     if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
-            or not isinstance(data.get("agents"), dict) or set(data["agents"]) - set(store.AGENTS)):
+            or not isinstance(data.get("agents"), dict) or set(data["agents"]) - store.agent_profiles().keys()):
         raise ValueError("Invalid AGI session membership.")
     for entry in data["agents"].values():
         if (not isinstance(entry, dict) or entry.keys() != EMPTY.keys()
@@ -56,7 +57,8 @@ def _status(agent, entry):
     contact = store._lease(_lease_path(agent, entry["session"])) if entry["session"] is not None else None
     return dict(entry, reachable=store._live_contact(contact, time.time()),
                 last_contact=contact["updated_at"] if contact is not None else None,
-                pending_reachable=_reachable(agent, entry["pending"]))
+                pending_reachable=_reachable(agent, entry["pending"]),
+                **delivery_settings(agent))
 
 
 def status(agent):
@@ -64,23 +66,138 @@ def status(agent):
     return _status(agent, _read().get(agent, EMPTY))
 
 
+def _delivery_path():
+    return store.DATA_DIR / "delivery-settings.json"
+
+
+def _saved_delivery_settings():
+    try:
+        value = json.loads(_delivery_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(value, dict) or set(value) - store.agent_profiles().keys():
+        raise ValueError("Invalid AGI delivery settings")
+    for settings in value.values():
+        if (not isinstance(settings, dict) or set(settings) - {"delivery_paused", "all_user_messages"}
+                or any(type(choice) is not bool for choice in settings.values())):
+            raise ValueError("Invalid participant delivery settings")
+    return value
+
+
+def delivery_settings(agent):
+    store._agent(agent)
+    return dict({"delivery_paused": False, "all_user_messages": store.agent_profiles()[agent]["provider"] != "on-demand"},
+                **_saved_delivery_settings().get(agent, {}))
+
+
+def delivery_paused(agent):
+    return delivery_settings(agent)["delivery_paused"]
+
+
+def set_delivery_paused(agent, paused):
+    """Hold unread messages without changing the selected conversation or its acknowledgment."""
+    if type(paused) is not bool:
+        raise ValueError("Delivery pause must be true or false")
+    return _set_delivery(agent, delivery_paused=paused)
+
+
+def set_all_user_messages(agent, enabled):
+    if type(enabled) is not bool:
+        raise ValueError("Ordinary user-message wakes must be true or false")
+    return _set_delivery(agent, all_user_messages=enabled)
+
+
+def _set_delivery(agent, **changes):
+    store._agent(agent)
+    with store._locked(exclusive=True):
+        saved = _saved_delivery_settings()
+        previous = saved.get(agent, {})
+        desired = dict(previous, **changes)
+        if desired != previous:
+            saved[agent] = desired
+            store._atomic_json(_delivery_path(), saved)
+    return status(agent)
+
+
+def _workspaces_path():
+    return store.DATA_DIR / "session-workspaces.json"
+
+
+def _workspace_path(value):
+    return value if isinstance(value, str) and "\0" not in value and Path(value).is_absolute() else None
+
+
+def _workspaces():
+    try:
+        data = json.loads(_workspaces_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict) or set(data) - store.agent_profiles().keys():
+        raise ValueError("Invalid AGI session workspaces.")
+    for sessions in data.values():
+        if not isinstance(sessions, dict) or len(sessions) > 2:
+            raise ValueError("Invalid AGI session workspaces.")
+        for session, path in sessions.items():
+            _session(session)
+            if _workspace_path(path) is None:
+                raise ValueError("Invalid AGI session workspace.")
+    return data
+
+
+def workspace(agent, session):
+    store._agent(agent)
+    return _workspaces().get(agent, {}).get(_session(session))
+
+
+def _remember_workspace(agent, session, directory, keep):
+    directory = _workspace_path(directory)
+    if directory is None:
+        return
+    data = _workspaces()
+    before = data.get(agent, {})
+    current = {session: directory}
+    if keep != session and keep in before:
+        current[keep] = before[keep]
+    if current != before:
+        data[agent] = current
+        store._atomic_json(_workspaces_path(), data)
+
+
+def remember_workspace(agent, session, directory):
+    """Backfill the directory of the exact client already joined to this chat."""
+    store._agent(agent)
+    _session(session)
+    with store._locked(exclusive=True):
+        entry = _read().get(agent, EMPTY)
+        if not entry["joined"] or entry["session"] != session or _workspace_path(directory) is None:
+            raise ValueError(f"The joined {agent} session or its directory changed.")
+        _remember_workspace(agent, session, directory, entry["pending"])
+
+
 def resume_command(agent):
     """Print the provider's command for the exact saved conversation, when known."""
+    arguments = resume_arguments(agent, session=status(agent)["session"])
+    return shlex.join(arguments) if arguments else None
+
+
+def resume_arguments(agent, *, session):
+    """Build provider arguments without shell quoting for an exact saved conversation."""
     from agi import connect
 
-    session = status(agent)["session"]
     try:
         if session is None or str(uuid.UUID(session)) != session:
             return None
     except ValueError:
         return None
-    command = connect.find(agent)
+    provider = store.agent_profiles()[agent]["provider"]
+    if provider == "on-demand":
+        return None
+    command = connect.find(provider)
     if command is None:
         return None
     if agent == "claude":
-        return shlex.join([command, "--resume", session,
-                           "--dangerously-load-development-channels", "server:agi"])
-    return shlex.join([command, "resume", session])
+        return [command, "--resume", session, "--dangerously-load-development-channels", "server:agi"]
+    return [command, "resume", session]
 
 
 def observe(agent, session, *, ttl=90):
@@ -103,11 +220,11 @@ def _change(agents, agent, old, **fields):
     return _status(agent, entry)
 
 
-def request_join(agent, session):
-    return _request_join(agent, session)[1]
+def request_join(agent, session, *, workspace=None):
+    return _request_join(agent, session, workspace=workspace)[1]
 
 
-def _request_join(agent, session):
+def _request_join(agent, session, *, workspace=None):
     store._agent(agent)
     _session(session)
     with store._locked(exclusive=True):
@@ -117,10 +234,12 @@ def _request_join(agent, session):
         if not _reachable(agent, session):
             raise ValueError(f"This {agent} session has no live connection to AGI.")
         if entry["session"] in (None, session):
+            _remember_workspace(agent, session, workspace, entry["pending"])
             return previous, _change(agents, agent, entry, session=session, joined=True)
         pending = entry["pending"]
         if pending not in (None, session) and _reachable(agent, pending):
             raise ValueError(f"Another {agent} session is already waiting to join.")
+        _remember_workspace(agent, session, workspace, entry["session"])
         return previous, _change(agents, agent, entry, pending=session)
 
 

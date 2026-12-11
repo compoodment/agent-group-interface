@@ -12,9 +12,9 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRATCH = os.environ.get('AGI_SCRATCH')
+SCRATCH = os.environ.get("AGI_SCRATCH")
 sys.path.insert(0, str(ROOT))
-from agi import codex_mcp, store
+from agi import codex_mcp, membership, store
 
 
 TOOL_NAMES = {"chat_read", "chat_post", "chat_ack", "chat_release_notes", "chat_help", "chat_task",
@@ -49,6 +49,32 @@ class MCPTests(unittest.TestCase):
         lease = store.set_presence('codex', 'working', 'Watcher saw an active turn')
         self.assertEqual(self.server.call('chat_read', {})['messages'], [])
         self.assertEqual(store.get_presence()['codex'], lease)
+
+    def test_gemini_uses_the_same_tools_with_its_own_sender_and_cursor(self):
+        store.configure_agent("gemini", "Gemini", "violet")
+        gemini = codex_mcp.Server('gemini', io.StringIO())
+        request = store.append_message('user', '@gemini Please check this example.')
+        self.assertTrue(store.addressed_to(request, 'gemini'))
+        self.assertFalse(store.addressed_to(request, 'codex'))
+        self.assertEqual(gemini.call('chat_read', {'format': 'json'})['messages'], [request])
+        gemini.call('chat_task', {'action': 'take', 'id': request['id'], 'doing': 'Checking the example'})
+        self.assertEqual(store.list_tasks()[0]['owner'], 'gemini')
+        with self.assertRaisesRegex(ValueError, 'Invalid tool arguments'):
+            gemini.call('chat_post', {'sender': 'codex', 'text': 'Checked'})
+        reply = gemini.call('chat_post', {'text': f'↪ #{request["id"]} Checked the example.'})
+        self.assertEqual(reply['sender'], 'gemini')
+        gemini.call('chat_ack', {'id': reply['id']})
+        self.assertEqual(store.get_ack('gemini'), reply['id'])
+        self.assertEqual(store.get_ack('codex'), 0)
+
+    def test_delivery_pause_holds_mcp_inbox_without_advancing_it(self):
+        request = store.append_message('user', 'Keep this unread while Codex is paused.')
+        membership.set_delivery_paused('codex', True)
+        with self.assertRaisesRegex(ValueError, 'delivery is paused'):
+            self.server.call('chat_read', {})
+        self.assertEqual(store.get_ack('codex'), 0)
+        membership.set_delivery_paused('codex', False)
+        self.assertEqual(self.server.call('chat_read', {})['through'], request['id'])
 
     def test_sender_bound_guard_claims_and_tasks_match_store(self):
         request = store.append_message('user','please work')
@@ -98,6 +124,33 @@ class MCPTests(unittest.TestCase):
                            check='Read the fixture', skills='none, because this is a synthetic request')
         self.assertNotIn('task_hint', self.server.call('chat_post', dict(text=f'↪ #{task_id} The links work.')))
 
+    def test_take_can_be_retried_after_an_incoming_handoff_reaches_the_log(self):
+        question = store.append_message('claude', 'Ready for review?')['id']
+        task = store.append_message('user', f'↪ #{question} Please proceed.')['id']
+        store.take_task('claude', task)
+        store.release_task('claude', task, handoff_to='codex', result='Ready for review',
+                           check='Read the fixture', skills='none, because this is a synthetic request')
+        args = dict(action='take', id=task, doing='Checking the fixture')
+        sync = store._sync_directory
+
+        def lose_receipt(path):
+            if path == store.CHAT_DIR:
+                raise OSError('Chat directory sync failed')
+            sync(path)
+
+        with patch.object(store, '_sync_directory', side_effect=lose_receipt):
+            error, failed = self.server.call_tool('chat_task', args)
+        self.assertTrue(failed)
+        self.assertIn('Chat directory sync failed', error)
+        self.assertEqual(store.task_claim(task)['owner'], 'codex')
+
+        receipt, failed = self.server.call_tool('chat_task', args)
+        self.assertFalse(failed, receipt)
+        self.assertEqual(json.loads(receipt)[1:], ['codex', 'claim', f'task:{task}'])
+        self.assertEqual(store.task_claim(task)['doing'], args['doing'])
+        with self.assertRaisesRegex(store.ClaimConflict, 'held by codex'):
+            store.take_task('claude', task)
+
     def test_task_evidence_previews_the_claim_and_leaves_it_active(self):
         task = store.append_message('user', 'Check a synthetic example')
         claim = store.take_task('codex', task['id'])
@@ -115,6 +168,22 @@ class MCPTests(unittest.TestCase):
                           ('chat_task',{'action':'unknown','id':1}),('chat_post',{})]:
             with self.subTest(name=name,args=args),self.assertRaises(ValueError):self.server.call(name,args)
         self.assertEqual(store.get_ack('codex'),0)
+
+    def test_post_refuses_an_unknown_todo_but_warns_about_an_unknown_commit(self):
+        with self.assertRaisesRegex(ValueError, 'no to-do T99999'):
+            self.server.call('chat_post', {'text': 'Check T99999'})
+        self.assertEqual(store.read_messages(), [])
+        with patch('agi.citations.unknown_commits', return_value=['fedcba987654']):
+            posted = self.server.call('chat_post', {'text': 'Check commit fedcba987654'})
+        self.assertIn('fedcba987654', posted['citation_warning'])
+        self.assertNotIn('citation_warning', store.read_messages()[0])
+
+    def test_citation_check_preserves_an_earlier_receipt(self):
+        args = {'text': 'Check T99999', 'request_id': 'a' * 32}
+        previous = store.append_message('codex', **args)
+        retried = self.server.call('chat_post', args)
+        self.assertEqual(retried['id'], previous['id'])
+        self.assertEqual(len(store.read_messages()), 1)
 
     def test_future_commitment_is_advice_in_the_post_receipt(self):
         request = store.append_message('user', 'Check the release')

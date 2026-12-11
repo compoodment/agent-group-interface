@@ -1,0 +1,223 @@
+"""Several possible wakes, one Antigravity conversation and one AGI cursor."""
+
+import importlib
+from pathlib import Path
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agi import antigravity, membership, on_demand, store
+
+
+CONVERSATION = "b7250fa1-5674-4d9d-b23a-3297d6a86fcd"
+SCRATCH = os.environ.get("AGI_SCRATCH")
+
+
+class ParticipantTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="agi-participant-", dir=SCRATCH)
+        self.addCleanup(self.directory.cleanup)
+        environment = patch.dict(os.environ, AGI_DATA=str(Path(self.directory.name) / "data"))
+        environment.start()
+        self.addCleanup(importlib.reload, store)
+        self.addCleanup(environment.stop)
+        importlib.reload(store)
+        store.configure_agent("reviewer", "Reviewer", "violet")
+        self.participant = on_demand.Participant("reviewer")
+
+    def test_normal_peer_wakes_and_optional_ordinary_user_wakes(self):
+        own = store.append_message("reviewer", "@all I handled that.")
+        ordinary_user = store.append_message("user", "A different topic")
+        mention = store.append_message("claude", "@reviewer Review this")
+        all_agents = store.append_message("codex", "@all Any findings?")
+        reply = store.append_message("user", f"↪ #{own['id']} Please elaborate")
+        quote = store.append_message("claude", "Typing `@reviewer` is an example.")
+
+        self.assertFalse(on_demand.wakes("reviewer", own, all_user_messages=True))
+        self.assertFalse(on_demand.wakes("reviewer", ordinary_user, all_user_messages=False))
+        self.assertTrue(on_demand.wakes("reviewer", ordinary_user, all_user_messages=True))
+        self.assertTrue(on_demand.wakes("reviewer", mention, all_user_messages=False))
+        self.assertTrue(on_demand.wakes("reviewer", all_agents, all_user_messages=False))
+        self.assertTrue(on_demand.wakes("reviewer", reply, all_user_messages=False))
+        self.assertFalse(on_demand.wakes("reviewer", quote, all_user_messages=False))
+
+    def test_wake_persists_before_call_and_waits_for_explicit_retry(self):
+        earlier = store.append_message("user", "@reviewer Historical record")
+        request = store.append_message("codex", "@reviewer Check this fixture")
+        membership.observe("reviewer", CONVERSATION)
+        membership.request_join("reviewer", CONVERSATION)
+        self.participant._save(dict(
+            enabled=True, conversation=CONVERSATION, floor=earlier["id"], attempted=earlier["id"],
+            status="listening", error="",
+        ))
+        paused = membership.set_delivery_paused("reviewer", True)
+        self.assertTrue(paused["joined"])
+        self.assertEqual(paused["session"], CONVERSATION)
+        self.assertIsNone(self.participant._claim_wake())
+        self.assertEqual(store.get_ack("reviewer"), 0)
+        membership.set_delivery_paused("reviewer", False)
+        self.assertEqual(self.participant._claim_wake()[1:], (earlier["id"], request["id"], request["id"]))
+        self.assertEqual(self.participant.status()["attempted"], request["id"])
+        self.assertEqual(store.get_ack("reviewer"), 0)
+        self.assertIsNone(self.participant._claim_wake())
+        self.participant._finish("error", "Interrupted")
+        self.participant.retry()
+        self.assertEqual(self.participant._claim_wake()[2], request["id"])
+        store.set_ack("reviewer", request["id"])
+        self.assertIsNone(self.participant._claim_wake())
+        self.assertEqual(store.get_ack("codex"), 0)
+
+    def test_turn_resumes_only_the_given_id(self):
+        workspace = Path(self.directory.name)
+        executable = workspace / "agy"
+        executable.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "if sys.argv[1:3] == ['conversations', 'list']:\n"
+            f"    print('{CONVERSATION}  Test conversation')\n"
+            "    sys.exit(0)\n"
+            "conversation = sys.argv[sys.argv.index('--conversation') + 1]\n"
+            "if '--model' in sys.argv and sys.argv[sys.argv.index('--model') + 1] == 'unexpected':\n"
+            "    conversation = '00000000-0000-0000-0000-000000000000'\n"
+            "print(json.dumps({'conversation_id': conversation, 'status': 'SUCCESS'}))\n"
+        )
+        executable.chmod(0o700)
+        result = antigravity.run_turn(workspace, CONVERSATION, "Read inbox", executable=str(executable))
+        self.assertEqual(result["conversation_id"], CONVERSATION)
+        with self.assertRaisesRegex(OSError, "conversation is missing"):
+            antigravity.run_turn(workspace, "00000000-0000-0000-0000-000000000000", "Read inbox", executable=str(executable))
+        with self.assertRaisesRegex(OSError, "different conversation"):
+            antigravity.run_turn(workspace, CONVERSATION, "Read inbox", executable=str(executable), model="unexpected")
+
+    def test_command_adapter_keeps_arguments_and_identity_separate(self):
+        workspace = Path(self.directory.name)
+        executable = workspace / "adapter"
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "assert len(sys.argv) == 4\n"
+            "assert sys.argv[2] == 'literal prompt $(false)'\n"
+            "assert sys.argv[3] == 'test model'\n"
+            "assert os.environ['AGI_PARTICIPANT'] == 'reviewer'\n"
+            "assert os.environ['AGI_MCP_LAUNCHER'].endswith('/bin/agi-mcp')\n"
+            "print(json.dumps({'conversation_id': sys.argv[1], 'status': 'SUCCESS'}))\n"
+        )
+        executable.chmod(0o700)
+        with patch.dict(os.environ, AGI_PARTICIPANT="reviewer"):
+            result = on_demand.ADAPTERS["command"].run_turn(
+                workspace, "saved:test", "literal prompt $(false)", executable=str(executable), model="test model"
+            )
+        self.assertEqual(result["conversation_id"], "saved:test")
+
+    def test_timeout_is_visible_once_and_recovery_is_visible(self):
+        workspace = Path(self.directory.name)
+        executable = workspace / "adapter"
+        executable.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+        executable.chmod(0o700)
+        self.participant._save(dict(enabled=True, status="working", error=""))
+        with self.assertRaisesRegex(OSError, "timed out") as failure:
+            on_demand.ADAPTERS["command"].run_turn(
+                workspace, "saved:test", "Read inbox", executable=str(executable), timeout=1
+            )
+        self.participant._finish("error", str(failure.exception))
+        self.participant._finish("error", str(failure.exception))
+        self.assertEqual(self.participant.status()["status"], "error")
+        self.assertEqual(len(store.read_messages(0)), 1)
+        self.assertIn("Reviewer", store.read_messages(0)[0]["text"])
+        self.participant._finish("listening")
+        self.assertEqual(len(store.read_messages(0)), 1)
+        self.participant._finish("listening", recovered=True)
+        self.participant._finish("listening", recovered=True)
+        self.assertEqual(len(store.read_messages(0)), 2)
+        self.assertIn("resumed the saved conversation", store.read_messages(0)[1]["text"])
+
+    def test_profiles_and_preferences_survive_backup(self):
+        from agi import backup
+
+        store.configure_agent("reader", "Reader", "#a289ff")
+        membership.set_all_user_messages("reader", True)
+        membership.set_delivery_paused("reader", True)
+        first = store.append_message("reviewer", "A different participant")
+        root = Path(self.directory.name)
+        archive = backup.create(root / "backup.zip")
+        self.assertTrue(archive.is_file())
+        restored = backup.restore(archive, root / "restored")
+        with patch.dict(os.environ, AGI_DATA=str(restored)):
+            importlib.reload(store)
+            self.assertEqual(store.agent_profiles()["reader"]["label"], "Reader")
+            self.assertTrue(membership.delivery_settings("reader")["all_user_messages"])
+            self.assertTrue(membership.delivery_paused("reader"))
+            self.assertEqual(store.read_messages(first["id"] - 1)[0]["sender"], "reviewer")
+
+    def test_pause_blocks_inbox_reads_during_a_turn(self):
+        from agi import codex_mcp
+
+        first = store.append_message("claude", "@reviewer First assignment")
+        server = codex_mcp.Server("reviewer")
+        self.assertEqual(server.call("chat_read", {})["through"], first["id"])
+        membership.set_delivery_paused("reviewer", True)
+        second = store.append_message("claude", "@reviewer Work posted during the turn")
+        with self.assertRaisesRegex(ValueError, "delivery is paused"):
+            server.call("chat_read", {"after": first["id"]})
+        self.assertEqual(store.get_ack("reviewer"), 0)
+        membership.set_delivery_paused("reviewer", False)
+        self.assertEqual(server.call("chat_read", {"after": first["id"]})["through"], second["id"])
+
+    def test_login_restores_same_conversation_and_holds_delivery_while_paused(self):
+        root = Path(self.directory.name)
+        workspace = root / "workspace"
+        workspace.mkdir()
+        executable = root / "agy"
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import json, re, sys\n"
+            "from agi import store\n"
+            "if sys.argv[1:3] == ['conversations', 'list']:\n"
+            f"    print('{CONVERSATION}  Test conversation')\n"
+            "    sys.exit(0)\n"
+            "conversation = sys.argv[sys.argv.index('--conversation') + 1]\n"
+            "through = int(re.search(r'at least #([0-9]+)', sys.argv[2])[1])\n"
+            "reply = store.append_message('reviewer', f'↪ #{through} Handled in {conversation}.')\n"
+            "store.set_ack('reviewer', reply['id'])\n"
+            "print(json.dumps({'conversation_id': conversation, 'status': 'SUCCESS'}))\n"
+        )
+        executable.chmod(0o700)
+        old = store.append_message("user", "@reviewer Posted before joining")
+        self.participant._save(dict(
+            enabled=True, conversation=CONVERSATION, workspace=str(workspace), model=None,
+            adapter="antigravity", executable=str(executable), timeout=300, sandbox=True, tools=[],
+            floor=old["id"], attempted=old["id"], status="stopped", error="",
+        ))
+        membership.set_delivery_paused("reviewer", True)
+
+        def wait_until(predicate):
+            deadline = time.monotonic() + 10
+            while not predicate():
+                self.assertLess(time.monotonic(), deadline, "Participant watcher did not reach expected state")
+                time.sleep(0.02)
+
+        with patch.dict(os.environ, PATH=f"{root}:{os.environ['PATH']}"):
+            on_demand.login_start()
+            try:
+                wait_until(lambda: membership.status("reviewer")["joined"])
+                request = store.append_message("claude", "@reviewer Work to hold until resumed")
+                self.assertTrue(membership.status("reviewer")["delivery_paused"])
+                self.assertEqual(self.participant.status()["attempted"], old["id"])
+                self.assertEqual(store.get_ack("reviewer"), 0)
+                membership.set_delivery_paused("reviewer", False)
+                wait_until(lambda: store.get_ack("reviewer") > request["id"])
+                reply = store.read_messages(request["id"])[0]
+                self.assertEqual((reply["sender"], reply["reply_to"]), ("reviewer", request["id"]))
+                self.assertIn(CONVERSATION, reply["text"])
+                self.assertEqual(membership.status("reviewer")["session"], CONVERSATION)
+            finally:
+                self.participant.stop()
+                wait_until(lambda: not self.participant.status()["running"])
+
+
+if __name__ == "__main__":
+    unittest.main()

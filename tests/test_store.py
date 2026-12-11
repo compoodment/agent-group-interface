@@ -1,4 +1,4 @@
-"""Store regression tests. Every test uses a throwaway data root on Storage."""
+"""Store regression tests with disposable data."""
 import concurrent.futures
 from datetime import datetime
 import importlib
@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -13,15 +14,22 @@ import threading
 import time
 import unittest
 from unittest import mock
+import zlib
 
-from agi import store
+from agi import membership, store
 
-SCRATCH = os.environ.get('AGI_SCRATCH')
+SCRATCH = os.environ.get("AGI_SCRATCH")
 
 
 TASK_RESULT = "Reviewed the fixture"
 TASK_CHECK = "Replayed the fixture"
 TASK_SKILLS = "none, because this is a synthetic fixture"
+
+
+class PolicyClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls.fromtimestamp(store.time.time(), tz)
 
 
 class StoreFixture(unittest.TestCase):
@@ -38,12 +46,529 @@ class StoreFixture(unittest.TestCase):
     def user(self, text='hello'):
         return store.append_message('user', text)
 
+    def policy_clock(self):
+        clock = self.enterContext(mock.patch.object(store.time, 'time', return_value=1_800_000_000))
+        self.enterContext(mock.patch.object(store, 'datetime', PolicyClock))
+        return clock
+
+
+class BoardDataTests(StoreFixture):
+    def test_window_reuses_unchanged_board_but_rereads_policy(self):
+        source = self.user("A project request")
+        store.take_task("codex", source["id"])
+        store.add_todo("codex", source["id"], "AGI", "Check the request", "codex", "Review the evidence")
+        guard, claims, latest, board = store.window_status()
+        self.assertEqual((guard, claims, latest), (store.guard_status(), store.active_claims(), store.last_id()))
+        self.assertEqual((board.tasks, board.todos), (store.list_tasks(), store.list_todos(include_done=True)))
+
+        # A policy write can succeed even when writing its chat notice fails.
+        with mock.patch.object(store, "_write_record", side_effect=OSError("interrupted policy notice")):
+            store.set_policy("paused")
+        next_guard, next_claims, next_latest, next_board = store.window_status(board)
+        self.assertTrue(next_guard["blocked"])
+        self.assertEqual((next_claims, next_latest), (claims, latest))
+        self.assertIs(next_board, board)
+
+        self.user("A new record")
+        _, _, added, next_board = store.window_status(board)
+        self.assertGreater(added, latest)
+        self.assertIsNot(next_board, board)
+
+    def test_window_refreshes_board_after_removal_without_a_new_id(self):
+        source = self.user("A request to remove")
+        store.take_task("codex", source["id"])
+        _, _, latest, board = store.window_status()
+        self.assertEqual(board.tasks[0]["text"], source["text"])
+
+        with mock.patch.object(store, "_cleanup_removed_images", side_effect=OSError("interrupted cleanup")):
+            with self.assertRaisesRegex(OSError, "removal cleanup incomplete"):
+                store.remove_message(source["id"])
+        _, _, next_latest, next_board = store.window_status(board)
+        self.assertEqual(next_latest, latest)
+        self.assertIsNot(next_board, board)
+        self.assertEqual(next_board.tasks[0]["text"], "(removed)")
+
+    def test_names_replay_and_todo_history_pages_by_record(self):
+        source = self.user("Please check the whole report")
+        task = source["id"]
+        claim = store.take_task("codex", task, name="Report review")
+        item = store.add_todo("codex", task, "AGI", "Check the whole report",
+                              "codex", "Verify each finding", name="Proof check")
+        other = store.add_todo("codex", task, "AGI", "A second check", "codex", "Read the draft")
+        retry_id = "d" * 32
+        rename = store.update_todo("codex", item["id"], item["revision"], name="  Check  proof  ", request_id=retry_id)
+        self.assertEqual(store.update_todo("codex", item["id"], item["revision"],
+                                          name="Check proof", request_id=retry_id), rename)
+        with self.assertRaisesRegex(ValueError, "different change"):
+            store.update_todo("codex", item["id"], item["revision"], name="Other name", request_id=retry_id)
+        handoff = store.release_task("codex", task, handoff_to="claude", result=TASK_RESULT,
+                                     check=TASK_CHECK, skills=TASK_SKILLS)
+        reclaim = store.take_task("claude", task)
+        importlib.reload(store)
+
+        self.assertEqual(store.list_tasks()[0]["name"], "Report review")
+        by_id = {row["id"]: row for row in store.list_todos()}
+        self.assertEqual(by_id[item["id"]]["name"], "Check proof")
+        self.assertIsNone(by_id[other["id"]]["name"])
+        newest, = store.item_history("todo", item["id"], limit=1)
+        self.assertEqual(newest["id"], rename["revision"])
+        earlier, = store.item_history("todo", item["id"], before_id=newest["id"])
+        self.assertEqual(earlier["id"], item["id"])
+        newest["todo_name"] = "Outside the journal"
+        newest["todo_event"]["changes"]["title"] = "Outside the journal"
+        stored = store.item_history("todo", item["id"])[0]
+        self.assertEqual(stored["todo_name"], "Check proof")
+        self.assertEqual(stored["todo_event"]["changes"], {"title": item["title"]})
+        self.assertEqual([row["id"] for row in store.item_history("task", task)],
+                         [reclaim["id"], handoff["id"], claim["id"]])
+
+    def test_renaming_a_due_todo_keeps_its_delivery_and_next_action(self):
+        due = time.time() + 60
+        item = store.add_todo("codex", self.user()["id"], "AGI", "Detailed title",
+                              "codex", "Verify each finding", due_at=due, name="Report review")
+        with self.assertRaisesRegex(ValueError, "one line"):
+            store.update_todo("codex", item["id"], item["revision"], name="bad\nname")
+        renamed = store.update_todo("codex", item["id"], item["revision"], name="Check report")
+        notice, = store.dispatch_due_reminders(due)
+        self.assertEqual(notice["text"].splitlines(), [
+            f"@codex T{item['id']} is due.", "> Check report", "> Verify each finding"])
+        self.assertNotEqual(notice["todo_check"]["schedule_revision"], renamed["revision"])
+        self.assertEqual(store.dispatch_due_reminders(due), [])
+
+
+class RemovalTests(StoreFixture):
+    def image(self, value):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        header = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
+        path = store.DATA_DIR / f"fixture-{value}.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                         + chunk(b"IDAT", zlib.compress(bytes([0, value])))
+                         + chunk(b"IEND", b""))
+        return store.attach(path)
+
+    def test_legacy_reply_keeps_neighbors_suffix_and_request(self):
+        self.policy_clock()
+        store._prepare()
+        earlier = store.CHAT_DIR / "2001-01-01.jsonl"
+        earlier.write_bytes(b'{"id":1,"sender":"codex","ts":"then","kind":"msg","text":"source"}\n')
+        day = store.CHAT_DIR / (store.datetime.now().astimezone().date().isoformat() + ".jsonl")
+        request = "f" * 32
+        legacy = dict(id=2, sender="user", kind="msg", text="↪ #01 legacy fixture",
+                      request_id=request, ts="../../not-a-day")
+        neighbor = b'{ "text":"neighbor", "ts":"now","id":3,"sender":"admin","kind":"msg" }\r\n'
+        suffix = b'{"incomplete":'
+        day.write_bytes(json.dumps(legacy).encode() + b"\n" + neighbor + suffix)
+        spec = importlib.util.find_spec("agi.store")
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        self.assertEqual(reader.search_messages("legacy fixture"), [legacy])
+        receipt = store.remove_message(2)
+        tomb = store.find_request(request)
+        self.assertEqual(tomb, dict(legacy, text="↪ #1 (removed)", reply_to=1, removed=True))
+        removed_line, kept_line, notice_line, tail = day.read_bytes().splitlines(keepends=True)
+        self.assertEqual((kept_line, tail), (neighbor, suffix))
+        self.assertEqual((json.loads(removed_line), json.loads(notice_line)), (tomb, receipt))
+        self.assertEqual((receipt["removal_of"], receipt["id"]), (2, 4))
+        # Two atomic replacements can reuse the original inode. Force that
+        # observation so this regression holds on filesystems that don't.
+        stamp, *cached = reader._file_cache[str(day)]
+        current = day.stat()
+        reader._file_cache[str(day)] = (stamp[:1] + (current.st_dev, current.st_ino) + stamp[3:], *cached)
+        self.assertEqual(reader.search_messages("legacy fixture"), [])
+        self.assertEqual(store.remove_message(2), receipt)
+        self.assertEqual(store.append_message("user", legacy["text"], request_id=request), tomb)
+        with self.assertRaises(ValueError):
+            store.append_message("codex", legacy["text"], request_id=request)
+
+    def test_task_and_primary_answer_survive(self):
+        task = self.user("fixture task")
+        claim = store.take_task("codex", task["id"])
+        request = "a" * 32
+        answer = store.append_message("codex", "fixture result", primary_answer=task["id"], request_id=request)
+        streak = store.guard_status()["agent_streak"]
+        store.remove_message(answer["id"])
+        self.assertEqual(store.guard_status()["agent_streak"], streak)
+        self.assertEqual(store.find_request(request)["primary_answer"], task["id"])
+        receipt = store.remove_message(task["id"])
+        row, = store.list_tasks()
+        self.assertEqual((row["text"], row["state"], row["event_id"]), ("(removed)", "claimed", claim["id"]))
+        system = store.append_message("system", "fixture notice")
+        for invalid in (False, 0, -1, 999, claim["id"], system["id"], receipt["id"]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                store.remove_message(invalid)
+
+    def test_removed_choice_and_todo_trigger_do_not_fold(self):
+        question = store.append_message("claude", "choose",
+                                        decision_prompt={"project": "fixture", "choices": ["1a", "1b"]})
+        prefix = f"↪ #{question['id']} "
+        first = self.user(prefix + "1a")
+        item = store.add_todo("claude", question["id"], "AGI", "fixture", "claude", "check", next_actor="user")
+        last = self.user(prefix + "1b")
+        self.assertEqual(last["todo_answer_targets"][0]["id"], item["id"])
+        store.remove_message(last["id"])
+        decision, = store.list_decisions()
+        self.assertEqual(decision["selections"]["1"]["answer_id"], first["id"])
+        self.assertIsNone(decision["review_answer_id"])
+        self.assertEqual(store.dispatch_todo_answers(), [])
+        store.remove_message(question["id"])
+        self.assertEqual(store.list_decisions(), [])
+
+    def test_strict_record_shapes(self):
+        original = self.user("(removed)")
+        receipt = store.remove_message(original["id"])
+        row = store.read_messages()[0]
+        for bad in (dict(row, removed=1), dict(row, removed=False), dict(row, text="other"),
+                    dict(row, attachments=[]), dict(row, digest="x"), dict(row, sender="system"),
+                    dict(receipt, removal_of=True), dict(receipt, text="other"), dict(receipt, note="extra")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                store._parse_record(json.dumps(bad), "fixture")
+
+    def test_before_replace_cancels_without_deleting_images(self):
+        image = self.image(1)
+        post = store.append_message("user", "fixture", attachments=[image])
+        day, = store.CHAT_DIR.glob("*.jsonl")
+        original = day.read_bytes()
+        replace = os.replace
+
+        def fail(src, dst):
+            if dst == day:
+                raise OSError("fixture")
+            replace(src, dst)
+
+        with mock.patch.object(store.os, "replace", side_effect=fail), self.assertRaises(OSError):
+            store.remove_message(post["id"])
+        intent = json.loads((store.CHAT_DIR / store._REMOVAL_INTENT).read_bytes())
+        self.assertEqual(intent, dict(id=post["id"], attachments=[image]))
+        temp = store.CHAT_DIR / (store._REMOVAL_TEMP + "interrupted")
+        other = store.CHAT_DIR / ".agi-unrelated"
+        temp.touch()
+        other.touch()
+        self.assertIsNone(store.recover_message_removal())
+        self.assertFalse(temp.exists())
+        self.assertTrue(other.exists())
+        self.assertEqual(day.read_bytes(), original)
+        self.assertTrue(store.attachment_path(image).exists())
+        store.remove_message(post["id"])
+        self.assertFalse(store.attachment_path(image).exists())
+
+    def test_cleanup_rechecks_references_after_replace_and_unlink(self):
+        shared, sole, reused = (self.image(n) for n in (1, 2, 3))
+        post = store.append_message("user", "fixture", attachments=[shared, sole, sole, reused],
+                                    request_id="b" * 32)
+        store.append_message("user", "shared", attachments=[shared])
+        image_dir = store.attachment_path(sole).parent
+        sync = store._sync_directory
+        day, = store.CHAT_DIR.glob("*.jsonl")
+
+        def after_replace(path):
+            if path == store.CHAT_DIR and b'"removed": true' in day.read_bytes():
+                raise OSError("fixture")
+            sync(path)
+
+        with mock.patch.object(store, "_sync_directory", side_effect=after_replace), self.assertRaises(OSError):
+            store.remove_message(post["id"])
+        self.assertTrue(store.read_messages()[0]["removed"])
+        self.assertTrue(store.attachment_path(sole).exists())
+        moved = image_dir.rename(image_dir.with_name("fixture-images"))
+        image_dir.symlink_to(moved, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            store.recover_message_removal()
+        self.assertTrue(store.attachment_path(sole).exists())
+        image_dir.unlink()
+        moved.rename(image_dir)
+
+        def after_unlink(path):
+            if path == image_dir:
+                raise OSError("fixture")
+            sync(path)
+
+        with mock.patch.object(store, "_sync_directory", side_effect=after_unlink), self.assertRaises(OSError):
+            store.recover_message_removal()
+        self.assertFalse(store.attachment_path(sole).exists())
+        self.assertFalse(store.attachment_path(reused).exists())
+        store.append_message("user", "new upload", attachments=[self.image(3)])
+        with mock.patch.object(store, "_sync_directory", wraps=sync) as synced:
+            receipt = store.recover_message_removal()
+        synced.assert_any_call(image_dir)
+        self.assertEqual(store.remove_message(post["id"]), receipt)
+        self.assertTrue(store.attachment_path(reused).exists())
+        self.assertTrue(store.attachment_path(shared).exists())
+        replay = store.append_message("user", "fixture", attachments=post["attachments"], request_id="b" * 32)
+        self.assertTrue(replay["removed"])
+
+    def test_existing_receipt_is_reused_after_interruption(self):
+        post = self.user()
+        write = store._write_record
+
+        def interrupted(*args, **kwargs):
+            write(*args, **kwargs)
+            raise OSError("fixture")
+
+        with mock.patch.object(store, "_write_record", side_effect=interrupted), self.assertRaises(OSError):
+            store.remove_message(post["id"])
+        store.append_message("admin", "between attempts")
+        receipt = store.remove_message(post["id"])
+        self.assertEqual([m for m in store.read_messages() if "removal_of" in m], [receipt])
+        self.assertIsNone(store.recover_message_removal())
+
 
 class TodoTests(StoreFixture):
     def add_item(self, **options):
         source = store.append_message('claude', 'I will try the Properties test after release.')
         return store.add_todo('claude', source['id'], 'ArtLab', 'Properties test', 'claude',
                               'Try the pinned UI harness after release.', **options)
+
+    def test_idle_nudge_respects_policy_and_records_one_receipt_per_selection(self):
+        membership.observe('claude', 'session-a')
+        revision = membership.request_join('claude', 'session-a')['revision']
+        scope = ('claude', 'stop_hook', 'session-a', revision)
+        item = self.add_item(next_actor='claude')
+        store.set_next_todo('claude', item['id'])
+        selection = store.last_id()
+        token = store.observe_working_turn(*scope)['token']
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+        store.set_policy('paused')
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        store.resume_policy()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            batches = list(pool.map(lambda _: store.dispatch_idle_nudges(), range(2)))
+        notice, = [notice for batch in batches for notice in batch]
+        self.assertEqual(notice['idle_nudge'], dict(owner='claude', todo_id=item['id'], selection=selection))
+        self.assertTrue(store.addressed_to(notice, 'claude'))
+        self.assertFalse(store.addressed_to(notice, 'codex'))
+        self.assertEqual(store.read_messages(notice['id'] - 1), [notice])
+        store.update_todo('claude', item['id'], item['revision'], next_action='Use the updated fixture.')
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+    def test_marked_request_uses_ready_project_work_and_survives_action_updates(self):
+        request = self.user("Finish the remaining work")
+        second = self.user("Finish another project too")
+        item = self.add_item(next_actor="claude")
+        chosen = self.add_item()
+        parked = self.add_item()
+        self.add_item(next_actor="user")
+        self.add_item(next_actor="claude", due_at=time.time() + 3600)
+        store.add_todo("claude", request["id"], "AGI", "Other project", "claude",
+                       "Work separately", next_actor="claude")
+        store.add_todo("claude", request["id"], "Artlab", "Prerequisite", "claude",
+                       "Wait first", wait_for=f"todo:{parked['id']}")
+        store.set_next_todo("claude", chosen["id"])
+        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": None, "todos": []})
+        claim = store.take_task("claude", request["id"], until_done="Artlab")
+        self.assertEqual(claim["until_done"], "Artlab")
+        store.set_task_doing("claude", request["id"], "Working on the first item")
+        store.take_task("claude", request["id"])
+        self.assertEqual(store.list_tasks()[0]["until_done"], "Artlab")
+        before = store.last_id()
+        with self.assertRaisesRegex(store.ClaimConflict, "already marked"):
+            store.take_task("claude", second["id"], until_done="AGI")
+        self.assertEqual(store.last_id(), before)
+        self.assertEqual(store.ready_todos("claude", until_done=True), {
+            "request": request["id"],
+            "todos": [{"id": chosen["id"], "revision": chosen["revision"], "why": "next"},
+                      {"id": item["id"], "revision": item["revision"], "why": "actor"}],
+        })
+        store.release_task("claude", request["id"], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": None, "todos": []})
+        self.assertEqual(store.take_task("claude", second["id"], until_done="AGI")["until_done"], "AGI")
+
+    def test_switches_independently_control_stop_and_idle_reminders(self):
+        from agi import ui_state
+
+        request = self.user("Finish all Artlab to-dos")
+        store.take_task("claude", request["id"], until_done="Artlab")
+        item = self.add_item()
+        store.set_next_todo("claude", item["id"])
+        membership.observe("claude", "session-a")
+        revision = membership.request_join("claude", "session-a")["revision"]
+        scope = ("claude", "stop_hook", "session-a", revision)
+        ui_state.set_user_setting("idle_reminder", False)
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        self.assertEqual(store.ready_todos("claude", until_done=True)["request"], request["id"])
+        store.set_policy("paused")
+        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": None, "todos": []})
+        self.assertTrue(store.ready_todos("claude")["todos"])  # ordinary inspection stays available
+        store.resume_policy()
+        store.set_policy("wait")
+        self.assertEqual(store.ready_todos("claude", until_done=True)["request"], request["id"])
+        store.set_policy("normal")
+        ui_state.set_user_setting("keep_agents_working", False)
+        ui_state.set_user_setting("idle_reminder", True)
+        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": None, "todos": []})
+        self.assertEqual(len(store.dispatch_idle_nudges()), 1)
+
+    def test_idle_nudge_uses_the_oldest_ready_assignment_without_a_runnable_next(self):
+        membership.observe("claude", "session-a")
+        revision = membership.request_join("claude", "session-a")["revision"]
+        scope = ("claude", "stop_hook", "session-a", revision)
+        waiting = self.add_item(next_actor="user")
+        first = self.add_item(next_actor="claude")
+        self.add_item(next_actor="claude")
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.ready_todos("claude")["todos"][0]["id"], first["id"])
+        notice, = store.dispatch_idle_nudges()
+        self.assertEqual(notice["idle_nudge"], {
+            "owner": "claude", "todo_id": first["id"], "todo_revision": first["revision"],
+        })
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        store.set_next_todo("claude", waiting["id"])
+        changed = store.update_todo("claude", first["id"], first["revision"], next_action="Try the new fixture.")
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        ready = store.ready_todos("claude")["todos"][0]
+        fallback, = store.dispatch_idle_nudges()
+        self.assertEqual(ready["id"], fallback["idle_nudge"]["todo_id"])
+        self.assertEqual(ready["revision"], changed["revision"])
+        self.assertEqual(fallback["idle_nudge"]["todo_revision"], ready["revision"])
+        self.assertTrue(next(item for item in store.list_todos() if item["id"] == waiting["id"])["is_next"])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+    def test_empty_ready_list_prompts_for_triage_once_without_assigning_work(self):
+        membership.observe("claude", "session-a")
+        revision = membership.request_join("claude", "session-a")["revision"]
+        scope = ("claude", "stop_hook", "session-a", revision)
+        source = self.user("Check the available work")["id"]
+
+        def add(title, **options):
+            return store.add_todo("claude", source, "AGI", title, "claude", f"Review {title}.", **options)
+
+        waiting = add("Handoff", next_actor="user")
+        add("Dependency", wait_for=f"todo:{waiting['id']}")
+        add("Scheduled", due_at=time.time() + 3600)
+        self.assertEqual(store.lint_todos(), [])
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+        parked = add("First unassigned item")
+        other = add("Second unassigned item")
+        held = add("Held item")
+        store.pause_todos("Wait for review", lane="fixture", todo_ids=[held["id"]])
+        self.assertEqual([item["id"] for item in store.lint_todos("claude")], [parked["id"], other["id"]])
+        self.assertEqual(store.lint_todos("codex"), [])
+        store.set_next_todo("claude", other["id"])
+        self.assertEqual([item["id"] for item in store.lint_todos()], [parked["id"]])
+        launcher = Path(store.__file__).resolve().parents[1] / "bin/agi"
+        before = store.last_id()
+        result = subprocess.run([str(launcher), "todo", "lint", "--owner", "claude"],
+                                check=True, capture_output=True, text=True)
+        self.assertEqual([item["id"] for item in json.loads(result.stdout)], [parked["id"]])
+        self.assertEqual(store.last_id(), before)
+        store.set_next_todo("claude", None)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            batches = list(pool.map(lambda _: store.dispatch_idle_nudges(), range(2)))
+        notice, = [notice for batch in batches for notice in batch]
+        self.assertEqual(notice["idle_triage"], {"owner": "claude", "through": other["revision"]})
+        self.assertIn(f"T{parked['id']}, T{other['id']}", notice["text"])
+        self.assertTrue(store.addressed_to(notice, "claude"))
+        self.assertFalse(store.addressed_to(notice, "codex"))
+        self.assertEqual(store.ready_todos("claude")["todos"], [])
+
+        importlib.reload(store)
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+        new = add("Later unassigned item")
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        later, = store.dispatch_idle_nudges()
+        self.assertEqual(later["idle_triage"]["through"], new["revision"])
+        self.assertIn(f"T{new['id']}.", later["text"])
+        self.assertNotIn(f"T{parked['id']}", later["text"])
+        store.complete_todo("claude", new["id"], new["revision"], "Reviewed")
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+        assigned = store.update_todo("claude", parked["id"], parked["revision"], next_actor="claude")
+        token = store.observe_working_turn(*scope)["token"]
+        store.record_turn_end(*scope, ends=token)
+        ready, = store.dispatch_idle_nudges()
+        self.assertEqual(ready["idle_nudge"]["todo_revision"], assigned["revision"])
+
+    def test_idle_nudge_requires_a_fresh_end_after_selection(self):
+        membership.observe('claude', 'session-a')
+        revision = membership.request_join('claude', 'session-a')['revision']
+        scope = ('claude', 'stop_hook', 'session-a', revision)
+        item = self.add_item()
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)
+        triage, = store.dispatch_idle_nudges()
+        self.assertEqual(triage["idle_triage"]["through"], item["revision"])
+        store.set_next_todo('claude', item['id'])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(len(store.dispatch_idle_nudges()), 1)
+        store.set_next_todo('claude', None)
+        store.set_next_todo('claude', item['id'])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)
+        self.assertEqual(len(store.dispatch_idle_nudges()), 1)
+
+    def test_idle_nudge_waits_for_due_time_and_the_owner(self):
+        now = time.time()
+        membership.observe('claude', 'session-a')
+        revision = membership.request_join('claude', 'session-a')['revision']
+        scope = ('claude', 'stop_hook', 'session-a', revision)
+        item = self.add_item(next_actor='user', due_at=now + 30)
+        store.set_next_todo('claude', item['id'])
+        token = store.observe_working_turn(*scope)['token']
+        end = store.record_turn_end(*scope, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(end['transition']['at'] + 1), [])
+        self.assertEqual(store.dispatch_idle_nudges(now + 31), [])
+        store.update_todo('claude', item['id'], item['revision'], next_actor='claude')
+        self.assertEqual(store.dispatch_idle_nudges(now + 15), [])
+        self.assertEqual(len(store.dispatch_idle_nudges(now + 31)), 1)
+
+    def test_the_next_actor_sees_a_todo_another_agent_owns(self):
+        # T17878 sat in neither ready list for about 23 hours: owned by Claude, Codex next (#18585, #18848)
+        request = self.user("Finish all Artlab to-dos")
+        item = self.add_item(next_actor='codex')
+        self.assertEqual(store.ready_todos('codex')['todos'],
+                         [{"id": item["id"], "revision": item["revision"], "why": "actor"}])
+        self.assertEqual(store.ready_todos('claude')['todos'], [])
+        store.take_task('codex', request['id'], until_done='Artlab')
+        self.assertEqual([row['id'] for row in store.ready_todos('codex', until_done=True)['todos']], [item['id']])
+        # reading isn't editing: the next actor does the step and the owner records it (Codex, #18849)
+        with self.assertRaisesRegex(ValueError, 'owned by claude'):
+            store.update_todo('codex', item['id'], item['revision'], next_action='Codex took the step.')
+        # the owner's pinned Next stays the owner's alone
+        store.update_todo('claude', item['id'], item['revision'], next_actor=None)
+        store.set_next_todo('claude', item['id'])
+        self.assertEqual([row['id'] for row in store.ready_todos('claude')['todos']], [item['id']])
+        self.assertEqual(store.ready_todos('codex')['todos'], [])
+
+    def test_the_idle_nudge_brings_a_handed_step_at_the_next_actors_next_end(self):
+        membership.observe('codex', 'session-b')
+        revision = membership.request_join('codex', 'session-b')['revision']
+        scope = ('codex', 'native', 'session-b', revision)
+        item = self.add_item()
+        handed = store.update_todo('claude', item['id'], item['revision'], next_actor='codex')
+        store.record_turn_end(*scope, ends=store.observe_working_turn(*scope)['token'])
+        nudge, = store.dispatch_idle_nudges()
+        self.assertEqual(nudge['idle_nudge'], dict(owner='codex', todo_id=item['id'], todo_revision=handed['revision']))
+        self.assertTrue(store.addressed_to(nudge, 'codex'))
+        self.assertFalse(store.addressed_to(nudge, 'claude'))
+        store.record_turn_end(*scope, ends=store.observe_working_turn(*scope)['token'])
+        self.assertEqual(store.dispatch_idle_nudges(), [], "once per revision")
 
     def test_conversation_deadline_waits_for_a_speaker_and_cues_them_once(self):
         when = 1_796_000_000
@@ -89,6 +614,53 @@ class TodoTests(StoreFixture):
         self.user(f"↪ #{item['source_id']} This item now waits on Claude.")
         self.assertEqual(store.dispatch_todo_answers(), [])
         self.assertEqual(store.list_todos(), [updated])
+
+    def test_waiting_todo_links_to_the_latest_question_and_keeps_its_source(self):
+        item = self.add_item(next_actor='user')
+        first = store.append_message('claude', '@user Try the Linux fixture?')
+        item = store.update_todo('claude', item['id'], item['revision'], asked_id=first['id'])
+        latest = store.append_message('codex', '@user Try the larger Linux fixture?')
+        item = store.update_todo('claude', item['id'], item['revision'], asked_id=latest['id'])
+
+        old_answer = self.user(f"↪ #{first['id']} Yes, try it.")
+        self.assertNotIn('todo_answer_targets', old_answer)
+        answer = self.user(f"↪ #{latest['id']} Use the larger fixture.")
+        importlib.reload(store)
+        self.assertEqual(store.list_todos(), [item])
+        self.assertEqual(item['asked_id'], latest['id'])
+        cue, = store.dispatch_todo_answers()
+        self.assertEqual(cue['todo_answer']['answer'], answer['id'])
+        self.assertTrue(store.addressed_to(cue, 'claude'))
+
+        answer = self.user(f"↪ #{item['source_id']} And use the same window size.")
+        cue, = store.dispatch_todo_answers()
+        self.assertEqual(cue['todo_answer']['answer'], answer['id'])
+        cleared = store.update_todo('claude', item['id'], item['revision'], asked_id=None)
+        self.assertIsNone(cleared.get('asked_id'))
+        self.assertEqual(cleared['source_id'], item['source_id'])
+        self.user(f"↪ #{latest['id']} One more detail.")
+        self.assertEqual(store.dispatch_todo_answers(), [])
+
+    def test_todo_question_must_reference_an_agent_message_and_a_linked_todo(self):
+        item = self.add_item(next_actor='user')
+        valid = store.append_message('claude', '@user Which fixture?')
+        for invalid in (0, True, valid['id'] + 100, item['id'], self.user()['id']):
+            with self.subTest(asked_id=invalid), self.assertRaisesRegex(ValueError, 'question'):
+                store.update_todo('claude', item['id'], item['revision'], asked_id=invalid)
+        personal = store.add_personal_todo('Book a ticket')
+        self.assertIsNone(personal.get('asked_id'))
+        with self.assertRaisesRegex(ValueError, 'personal'):
+            store.update_todo('user', personal['id'], personal['revision'], asked_id=valid['id'])
+        self.assertEqual(store.list_todos(), [item, personal])
+
+    def test_user_todo_reminder_links_to_the_question(self):
+        due = 1_796_000_000
+        question = store.append_message('codex', '@user Which fixture?')
+        item = self.add_item(next_actor='user', due_at=due, remind_next_actor=True, asked_id=question['id'])
+        notice, = store.dispatch_due_reminders(now=due)
+        self.assertEqual(notice['todo_check']['id'], item['id'])
+        self.assertEqual(notice['todo_check']['recipient'], 'user')
+        self.assertIn(f"Question #{question['id']}", notice['text'])
 
     def test_following_checks_wait_for_a_claim_and_keep_the_exact_gate(self):
         request = self.user('Check the candidate before closing this request')['id']
@@ -206,6 +778,184 @@ class TodoTests(StoreFixture):
         self.assertEqual(notice["todo_check"]["id"], pending["id"])
         self.assertTrue(store.addressed_to(notice, 'user'))
         self.assertFalse(store.addressed_to(notice, 'claude'))
+
+    def test_scoped_pause_digests_due_checks_after_transfer_restart_and_global_resume(self):
+        clock = self.policy_clock()
+        now = clock.return_value
+        deadline = now + 60
+        transferred = self.add_item(due_at=deadline, next_actor="claude")
+        retained = self.add_item(due_at=deadline, next_actor="claude")
+        pending = self.add_item(due_at=deadline + 600, next_actor="claude")
+        source = self.user("Check both projects")
+        incoming = store.add_todo("codex", source["id"], "Artlab", "Review the update", "codex", "Check it", due_at=deadline)
+        unrelated = store.add_todo("claude", source["id"], "AGI", "Check the release", "claude", "Check it",
+                                   due_at=deadline, next_actor="claude")
+        store.take_task("claude", source["id"], until_done="Artlab")
+        store.set_next_todo("claude", retained["id"])
+        pause = store.pause_todos("Waiting for the preview", project="  artLAB ")
+        self.assertEqual(store.pause_todos("Waiting for the preview", project="ARTLAB"), pause)
+        self.assertEqual(store.guard_status()["mode"], "normal")
+        self.assertEqual(store.list_todo_pauses(), [pause])
+
+        clock.return_value = deadline
+        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": source["id"], "todos": []})
+        self.assertEqual([item["id"] for item in store.ready_todos("claude")["todos"]], [unrelated["id"]])
+        ordinary, = store.dispatch_due_reminders()
+        self.assertEqual(ordinary["todo_check"]["id"], unrelated["id"])
+        self.assertIsNone(store.next_reminder_deadline())
+        self.assertEqual(store.get_todo(retained["id"])["due_at"], deadline)
+        self.assertTrue(store.get_todo(retained["id"])["is_next"])
+
+        moved = store.update_todo("user", transferred["id"], transferred["revision"], owner="codex", next_actor="codex")
+        store.set_policy("paused")
+        importlib.reload(store)
+        self.enterContext(mock.patch.object(store, "datetime", PolicyClock))
+        self.assertEqual(store.list_todo_pauses(), [pause])
+        resumed = store.resume_todos(pause["id"])
+        self.assertEqual(store.resume_todos(pause["id"]), resumed)
+        self.assertEqual(store.list_todo_pauses(), [])
+        self.assertEqual(store.guard_status()["mode"], "paused")
+        self.assertEqual(store.dispatch_due_reminders(), [])
+
+        importlib.reload(store)
+        self.enterContext(mock.patch.object(store, "datetime", PolicyClock))
+        store.resume_policy()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            batches = list(pool.map(lambda _: store.dispatch_due_reminders(), range(2)))
+        notices = {notice["todo_check"]["recipient"]: notice for batch in batches for notice in batch}
+        self.assertEqual(sum(map(len, batches)), 2)
+        self.assertEqual(set(notices), {"codex", "claude"})
+        checks = notices["codex"]["todo_check"]["checks"]
+        self.assertEqual([check["id"] for check in checks], [transferred["id"], incoming["id"]])
+        self.assertEqual(checks[0], dict(id=moved["id"], schedule_revision=transferred["revision"],
+                                         owner="codex", due_at=deadline))
+        self.assertEqual([check["id"] for check in notices["claude"]["todo_check"]["checks"]], [retained["id"]])
+        self.assertTrue(store.addressed_to(notices["codex"], "codex"))
+        self.assertFalse(store.addressed_to(notices["codex"], "claude"))
+        self.assertIn(notices["codex"], store.item_history("todo", transferred["id"]))
+        self.assertEqual(store.get_todo(transferred["id"]), moved)
+        self.assertEqual(store.dispatch_due_reminders(), [])
+        self.assertEqual(store.next_reminder_deadline(), pending["due_at"])
+        future, = store.dispatch_due_reminders(now=pending["due_at"])
+        self.assertEqual(future["todo_check"]["id"], pending["id"])
+
+    def test_scoped_pause_overlapping_lane_holds_checks_answers_and_prerequisites(self):
+        clock = self.policy_clock()
+        deadline = clock.return_value + 30
+        source = self.user("Waiting for my answer")
+        prerequisite = self.add_item()
+        waiting = self.add_item(wait_for=f"todo:{prerequisite['id']}")
+        answer = store.add_todo("claude", source["id"], "Artlab", "Get the answer", "claude", "Check the reply",
+                                due_at=deadline, next_actor="user", remind_next_actor=True)
+        cleared = self.add_item(due_at=deadline)
+        overlap = store.pause_todos("Pause the project", project="Artlab")
+        lane = store.pause_todos("Pause the preview lane", lane="Windows previews",
+                                 todo_ids=[answer["id"], waiting["id"], cleared["id"]])
+        self.user(f"↪ #{source['id']} Here is the answer")
+        store.complete_todo("claude", prerequisite["id"], prerequisite["revision"], "Prerequisite complete")
+        store.update_todo("claude", cleared["id"], cleared["revision"], due_at=None)
+        clock.return_value = deadline
+        store.resume_todos(overlap["id"])
+        self.assertEqual(store.dispatch_due_reminders(), [])
+        self.assertEqual(store.dispatch_todo_answers(), [])
+        self.assertEqual(store.dispatch_todo_waiters(), [])
+        self.assertEqual(store.get_todo(waiting["id"])["wait_for"], f"todo:{prerequisite['id']}")
+        self.assertIsNone(store.next_reminder_deadline())
+        store.resume_todos(lane["id"])
+        digest, = store.dispatch_due_reminders()
+        check, = digest["todo_check"]["checks"]
+        self.assertEqual(check["id"], answer["id"])
+        self.assertEqual(check["owner"], "claude")
+        self.assertEqual(check["recipient"], "user")
+        self.assertTrue(store.addressed_to(digest, "user"))
+        self.assertFalse(store.addressed_to(digest, "claude"))
+        cue, = store.dispatch_todo_answers()
+        self.assertEqual(cue["todo_answer"]["id"], answer["id"])
+        ready, = store.dispatch_todo_waiters()
+        self.assertEqual(ready["todo_event"]["id"], waiting["id"])
+
+    def test_scoped_pause_cli_keeps_global_pause_separate_and_rejects_bad_lanes(self):
+        from agi import cli as entrypoint
+
+        item = self.add_item(next_actor="claude")
+        def cli(*args, expected=0):
+            output, error = io.StringIO(), io.StringIO()
+            with mock.patch.object(sys, "stdout", output), mock.patch.object(sys, "stderr", error):
+                try:
+                    status = entrypoint.main(args)
+                except SystemExit as exit_status:
+                    status = exit_status.code
+            self.assertEqual(status, expected, error.getvalue())
+            return json.loads(output.getvalue()) if expected == 0 else None
+
+        hold = cli("todo", "pause", "--lane", "Windows previews", "--todo-id", str(item["id"]), "--reason", "Paused")
+        self.assertEqual(cli("todo", "pauses"), [hold])
+        self.assertEqual(cli("todo", "ready", "--as", "claude")["todos"], [])
+        before = store.last_id()
+        for args in [("--lane", "Empty"), ("--lane", "Unknown", "--todo-id", str(item["revision"] - 1)),
+                     ("--project", "Artlab", "--todo-id", str(item["id"]))]:
+            cli("todo", "pause", *args, "--reason", "Invalid", expected=1)
+        self.assertEqual(store.last_id(), before)
+        self.assertEqual(cli("pause")["mode"], "paused")
+        self.assertEqual(cli("todo", "resume", str(hold["id"]))["id"], hold["id"])
+        self.assertEqual(cli("guard")["mode"], "paused")
+        self.assertEqual(cli("resume")["mode"], "normal")
+        self.assertEqual(cli("todo", "ready", "--as", "claude")["todos"][0]["id"], item["id"])
+
+    def test_scoped_pause_digest_survives_a_lost_receipt_and_suppresses_the_idle_nudge(self):
+        clock = self.policy_clock()
+        due_at = clock.return_value + 30
+        membership.observe("claude", "session-a")
+        revision = membership.request_join("claude", "session-a")["revision"]
+        turn = ("claude", "stop_hook", "session-a", revision)
+        item = self.add_item(due_at=due_at, next_actor="claude")
+        store.set_next_todo("claude", item["id"])
+        hold = store.pause_todos("Pause previews", project="Artlab")
+        token = store.observe_working_turn(*turn)["token"]
+        clock.return_value = due_at
+        store.record_turn_end(*turn, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        store.resume_todos(hold["id"])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+
+        write = store._write_record
+        def lose_reply(*args, **kwargs):
+            record = write(*args, **kwargs)
+            if kwargs.get("todo_check", {}).get("checks"):
+                raise OSError("Lost the reply after writing the digest")
+            return record
+
+        with mock.patch.object(store, "_write_record", side_effect=lose_reply):
+            with self.assertRaisesRegex(OSError, "after writing"):
+                store.dispatch_due_reminders()
+        importlib.reload(store)
+        self.enterContext(mock.patch.object(store, "datetime", PolicyClock))
+        self.assertEqual(store.dispatch_due_reminders(), [])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        digest, = [record for record in store.item_history("todo", item["id"]) if "todo_check" in record]
+        self.assertEqual(digest["todo_check"]["checks"][0]["id"], item["id"])
+
+    def test_scoped_pause_resumed_triage_keeps_older_unassigned_work_visible(self):
+        membership.observe("claude", "session-a")
+        revision = membership.request_join("claude", "session-a")["revision"]
+        turn = ("claude", "stop_hook", "session-a", revision)
+        held = self.add_item()
+        source = self.user("Review this separate item when available")
+        later = store.add_todo("claude", source["id"], "AGI", "Other project", "claude", "Check this")
+        hold = store.pause_todos("Pause the earlier item", project="Artlab")
+        token = store.observe_working_turn(*turn)["token"]
+        store.record_turn_end(*turn, ends=token)
+        notice, = store.dispatch_idle_nudges()
+        self.assertIn(f"T{later['id']}", notice["text"])
+        self.assertNotIn(f"T{held['id']}", notice["text"])
+        store.resume_todos(hold["id"])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
+        token = store.observe_working_turn(*turn)["token"]
+        store.record_turn_end(*turn, ends=token)
+        notice, = store.dispatch_idle_nudges()
+        self.assertIn(f"T{held['id']}", notice["text"])
+        self.assertNotIn(f"T{later['id']}", notice["text"])
+        self.assertEqual(store.dispatch_idle_nudges(), [])
 
     def test_timed_todo_interrupted_dispatch_retries_and_concurrent_listeners_do_not_duplicate(self):
         when = time.time()
@@ -355,12 +1105,13 @@ class TodoTests(StoreFixture):
             (3, False, 'v0.8.0-alpha.1', '2026-11-22T05:00:00Z', True),
         ]:
             payload = json.dumps(dict(draft=draft, tag_name=tag, published_at=published_at)).encode()
-            with mock.patch.object(store.release_tags, 'urlopen', return_value=io.BytesIO(payload)) as get, \
-                    mock.patch.object(store.release_tags.time, 'monotonic', return_value=interval * 120):
+            with mock.patch('urllib.request.urlopen', return_value=io.BytesIO(payload)) as get, \
+                    mock.patch.object(store.release_tags.time, 'monotonic', return_value=interval * 120), \
+                    mock.patch.dict(os.environ, AGI_RELEASE_REPOSITORIES='{"ArtLab": "example-owner/sample-repo"}'):
                 notices = store.dispatch_todo_waiters()
                 self.assertEqual(bool(notices), ready)
                 request = get.call_args.args[0]
-                self.assertEqual(request.full_url, 'https://api.github.com/repos/compoodment/Artlab/'
+                self.assertEqual(request.full_url, 'https://api.github.com/repos/example-owner/sample-repo/'
                                                   'releases/tags/v0.8.0-alpha.1')
                 self.assertIsNone(request.get_header('Authorization'))
                 if ready:
@@ -436,7 +1187,292 @@ class TodoTests(StoreFixture):
             store.set_next_todo('claude', second['id'], request_id=request_id)
 
 
+class TodoItemTests(StoreFixture):
+    """A to-do's checklist items are never lost by an update (the user, #15599, #15602, #15612)."""
+
+    def make(self, *texts, owner='claude', title='Limits convo'):
+        self.request = self.user('Please do all of these')
+        items = [dict(text=text, link=self.request['id']) for text in texts]
+        return store.add_todo(owner, self.request['id'], 'AGI', title, owner, 'Start with the first point.',
+                              items=items)
+
+    def states(self, row):
+        return {entry['id']: entry['state'] for entry in row['items']}
+
+    def test_replacing_the_next_action_keeps_every_item(self):
+        row = self.make('16 MP canvas cap', 'object count', 'tiled rendering')
+        self.assertEqual([entry['id'] for entry in row['items']],
+                         [f"T{row['id']}.1", f"T{row['id']}.2", f"T{row['id']}.3"])
+        before = [dict(entry) for entry in row['items']]
+        changed = store.update_todo('claude', row['id'], row['revision'], next_action='Only the object count now.')
+        self.assertEqual(changed['next_action'], 'Only the object count now.')
+        self.assertEqual(changed['items'], before)
+        with self.assertRaises(ValueError):
+            store.update_todo('claude', row['id'], changed['revision'], items=[])
+        self.assertEqual(store.get_todo(row['id'])['items'], before)
+
+    def test_closing_the_parent_fails_while_an_item_is_open_in_its_child(self):
+        parent = self.make('canvas cap', 'object count')
+        child = self.make('Raise the canvas', title='Canvas work')
+        parent = store.finish_todo_item('claude', parent['items'][1]['id'], 'Done in agi/limits.py')
+        with self.assertRaisesRegex(ValueError, f"T{parent['id']}.1"):
+            store.complete_todo('claude', parent['id'], parent['revision'], 'all done')
+        moved = store.move_todo_item('claude', parent['items'][0]['id'], child['id'])
+        self.assertEqual(self.states(moved), {f"T{parent['id']}.1": 'moved', f"T{parent['id']}.2": 'done'})
+        with self.assertRaisesRegex(ValueError, 'open'):
+            store.complete_todo('claude', moved['id'], moved['revision'], 'all done')
+        self.assertIsNone(store.get_todo(parent['id'])['result'])
+
+    def test_a_moved_item_is_recorded_on_the_child_with_a_back_link(self):
+        parent = self.make('canvas cap')
+        child = self.make('Other point', title='Canvas work')
+        store.move_todo_item('claude', parent['items'][0]['id'], child['id'])
+        child = store.get_todo(child['id'])
+        landed = child['items'][-1]
+        self.assertEqual((landed['text'], landed['state'], landed['moved_from']),
+                         ('canvas cap', 'open', f"T{parent['id']}.1"))
+        self.assertEqual(landed['id'], f"T{child['id']}.2")
+        self.assertEqual(store.get_todo(parent['id'])['items'][0]['moved_to'], landed['id'])
+        with self.assertRaises(ValueError):
+            store.move_todo_item('claude', f"T{parent['id']}.1", child['id'])
+
+    def test_moving_then_finishing_the_child_lets_the_parent_close(self):
+        parent = self.make('canvas cap')
+        child = self.make('Raise the canvas', title='Canvas work')
+        store.move_todo_item('claude', parent['items'][0]['id'], child['id'])
+        child = store.get_todo(child['id'])
+        for entry in child['items']:
+            child = store.finish_todo_item('claude', entry['id'], 'Shipped in a1b2c3d')
+        done_child = store.complete_todo('claude', child['id'], child['revision'], 'Canvas raised')
+        self.assertEqual(done_child['open_items'], [])
+        parent = store.get_todo(parent['id'])
+        self.assertEqual(parent['open_items'], [])
+        closed = store.complete_todo('claude', parent['id'], parent['revision'], 'Moved and shipped')
+        self.assertEqual(closed['result'], 'Moved and shipped')
+
+    def test_an_item_can_be_superseded_by_any_actor_but_never_dropped(self):
+        row = self.make('canvas cap', 'object count', 'tiled rendering')
+        decision = self.user('forget the canvas cap, we use tiles')
+        self.assertFalse(hasattr(store, 'drop_todo_item'))
+        cli = Path(__file__).resolve().parents[1] / 'bin' / 'agi'
+        refused = subprocess.run([str(cli), 'todo', 'item', 'drop', '--as', 'user', f"T{row['id']}.1"],
+                                 capture_output=True, text=True, env=os.environ.copy())
+        self.assertNotEqual(refused.returncode, 0)
+        by_user = store.supersede_todo_item('user', f"T{row['id']}.1", decision['id'])
+        self.assertEqual((by_user['items'][0]['state'], by_user['items'][0]['superseded_by']),
+                         ('superseded', decision['id']))
+        by_owner = store.supersede_todo_item('claude', f"T{row['id']}.2", decision['id'])
+        self.assertEqual(by_owner['items'][1]['state'], 'superseded')
+        self.assertEqual(by_owner['open_items'], [f"T{row['id']}.3"])
+        with self.assertRaisesRegex(ValueError, 'already'):
+            store.finish_todo_item('claude', f"T{row['id']}.1", 'late')
+
+    def test_item_ids_stay_stable_and_are_never_reused(self):
+        row = self.make('one', 'two', 'three')
+        ids = [entry['id'] for entry in row['items']]
+        row = store.update_todo('claude', row['id'], row['revision'], next_action='Now two.', title='Renamed')
+        row = store.finish_todo_item('claude', ids[1], 'Done in x.py')
+        row = store.add_todo_item('claude', row['id'], 'four', link=self.request['id'])
+        row = store.update_todo('claude', row['id'], row['revision'], next_action='Now three.')
+        self.assertEqual([entry['id'] for entry in row['items']], ids + [f"T{row['id']}.4"])
+        self.assertEqual(self.states(row)[ids[1]], 'done')
+        self.assertEqual(row['items'][1]['result'], 'Done in x.py')
+        self.assertEqual(row['items'][3]['link'], self.request['id'])
+        self.assertEqual(row['open_items'], [ids[0], ids[2], f"T{row['id']}.4"])
+
+    def test_the_json_list_and_show_include_the_items(self):
+        row = self.make('canvas cap', 'object count')
+        cli = Path(__file__).resolve().parents[1] / 'bin' / 'agi'
+        run = lambda *args: json.loads(subprocess.run(
+            [str(cli), 'todo', *args], check=True, capture_output=True, text=True, env=os.environ.copy()).stdout)
+        listed, = run('list')
+        self.assertEqual([entry['text'] for entry in listed['items']], ['canvas cap', 'object count'])
+        self.assertEqual(listed['open_items'], [entry['id'] for entry in listed['items']])
+        done = run('item', 'done', '--as', 'claude', f"T{row['id']}.1", '--result', 'In limits.py')
+        self.assertEqual(done['items'][0]['state'], 'done')
+        shown = run('show', str(row['id']))
+        self.assertEqual(shown['items'], done['items'])
+        added = run('item', 'add', '--as', 'claude', str(row['id']), 'tiled rendering@%d' % self.request['id'])
+        self.assertEqual((added['items'][2]['id'], added['items'][2]['link']), (f"T{row['id']}.3", self.request['id']))
+        second = run('add', '--as', 'claude', '--source', str(self.request['id']), '--name', 'Two', '--project', 'AGI',
+                     '--title', 'Two', '--owner', 'claude', '--next-action', 'Go', '--item', 'first',
+                     '--item', 'second@%d' % self.request['id'])
+        self.assertEqual([(e['text'], e['link']) for e in second['items']],
+                         [('first', self.request['id']), ('second', self.request['id'])])
+
+    def test_stale_revisions_are_still_refused(self):
+        row = self.make('one')
+        updated = store.update_todo('claude', row['id'], row['revision'], next_action='Newer')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            store.update_todo('claude', row['id'], row['revision'], next_action='Stale')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            store.add_todo_item('claude', row['id'], 'late', revision=row['revision'])
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            store.finish_todo_item('claude', row['items'][0]['id'], 'x', revision=row['revision'])
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            store.complete_todo('claude', row['id'], row['revision'], 'Stale close')
+        self.assertEqual(store.get_todo(row['id'])['revision'], updated['revision'])
+
+        outcomes = []
+        def attempt(text):
+            try:
+                outcomes.append(store.add_todo_item('claude', row['id'], text, revision=updated['revision']))
+            except ValueError as error:
+                outcomes.append(error)
+        threads = [threading.Thread(target=attempt, args=(f'racer {n}',)) for n in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sum(not isinstance(outcome, ValueError) for outcome in outcomes), 1)
+        self.assertEqual(len(store.get_todo(row['id'])['items']), 2)
+
+    def test_superseding_needs_an_existing_message_and_closes_the_item(self):
+        row = self.make('old limit', 'other')
+        old, other = (entry['id'] for entry in row['items'])
+        with self.assertRaises((ValueError, TypeError)):
+            store.supersede_todo_item('claude', old, None)
+        with self.assertRaises(ValueError):
+            store.supersede_todo_item('claude', old, 99999)
+        with self.assertRaises(ValueError):
+            store.supersede_todo_item('claude', old, self.request['id'], to_item=old)
+        with self.assertRaises(ValueError):
+            store.supersede_todo_item('claude', old, self.request['id'], to_item='T99999.1')
+        self.assertEqual(self.states(store.get_todo(row['id']))[old], 'open')
+        decision = self.user('use A1 at 300 ppi instead')
+        row = store.supersede_todo_item('claude', old, decision['id'], to_item=other)
+        entry = row['items'][0]
+        self.assertEqual((entry['state'], entry['superseded_by'], entry['superseded_to']),
+                         ('superseded', decision['id'], other))
+        with self.assertRaisesRegex(ValueError, other):
+            store.complete_todo('claude', row['id'], row['revision'], 'early')
+        row = store.finish_todo_item('claude', other, 'Done in limits.py')
+        closed = store.complete_todo('claude', row['id'], row['revision'], 'All settled')
+        self.assertEqual(closed['open_items'], [])
+        self.assertEqual(self.states(closed)[old], 'superseded')
+
+    def test_retrying_an_item_command_with_an_implicit_revision_returns_the_saved_result(self):
+        row = self.make('first')
+        request = 'd1742c86382d49a5bd911dbea21022fa'
+        added = store.add_todo_item('claude', row['id'], 'second', request_id=request)
+        retried = store.add_todo_item('claude', row['id'], 'second', request_id=request)
+        self.assertEqual(retried, added)
+        self.assertEqual(len(store.get_todo(row['id'])['items']), 2)
+        with self.assertRaisesRegex(ValueError, 'different change'):
+            store.add_todo_item('claude', row['id'], 'third', request_id=request)
+        request = 'deef07d399004d5cb1b308887a70b0bd'
+        closed = store.finish_todo_item('claude', row['items'][0]['id'], 'checked', request_id=request)
+        retried = store.finish_todo_item('claude', row['items'][0]['id'], 'checked', request_id=request)
+        self.assertEqual(retried, closed)
+
+    def test_the_original_request_cannot_be_its_own_superseding_decision(self):
+        row = self.make('keep the resolution')
+        entry = row['items'][0]['id']
+        with self.assertRaisesRegex(ValueError, 'later decision'):
+            store.supersede_todo_item('claude', entry, self.request['id'])
+        self.assertEqual(self.states(store.get_todo(row['id']))[entry], 'open')
+
+    def test_replacement_items_cannot_point_back_to_the_item_they_replaced(self):
+        row = self.make('old resolution rule', 'new resolution rule')
+        old, replacement = (entry['id'] for entry in row['items'])
+        decision = self.user('use the new resolution rule')
+        row = store.supersede_todo_item('claude', old, decision['id'], to_item=replacement)
+        with self.assertRaisesRegex(ValueError, 'cycle'):
+            store.supersede_todo_item('claude', replacement, decision['id'], to_item=old)
+        self.assertEqual(self.states(store.get_todo(row['id']))[replacement], 'open')
+
+    def test_finishing_the_request_does_not_close_a_following_to_do_with_open_items(self):
+        request = self.user('Check every point')['id']
+        store.take_task('codex', request)
+        when = 1_796_000_000
+        following = store.add_todo('codex', request, 'AGI', 'Linked check', 'codex', 'Check it',
+                                   next_actor='codex', due_at=when, follow_request=True, items=['point one'])
+        store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        importlib.reload(store)
+        entry = following['items'][0]['id']
+        self.assertEqual(store.open_task_checklist(request),
+                         [{'todo_id': following['id'], 'owner': 'codex', 'items': [entry]}])
+        self.assertIsNone(store.get_todo(following['id'])['result'])
+        self.assertEqual(store.ready_todos('codex', now=when)['todos'], [
+            {'id': following['id'], 'revision': following['revision'], 'why': 'actor'},
+        ])
+        self.assertEqual(store.next_reminder_deadline(when), when)
+        notice, = store.dispatch_due_reminders(when)
+        self.assertEqual(notice['todo_check']['id'], following['id'])
+        self.assertTrue(store.addressed_to(notice, 'codex'))
+        self.assertFalse(store.addressed_to(notice, 'claude'))
+        importlib.reload(store)
+        self.assertEqual(store.dispatch_due_reminders(when), [])
+        row = store.finish_todo_item('codex', entry, 'Checked')
+        self.assertEqual(store.open_task_checklist(request), [])
+        self.assertEqual(store.complete_todo('codex', row['id'], row['revision'], 'Done')['result'], 'Done')
+        self.assertEqual(store.ready_todos('codex', now=when)['todos'], [])
+
+    def test_request_reminders_list_the_asks_and_the_open_checklist(self):
+        text = ("please make the layer list clearer. " + "also add a few brush presets i can pick from. " * 3
+                + "hold a discussion about all of this. " + "and the saved layouts should be easy to find. " * 6)
+        request = self.user(text)['id']
+        short = self.user('please fix the brush')['id']
+        store.take_task('codex', request)
+        following = store.add_todo('codex', request, 'AGI', 'Linked check', 'codex', 'Check it',
+                                   follow_request=True, items=['point one'])
+        found = store.request_reminders(request)
+        self.assertIn('hold a discussion about all of this.', found['asks'])
+        self.assertEqual(found['checklist'], [{'todo_id': following['id'], 'owner': 'codex',
+                                               'items': [following['items'][0]['id']]}])
+        self.assertIn('hold a discussion about all of this.', store.reminder_text(request))
+        self.assertIn(f"Open in T{following['id']} (codex)", store.reminder_text(request))
+        self.assertEqual(store.request_reminders(short), {'asks': [], 'checklist': []})
+        self.assertEqual(store.reminder_text(short), '')
+
+        from agi import skills
+
+        root = Path(self.directory.name) / "skill-fixtures"
+        fixture = root / "claim-skill-fixture" / "SKILL.md"
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text("First version", encoding="utf-8")
+        with mock.patch.dict(os.environ, AGI_SKILLS_DIR=str(root)):
+            _, receipt = skills.read("codex", "claim-skill-fixture")
+            fixture.write_text("Second version", encoding="utf-8")
+            store.release_task("codex", request, done=True, result=TASK_RESULT, check=TASK_CHECK,
+                               skills="claim-skill-fixture")
+            stale, = store.request_reminders(request)["stale_skills"]
+            self.assertEqual(stale["read_sha256"], receipt["sha256"])
+            self.assertIn("Skill changed after the recorded read · claim-skill-fixture", store.reminder_text(request))
+
+    def test_to_dos_without_items_and_replay_keep_working(self):
+        source = self.user('plain')
+        plain = store.add_todo('claude', source['id'], 'AGI', 'Plain', 'claude', 'Do it')
+        self.assertEqual((plain['items'], plain['open_items']), ([], []))
+        row = self.make('a', 'b')
+        row = store.finish_todo_item('claude', row['items'][0]['id'], 'ok')
+        importlib.reload(store)
+        self.assertEqual(store.get_todo(row['id']), row)
+        self.assertEqual(store.complete_todo('claude', plain['id'], plain['revision'], 'Done')['result'], 'Done')
+
+
 class DecisionTests(StoreFixture):
+    def test_decision_command_links_consulted_sources_and_can_retry(self):
+        source = self.user("Use the existing project rule.")["id"]
+        repo = Path(self.directory.name) / "project"
+        repo.mkdir()
+        (repo / "AGENTS.md").write_text("The rule.\n", encoding="utf-8")
+        launcher = Path(store.__file__).resolve().parents[1] / "bin/agi"
+        base = [str(launcher), "decision", "ask", "--as", "codex", "--project", "AGI",
+                "--choice", "1a", "--choice", "1b", "--request-id", "a" * 32]
+        environment = dict(os.environ, AGI_GATE_REPO=str(repo))
+        question = "Which review timing?"
+        rejected = subprocess.run([*base, "--consulted", "AGENTS.md:2", question], env=environment,
+                                  text=True, capture_output=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("No text at AGENTS.md:2", rejected.stderr)
+        self.assertEqual(store.last_id(), source)
+        command = [*base, "--consulted", f"#{source}", "--consulted", "AGENTS.md:1", question]
+        asked = json.loads(subprocess.check_output(command, env=environment, text=True))
+        self.assertTrue(asked["text"].endswith(f"Consulted #{source} · [AGENTS.md:1]({repo}/AGENTS.md:1)"))
+        (repo / "AGENTS.md").write_text("", encoding="utf-8")
+        self.assertEqual(json.loads(subprocess.check_output(command, env=environment, text=True)), asked)
+
     def ask(self, request_id=None):
         prompt = {'project': 'AGI', 'choices': ['1a', '1b', '2a', '2b', '3a', '3b']}
         return store.append_message('codex', 'Choose the review, timing and record format.',
@@ -455,6 +1491,50 @@ class DecisionTests(StoreFixture):
             '3': {'choice': '3a', 'answer_id': answer['id'], 'qualified': False},
         })
         self.assertTrue(store.read_messages(answer['id'] - 1)[0]['text'].endswith(body))
+
+    def test_mixed_reply_records_explicit_picks_and_links_the_complete_answer(self):
+        question = self.ask()
+        body = '1a for overnight reviews\n2a\n3a\n\nPlease include checklist items 3 and 4 in the notes.'
+        message = f'↪ #{question["id"]} {body}'
+        answer = self.user(message)
+        importlib.reload(store)
+        row, = store.list_decisions()
+        self.assertEqual(row['selections'], {
+            '1': {'choice': '1a', 'answer_id': answer['id'], 'qualified': True},
+            '2': {'choice': '2a', 'answer_id': answer['id'], 'qualified': False},
+            '3': {'choice': '3a', 'answer_id': answer['id'], 'qualified': False},
+        })
+        self.assertIsNone(row['review_answer_id'])
+        self.assertEqual(store.read_messages(answer['id'] - 1)[0]['text'], message)
+
+    def test_mixed_reply_accepts_old_choice_formats_and_ignores_unrelated_notes(self):
+        question = self.ask()
+        body = '1. a for overnight reviews\n2b, 3a\n\n3d printing belongs in a separate note on page 2.'
+        self.user(f'↪ #{question["id"]} {body}')
+        row, = store.list_decisions()
+        self.assertEqual([pick['choice'] for pick in row['selections'].values()], ['1a', '2b', '3a'])
+        self.assertIsNone(row['review_answer_id'])
+
+    def test_mixed_reply_with_uncertainty_or_conflict_keeps_previous_picks(self):
+        question = self.ask()
+        reply = f'↪ #{question["id"]} '
+        self.user(reply + '1a 2b')
+        previous = store.list_decisions()[0]['selections']
+        for body in (
+            '1b for overnight reviews\n1a\nPlease update the notes.',
+            '1b maybe\n3a\nPlease update the notes.',
+            '1b (I think)\n3a\nPlease update the notes.',
+            '1b, or 1a\n3a\nPlease update the notes.',
+            '1b\n3a\nor b',
+            '1b for overnight reviews\n3a\nI might take 1a instead.',
+            '1b for overnight reviews\nPlease update the notes.\n3a',
+            'The example uses 1b.\n3a',
+        ):
+            with self.subTest(body=body):
+                answer = self.user(reply + body)
+                row, = store.list_decisions()
+                self.assertEqual(row['review_answer_id'], answer['id'])
+                self.assertEqual(row['selections'], previous)
 
     def test_ambiguity_cannot_replace_a_prior_pick(self):
         question = self.ask()
@@ -486,6 +1566,34 @@ class DecisionTests(StoreFixture):
 
 
 class StoreTests(StoreFixture):
+    def test_only_one_claimed_primary_answer_lands_and_peers_can_correct_it(self):
+        source = self.user("How did the two checks go?")
+        target = source["id"]
+        store.take_task("codex", target)
+        with self.assertRaisesRegex(store.ClaimConflict, "held by codex"):
+            store.append_message("claude", "My status report", primary_answer=target)
+
+        def post(request_id):
+            try:
+                return store.append_message("codex", "Both checks passed", primary_answer=target,
+                                            request_id=request_id)
+            except store.ClaimConflict:
+                return None
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(post, ["a" * 32, "b" * 32])
+        answer, = [reply for reply in (first, second) if reply is not None]
+        self.assertEqual((answer["reply_to"], answer["primary_answer"]), (target, target))
+        correction = store.append_message("claude", f"↪ #{target} One check used a fixture.")
+        self.assertEqual(correction["reply_to"], target)
+        self.assertNotIn("primary_answer", correction)
+        store.release_task("codex", target, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS,
+                           handoff_to="claude")
+        store.take_task("claude", target)
+        self.assertEqual(post(answer["request_id"]), answer)
+        with self.assertRaisesRegex(store.ClaimConflict, "already has a primary answer"):
+            store.append_message("claude", "A second combined report", primary_answer=target)
+
     def test_guard_four_and_once_per_episode(self):
         store.set_policy('wait')
         self.user()
@@ -499,6 +1607,17 @@ class StoreTests(StoreFixture):
         self.assertTrue(store.guard_status()['blocked'])
         self.user('reset')
         self.assertEqual(store.guard_status()['agent_streak'], 0)
+
+    def test_cached_log_shares_common_schema_strings_across_records(self):
+        first = self.user("First fixture text")
+        second = self.user("Second fixture text")
+        rows = store.read_messages()
+        self.assertEqual(rows, [first, second])
+        first_keys = {key: key for key in rows[0]}
+        for key in rows[1]:
+            self.assertIs(key, first_keys[key])
+        for key in ("sender", "kind"):
+            self.assertIs(rows[0][key], rows[1][key])
 
     def test_cache_unchanged_and_independent_results(self):
         msg = self.user()
@@ -570,7 +1689,7 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.get_ack('codex'),second)
 
     def test_concurrent_process_writers(self):
-        code = 'from agi import store; [store.append_message("user", str(i)) for i in range(15)]'
+        code = 'from agi import membership, store; [store.append_message("user", str(i)) for i in range(15)]'
         env=dict(os.environ, PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
         processes=[subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.DEVNULL) for _ in range(4)]
         for process in processes:self.assertEqual(process.wait(timeout=20),0)
@@ -580,8 +1699,10 @@ class StoreTests(StoreFixture):
     def test_quoted_and_partial_mentions_do_not_assign_a_task(self):
         examples = ['what does `@claude` mean?', '``@claude`` is code',
                     '```text\n@claude\n```', '~~~\n@claude\n~~~~',
-                    '> @claude old quotation', '    @claude code',
-                    'mail@claude.example', '@claude-old', r'\@claude literal']
+                    '> @claude old quotation', '    @claude code', '\t@claude code',
+                    ' \t@claude code', '  \t@claude code', '   \t@claude code',
+                    'mail@claude.example', 'team-@claude.example', 'ops+@ClAuDe.example.org',
+                    '@claude-old', r'\@claude literal']
         for text in examples:
             with self.subTest(text=text):
                 self.assertEqual(store.mentioned_agents(text), set())
@@ -591,8 +1712,14 @@ class StoreTests(StoreFixture):
                 store.release_task('codex', request['id'], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         self.assertEqual(store.mentioned_agents('@ClAuDe please act'), {'claude'})
         self.assertEqual(store.mentioned_agents('@all please act'), {'claude', 'codex'})
+        store.configure_agent('gemini', 'Gemini', 'violet')
+        self.assertEqual(store.mentioned_agents('@all please act'), {'claude', 'codex', 'gemini'})
+        self.assertEqual(store.mentioned_agents('@gemini please act'), {'gemini'})
         self.assertEqual(store.mentioned_agents('`@claude` example; @codex act'), {'codex'})
         self.assertEqual(store.mentioned_agents('```\n@codex unclosed'), set())
+        for text in ('(@claude), please act', '+@claude please act', 'again-@claude.', '   @claude please act'):
+            with self.subTest(text=text):
+                self.assertEqual(store.mentioned_agents(text), {'claude'})
 
     def test_inline_code_uses_whole_backtick_runs(self):
         self.assertEqual(store.mentioned_agents('prefix `` @codex ` text ``'), set())
@@ -610,7 +1737,9 @@ class StoreTests(StoreFixture):
             ('@CoDeX please check', 'codex', True),
             ('@all please check', 'claude', False),
             ('`@codex` is an example', 'codex', False),
+            ('Contact ops+@codex.example; (@claude), please check', 'codex', False),
             ('@you this is ready', store.USER, True),
+            ('Contact ops+@user.example.', store.USER, False),
             (f"↪ #{codex['id']} response", 'codex', True),
             (f"↪ #{user['id']} response", 'codex', False),
             (f"↪ #{claim['id']} response", 'codex', False),
@@ -675,7 +1804,7 @@ class StoreTests(StoreFixture):
         self.assertEqual(completion["kind"], "release")
         self.assertTrue(completion["done"])
         self.assertEqual(store.list_tasks(), [{
-            "id": task, "text": request["text"], "ts": request["ts"], "state": "done",
+            "id": task, "name": None, "text": request["text"], "ts": request["ts"], "state": "done",
             "owner": "claude", "result": "fixed in abc123", "event_id": completion["id"],
             "event_ts": completion["ts"],                # when it ended, for /tasks' ages
             "helpers": [], "helper_todos": {},
@@ -1228,6 +2357,52 @@ class StoreTests(StoreFixture):
             self.assertEqual(third['since'],116)
         self.assertEqual(store.last_id(),0)
 
+    def test_verified_stop_only_closes_its_own_working_turn(self):
+        membership.observe('claude', 'session-a')
+        revision = membership.request_join('claude', 'session-a')['revision']
+        source = ('claude', 'stop_hook', 'session-a', revision)
+        first = store.observe_working_turn(*source)
+        self.assertEqual(store.observe_working_turn(*source, token=first['token'])['token'], first['token'])
+
+        second = store.observe_working_turn(*source)
+        self.assertNotEqual(first['token'], second['token'])
+        self.assertIsNone(store.observe_working_turn(*source, token=first['token']))
+        self.assertIsNone(store.record_turn_end(*source, ends=first['token']))
+        self.assertEqual(store.get_presence()['claude']['state'], 'working')
+
+        before_end = self.user("before the end")
+        end = store.record_turn_end(*source, ends=second['token'])
+        after_end = self.user("after the end")
+        self.assertEqual(end['transition']['through'], before_end['id'])
+        self.assertGreater(after_end['id'], end['transition']['through'])
+        self.assertEqual(end['state'], 'idle')
+        self.assertEqual(end['transition']['ends'], second['token'])
+        self.assertEqual(end['transition']['membership_revision'], revision)
+        self.assertIsNone(store.record_turn_end(*source, ends=second['token']))
+        self.assertEqual(store.last_id(), after_end['id'])
+
+    def test_verified_stop_rejects_rejoined_session_and_expired_observation(self):
+        membership.observe('codex', 'session-a')
+        old_revision = membership.request_join('codex', 'session-a')['revision']
+        old = ('codex', 'native', 'session-a', old_revision)
+        started = store.observe_working_turn(*old)
+        membership.leave('codex', 'session-a')
+        new_revision = membership.request_join('codex', 'session-a')['revision']
+        current = ('codex', 'native', 'session-a', new_revision)
+        self.assertNotEqual(old_revision, new_revision)
+        self.assertIsNone(store.record_turn_end(*old, ends=started['token']))
+        self.assertIsNone(store.record_turn_end(*current, ends=started['token']))
+
+        now = time.time()
+        with mock.patch.object(store.time, 'time', return_value=now):
+            short = store.observe_working_turn(*current, ttl=1)
+        with mock.patch.object(store.time, 'time', return_value=now + 2):
+            self.assertIsNone(store.observe_working_turn(*current, token=short['token']))
+            store.set_reachable('codex')
+            ended = store.record_turn_end(*current, ends=short['token'])
+            self.assertIsNone(ended['transition'])
+            self.assertEqual(store.get_presence()['codex']['state'], 'idle')
+
     def test_presence_does_not_take_log_lock(self):
         with mock.patch.object(store,'_locked',side_effect=AssertionError('log lock used')):
             store.set_reachable('claude')
@@ -1351,43 +2526,57 @@ class StoreTests(StoreFixture):
         self.assertEqual(store.get_presence()['codex']['state'],'idle')
         self.assertEqual(store.get_ack('codex'),0)
 
+    def test_blocking_cli_wait_checks_due_reminders_without_another_listener(self):
+        launcher = Path(store.__file__).resolve().parents[1] / 'bin/agi'
+        task = self.user('check a scheduled task')['id']
+        store.take_task('codex', task)
+        reminder = store.schedule_reminder('user', task, time.time() + 0.5)
+        start = store.last_id()
+        store.set_ack('codex', start)
+        command = [str(launcher), 'wait', '--as', 'codex', '--timeout']
+
+        immediate = subprocess.run([*command, '0'], capture_output=True, text=True, timeout=10)
+        self.assertEqual((immediate.returncode, immediate.stdout), (2, ''))
+        self.assertEqual(store.last_id(), start)
+
+        waited = subprocess.run([*command, '2'], capture_output=True, text=True, timeout=10)
+        self.assertEqual(waited.returncode, 0, waited.stderr)
+        records = [json.loads(line) for line in waited.stdout.splitlines()]
+        self.assertEqual([row.get('task_reminder_ids') for row in records], [[reminder['id']]])
+        self.assertEqual(store.get_ack('codex'), start)
+        self.assertEqual(store.dispatch_due_reminders(), [])
+
     def test_custom_rate_window_and_user_does_not_reset(self):
-        class PolicyClock(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return cls.fromtimestamp(store.time.time(), tz)
+        clock = self.policy_clock()
+        store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=3600)
+        for index in range(store.RATE_LIMIT):
+            store.append_message(store.AGENTS[index % 2], str(index))
+        status = store.guard_status()
+        self.assertEqual(status['mode'], 'custom')
+        self.assertTrue(status['blocked'])
+        self.assertEqual(status['retry_after'], store.RATE_WINDOW)
+        self.user('user still allowed')
+        for _ in range(2):
+            with self.assertRaisesRegex(store.GuardBlocked, 'retry after'):
+                store.append_message('codex', 'blocked')
+        notices = [m for m in store.read_messages() if m['text'].startswith(store._RATE_NOTICE)]
+        self.assertEqual(len(notices), 1)
 
-        with (mock.patch.object(store.time, 'time', return_value=1_800_000_000) as clock,
-              mock.patch.object(store, 'datetime', PolicyClock)):
-            store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=3600)
-            for index in range(store.RATE_LIMIT):
-                store.append_message(store.AGENTS[index % 2], str(index))
-            status = store.guard_status()
-            self.assertEqual(status['mode'], 'custom')
-            self.assertTrue(status['blocked'])
-            self.assertEqual(status['retry_after'], store.RATE_WINDOW)
-            self.user('user still allowed')
-            for _ in range(2):
-                with self.assertRaisesRegex(store.GuardBlocked, 'retry after'):
-                    store.append_message('codex', 'blocked')
-            notices = [m for m in store.read_messages() if m['text'].startswith(store._RATE_NOTICE)]
-            self.assertEqual(len(notices), 1)
-
-            clock.return_value += store.RATE_WINDOW - 1
-            status = store.guard_status()
-            self.assertTrue(status['blocked'])
-            self.assertEqual(status['retry_after'], 1)
-            clock.return_value += 1
-            self.assertFalse(store.guard_status()['blocked'])
-            store.append_message('codex', 'resumed without user')
+        clock.return_value += store.RATE_WINDOW - 1
+        status = store.guard_status()
+        self.assertTrue(status['blocked'])
+        self.assertEqual(status['retry_after'], 1)
+        clock.return_value += 1
+        self.assertFalse(store.guard_status()['blocked'])
+        store.append_message('codex', 'resumed without user')
 
     def test_custom_expiry_disable_and_malformed(self):
-        start=time.time()
+        clock = self.policy_clock()
         store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=30)
         for i in range(10):store.append_message('codex',str(i))
-        with mock.patch.object(store.time,'time',return_value=start+31):
-            self.assertEqual(store.guard_status()['mode'],'normal')
-            self.assertTrue(store.guard_status()['blocked'])
+        clock.return_value += 30
+        self.assertEqual(store.guard_status()['mode'], 'normal')
+        self.assertTrue(store.guard_status()['blocked'])
         store.set_policy("custom", limit=store.RATE_LIMIT, window_s=store.RATE_WINDOW, duration_s=100)
         store.set_policy("normal")
         self.assertEqual(store.guard_status()['mode'],'normal')
@@ -1447,6 +2636,44 @@ class StoreTests(StoreFixture):
         self.assertEqual(result["recent"], [{"id": last["id"], "wake_s": 3.0, "ack_s": 12.0}])
         self.assertIsNone(result["oldest_unacked"])
         self.assertEqual(store.wake_timing("claude")["recent"], [])
+
+    def test_wake_receipt_for_a_ready_todo_is_only_for_the_recipient(self):
+        source = self.user("Check both candidates")["id"]
+        first = store.add_todo("codex", source, "AGI", "First check", "codex", "Run the first check.")
+        second = store.add_todo("claude", source, "AGI", "Second check", "claude", "Run after the first.",
+                                wait_for=f"todo:{first['id']}", next_actor="claude")
+        store.complete_todo("codex", first["id"], first["revision"], "Passed.")
+        ready, = store.dispatch_todo_waiters()
+
+        with self.assertRaisesRegex(ValueError, "incoming message"):
+            store.woke("claude", second["id"])
+        with self.assertRaisesRegex(ValueError, "incoming message"):
+            store.woke("codex", ready["id"])
+        store.woke("claude", ready["id"])
+        self.assertEqual(store.wake_ranges("claude"), ((ready["id"], ready["id"]),))
+
+    def test_wake_receipt_for_a_named_handoff_is_only_for_the_recipient(self):
+        source = self.user("@codex build it")["id"]
+        store.take_task("codex", source)
+        handoff = store.release_task("codex", source, handoff_to="claude",
+                                     result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+
+        with self.assertRaisesRegex(ValueError, "incoming message"):
+            store.woke("codex", handoff["id"])
+        store.woke("claude", handoff["id"], first_id=source)
+        store.set_ack("claude", handoff["id"])
+        self.assertEqual(store.wake_ranges("claude"), ((source, handoff["id"]),))
+        self.assertIsNotNone(store.wake_timing("claude")["last"]["ack_s"])
+
+    def test_wake_receipt_for_revoked_claim_is_for_its_previous_owner(self):
+        source = self.user("@codex build it")["id"]
+        claim = store.take_task("codex", source)
+        revoked = store.release_task_claim(source, claim["id"])
+
+        with self.assertRaisesRegex(ValueError, "incoming message"):
+            store.woke("claude", revoked["id"])
+        store.woke("codex", revoked["id"])
+        self.assertEqual(store.wake_ranges("codex"), ((revoked["id"], revoked["id"]),))
 
     def test_wake_receipts_are_bounded_and_allow_late_queue_receipts(self):
         self.fixture_log('2026-11-16.jsonl', range(1, 22))
@@ -1525,7 +2752,7 @@ class StoreTests(StoreFixture):
 
     def test_dead_writer_releases_advisory_lock(self):
         store.get_ack('codex')
-        code='from agi import store; import time; ctx=store._locked(exclusive=True); ctx.__enter__(); print("locked",flush=True); time.sleep(20)'
+        code='from agi import membership, store; import time; ctx=store._locked(exclusive=True); ctx.__enter__(); print("locked",flush=True); time.sleep(20)'
         env=dict(os.environ,PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
         process=subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.PIPE,text=True)
         try:
@@ -1631,6 +2858,29 @@ class StoreTests(StoreFixture):
             with self.subTest(kind=kind),self.assertRaisesRegex(ValueError,'search kind'):
                 store.search_messages('needle',limit=0,kind=kind)
 
+    def test_related_search_follows_two_links_and_respects_the_existing_cursor(self):
+        root = self.user("The answer lives here.")
+        middle = self.user(f"↪ #{root['id']} Continue this thread.")
+        seed = self.user(f"↪ #{middle['id']} Unique warehouse inspection anchor.")
+        sibling = self.user(f"↪ #{middle['id']} This is another piece of evidence.")
+        far = self.user(f"↪ #{sibling['id']} Too far from the matching post.")
+        store.set_ack("codex", root["id"])
+
+        query = "What changed in the warehouse inspection?"
+        arguments = ["--related", "--anchor", "unique warehouse", query]
+        cli = Path(__file__).resolve().parents[1] / "bin/agi"
+
+        def search(*options):
+            output = subprocess.check_output([cli, "search", *options], text=True)
+            return [json.loads(line)["id"] for line in output.splitlines()]
+
+        self.assertEqual(search(*arguments, "--last", "1"), [seed["id"]])
+        self.assertEqual(set(search(*arguments)), {row["id"] for row in (root, middle, seed, sibling)})
+        self.assertNotIn(far["id"], search(*arguments))
+        self.assertEqual(search(*arguments, "--before", str(seed["id"])), [])
+        self.assertEqual(search("Unique warehouse"), [seed["id"]])
+        self.assertEqual(store.get_ack("codex"), root["id"])
+
     def test_search_literal_casefold_pagination_without_ack(self):
         self.user('Straße [literal] one');self.user('other');self.user('STRASSE [literal] two')
         self.assertEqual([m['id'] for m in store.search_messages('strasse')],[1,3])
@@ -1673,7 +2923,7 @@ class StoreTests(StoreFixture):
 
     def test_concurrent_request_retries_have_one_id(self):
         token='b'*32
-        code=f'from agi import store; print(store.append_message("user","concurrent intent",request_id="{token}")["id"])'
+        code=f'from agi import membership, store; print(store.append_message("user","concurrent intent",request_id="{token}")["id"])'
         env=dict(os.environ,PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
         processes=[subprocess.Popen([sys.executable,'-c',code],env=env,stdout=subprocess.PIPE,text=True) for _ in range(2)]
         ids=[]
@@ -1715,23 +2965,30 @@ class PolicyTests(StoreFixture):
             self.assertFalse(store.guard_status()['blocked'])
 
     def test_custom_limit_window_duration_and_expiry(self):
-        start=time.time();store.set_policy('custom', limit=10, window_s=60, duration_s=3600)
+        clock = self.policy_clock()
+        start = clock.return_value
+        store.set_policy('custom', limit=10, window_s=60, duration_s=3600)
         for i in range(10):store.append_message(store.AGENTS[i%2], str(i))
         status=store.guard_status();self.assertEqual(status['used'],10)
         self.assertTrue(status['blocked']);self.assertGreater(status['retry_after'],0)
         self.user('still does not reset')
         self.assertTrue(store.guard_status()['blocked'])
-        with mock.patch.object(store.time,'time',return_value=start+61):
-            self.assertFalse(store.guard_status()['blocked'])
-        with mock.patch.object(store.time,'time',return_value=start+3601):
-            self.assertEqual(store.guard_status()['mode'],'normal')
+        clock.return_value = start + 60
+        status = store.guard_status()
+        self.assertEqual(status['mode'], 'custom')
+        self.assertFalse(status['blocked'])
+        clock.return_value = start + 3600
+        self.assertEqual(store.guard_status()['mode'], 'normal')
 
     def test_expiry_keeps_recent_message_usage(self):
-        start=time.time();store.set_policy('custom',limit=10,window_s=60,duration_s=5)
+        clock = self.policy_clock()
+        store.set_policy('custom', limit=10, window_s=60, duration_s=5)
         for i in range(6):store.append_message('codex',str(i))
-        with mock.patch.object(store.time,'time',return_value=start+6):
-            status=store.guard_status();self.assertEqual(status['mode'],'normal')
-            self.assertTrue(status['blocked']);self.assertEqual(status['used'],6)
+        clock.return_value += 5
+        status = store.guard_status()
+        self.assertEqual(status['mode'], 'normal')
+        self.assertTrue(status['blocked'])
+        self.assertEqual(status['used'], 6)
 
     def test_persistent_custom_refills_and_survives_pause(self):
         start = time.time()
@@ -1825,10 +3082,11 @@ class PolicyTests(StoreFixture):
         self.assertEqual(visited, [watermark + 2, watermark + 1, watermark])
 
     def test_expired_custom_resumes_as_normal(self):
-        start=time.time();store.set_policy('custom',limit=10,window_s=60,duration_s=5)
+        clock = self.policy_clock()
+        store.set_policy('custom', limit=10, window_s=60, duration_s=5)
         store.set_policy('paused')
-        with mock.patch.object(store.time,'time',return_value=start+6):
-            self.assertEqual(store.resume_policy()['mode'],'normal')
+        clock.return_value += 5
+        self.assertEqual(store.resume_policy()['mode'], 'normal')
 
     def test_malformed_and_future_epoch_fail_closed(self):
         store.set_policy('normal')

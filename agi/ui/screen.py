@@ -10,18 +10,67 @@ import textwrap
 import time
 from collections import deque
 
-from agi import store, ui_state, updates
+from agi import gates, store, ui_state, updates
 from agi.ui import composer
 from agi.ui.composer import QUIT_WINDOW, Composer
-from agi.ui import pixbuf, sound
+from agi.ui import panel_style, pixbuf, sound
 from agi.ui.desktop import Desktop
 from agi.ui.render import RAIL_WIDTH, Renderer
-from agi.ui.text import ME, TASK, clean, fit
+from agi.ui.text import ME, TASK, clean, duration, fit
 
 
 HISTORY = 1000              # messages kept in memory
 STATUS_EVERY = 2            # seconds between presence/guard/latest-id refreshes (also the missed-wake bound)
 NOTE_SECONDS = 20           # transient notes clear after this, or on the next key
+
+
+# a finished run's word and row style: the gate says integrated or failed, a laptop check passed, failed or busy
+GATE_OUTCOMES = {"integrated": ("✓ Passed", "panel"), "passed": ("✓ Passed", "panel"),
+                 "failed": ("✗ Failed", "error"), "busy": ("– Busy", "dim")}
+
+NAMED_COLOURS = {"white": (255, 255, 255), "lightblue": (190, 225, 255), "blue": (106, 134, 242),
+                 "cyan": (95, 215, 215), "teal": (0, 175, 175), "green": (135, 215, 135), "yellow": (215, 175, 95),
+                 "orange": (255, 175, 95), "red": (255, 95, 95), "pink": (255, 135, 215), "magenta": (215, 95, 215),
+                 "violet": (175, 135, 255), "purple": (135, 95, 215), "grey": (178, 178, 178), "gray": (178, 178, 178)}
+
+
+def colour_rgb(value):
+    """A profile colour: one of NAMED_COLOURS or #rrggbb, as (r, g, b), or None."""
+    if isinstance(value, str) and len(value) == 7 and value.startswith("#"):
+        try:
+            return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
+        except ValueError:
+            return None
+    return NAMED_COLOURS.get(value)
+
+
+def luminance(rgb):
+    return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255
+
+
+def nearest_256(rgb):
+    """The nearest xterm-256 colour: the 6×6×6 cube or the grey ramp."""
+    levels = (0, 95, 135, 175, 215, 255)
+    cube = [min(range(6), key=lambda i: abs(levels[i] - channel)) for channel in rgb]
+    best = (16 + 36 * cube[0] + 6 * cube[1] + cube[2], tuple(levels[i] for i in cube))
+    grey = min(range(24), key=lambda i: abs(8 + 10 * i - sum(rgb) / 3))
+    candidates = [best, (232 + grey, (8 + 10 * grey,) * 3)]
+    return min(candidates, key=lambda item: sum((a - b) ** 2 for a, b in zip(item[1], rgb)))[0]
+
+
+def nearest_8(rgb):
+    basic = {curses.COLOR_RED: (205, 0, 0), curses.COLOR_GREEN: (0, 205, 0), curses.COLOR_YELLOW: (205, 205, 0),
+             curses.COLOR_BLUE: (0, 0, 238), curses.COLOR_MAGENTA: (205, 0, 205), curses.COLOR_CYAN: (0, 205, 205),
+             curses.COLOR_WHITE: (229, 229, 229)}
+    return min(basic, key=lambda colour: sum((a - b) ** 2 for a, b in zip(basic[colour], rgb)))
+
+
+class Attrs(dict):
+    """The screen's styles. A sender or @mention with no style of its own (any configured participant beyond the
+    built-in names) takes the shared participant style instead of failing the draw (#22619)."""
+
+    def __missing__(self, key):
+        return self["participant_mention"] if str(key).endswith("_mention") else self["participant"]
 
 
 class Writer(threading.Thread):
@@ -65,6 +114,8 @@ class Screen(Renderer, Composer):
         self.tasks = {}             # user message id -> [(claim | release | done, agent, ts)] from task records
         self.task_list = None       # /tasks: store.list_tasks() from the status thread, over the whole log
         self.todo_list = None       # /todo: the open commitments (docs/Todo.md)
+        self.todo_filter = None     # /todo's find field (Ctrl+F), None when closed (T6712)
+        self.todo_history = {}      # an opened to-do's history from the store, read once it opens (T6712)
         self.todo_all = None        # every to-do, done ones too, so a clicked T number opens whatever it is
         self.board = None           # the notes /tasks or /todo put up: refreshed with each status pass while shown
         self.board_kind = "tasks"
@@ -95,7 +146,7 @@ class Screen(Renderer, Composer):
         self.force_quit = False     # quit anyway: the unsaved text is printed on exit
         self.unsaved = ""           # text that a forced quit left neither sent nor saved
         self.cache = {}             # message id -> rows, valid for self.cache_width
-        self.cache_width = None
+        self.cache_width = self.cache_day = None
         self.last_id = 0
         self.guard = {"mode": None}         # filled by the status thread; the footer says "checking mode…" until then
         self.retry_deadline = None          # monotonic time a rate refusal ends, for the countdown
@@ -137,19 +188,23 @@ class Screen(Renderer, Composer):
 
     def _colors(self):
         A = curses
-        self.attr = {"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
+        self.attr = Attrs({"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
                      "error": A.A_BOLD, "admin": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
                      "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
-                     "found": A.A_REVERSE, "sending": A.A_DIM, "quote": A.A_DIM}
+                     "found": A.A_REVERSE, "sending": A.A_DIM, "quote": A.A_DIM, "panel": 0, "raised": 0,
+                     "p_rule": A.A_DIM | A.A_BOLD, "ok": A.A_BOLD, "warn": A.A_BOLD,
+                     "participant": A.A_BOLD, "participant_mention": 0})
         self.on_band = {}                   # colour pair -> the same colour on your messages' band
         if os.environ.get("NO_COLOR") or not curses.has_colors():
             return
         curses.use_default_colors()
         rich = curses.COLORS >= 256
         light = os.environ.get("AGI_THEME") == "light"   # set by app.detect_theme() unless the user chose
+        # your green: a fixed index like the agents' colours, so 256-colour terminals use the same one, as captures do
+        # (the user, #6274 "1a"): 157 is the nearest of 256 to the brand's #a3f0b8 on dark, 28 on light
         palette = {"user": (28 if light else 157) if rich else curses.COLOR_GREEN,
                    "claude": (166 if light else 173) if rich else curses.COLOR_YELLOW,
-                   # The brand's blue is #6a86f2 on dark and #1f5ae6 on light, approximated in 256 colours.
+                   # the brand's blue (the user, #5432, #5579): #6a86f2 on dark, #1f5ae6 on light, nearest of 256
                    "codex": (26 if light else 69) if rich else curses.COLOR_BLUE,
                    "error": curses.COLOR_RED,
                    # the admin's muted amber; with few colours cyan, which the other names don't use
@@ -157,6 +212,16 @@ class Screen(Renderer, Composer):
         for number, (name, color) in enumerate(palette.items(), 1):
             curses.init_pair(number, color, -1)
             self.attr[name] |= curses.color_pair(number)
+        # any other configured participant (a second Claude, Gemini, ...): one shared colour until the registry gives
+        # it its own; a magenta the built-in names don't use (#22590, #22619)
+        self.participant_pairs = [6, 7]
+        curses.init_pair(6, (127 if light else 176) if rich else curses.COLOR_MAGENTA, -1)
+        self.attr["participant"] |= curses.color_pair(6)
+        curses.init_pair(7, (96 if light else 182) if rich else curses.COLOR_MAGENTA, -1)
+        self.attr["participant_mention"] = curses.color_pair(7)
+        self._participant_colours(rich, light)
+        self.attr["ok"], self.attr["warn"] = self.attr["user"], self.attr["admin"]   # your green, the admin's amber:
+                                                                                      # done marks, counts left
         curses.init_pair(10, (25 if light else 110) if rich else curses.COLOR_CYAN, -1)
         if rich:                            # /find matches: dark text on yellow, readable in both themes
             curses.init_pair(11, 16, 220)
@@ -175,10 +240,43 @@ class Screen(Renderer, Composer):
         for number, (name, color) in enumerate(soft.items(), 12):
             curses.init_pair(number, color, -1)
             self.attr[f"{name}_mention"] = curses.color_pair(number)
+        self.attr.update({"panel": 0, "p_rule": self.attr["rule"] | A.A_BOLD, "raised": 0})   # without 256 colours
+        if rich and curses.COLOR_PAIRS > 50:     # the rail's band (B, #10785): the same tint as your messages' band
+            curses.init_pair(44, -1, 254 if light else 236)   # 8-colour terminals keep a ruled rail instead
+            self.attr["raised"] = curses.color_pair(44)
         if rich and curses.COLOR_PAIRS > 40:   # every coloured style on the band keeps the band behind it: a pair
-            for pair in (1, 2, 3, 4, 5, 10, 12, 13, 14):   # with the default background punched a dark hole there
+            band_pairs = (*range(1, 6), 10, 12, 13, 14)
+            for pair in band_pairs:
                 curses.init_pair(20 + pair, curses.pair_content(pair)[0], band)
                 self.on_band[pair] = 20 + pair
+            for pair in self.participant_pairs:
+                twin = 20 + pair if pair < 10 else 100 + pair
+                if twin < curses.COLOR_PAIRS:
+                    curses.init_pair(twin, curses.pair_content(pair)[0], band)
+                    self.on_band[pair] = twin
+
+    def _participant_colours(self, rich, light):
+        """Each configured participant beyond the built-in names in the colour its profile names (#22662): a name or
+        #rrggbb, matched to the nearest terminal colour. A colour too pale for a light background is darkened there."""
+        try:
+            profiles = store.agent_profiles()
+        except (OSError, ValueError):
+            return                          # the shared participant style stays
+        pair = 50
+        for agent, profile in profiles.items():
+            if agent in ("claude", "codex") or pair + 1 >= curses.COLOR_PAIRS:
+                continue
+            rgb = colour_rgb(profile.get("colour", ""))
+            if rgb is None:
+                continue
+            if light and luminance(rgb) > 0.55:
+                rgb = tuple(channel * 0.45 for channel in rgb)
+            soft = tuple(channel + (255 - channel) * (0.3 if not light else 0) for channel in rgb)
+            for number, (name, value) in enumerate(((agent, rgb), (f"{agent}_mention", soft)), pair):
+                curses.init_pair(number, nearest_256(value) if rich else nearest_8(value), -1)
+                self.attr[name] = curses.color_pair(number) | (curses.A_BOLD if name == agent else 0)
+                self.participant_pairs.append(number)
+            pair += 2
 
     # -- data -------------------------------------------------------------
 
@@ -194,6 +292,8 @@ class Screen(Renderer, Composer):
         anchor = self._view_anchor() if not initial and new and self.scroll and self.view is None else None
         for message in new:
             self._add(message)
+            if "removal_of" in message:     # housekeeping, not news: no unread mark, no bell (Codex, #10642)
+                continue
             if not initial and message["sender"] != store.USER:
                 if self.scroll or self.view is not None:
                     self.unseen[message["id"]] = message["sender"]
@@ -241,7 +341,42 @@ class Screen(Renderer, Composer):
                 return
             below += len(block)
 
+    def _forget(self, number):
+        """A message removed for good (T6551): its words leave this screen too: the row is read again as the store
+        now has it, rows quoting it redraw, and it leaves the input history."""
+        found = store.read_messages(number - 1, limit=1)
+        fresh = found[0] if found and found[0]["id"] == number else None
+        old = self.by_id.get(number)
+        old_texts = {old["text"]} if old else set()
+        posted = getattr(self, "posted", {})
+        if number in posted:                # your own post, even after it left the window: Up can't bring it back
+            old_texts.add(posted.pop(number))
+        saved = [view for view, _ in getattr(self, "jumped_from", ())]
+        views = [self.messages, *(view for view in [getattr(self, "view", None), *saved] if view)]
+        for view in views:                  # the chat, a jump's history view and the ones Tab goes back to
+            for index, message in enumerate(view):
+                if message["id"] == number:
+                    old_texts.add(message["text"])
+                    view[index] = fresh or dict(message, text="(removed)", attachments=[])
+        if old is not None:
+            self.by_id[number] = fresh or dict(old, text="(removed)", attachments=[])
+        self.cache.pop(number, None)
+        for view in views:                  # a reply's preview of it, linked or only by its ↪ prefix, read by the
+            for message in view:            # store's own rule (↪ #00101 is #101; Codex, #10649)
+                linked = store._REPLY_PREFIX.match(message["text"])
+                if message.get("reply_to") == number or (linked and int(linked[1]) == number):
+                    self.cache.pop(message["id"], None)
+        tag = f"#{number} "                 # a /find list showing its words
+        self.notes = [(f"#{number} (removed)", kind, until) if text.startswith(tag) else (text, kind, until)
+                      for text, kind, until in self.notes]
+        self.history = [text for text in self.history if text not in old_texts]
+        if self.history_pos is not None and self.draft in old_texts:   # recalled into the box: it goes too
+            self.draft, self.cursor = "", 0
+        self.history_pos = None
+
     def _add(self, message):
+        if "removal_of" in message:
+            self._forget(message["removal_of"])
         if len(self.messages) >= HISTORY:
             old = self.messages.popleft()
             self.by_id.pop(old["id"], None)
@@ -252,6 +387,9 @@ class Screen(Renderer, Composer):
         if kind == "msg" and sender == store.USER:
             self.refused = False
             self.history.append(text)
+            if not hasattr(self, "posted"):
+                self.posted = {}
+            self.posted[message["id"]] = text   # which post each history entry came from (T6551)
         elif self._is_refusal(message):
             self.refused = True
         task = TASK.match(text) if kind in ("claim", "release") else None
@@ -359,6 +497,11 @@ class Screen(Renderer, Composer):
                 continue
             if kind == "todo-next":
                 self.next_todo_result(result, error)
+                continue
+            if kind == "todo-history":      # an opened to-do's saved history (Codex, #10920)
+                if error is None:
+                    item_id, records = result
+                    self.todo_history[item_id] = records
                 continue
             if kind == "todo-check":
                 self.note(f"Not saved · {error}" if error else result, "error" if error else "dim")
@@ -495,12 +638,15 @@ class Screen(Renderer, Composer):
         self.set_guard(guard)
         self.claims, self.presence, self.task_list, self.todo_all = claims, presence, tasks, todos
         self.todo_list = None if todos is None else [todo for todo in todos if todo["result"] is None]
+        if self.todo_focus == 0 and self.todo_list and self.todo_filter is None:   # /todo opened before the list
+            items = [todo["id"] for _, _, todo in self.todo_entries() if todo]     # came: its first row (#10931)
+            self.todo_focus = items[0] if items else 0
         self.acks, self.wakes = acks, wakes
         changed = (guard, claims, presence, tasks, todos, acks, wakes) != before
         if (acks, wakes) != before[5:]:     # read marks move
             self.update_marks()
         if changed and self.board and self.notes == self.board:   # still showing a board (by value: the notes
-            self.show_board(self.board_kind)                      # list is rebuilt on every draw): keep it current
+            self.show_board(self.board_kind, fresh=False)         # list is rebuilt on every draw): keep it current
         if latest > self.last_id:           # a wake was missed: catch up now instead of on the next key
             try:
                 self.refresh_data()
@@ -520,7 +666,7 @@ class Screen(Renderer, Composer):
             self.note("No release notes for this version.")
             return
         width = max(20, self.win.getmaxyx()[1] - (RAIL_WIDTH + 1 if self.rail_shown else 0) - 4)
-        rows = [(f"AGI {release['version']} · {release['date']} · Esc closes", "key")]
+        rows = []
         items = []                          # the changelog wraps its own lines: each bullet joined back first
         for line in release["markdown"].splitlines():
             bare = line.strip()
@@ -533,7 +679,8 @@ class Screen(Renderer, Composer):
                 rows.append((item.lstrip("# "), "key"))
                 continue
             rows += [(text, "dim") for text in textwrap.wrap(item, width, subsequent_indent="  ")] or [("", "dim")]
-        self.notes = self.release_board = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
+        self.show_read("whatsnew", f"AGI {release['version']} · {release['date']}", rows)
+        self.release_board = self.notes
         self.acknowledge_release(release["version"])
 
     def acknowledge_release(self, version=None):
@@ -546,7 +693,8 @@ class Screen(Renderer, Composer):
                 self.note(f"Couldn't record that you've read it: {error}", "error")
 
     def show_decisions(self):
-        """Show marked questions, their selections and links to the original answers."""
+        """/decisions (T4178): each marked question, newest first, with the picks and where they were given, so
+        the user's own words, qualifiers included, are a click away; an unclear answer says it needs a look."""
         try:
             records = store.list_decisions()
         except (OSError, ValueError) as error:
@@ -555,8 +703,9 @@ class Screen(Renderer, Composer):
         if not records:
             self.note("No marked questions yet: an agent marks one with its choices (1a, 1b, …).")
             return
-        rows = [("Decisions · newest first · ✎ you added words · click a # to read them · Esc closes", "key")]
+        rows, opens = [], {}                # ↑↓ choose a question, Enter goes to it (T6712)
         for record in sorted(records, key=lambda record: -record["question_id"]):
+            opens[len(rows)] = (record["question_id"], self.go_to)
             picks = sorted(record["selections"].items(), key=lambda pick: int(pick[0]))
             chosen = " ".join(pick["choice"] + ("✎" if pick["qualified"] else "") for _, pick in picks)
             asked = sorted({code[:-1] for code in record["choices"]}, key=int)
@@ -574,7 +723,8 @@ class Screen(Renderer, Composer):
             if question:
                 plain = re.sub(r"\*\*|`", "", " ".join(clean(question["text"]).split()))
                 rows.append(("  " + plain[:200], "dim"))
-        self.notes = self.decision_board = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
+        self.show_read("decisions", "Decisions · newest first · ✎ you added words", rows, opens)
+        self.decision_board = self.notes
 
     def show_found(self, query, before=None, below=False):
         """/find (#6054): the matches as a list, each a click away (Tab returns to where you were). `below`: under
@@ -649,19 +799,61 @@ class Screen(Renderer, Composer):
         self.gate_snapshot = snapshot
         if not self.gates_visible():
             return rail
-        rows = []
+        rows = [("── Gates · ↑↓ choose · Enter opens · Esc closes ", "rule", composer.UNTIL_KEY)]   # title, keys (T6712)
         for project, stage, owner, queued in snapshot or ():
-            line = " · ".join((project, stage, *filter(None, owner)))
+            # a word per state; the branch and receipt are in the opened detail (Codex, #10970)
+            what = ("– Idle" if stage == "Idle" else "? Unknown" if stage == "Status unavailable"
+                    else "● Running" if project == gates.LAPTOP else f"● Running · {stage.lower()}")
+            line = f"{project}\t{what}"
+            rows.append((line, "panel" if stage == "Idle" else "key", composer.UNTIL_KEY))
             if queued:
-                names = ", ".join(queued[:2])
-                extra = f" +{len(queued) - 2}" if len(queued) > 2 else ""
-                line += f" · waiting {names}{extra}"
-            rows.append((line, "dim", composer.UNTIL_KEY))
-        if not rows:
+                rows.append((f"  Queued\t{len(queued)} waiting", "dim", composer.UNTIL_KEY))
+        last = {}                           # each project's latest finished run, from its receipt (Codex, ff2b4ae)
+        for run in getattr(self, "gate_receipts", None) or ():
+            if run["project"] not in last or run["finished_at"] > last[run["project"]]["finished_at"]:
+                last[run["project"]] = run
+        if last:
+            rows.append(("Last runs", "dim", composer.UNTIL_KEY))
+            for project, run in sorted(last.items()):
+                word, kind = GATE_OUTCOMES.get(run["outcome"], GATE_OUTCOMES["failed"])
+                when = panel_style.friendly(run["finished_at"])
+                rows.append((f"{project}\t{word} · {when}", kind, composer.UNTIL_KEY))
+        if len(rows) == 1:
             rows.append(("Integration status unavailable", "dim", composer.UNTIL_KEY))
         changed = rows != self.gate_board
         self.notes = self.gate_board = rows
+        projects = {project: (stage, owner, queued) for project, stage, owner, queued in snapshot or ()}
+        live_end = next((at for at, row in enumerate(rows) if row[0] == "Last runs"), len(rows))   # live rows only
+        self.row_actions = {index: functools.partial(self.open_gate, text.split("\t", 1)[0], projects[text.split("\t", 1)[0]], last.get(text.split("\t", 1)[0]))
+                            for index, (text, kind, _) in enumerate(rows[:live_end])
+                            if "\t" in text and text.split("\t", 1)[0] in projects}
+        if self.pick not in self.row_actions:   # ↑↓ choose a project, Enter opens its gate (Codex, #10922)
+            self.start_pick(1)
         return changed
+
+    def open_gate(self, project, live, run):
+        """One project's gate in a box: now, the branch in it, who's next, and its last run (T6712, Codex #10922)."""
+        stage, owner, queued = live
+        laptop = project == gates.LAPTOP        # its detail is (branch, filter, agent, since), not (branch, revision)
+        branch, revision = (tuple(owner) + ("", "", "", None))[:2]
+        lines = [("Idle" if stage == "Idle" else "Running" if laptop else f"Running · {stage}", "dim"), ("", "panel")]
+        fields = [("Now", stage)]
+        if branch:
+            fields.append(("Branch", branch + (f" {revision}" if revision and not laptop else "")))
+        if laptop and branch:
+            agent, since = (tuple(owner) + ("", "", "", None))[2:4]
+            fields += [("Filter", revision or "workspace")]
+            fields += [("Agent", agent)] * bool(agent)
+            fields += [("Since", panel_style.friendly(since))] * (since is not None)
+        fields.append(("Next", ", ".join(queued) if queued else "nobody waiting"))
+        if run:
+            fields.append(("Last", GATE_OUTCOMES.get(run["outcome"], GATE_OUTCOMES["failed"])[0][2:].lower()
+                           + f" · {panel_style.friendly(run['finished_at'])} · took {duration(run['duration'])}"))
+            fields.append(("Of", run["branch"] + (f" {run['commit'][:9]}" if run.get("commit") else "")))
+        for label, text in fields:
+            lines += panel_style.field_rows(label, text, self.chat_width() - 6)
+        self.pick, self.row_actions = None, {}   # a board to read: PgDn scrolls the receipt, Esc closes (#11008)
+        self.show_read("gate", "Laptop checks" if laptop else f"{project} gate", lines)
 
     def set_guard(self, guard):
         """Store a guard status. A blocked rate mode with a positive retry gets a deadline to count down to;

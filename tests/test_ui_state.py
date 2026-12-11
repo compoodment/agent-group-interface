@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import store, ui_state
 
-SCRATCH = os.environ.get('AGI_SCRATCH')
+SCRATCH = os.environ.get("AGI_SCRATCH")
 
 
 class UIStateTests(unittest.TestCase):
@@ -26,6 +26,21 @@ class UIStateTests(unittest.TestCase):
     def tearDown(self):
         self.environment.stop()
         self.folder.cleanup()
+
+    def test_settings_save_together_only_when_unchanged_since_read(self):
+        # T6712 (Codex, #10983): a staged edit must not overwrite a change made elsewhere meanwhile
+        from agi import ui_state
+        importlib.reload(ui_state)
+        before = ui_state.user_settings()
+        ui_state.set_user_settings({"mouse": False, "idle_reminder": False},
+                                   {"mouse": before["mouse"], "idle_reminder": before["idle_reminder"]})
+        self.assertEqual((ui_state.user_settings()["mouse"], ui_state.user_settings()["idle_reminder"]), (False, False))
+        ui_state.set_user_setting("notifications", False)               # elsewhere
+        with self.assertRaises(ui_state.SettingsChanged) as raised:
+            ui_state.set_user_settings({"notifications": True, "mouse": True},
+                                       {"notifications": True, "mouse": False})
+        self.assertEqual(raised.exception.now, {"notifications": False})
+        self.assertFalse(ui_state.user_settings()["mouse"])             # nothing of that save was written
 
     def test_recovery_preserves_chips_cursor_and_private_mode(self):
         marker = chr(ui_state.CHIP_FIRST + 3)

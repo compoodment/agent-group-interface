@@ -29,6 +29,7 @@ class CodexSession:
         codex_home = Path(os.environ.get('CODEX_HOME', str(Path.home() / '.codex')))
         self.path = socket_path or os.environ.get('AGI_CODEX_SOCKET') or codex_home / 'app-server-control/app-server-control.sock'
         self.timeout, self.sock, self.buffer, self.counter = timeout, None, b'', 0
+        self.workspace = None
 
     def close(self):
         if self.sock:
@@ -141,6 +142,7 @@ class CodexSession:
             state = thread['status']['type']
             if state not in ('active', 'idle', 'notLoaded'):
                 raise OSError('Codex session is not available: ' + str(state))
+            self.workspace = thread.get('cwd')
             return state
         except BaseException:
             self.close()

@@ -1,20 +1,25 @@
-"""Check explicitly named tags on the two public download repositories."""
+"""Check published tags in the public repositories configured for release reminders."""
 
 from functools import lru_cache
 import json
+import os
+import re
 import time
 from urllib.parse import quote
-from urllib.request import Request, urlopen
 
 
-REPOSITORIES = {"AGI": "compoodment/agent-group-interface", "ArtLab": "compoodment/Artlab"}
+from agi.release_assets import PROJECT
+
+
+SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*")
 POLL_SECONDS = 120
 MAX_RESPONSE = 128 * 1024
 
 
 @lru_cache(maxsize=64)
-def _published(project, tag, _interval):
-    repo = REPOSITORIES[project]
+def _published(repo, tag, _interval):
+    from urllib.request import Request, urlopen
+
     url = f"https://api.github.com/repos/{repo}/releases/tags/{quote(tag, safe='')}"
     request = Request(url, headers={"Accept": "application/vnd.github+json"})
     try:
@@ -30,4 +35,10 @@ def _published(project, tag, _interval):
 
 
 def published(project, tag):
-    return _published(project, tag, int(time.monotonic() // POLL_SECONDS))
+    configured = json.loads(os.environ.get("AGI_RELEASE_REPOSITORIES", "{}"))
+    if not isinstance(configured, dict) or any(
+        not isinstance(repo, str) or not SLUG.fullmatch(repo) for repo in configured.values()
+    ):
+        raise ValueError("AGI_RELEASE_REPOSITORIES must map projects to GitHub owner/repository names")
+    repo = configured.get(project, PROJECT if project == "AGI" else None)
+    return bool(repo and _published(repo, tag, int(time.monotonic() // POLL_SECONDS)))

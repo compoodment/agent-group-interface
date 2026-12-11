@@ -46,7 +46,7 @@ def main():
     candidate = Path(__file__).resolve().parents[1]/'agi/store.py'
     results = {}
     for count in (1000, 20000):
-        with tempfile.TemporaryDirectory(prefix='agi-bench-', dir=os.environ.get('AGI_SCRATCH')) as directory:
+        with tempfile.TemporaryDirectory(prefix='agi-bench-', dir=os.environ.get("AGI_SCRATCH")) as directory:
             os.environ['AGI_DATA'] = directory
             chat = Path(directory)/'chat'
             chat.mkdir()

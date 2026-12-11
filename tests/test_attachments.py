@@ -15,7 +15,7 @@ import zlib
 from agi import claude_channel, codex_mcp, png_attachment, store, ui_state
 
 
-SCRATCH = os.environ.get('AGI_SCRATCH')
+SCRATCH = os.environ.get("AGI_SCRATCH")
 
 
 def chunk(kind, data):

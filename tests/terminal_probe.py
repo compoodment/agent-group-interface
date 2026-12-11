@@ -17,7 +17,7 @@ import time
 
 # This probe checks terminal behavior. The integration latency test measures speed.
 STARTUP_TIMEOUT = 12
-SCRATCH = os.environ.get('AGI_SCRATCH')
+SCRATCH = os.environ.get("AGI_SCRATCH")
 
 
 class Probe:

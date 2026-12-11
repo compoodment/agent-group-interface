@@ -1,4 +1,6 @@
-"""Render the text-only admin participant and read marker from existing conversations."""
+"""What the chat screen shows about admin, read-only: whether a message reaches admin's inbox, and how far admin has
+read. Kept apart from admin's restricted entry point (admin_mentions, bin/admin-mentions), which imports these, so the
+screen runs in a tree without that entry point (T4669, for the public release); with no admin data it shows nothing."""
 
 import json
 

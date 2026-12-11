@@ -339,13 +339,14 @@ def _disconnect(command, **kwargs):
 
 def uninstall(*, check=False, yes=False):
     """Preview or remove this managed installation while preserving conversation data."""
-    from agi import connect
+    from agi import connect, startup
 
     prefix, bin_dir = _managed_install("uninstall")
     _uninstall_paths(prefix, bin_dir)
     print(f"Remove the managed AGI versions in {prefix / 'versions'}.")
     print(f"Remove {bin_dir / 'agi'} and {bin_dir / 'agi-mcp'}.")
     print("Remove only Claude Code and Codex registrations for this installation.")
+    print("Remove this installation's desktop login entry if it was enabled.")
     print("Conversation data and backups stay in place.")
     if check:
         return
@@ -393,4 +394,8 @@ def uninstall(*, check=False, yes=False):
             if bin_dir.is_dir():
                 store._sync_directory(bin_dir)
             store._sync_directory(prefix)
+    try:
+        startup.remove_install_entry(pointer / "bin" / "agi")
+    except (OSError, ValueError) as error:
+        print(f"Could not check the desktop login entry: {error}", file=sys.stderr)
     print("Uninstalled AGI.")

@@ -11,7 +11,7 @@ FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 REPOSITORIES = {
     "AGI": Path(os.environ.get("AGI_GATE_REPO") or Path(__file__).resolve().parents[1]).expanduser(),
     # The key is embedded in immutable reminder events.
-    "ArtLab": Path(repo).expanduser() if (repo := os.environ.get("ARTLAB_GATE_REPO")) else None,
+    "ArtLab": Path(os.environ["ARTLAB_GATE_REPO"]).expanduser() if os.environ.get("ARTLAB_GATE_REPO") else None,
 }
 
 

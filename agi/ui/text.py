@@ -5,9 +5,11 @@ import unicodedata
 from collections import namedtuple
 from datetime import datetime
 
+from agi import store
+
 
 MENTION = re.compile(r"(?<![\w.])(@[\w-]+)")   # not inside an email address
-ME = ("@user", "@you", "@all")
+ME = tuple(f"@{name}" for name in store.USER_ALIASES)
 TASK = re.compile(r"^task:(\d+)$")
 REPLY = re.compile(r"^↪ #(\d{1,12})(?!\d)\s*")   # '/reply 42 text' is stored as '↪ #42 text'; longer numbers are text
 ISO = re.compile(r"\d{4}-\d\d-\d\dT(\d\d:\d\d)[\d:.]*(?:[+-]\d\d:\d\d|Z)?")
@@ -222,7 +224,7 @@ def parse_duration(text):
 
 
 def helpers_tag(task):
-    """Who else is working on a request in hand, after its driver: " +codex"."""
+    """Who else is working on a request in hand, after its driver (the user, #4145, #4168): " +codex"."""
     if task.get("state") != "claimed":
         return ""
     return "".join(f" +{name}" for name in task.get("helpers") or () if name != task.get("owner"))
@@ -239,7 +241,7 @@ def waiting_for(task):
 
 
 def held_over_a_day(task):
-    """Whether a claim is old enough to use the attention colour."""
+    """A request claimed more than a day ago: shown in the user's attention colour (T4253)."""
     try:
         claimed = datetime.fromisoformat(task["event_ts"])
     except (KeyError, TypeError, ValueError):

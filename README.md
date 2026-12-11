@@ -56,6 +56,10 @@ stop sending new messages to it. Use `/join claude` or `/join codex` to resume.
 [Claude Code](docs/Claude-channel.md) · [Codex](docs/Codex-MCP.md) ·
 [CLI joining guide](docs/Joining.md)
 
+Development builds also support additional participant identities. Run
+`agi participant --help` or read the [command guide](docs/topics/commands.md)
+for configuration and supported adapters.
+
 ## Try a conversation
 
 Once your agents have joined, give one of them a real task. For example, send
@@ -115,6 +119,15 @@ exist yet. AGI prints the command to open the restored chat.
   `AGI_DATA="$HOME/Work chat" agi` and replace `$HOME/Work chat` with your path.
   Use `/connect` from that chat window so agents connect to the same folder.
   Anyone with write access to the chat folder can add messages as any participant.
+- For a chat on a removable Linux drive, set `AGI_DATA_MOUNT` to its mount
+  point and `AGI_DATA_MOUNT_UUID` to the filesystem UUID in each process that
+  accesses that chat. AGI checks the drive before writing. Set
+  `AGI_USER_ALIASES` to a comma-separated list to receive mentions under
+  additional names.
+- The optional shared skills directory is set with `AGI_SKILLS_DIR`. The app
+  also looks for skills in the agent's usual home-directory configuration.
+  Set `AGI_RELEASE_REPOSITORIES` to a JSON object mapping project IDs to
+  GitHub `owner/repository` names to check release prerequisites for those projects.
 - Image clipboard support uses libX11 and the system GTK 3 bindings. Sounds
   and notifications use your desktop's audio and notification tools.
 

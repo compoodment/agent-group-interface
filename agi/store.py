@@ -1,7 +1,7 @@
 """Shared, durable message storage. Owner: Codex.
 
 Chat mutations use one flock; presence and UI state have separate locks.
-Complete log records are append-only. After
+Complete log records are append-only except for confirmed message removal. After
 an interrupted write, an incomplete suffix is preserved separately before the
 next append repairs the tail. Metadata is replaced atomically.
 """
@@ -14,6 +14,7 @@ import json
 import math
 import os
 import re
+import shutil
 import select
 import stat
 import struct
@@ -24,24 +25,30 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from agi import png_attachment
 from agi import gate_reminders
+from agi import related_search
 from agi import release_tags
 from agi import todo
 from agi import decisions
+from agi import participant_registry
 
-_state_home = Path(os.environ.get("XDG_STATE_HOME", ""))
-if not _state_home.is_absolute():
-    _state_home = Path.home() / ".local" / "state"
-DATA_DIR = Path(os.environ.get("AGI_DATA") or _state_home / "agi").expanduser()
+STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state").expanduser()
+DATA_DIR = Path(os.environ.get("AGI_DATA") or STATE_HOME / "agi").expanduser()
+DATA_MOUNT = os.environ.get("AGI_DATA_MOUNT")
+DATA_MOUNT_UUID = os.environ.get("AGI_DATA_MOUNT_UUID")
 CHAT_DIR = DATA_DIR / "chat"
 CURSOR_DIR = DATA_DIR / "cursors"
 CHECKOUT_ROOT = Path(__file__).resolve().parents[1]
 
 USER = "user"
+USER_ALIASES = tuple(dict.fromkeys((USER, "you", "all", *(
+    alias.strip().casefold() for alias in os.environ.get("AGI_USER_ALIASES", "").split(",") if alias.strip()
+))))
 ADMIN = "admin"
-AGENTS = ("claude", "codex")
+AGENTS = tuple(participant_registry.NATIVE)
 GUARDED_SENDERS = (*AGENTS, ADMIN)
 SENDERS = (USER, "system", *GUARDED_SENDERS)
 KINDS = ("msg", "claim", "release", "system")
@@ -55,6 +62,12 @@ MAX_ATTACHMENTS = 4
 TASK_KEY = re.compile(r"task:[1-9][0-9]*")
 REMINDER_ID = re.compile(r"[0-9a-f]{32}")
 MAX_REMINDER_NOTE = 500
+_REMOVAL_INTENT = ".message-removal.json"
+_REMOVAL_GENERATION = ".message-removal-generation"
+_REMOVAL_TEMP = ".agi-remove-"
+_CORE_FIELDS = {"id", "ts", "sender", "kind", "text"}
+_SHARED_FIELD_NAMES = {key: key for key in _CORE_FIELDS | {"reply_to", "request_id", "attachments", "todo_hint", "todo_event"}}
+_SHARED_HEADER_VALUES = {value: value for value in (*SENDERS, *KINDS)}
 _REPLY_PREFIX = re.compile(r"^↪ #([0-9]{1,12})\s+")
 _PROMISE_PREFIX = re.compile(r"^(?:(?:↪ #\d+|@\w+|[-*]|\d+[.)])\s+)+")
 _PROMISE = re.compile(
@@ -74,7 +87,43 @@ _cache_lock = threading.RLock()
 _file_cache = {}
 _record_signature = None
 _record_cache = []
+_record_generation = None
+_record_revision = object()
 _summary_cache = None
+
+
+def _refresh_participants():
+    global AGENTS, GUARDED_SENDERS, SENDERS, _SHARED_HEADER_VALUES, _record_revision, _summary_cache
+    names = tuple(participant_registry.load(DATA_DIR))
+    if names != AGENTS:
+        AGENTS = names
+        GUARDED_SENDERS = (*names, ADMIN)
+        SENDERS = (USER, "system", *GUARDED_SENDERS)
+        _SHARED_HEADER_VALUES = {value: value for value in (*SENDERS, *KINDS)}
+        _record_revision = object()
+        _summary_cache = None
+
+
+def agent_profiles():
+    """Return registered participant identities and presentation settings."""
+    profiles = participant_registry.load(DATA_DIR)
+    return {agent: dict(profile) for agent, profile in profiles.items()}
+
+
+def configure_agent(agent, label, colour):
+    """Register an on-demand identity or update a participant's display settings."""
+    with _locked(exclusive=True):
+        path = DATA_DIR / "participants.json"
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            saved = {}
+        provider = participant_registry.NATIVE.get(agent, {"provider": "on-demand"})["provider"]
+        saved = dict(saved, **{agent: dict(label=label, colour=colour, provider=provider)})
+        participant_registry.validate(saved)
+        _atomic_json(path, saved)
+        _refresh_participants()
+        return agent_profiles()[agent]
 
 
 class GuardBlocked(Exception):
@@ -86,6 +135,19 @@ class ClaimConflict(Exception):
 
 
 def _prepare():
+    if DATA_MOUNT is not None or DATA_MOUNT_UUID is not None:
+        if not DATA_MOUNT or not re.fullmatch(r"[a-fA-F0-9-]+", DATA_MOUNT_UUID or ""):
+            raise OSError("Set AGI_DATA_MOUNT and a valid AGI_DATA_MOUNT_UUID together")
+        mount = Path(DATA_MOUNT).expanduser().resolve()
+        if not DATA_DIR.resolve().is_relative_to(mount):
+            raise OSError("The AGI data directory must be on the configured mount")
+        expected = Path("/dev/disk/by-uuid") / DATA_MOUNT_UUID
+        try:
+            available = os.path.ismount(mount) and mount.stat().st_dev == expected.stat().st_rdev
+        except OSError:
+            available = False
+        if not available:
+            raise OSError("The configured AGI data mount is unavailable")
     for path in (DATA_DIR, CHAT_DIR, CURSOR_DIR):
         # pathlib's exist_ok check can race a directory replacement: mkdir
         # sees the old directory, but is_dir sees the gap before its successor.
@@ -115,6 +177,7 @@ def _file_lock(path, *, exclusive=True, nonblocking=False):
 def _locked(exclusive=False):
     _prepare()
     with _file_lock(DATA_DIR / "lock", exclusive=exclusive):
+        _refresh_participants()
         yield
 
 
@@ -199,6 +262,16 @@ def _copy_message(message):
         copied["todo_event"] = dict(event, changes=dict(event["changes"]))
     if "todo_check" in copied:
         copied["todo_check"] = dict(message["todo_check"])
+        if "checks" in copied["todo_check"]:
+            copied["todo_check"]["checks"] = [dict(check) for check in message["todo_check"]["checks"]]
+    if "todo_pause" in copied:
+        copied["todo_pause"] = dict(message["todo_pause"])
+        if "todo_ids" in copied["todo_pause"]:
+            copied["todo_pause"]["todo_ids"] = list(message["todo_pause"]["todo_ids"])
+    if "idle_nudge" in copied:
+        copied["idle_nudge"] = dict(message["idle_nudge"])
+    if "idle_triage" in copied:
+        copied["idle_triage"] = dict(message["idle_triage"])
     if "todo_answer_targets" in copied:
         copied["todo_answer_targets"] = [dict(target) for target in message["todo_answer_targets"]]
     if "todo_answer" in copied:
@@ -235,17 +308,25 @@ def _records():
 
 
 def _cached_records():
-    global _record_signature, _record_cache
+    global _record_signature, _record_cache, _record_generation, _record_revision
+    try:
+        with (CHAT_DIR / _REMOVAL_GENERATION).open("rb") as marker:
+            generation = marker.read(33)
+    except FileNotFoundError:
+        generation = None
+    # A removed day's inode can be reused by the receipt write or a later
+    # removal before another process reads. Its old append offsets are invalid.
+    same_generation = generation == _record_generation
     paths = sorted(CHAT_DIR.glob("*.jsonl"))
     signature = tuple((str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns,
                        st.st_ctime_ns) for path in paths for st in [path.stat()])
-    if signature == _record_signature:
+    if same_generation and signature == _record_signature:
         return _record_cache
     messages = []
     seen, requests = set(), set()
     next_cache = {}
     for path, stamp in zip(paths, signature):
-        previous = _file_cache.get(str(path))
+        previous = _file_cache.get(str(path)) if same_generation else None
         # App writes only append. A changed inode, truncation or same-size edit
         # requires a full reread; an incomplete line is retried from its start.
         incremental = (previous is not None and previous[0][1:3] == stamp[1:3]
@@ -271,7 +352,8 @@ def _cached_records():
     messages.sort(key=lambda message: message["id"])
     _file_cache.clear()
     _file_cache.update(next_cache)
-    _record_signature, _record_cache = signature, messages
+    _record_signature, _record_cache, _record_generation = signature, messages, generation
+    _record_revision = object()
     return messages
 
 
@@ -282,7 +364,12 @@ def _read_file(path, messages, offset, line_number):
             if not line.endswith(b"\n"):
                 break
             line_number += 1
-            messages.append(_parse_record(line, f"{path.name}:{line_number}"))
+            record = _parse_record(line, f"{path.name}:{line_number}")
+            # The cache keeps these dicts across reads. Share the common schema strings across records
+            # without retaining user text, unknown fields or timestamps in a separate string pool.
+            record["sender"] = _SHARED_HEADER_VALUES[record["sender"]]
+            record["kind"] = _SHARED_HEADER_VALUES[record["kind"]]
+            messages.append({_SHARED_FIELD_NAMES.get(key, key): value for key, value in record.items()})
             offset += len(line)
     return messages, offset, line_number
 
@@ -294,6 +381,72 @@ def _finite_nonnegative_number(value):
         return False
 
 
+def _removed_text(reply_to):
+    return "(removed)" if reply_to is None else f"↪ #{reply_to} (removed)"
+
+
+def _removal_text(number):
+    return f"Message #{number} removed."
+
+
+def _pause_label(value):
+    if (not isinstance(value, str) or not value.strip() or not value.strip().isprintable()
+            or len(value.strip()) > todo.TEXT_LIMITS["project"]):
+        raise ValueError("Give the project or lane a single-line name")
+    return value.strip()
+
+
+def _validate_todo_pause(event, message_id):
+    if not isinstance(event, dict):
+        raise ValueError("Invalid to-do hold")
+    fields = event.keys()
+    if fields == {"resume"}:
+        number = event["resume"]
+        todo.positive_id(number, "Hold ID")
+        if number >= message_id:
+            raise ValueError("The hold must precede its release")
+        return
+    if fields not in ({"project", "reason"}, {"lane", "todo_ids", "reason"}):
+        raise ValueError("A hold needs a project or a named lane with explicit IDs")
+    label = event.get("project", event.get("lane"))
+    if _pause_label(label) != label:
+        raise ValueError("Invalid to-do hold name")
+    reason = event["reason"]
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_REMINDER_NOTE:
+        raise ValueError("Give a hold reason of up to 500 characters")
+    if "todo_ids" in event:
+        ids = event["todo_ids"]
+        if (not isinstance(ids, list) or not ids or any(type(number) is not int or not 0 < number < message_id for number in ids)
+                or ids != sorted(set(ids))):
+            raise ValueError("Give distinct earlier to-do IDs for the lane")
+
+
+def _todo_check_entries(record):
+    check = record.get("todo_check")
+    return () if check is None else check.get("checks", (check,))
+
+
+def _check_notice_prefix(check, message_id):
+    if isinstance(check, dict) and "checks" in check:
+        receipts = check["checks"]
+        if (check.keys() != {"recipient", "checks"} or check["recipient"] not in todo.participants()
+                or not isinstance(receipts, list) or not receipts):
+            raise ValueError("Invalid resumed to-do checks")
+        for receipt in receipts:
+            todo.validate_check(receipt, message_id)
+        if (len({receipt["id"] for receipt in receipts}) != len(receipts)
+                or any(receipt.get("recipient", receipt["owner"]) != check["recipient"] for receipt in receipts)):
+            raise ValueError("A resume digest needs distinct checks for one recipient")
+        return _resume_digest_header(check["recipient"], len(receipts))
+    todo.validate_check(check, message_id)
+    return f"@{check.get('recipient', check['owner'])} T{check['id']} is due.\n"
+
+
+def _resume_digest_header(recipient, count):
+    label = "to-do check is" if count == 1 else "to-do checks are"
+    return f"@{recipient} {count} {label} due after resume.\n"
+
+
 def _parse_record(line, location):
     try:
         message = json.loads(line)
@@ -303,6 +456,19 @@ def _parse_record(line, location):
                 or not isinstance(message.get("ts"), str)
                 or not isinstance(message.get("text"), str)):
             raise ValueError("invalid message fields")
+        if "removed" in message:
+            allowed = _CORE_FIELDS | {"removed", "reply_to", "primary_answer", "request_id"}
+            if (message["removed"] is not True or message["kind"] != "msg" or message["sender"] == "system"
+                    or message.keys() - allowed or message["text"] != _removed_text(message.get("reply_to"))):
+                raise ValueError("Invalid removed message")
+        if "removal_of" in message:
+            number = message["removal_of"]
+            if (message.keys() != _CORE_FIELDS | {"removal_of"}
+                    or message["sender"] != "system" or message["kind"] != "system"
+                    or type(number) is not int or not 0 < number < message["id"]
+                    or message["text"] != _removal_text(number)):
+                raise ValueError("Invalid message removal receipt")
+
         if message["sender"] == ADMIN and (
                 message["kind"] != "msg" or not message["text"].strip() or "attachments" in message):
             raise ValueError("Admin posts require a text-only message")
@@ -312,6 +478,10 @@ def _parse_record(line, location):
                     or type(target_id) is not int or not 0 < target_id < message["id"]
                     or target_id != _reply_id(message["text"])):
                 raise ValueError("Invalid reply target")
+        if "primary_answer" in message:
+            todo.positive_id(message["primary_answer"], "Primary answer target")
+            if (message["sender"] not in AGENTS or message.get("reply_to") != message["primary_answer"]):
+                raise ValueError("A primary answer must be an agent reply to its request")
         if "request_id" in message:
             _request_id(message["request_id"])
             if message["kind"] != "msg" or message["sender"] == "system":
@@ -341,6 +511,16 @@ def _parse_record(line, location):
                     or not TASK_KEY.fullmatch(message["text"])):
                 raise ValueError("Current action requires an agent task claim")
             _task_doing(message["doing"])
+        if "task_name" in message:
+            if (message["kind"] != "claim" or message["sender"] not in AGENTS
+                    or not TASK_KEY.fullmatch(message["text"]) or message.get("doing_update")
+                    or todo.short_name(message["task_name"]) != message["task_name"]):
+                raise ValueError("A task name requires an agent task claim")
+        if "until_done" in message:
+            if (message["kind"] != "claim" or message["sender"] not in AGENTS
+                    or not TASK_KEY.fullmatch(message["text"]) or message.get("doing_update")):
+                raise ValueError("An until-done project requires an agent task claim")
+            _until_done_project(message["until_done"])
         if "doing_update" in message and (message["doing_update"] is not True or "doing" not in message):
             raise ValueError("An action update requires current action text")
         if "task_revocation" in message:
@@ -416,12 +596,22 @@ def _parse_record(line, location):
             todo.validate_event(event)
             if message["kind"] != "system" or message["sender"] != "system":
                 raise ValueError("To-do events require a system record")
+            asked_id = event["changes"].get("asked_id")
+            if asked_id is not None and asked_id >= message["id"]:
+                raise ValueError("To-do question must precede its record")
             if event["id"] is None:
                 source_id = event["changes"]["source_id"]
                 if source_id is not None and source_id >= message["id"]:
                     raise ValueError("To-do source must precede its record")
             elif not event["id"] <= event["revision"] < message["id"]:
                 raise ValueError("To-do revision must precede its record")
+            if any(ref >= message["id"] for ref in todo.event_refs(event)):
+                raise ValueError("A to-do item's linked message must precede its record")
+        if "todo_name" in message:
+            event = message.get("todo_event")
+            name = message["todo_name"]
+            if event is None or "result" in event["changes"] or todo.short_name(name) != name:
+                raise ValueError("A name belongs to an open to-do change")
         if "todo_wait" in message:
             event = message.get("todo_event")
             if event is None or "result" in event["changes"]:
@@ -438,13 +628,16 @@ def _parse_record(line, location):
             if not message["text"].startswith(f"@{event['actor']} T{event['id']} is ready.\n"):
                 raise ValueError("To-do readiness requires a notice to its owner")
         if "todo_check" in message:
-            check = message["todo_check"]
-            todo.validate_check(check, message["id"])
-            recipient = check.get("recipient", check["owner"])
+            prefix = _check_notice_prefix(message["todo_check"], message["id"])
             if (message["sender"] != "system" or message["kind"] != "msg"
                     or "task_reminder_ids" in message
-                    or not message["text"].startswith(f"@{recipient} T{check['id']} is due.\n")):
+                    or not message["text"].startswith(prefix)):
                 raise ValueError("Timed to-do checks require a notice to their recipient")
+        if "todo_pause" in message:
+            if (message.keys() != _CORE_FIELDS | {"todo_pause"} or message["sender"] != "system"
+                    or message["kind"] != "system" or datetime.fromisoformat(message["ts"]).tzinfo is None):
+                raise ValueError("To-do hold changes require a dated system record")
+            _validate_todo_pause(message["todo_pause"], message["id"])
         if "todo_answer_targets" in message:
             targets = message["todo_answer_targets"]
             if (message["kind"] != "msg" or message["sender"] != USER or "reply_to" not in message
@@ -461,6 +654,33 @@ def _parse_record(line, location):
             if cue["answer"] >= message["id"]:
                 raise ValueError("The answer must precede its cue")
             todo.validate_answer_target({key: value for key, value in cue.items() if key != "answer"}, cue["answer"])
+        if "idle_nudge" in message:
+            receipt = message["idle_nudge"]
+            if (message["kind"] != "msg" or message["sender"] != "system"
+                    or not isinstance(receipt, dict)
+                    or receipt.keys() not in ({"owner", "todo_id", "selection"}, {"owner", "todo_id", "todo_revision"})
+                    or receipt["owner"] not in AGENTS):
+                raise ValueError("Invalid idle nudge")
+            explicit = "selection" in receipt
+            basis = "selection" if explicit else "todo_revision"
+            for key in ("todo_id", basis):
+                todo.positive_id(receipt[key], f"Idle nudge {key}")
+            word = "next" if explicit else "ready"
+            if (not receipt["todo_id"] <= receipt[basis] < message["id"]
+                    or (explicit and receipt["todo_id"] == receipt[basis])
+                    or not message["text"].startswith(f"@{receipt['owner']} T{receipt['todo_id']} is {word}.\n")):
+                raise ValueError("Idle nudge must identify earlier work")
+        if "idle_triage" in message:
+            receipt = message["idle_triage"]
+            if (message["kind"] != "msg" or message["sender"] != "system" or "idle_nudge" in message
+                    or not isinstance(receipt, dict) or receipt.keys() != {"owner", "through"}
+                    or receipt["owner"] not in AGENTS):
+                raise ValueError("Invalid idle triage reminder")
+            revision = receipt["through"]
+            todo.positive_id(revision, "Idle triage revision")
+            if (revision >= message["id"]
+                    or not message["text"].startswith(f"@{receipt['owner']} The ready list is empty.\n")):
+                raise ValueError("Idle triage reminder must identify earlier work")
         if "todo_next" in message:
             if message["kind"] != "system" or message["sender"] != "system":
                 raise ValueError("Next to-do changes require a system record")
@@ -516,11 +736,12 @@ def _sync_directory(path):
         os.close(fd)
 
 
-def _atomic_write(path, data):
-    fd, name = tempfile.mkstemp(prefix=".agi-", dir=path.parent)
+@contextmanager
+def _atomic_output(path, prefix=".agi-"):
+    fd, name = tempfile.mkstemp(prefix=prefix, dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
+            yield stream
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(name, path)
@@ -530,8 +751,26 @@ def _atomic_write(path, data):
             os.unlink(name)
 
 
+def _atomic_write(path, data):
+    with _atomic_output(path) as stream:
+        stream.write(data)
+
+
 def _atomic_json(path, value):
     _atomic_write(path, (json.dumps(value, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def _splice_day(path, index, data, *, replace_id=None):
+    """Insert at a committed line boundary, optionally replacing that line."""
+    with path.open("rb") as source, _atomic_output(path, _REMOVAL_TEMP) as output:
+        for _ in range(index):
+            output.write(source.readline())
+        if replace_id is not None:
+            line = source.readline()
+            if not line.endswith(b"\n") or json.loads(line)["id"] != replace_id:
+                raise ValueError("Removal target changed")
+        output.write(data)
+        shutil.copyfileobj(source, output)
 
 
 def _repair_tails():
@@ -585,13 +824,15 @@ def _summary(messages):
                           reminded=set(old["reminded"]), todos=dict(old["todos"]), todo_checks=dict(old["todo_checks"]),
                           task_helpers=dict(old["task_helpers"]), task_actions=dict(old["task_actions"]),
                           next_todos=dict(old["next_todos"]), decisions=dict(old["decisions"]),
-                          todo_answers=dict(old["todo_answers"]))
+                          todo_answers=dict(old["todo_answers"]), task_names=dict(old["task_names"]),
+                          todo_pauses=dict(old["todo_pauses"]), resumed_checks=dict(old["resumed_checks"]),
+                          resumed_triage=dict(old["resumed_triage"]))
             tail = messages[len(previous[0]):]
         else:
             result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
                       "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
                       "todo_checks": {}, "task_helpers": {}, "task_actions": {}, "next_todos": {}, "decisions": {},
-                      "todo_answers": {}}
+                      "todo_answers": {}, "task_names": {}, "todo_pauses": {}, "resumed_checks": {}, "resumed_triage": {}}
             tail = messages
         now = time.time()
         helpers = result["task_helpers"]
@@ -600,6 +841,7 @@ def _summary(messages):
         items = result["todos"]
         todo_checks = result["todo_checks"]
         todo_answers = result["todo_answers"]
+        resumed_checks = result["resumed_checks"]
         for message in tail:
             sender, kind, text = message["sender"], message["kind"], message["text"]
             reminder = message.get("task_reminder")
@@ -611,26 +853,35 @@ def _summary(messages):
                 prior_due = items.get(message["todo_event"]["id"], {}).get("due_at")
                 item = todo.apply_event(items, message)
                 todo_answers.pop(item["id"], None)
+                result["resumed_triage"].pop(item["id"], None)
+                if "item_move" in message["todo_event"]["changes"]:
+                    todo_answers.pop(message["todo_event"]["changes"]["item_move"]["to"], None)
                 if item["due_at"] is None or item["result"] is not None:
                     todo_checks.pop(item["id"], None)
+                    resumed_checks.pop(item["id"], None)
                 elif item["due_at"] != prior_due:
                     todo_checks[item["id"]] = item["revision"]
+                    resumed_checks.pop(item["id"], None)
                 for owner, choice in tuple(next_todos.items()):
                     if choice == item["id"] and (owner != item["owner"] or item["result"] is not None):
                         del next_todos[owner]
                 if item["result"] is not None:
                     _finish_deferred_tasks(result, item, message)
-            if "todo_check" in message:
-                check = message["todo_check"]
+            if "todo_pause" in message:
+                _apply_todo_pause(result, message)
+            for check in _todo_check_entries(message):
                 item_id = check["id"]
                 schedule_revision = todo_checks.get(item_id)
                 if schedule_revision is None or check != todo.check_receipt(items[item_id], schedule_revision):
                     raise ValueError(f"Invalid timed check for T{item_id}")
+                if "checks" in message["todo_check"] and resumed_checks.get(item_id) != schedule_revision:
+                    raise ValueError(f"Timed check for T{item_id} was not released from a hold")
                 del todo_checks[item_id]
+                resumed_checks.pop(item_id, None)
             for target in message.get("todo_answer_targets", ()):
                 item = items.get(target["id"])
-                if (item is not None and item["revision"] == target["revision"] and item["result"] is None
-                        and item["source_id"] == message["reply_to"] and item["next_actor"] == USER
+                if (item is not None and item["revision"] == target["revision"]
+                        and todo.is_answer_to(item, message["reply_to"])
                         and item["owner"] == target["owner"]):
                     todo_answers[item["id"]] = dict(target, answer=message["id"])
             if (cue := message.get("todo_answer")) is not None and todo_answers.get(cue["id"]) == cue:
@@ -655,7 +906,7 @@ def _summary(messages):
                 result["streak"], result["noticed"] = 0, False
                 question_id = message.get("reply_to") or _reply_id(text)
                 question = result["decisions"].get(question_id)
-                if question is not None:
+                if question is not None and not message.get("removed"):
                     body = _REPLY_PREFIX.sub("", text, count=1)
                     result["decisions"][question_id] = decisions.apply_reply(question, body, message["id"])
             elif kind == "msg" and sender in GUARDED_SENDERS:
@@ -692,6 +943,8 @@ def _summary(messages):
                     continue
                 if task:
                     tasks[text] = message
+                    if "task_name" in message:
+                        result["task_names"][text] = message["task_name"]
                     if "doing" in message:
                         actions[text] = message
                     else:
@@ -709,6 +962,38 @@ def _summary(messages):
         return result
 
 
+def _hold_matches(hold, item):
+    if "project" in hold:
+        return item["project"].strip().casefold() == hold["project"].casefold()
+    return item["id"] in hold["todo_ids"]
+
+
+def _todo_held(item, summary):
+    return any(_hold_matches(record["todo_pause"], item) for record in summary["todo_pauses"].values())
+
+
+def _apply_todo_pause(summary, message):
+    event = message["todo_pause"]
+    holds = summary["todo_pauses"]
+    if "resume" not in event:
+        holds[message["id"]] = message
+        return
+    previous = holds.pop(event["resume"], None)
+    if previous is None:
+        raise ValueError(f"Unknown to-do hold #{event['resume']}")
+    hold = previous["todo_pause"]
+    released_at = _timestamp(message, 0)
+    for number, item in summary["todos"].items():
+        if item["result"] is not None or not _hold_matches(hold, item) or _todo_held(item, summary):
+            continue
+        schedule = summary["todo_checks"].get(number)
+        if schedule is not None and item["due_at"] <= released_at:
+            summary["resumed_checks"][number] = schedule
+        elif item["due_at"] is None and item["next_actor"] is None and not item.get("wait_for"):
+            # An unrelated triage notice may have advanced past this while it was held.
+            summary["resumed_triage"][number] = message["id"]
+
+
 def _refresh_following_todos(summary, task_id, event):
     if event["kind"] != "claim" and not event.get("done"):
         return
@@ -716,11 +1001,14 @@ def _refresh_following_todos(summary, task_id, event):
     for number, item in items.items():
         if not item.get("follow_request") or item["source_id"] != task_id or item["result"] is not None:
             continue
+        if event.get("done") and todo.open_items(items, item):
+            continue  # a following to-do with open items stays open: completing the request drops none of them
         if event.get("done"):
             result = event.get("result") or f"Request #{task_id} completed"
             changed = dict(item, result=result, next_actor=None)
             changed.pop("wait_for", None)
             summary["todo_checks"].pop(number, None)
+            summary["resumed_checks"].pop(number, None)
         elif item["owner"] != event["sender"]:
             recipient = event["sender"] if item["next_actor"] == item["owner"] else item["next_actor"]
             changed = dict(item, owner=event["sender"], next_actor=recipient)
@@ -729,6 +1017,7 @@ def _refresh_following_todos(summary, task_id, event):
         if summary["next_todos"].get(item["owner"]) == number:
             del summary["next_todos"][item["owner"]]
         summary["todo_answers"].pop(number, None)
+        summary["resumed_triage"].pop(number, None)
         items[number] = dict(changed, revision=event["id"], updated_at=event["ts"])
 
 
@@ -974,7 +1263,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
-                  check=None, skills=None, todo_answer=None, task_revocation=None):
+                  check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, idle_triage=None, until_done=None,
+                  primary_answer=None, removal_of=None, task_name=None, todo_name=None, todo_pause=None):
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -989,13 +1279,14 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                 summary = _summary(messages)
                 matches = [dict(id=item["id"], revision=item["revision"], owner=item["owner"])
                            for item in summary["todos"].values()
-                           if item["source_id"] == target["id"] and item["next_actor"] == USER
-                           and item["result"] is None and item["owner"] in AGENTS
+                           if todo.is_answer_to(item, target["id"]) and item["owner"] in AGENTS
                            and _todo_can_notify(item, summary)]
                 if matches:
                     message["todo_answer_targets"] = matches
     if request_id is not None:
         message["request_id"] = request_id
+    if primary_answer is not None:
+        message["primary_answer"] = primary_answer
     if attachments:
         message["attachments"] = attachments
     if done:
@@ -1004,10 +1295,14 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message.update(result=result, check=check, skills=skills)
     if note is not None:
         message["note"] = note
+    if task_name is not None:
+        message["task_name"] = task_name
     if doing is not None:
         message["doing"] = doing
     if doing_update:
         message["doing_update"] = True
+    if until_done is not None:
+        message["until_done"] = until_done
     if handoff_to is not None:
         message["handoff_to"] = handoff_to
     if deferred_todos is not None:
@@ -1018,12 +1313,16 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["task_reminder_ids"] = list(task_reminder_ids)
     if todo_event is not None:
         message["todo_event"] = todo_event
+    if todo_name is not None:
+        message["todo_name"] = todo_name
     if todo_wait is not _UNCHANGED_WAIT:
         message["todo_wait"] = todo_wait
     if todo_ready:
         message["todo_ready"] = True
     if todo_check is not None:
         message["todo_check"] = dict(todo_check)
+    if todo_pause is not None:
+        message["todo_pause"] = todo_pause
     if todo_answer is not None:
         message["todo_answer"] = dict(todo_answer)
     if task_helper is not None:
@@ -1032,10 +1331,33 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["task_revocation"] = task_revocation
     if todo_next is not None:
         message["todo_next"] = todo_next
+    if idle_nudge is not None:
+        message["idle_nudge"] = idle_nudge
+    if idle_triage is not None:
+        message["idle_triage"] = idle_triage
     if decision_prompt is not None:
         message["decision_prompt"] = decision_prompt
+    if removal_of is not None:
+        message["removal_of"] = removal_of
     path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
+    # Removal doesn't repair tails. If today's log has a suffix, insert the
+    # notice before it. _records() just indexed the committed lines under lock.
+    entry = _file_cache.get(str(path)) if removal_of is not None else None
+    if entry is not None and entry[2] < path.stat().st_size:
+        _splice_day(path, len(entry[1]), data)
+    else:
+        _append_line(path, data)
+    # The log is now durable. Auxiliary sequence metadata must not turn a
+    # committed message into a false failure (and invite a duplicate retry).
+    try:
+        _atomic_write(seq_path, f"{message['id']}\n".encode())
+    except OSError:
+        pass  # The next writer also reads the committed log's highest id.
+    return message
+
+
+def _append_line(path, data):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
     try:
         remaining = memoryview(data)
@@ -1048,13 +1370,6 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
     finally:
         os.close(fd)
     _sync_directory(CHAT_DIR)
-    # The log is now durable. Auxiliary sequence metadata must not turn a
-    # committed message into a false failure (and invite a duplicate retry).
-    try:
-        _atomic_write(seq_path, f"{message['id']}\n".encode())
-    except OSError:
-        pass  # The next writer also reads the committed log's highest id.
-    return message
 
 
 def _sync_committed_logs():
@@ -1069,6 +1384,89 @@ def _sync_committed_logs():
     _sync_directory(CHAT_DIR)
 
 
+def _removal_records():
+    if any(not stat.S_ISREG(path.lstat().st_mode) for path in CHAT_DIR.glob("*.jsonl")):
+        raise ValueError("Message removal requires regular chat logs")
+    return _records()
+
+
+def _removal_target(messages, message_id):
+    message = _record_at(messages, message_id)
+    if message is None or message["kind"] != "msg" or message["sender"] == "system":
+        raise ValueError("Choose an ordinary participant message")
+    return message
+
+
+def _removal_receipt(messages, message_id):
+    return next((dict(m) for m in messages if m.get("removal_of") == message_id), None)
+
+
+def _cleanup_removed_images(messages, refs):
+    if not refs:
+        return
+    directory = DATA_DIR / "attachments"
+    try:
+        mode = directory.lstat().st_mode
+    except FileNotFoundError:
+        _sync_directory(DATA_DIR)
+        return
+    if not stat.S_ISDIR(mode):
+        raise ValueError("Image storage must be a local directory")
+    paths = {ref["path"] for ref in refs}
+    for message in messages:
+        paths.difference_update(ref["path"] for ref in message.get("attachments", ()))
+    for name in sorted(paths):
+        (DATA_DIR / name).unlink(missing_ok=True)
+    _sync_directory(directory)
+
+
+def _recover_message_removal_locked():
+    try:
+        if CHAT_DIR.is_symlink():
+            raise ValueError("Chat storage must be a local directory")
+        for temp in CHAT_DIR.glob(_REMOVAL_TEMP + "*"):
+            temp.unlink()
+        # Fence a visible rename (or an earlier intent unlink whose fsync failed).
+        _sync_directory(CHAT_DIR)
+        path = CHAT_DIR / _REMOVAL_INTENT
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 16384:
+            raise ValueError("Invalid removal intent")
+        intent = json.loads(path.read_bytes())
+        if (not isinstance(intent, dict) or intent.keys() != {"id", "attachments"}
+                or not isinstance(intent["attachments"], list)):
+            raise ValueError("Invalid removal intent")
+        number = intent["id"]
+        todo.positive_id(number, "Message ID")
+        refs = _attachments(intent["attachments"])
+        messages = _removal_records()
+        target = _removal_target(messages, number)
+        receipt = None
+        if target.get("removed"):
+            _cleanup_removed_images(messages, refs)
+            receipt = _removal_receipt(messages, number)
+            if receipt is None:
+                receipt = _write_record("system", _removal_text(number), "system", messages, removal_of=number)
+            else:
+                _sync_committed_logs()
+        path.unlink()
+        _sync_directory(CHAT_DIR)
+        return receipt
+    except OSError:
+        raise OSError("Message removal cleanup incomplete; retry recovery.") from None
+    except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        raise ValueError("Message removal cleanup incomplete; check the store.") from None
+
+
+def recover_message_removal():
+    """Finish a committed removal, or cancel an intent whose rewrite didn't commit."""
+    with _locked(exclusive=True):
+        return _recover_message_removal_locked()
+
+
 def find_request(request_id):
     _request_id(request_id)
     with _locked():
@@ -1077,6 +1475,47 @@ def find_request(request_id):
             _sync_committed_logs()
             return _copy_message(message)
     return None
+
+
+def remove_message(message_id):
+    """Replace a confirmed participant message and return its durable system notice."""
+    todo.positive_id(message_id, "Message ID")
+    with _locked(exclusive=True):
+        resumed = _recover_message_removal_locked()
+        if resumed and resumed["removal_of"] == message_id:
+            return resumed
+        messages = _removal_records()
+        target = _removal_target(messages, message_id)
+        if target.get("removed"):
+            receipt = _removal_receipt(messages, message_id)
+            if receipt is None:
+                raise ValueError("Message removal incomplete: missing intent and receipt")
+            _sync_committed_logs()
+            return receipt
+
+        reply = reply_target(target, lookup=lambda number: _record_at(messages, number))
+        row = {key: target[key] for key in ("id", "ts", "sender", "kind", "request_id", "primary_answer")
+               if key in target}
+        if reply is not None:
+            row["reply_to"] = reply["id"]
+        row.update(text=_removed_text(row.get("reply_to")), removed=True)
+        data = (json.dumps(row) + "\n").encode()
+        _parse_record(data, "removal")
+        intent = dict(id=message_id, attachments=_attachments(target.get("attachments")))
+        # Use the physical file/line index populated by _records(), not a date derived from ts.
+        for name, (_, rows, _, _) in _file_cache.items():
+            for index, record in enumerate(rows):
+                if record["id"] == message_id:
+                    try:
+                        with _atomic_output(CHAT_DIR / _REMOVAL_INTENT, _REMOVAL_TEMP) as out:
+                            out.write((json.dumps(intent) + "\n").encode())
+                        with _atomic_output(CHAT_DIR / _REMOVAL_GENERATION, _REMOVAL_TEMP) as out:
+                            out.write(uuid.uuid4().hex.encode("ascii"))
+                        _splice_day(Path(name), index, data, replace_id=message_id)
+                    except OSError:
+                        raise OSError("Message removal incomplete; retry recovery.") from None
+                    return _recover_message_removal_locked()
+        raise ValueError("Could not locate the committed removal target")
 
 
 def _without_inline_code(line):
@@ -1108,7 +1547,7 @@ def mentioned_agents(text):
     This is deliberately a small routing rule, not a full Markdown renderer.
     Unclosed fenced blocks remain code; unmatched inline backticks remain prose.
     """
-    result = mentioned(text, ('claude', 'codex', 'all'))
+    result = mentioned(text, (*AGENTS, 'all'))
     if 'all' in result:
         result.remove('all')
         result.update(AGENTS)
@@ -1127,7 +1566,7 @@ def _prose_lines(text, *, keep_inline_code=False):
         if match:
             fence = (match[1][0], len(match[1]))
             continue
-        if line.lstrip().startswith('>') or line.startswith(('    ', '\t')):
+        if line.lstrip().startswith('>') or line[:4].expandtabs(4).startswith('    '):
             continue
         yield line if keep_inline_code else _without_inline_code(line)
 
@@ -1135,8 +1574,14 @@ def _prose_lines(text, *, keep_inline_code=False):
 def mentioned(text, names):
     """Which of `names` are @-mentioned in prose, lowercased: the one rule for agents' routing and the user's
     highlight alike, so a mention in code, a quote or after a backslash never counts for either."""
-    pattern = r"(?<![\w.\\])@(" + "|".join(re.escape(name) for name in names) + r")(?![\w-])"
-    return {name.lower() for name in re.findall(pattern, '\n'.join(_prose_lines(text)), re.I)}
+    if '@' not in text:
+        return set()
+    alternatives = "|".join(re.escape(name) for name in names)
+    # Skip email-like tokens with a dotted domain before looking for bare mentions.
+    address = rf"(?<![\w.+-])\w[\w.+-]*@(?:{alternatives})\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?![\w-])"
+    mention = rf"(?<![\w.\\])@({alternatives})(?![\w-])"
+    matches = re.finditer(f"{address}|{mention}", '\n'.join(_prose_lines(text)), re.I)
+    return {match[1].lower() for match in matches if match[1] is not None}
 
 
 def _reply_id(text):
@@ -1168,16 +1613,50 @@ def reply_target(message, *, lookup=None):
     return None
 
 
+def named_next(message):
+    """The agent a committed to-do event names next, when someone else named it (T18766.12, Codex #18876).
+
+    The event record is the cue: it commits with the to-do's revision, so no later write can fail and lose it, a
+    retry with the same request ID finds the same record, and a paused chat holds it like any unread message."""
+    event = message.get("todo_event")
+    if message["kind"] != "system" or not event or message.get("todo_ready"):
+        return None
+    named = (event.get("changes") or {}).get("next_actor")
+    return named if named in AGENTS and event.get("actor") != named else None
+
+
+def handoff_ready(message, agent, *, now=None):
+    """Whether a to-do event naming `agent` next still calls for its wake (Codex #19514): the to-do hasn't changed
+    since that event (a later edit supersedes it), and it's in the agent's ready list by that list's own rule, so a
+    future due time, a held project or a follow request waits as it does there."""
+    if named_next(message) != agent:
+        return False
+    now = time.time() if now is None else _reminder_time(now)
+    with _locked():
+        summary = _summary(_records())
+    created = message["todo_event"]["id"]
+    item = summary["todos"].get(message["id"] if created is None else created)   # a new to-do takes its record's id
+    return (item is not None and item["revision"] == message["id"]
+            and _todo_is_ready(item, agent, summary["next_todos"].get(agent), summary, now))
+
+
 def addressed_to(message, recipient, *, lookup=None):
-    """Check a prose mention or a reply to a message by the recipient."""
+    """Check a prose mention or a reply to a message by the recipient. A to-do event naming an agent next is the
+    wake rules' to decide (handoff_ready), not a mention."""
+    if named_next(message) is not None:
+        return False
     if (message["kind"] != "msg" and not message.get("todo_ready")) or message["sender"] == recipient:
         return False
     if "todo_check" in message:
         check = message["todo_check"]
-        return check.get("recipient", check["owner"]) == recipient
+        return (check["recipient"] if "checks" in check else check.get("recipient", check["owner"])) == recipient
     if "todo_answer" in message:
         return message["todo_answer"]["owner"] == recipient
-    names = ("user", "you", "all") if recipient == USER else (recipient, "all")
+    if "idle_nudge" in message:
+        return message["idle_nudge"]["owner"] == recipient
+    if "idle_triage" in message:
+        return message["idle_triage"]["owner"] == recipient
+    names = USER_ALIASES if recipient == USER else (recipient, "all")
     if mentioned(message["text"], names):
         return True
     target = reply_target(message, lookup=lookup)
@@ -1226,10 +1705,18 @@ def _with_receipt_hints(message, messages):
     return receipt
 
 
+def _until_done_project(project):
+    if not isinstance(project, str) or not project.strip() or len(project) > todo.TEXT_LIMITS["project"]:
+        raise ValueError("Choose a project for an until-done claim.")
+    return project.strip()
+
+
 def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_hints=False,
-                   decision_prompt=None):
+                   decision_prompt=None, until_done=None, primary_answer=None, task_name=None):
     if sender not in SENDERS:
-        raise ValueError(f"Unknown sender: {sender}")
+        _refresh_participants()
+        if sender not in SENDERS:
+            raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
         raise ValueError(f"Unknown message kind: {kind}")
     images = _attachments(attachments)
@@ -1248,6 +1735,18 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             raise ValueError("A decision question must be a text message from an agent")
         decisions.validate_prompt(decision_prompt)
         decision_prompt = dict(decision_prompt, choices=list(decision_prompt["choices"]))
+    if primary_answer is not None:
+        todo.positive_id(primary_answer, "Primary answer target")
+        if sender not in AGENTS or kind != "msg" or not text.strip():
+            raise ValueError("A primary answer requires a text message from the current task owner")
+        reply = _REPLY_PREFIX.match(text)
+        if reply:
+            if int(reply[1]) != primary_answer:
+                raise ValueError("The reply target differs from the primary answer target")
+            if not text[reply.end():].strip():
+                raise ValueError("A primary answer must contain response text")
+        else:
+            text = f"↪ #{primary_answer} {text}"
     task_id = None
     if kind in ("claim", "release"):
         text = text.strip()
@@ -1267,23 +1766,41 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             if kind == "claim" and text.startswith("task:"):
                 # Older path-shaped claims can still be released by their owner.
                 raise ValueError("File claims cannot use the reserved task: namespace")
+    if task_name is not None:
+        if kind != "claim" or task_id is None:
+            raise ValueError("A task name requires an agent task claim")
+        task_name = todo.short_name(task_name)
     if doing is not None:
         if kind != "claim" or task_id is None:
             raise ValueError("Current action requires an agent task claim")
         doing = _task_doing(doing)
+    if until_done is not None:
+        if kind != "claim" or task_id is None:
+            raise ValueError("An until-done project requires an agent task claim")
+        until_done = _until_done_project(until_done)
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
         if request_id is not None:
             existing = next((m for m in messages if m.get("request_id") == request_id), None)
             if existing is not None:
+                if existing.get("removed") and (existing["sender"], existing["kind"]) == (sender, kind):
+                    _sync_committed_logs()
+                    return _copy_message(existing)
                 if ((existing["sender"], existing["kind"], existing["text"]) != (sender, kind, text)
                         or existing.get("attachments", []) != images
-                        or existing.get("decision_prompt") != decision_prompt):
+                        or existing.get("decision_prompt") != decision_prompt
+                        or existing.get("primary_answer") != primary_answer
+                        or existing.get("task_name") != task_name):
                     raise ValueError("request_id was already used for different message content")
                 _sync_committed_logs()
                 receipt = _copy_message(existing)
                 return _with_receipt_hints(receipt, messages) if with_hints else receipt
+        if primary_answer is not None:
+            recorded = next((message for message in messages if message.get("primary_answer") == primary_answer), None)
+            if recorded:
+                raise ClaimConflict(f"#{primary_answer} already has a primary answer at #{recorded['id']}")
+            _require_claim(_summary(messages)["claims"], f"task:{primary_answer}", sender)
         if task_id is not None and kind == "claim":
             source = _record_at(messages, task_id)
             if source is None or source["sender"] != USER or source["kind"] != "msg":
@@ -1292,9 +1809,14 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             prior = summary["tasks"].get(text, {})
             if prior.get("done"):
                 raise ClaimConflict(f"Task {task_id} was completed by {prior['sender']}")
-            if doing is None and prior.get("kind") == "claim" and prior.get("sender") == sender:
-                doing = summary["task_actions"].get(text, {}).get("doing")
-            if prior.get("handoff_to"):
+            if prior.get("kind") == "claim" and prior.get("sender") == sender:
+                # The current owner may have taken an explicit handoff from the original addressee.
+                assigned = {sender}
+                if doing is None:
+                    doing = summary["task_actions"].get(text, {}).get("doing")
+                if until_done is None:
+                    until_done = prior.get("until_done")
+            elif prior.get("handoff_to"):
                 assigned = {prior["handoff_to"]}
             elif prior.get("task_revocation"):
                 assigned = set()
@@ -1306,6 +1828,10 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             if len(assigned) == 1 and sender not in assigned:
                 raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}. "
                                     "Join as a helper once it is claimed, or ask for a handoff.")
+            if until_done is not None:
+                for other, event in summary["tasks"].items():
+                    if other != text and summary["claims"].get(other) == sender and "until_done" in event:
+                        raise ClaimConflict(f"#{other[5:]} is already marked until done for {sender}.")
         status, noticed = _guard_state(messages)
         if kind == "msg" and sender in GUARDED_SENDERS and status["blocked"]:
             if status['mode'] in ('normal', 'custom'):
@@ -1329,17 +1855,19 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         for ref in images:
             _check_attachment_file(ref)
         record = _write_record(sender, text, kind, messages, request_id, attachments=images, doing=doing,
-                               decision_prompt=decision_prompt)
+                               decision_prompt=decision_prompt, until_done=until_done, primary_answer=primary_answer,
+                               task_name=task_name)
         return _with_receipt_hints(record, messages) if with_hints else record
 
 
-def take_task(agent, msg_id, *, doing=None):
+def take_task(agent, msg_id, *, doing=None, until_done=None, name=None):
     """Atomically claim a user request before announcing or starting work."""
     _agent(agent)
     _integer(msg_id, "task id")
     if msg_id == 0:
         raise ValueError("Task id must be positive")
-    return append_message(agent, f"task:{msg_id}", kind="claim", doing=doing)
+    return append_message(agent, f"task:{msg_id}", kind="claim", doing=doing, until_done=until_done,
+                          task_name=name)
 
 
 def set_task_doing(agent, msg_id, doing):
@@ -1520,48 +2048,54 @@ def list_tasks():
     with _locked():
         messages = _records()
         summary = _summary(messages)
-        reminders = {event["task_id"]: event["due_at"]
-                     for reminder_id, event in summary["reminders"].items()
-                     if event.get("trigger", "time") == "time" and event["state"] == "scheduled"
-                     and reminder_id not in summary["reminded"]}
-        gate_waits = {event["task_id"]: {"project": gate_reminders.display_name(event["project"]),
-                                          "commit": event["commit"]}
-                      for reminder_id, event in summary["reminders"].items()
-                      if event.get("trigger") == "gate" and event["state"] == "scheduled"
-                      and reminder_id not in summary["reminded"]}
-        rows = []
-        for key, event in summary["tasks"].items():
-            msg_id = int(key[5:])
-            end = bisect_right(messages, msg_id, key=lambda message: message["id"])
-            source = messages[end-1] if end else None
-            if source is None or source["id"] != msg_id or source["sender"] != USER or source["kind"] != "msg":
-                continue
-            state = "done" if event.get("done") else {"claim": "claimed", "release": "released"}[event["kind"]]
-            row = dict(id=msg_id, text=source["text"], ts=source["ts"], state=state,
-                       owner=event["sender"] if state != "released" else None,
-                       result=event.get("result"), event_id=event["id"],
-                       event_ts=event["ts"])
-            if "check" in event and (state != "done" or not event.get("deferred_todos")):
-                row.update(check=event["check"], skills=event["skills"])
-            if key in summary["task_actions"]:
-                row["doing"] = summary["task_actions"][key]["doing"]
-            roles = {agent: summary["task_helpers"][(msg_id, agent)]["task_helper"]["todo_id"]
-                     for agent in AGENTS if (msg_id, agent) in summary["task_helpers"]}
-            row["helpers"] = sorted(roles)
-            row["helper_todos"] = {agent: item_id for agent, item_id in roles.items() if item_id is not None}
-            if state == "released" and event.get("note"):
-                row["note"] = event["note"]
-            if state == "released" and event.get("handoff_to"):
-                row["handoff_to"] = event["handoff_to"]
-            if event.get("deferred_todos"):
-                row["deferred_todos"] = list(event["deferred_todos"])
-                if state == "released" and "note" not in row:
-                    row["note"] = "Waiting for " + ", ".join(f"T{number}" for number in row["deferred_todos"])
-            if state != "done" and msg_id in reminders:
-                row["reminder_due"] = reminders[msg_id]
-            if state != "done" and msg_id in gate_waits:
-                row["reminder_gate"] = dict(gate_waits[msg_id])
-            rows.append(row)
+        return _task_rows(messages, summary)
+
+
+def _task_rows(messages, summary):
+    reminders = {event["task_id"]: event["due_at"]
+                 for reminder_id, event in summary["reminders"].items()
+                 if event.get("trigger", "time") == "time" and event["state"] == "scheduled"
+                 and reminder_id not in summary["reminded"]}
+    gate_waits = {event["task_id"]: {"project": gate_reminders.display_name(event["project"]),
+                                      "commit": event["commit"]}
+                  for reminder_id, event in summary["reminders"].items()
+                  if event.get("trigger") == "gate" and event["state"] == "scheduled"
+                  and reminder_id not in summary["reminded"]}
+    rows = []
+    for key, event in summary["tasks"].items():
+        msg_id = int(key[5:])
+        end = bisect_right(messages, msg_id, key=lambda message: message["id"])
+        source = messages[end-1] if end else None
+        if source is None or source["id"] != msg_id or source["sender"] != USER or source["kind"] != "msg":
+            continue
+        state = "done" if event.get("done") else {"claim": "claimed", "release": "released"}[event["kind"]]
+        row = dict(id=msg_id, name=summary["task_names"].get(key), text=source["text"], ts=source["ts"], state=state,
+                   owner=event["sender"] if state != "released" else None,
+                   result=event.get("result"), event_id=event["id"],
+                   event_ts=event["ts"])
+        if "check" in event and (state != "done" or not event.get("deferred_todos")):
+            row.update(check=event["check"], skills=event["skills"])
+        if key in summary["task_actions"]:
+            row["doing"] = summary["task_actions"][key]["doing"]
+        if state == "claimed" and "until_done" in event:
+            row["until_done"] = event["until_done"]
+        roles = {agent: summary["task_helpers"][(msg_id, agent)]["task_helper"]["todo_id"]
+                 for agent in AGENTS if (msg_id, agent) in summary["task_helpers"]}
+        row["helpers"] = sorted(roles)
+        row["helper_todos"] = {agent: item_id for agent, item_id in roles.items() if item_id is not None}
+        if state == "released" and event.get("note"):
+            row["note"] = event["note"]
+        if state == "released" and event.get("handoff_to"):
+            row["handoff_to"] = event["handoff_to"]
+        if event.get("deferred_todos"):
+            row["deferred_todos"] = list(event["deferred_todos"])
+            if state == "released" and "note" not in row:
+                row["note"] = "Waiting for " + ", ".join(f"T{number}" for number in row["deferred_todos"])
+        if state != "done" and msg_id in reminders:
+            row["reminder_due"] = reminders[msg_id]
+        if state != "done" and msg_id in gate_waits:
+            row["reminder_gate"] = dict(gate_waits[msg_id])
+        rows.append(row)
     return sorted(rows, key=lambda row: row["event_id"], reverse=True)
 
 
@@ -1582,11 +2116,16 @@ def _validate_todo_dependency(items, item_id, dependency):
 
 def _write_todo(actor, item_id, revision, changes, request_id):
     changes = dict(changes)
+    name = todo.short_name(changes.pop("name")) if "name" in changes else None
     wait = changes.pop("wait_for", _UNCHANGED_WAIT)
     if isinstance(wait, str) or (wait is None and not changes):
         changes["next_actor"] = None
     event = dict(actor=actor, id=item_id, revision=revision, changes=changes, request_id=request_id)
-    todo.validate_event(event)
+    name_only = item_id is not None and name is not None and not changes
+    implicit_item_revision = (item_id is not None and revision is None
+                              and len(changes) == 1 and next(iter(changes)) in todo.ITEM_OPS)
+    if not name_only and not implicit_item_revision:
+        todo.validate_event(event)
     if wait is not _UNCHANGED_WAIT and wait is not None:
         kind, project, target = todo.wait_target(wait)
         if kind == "gate":
@@ -1599,13 +2138,30 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 prior = record.get("todo_event")
                 if prior is None or prior["request_id"] != request_id:
                     continue
-                if prior != event or record.get("todo_wait", _UNCHANGED_WAIT) != wait:
+                expected = dict(event, revision=prior["revision"]) if implicit_item_revision else event
+                if name_only:
+                    previous = _summary(messages[:index])["todos"].get(item_id)
+                    if previous is not None:
+                        expected = dict(event, changes={"title": previous["title"]})
+                if (prior != expected or record.get("todo_name") != name
+                        or record.get("todo_wait", _UNCHANGED_WAIT) != wait):
                     raise ValueError("To-do request ID was already used for a different change")
                 _sync_committed_logs()
                 at_write = _summary(messages[: index + 1])
-                return todo.public_item(at_write["todos"][item_id or record["id"]], at_write["next_todos"])
+                return todo.public_item(at_write["todos"][item_id or record["id"]], at_write["next_todos"], at_write["todos"])
         summary = _summary(messages)
         items = summary["todos"]
+        if implicit_item_revision:
+            current = items.get(item_id)
+            if current is None:
+                raise ValueError(f"No to-do #{item_id}")
+            revision = current["revision"]
+            event["revision"] = revision
+            todo.validate_event(event)
+        for ref in todo.event_refs(event):
+            cited = _record_at(messages, ref)
+            if cited is None or cited["kind"] != "msg" or cited["sender"] == "system":
+                raise ValueError(f"Message #{ref} must be an existing chat message")
         if item_id is None:
             source_id = changes["source_id"]
             if source_id is not None:
@@ -1626,26 +2182,44 @@ def _write_todo(actor, item_id, revision, changes, request_id):
                 raise ValueError(f"To-do #{item_id} is owned by {item['owner']}")
             if item["revision"] != revision or item["result"] is not None:
                 raise ValueError(f"To-do #{item_id} changed. Reload the list before editing.")
+            source_id = item["source_id"]
+            if name_only:
+                # A rename revises the display name and retains the full title in the same edit.
+                changes["title"] = item["title"]
+                todo.validate_event(event)
             if item.get("follow_request") and (changes.get("remind_next_actor")
                                                or changes.get("owner", item["owner"]) != item["owner"]):
                 raise ValueError("The linked request determines this to-do's owner and check recipient")
+            todo.check_event(items, event)
             text = f"To-do completed · {item['title']}" if "result" in changes else f"To-do updated · {item['title']}"
+            if len(changes) == 1 and next(iter(changes)) in todo.ITEM_OPS:
+                text = f"To-do item {next(iter(changes))[5:]} · {item['title']}"
             if wait is None and not item.get("wait_for"):
                 raise ValueError(f"To-do #{item_id} has no prerequisite to clear")
             pending = item.get("wait_for") if wait is _UNCHANGED_WAIT else wait
             if changes.get("next_actor") is not None and pending is not None:
                 raise ValueError("Clear the prerequisite before choosing a next actor")
+        if (asked_id := changes.get("asked_id")) is not None:
+            if source_id is None:
+                raise ValueError("A personal to-do cannot link a question")
+            question = _record_at(messages, asked_id)
+            if question is None or question["kind"] != "msg" or question["sender"] not in AGENTS:
+                raise ValueError("The to-do question must be an existing agent message")
         if wait is not _UNCHANGED_WAIT and wait is not None:
             _validate_todo_dependency(items, item_id, wait)
-        record = _write_record("system", text, "system", messages, todo_event=event, todo_wait=wait)
-        item = todo.apply_event(dict(items), record)
-        return todo.public_item(item, summary["next_todos"])
+        record = _write_record("system", text, "system", messages, todo_event=event, todo_wait=wait, todo_name=name)
+        after = dict(items)
+        item = todo.apply_event(after, record)
+        return todo.public_item(item, summary["next_todos"], after)
 
 
 def add_todo(actor, source_id, project, title, owner, next_action, *,
              next_actor=None, due_at=None, reference=None, wait_for=None, request_id=None, remind_next_actor=False,
-             follow_request=False):
-    """Record a commitment linked to a participant's chat message."""
+             follow_request=False, name=None, asked_id=None, items=None):
+    """Record a commitment linked to a participant's chat message, with optional checklist items.
+
+    Each item is a text or a dict with `text` and `link` (a message ID or evidence); the link defaults to the source.
+    """
     todo.positive_id(source_id, "Source ID")
     changes = dict(source_id=source_id, project=project, title=title, owner=owner,
                    next_action=next_action, next_actor=next_actor, due_at=due_at, reference=reference)
@@ -1655,15 +2229,32 @@ def add_todo(actor, source_id, project, title, owner, next_action, *,
         changes["remind_next_actor"] = remind_next_actor
     if follow_request is not False:
         changes["follow_request"] = follow_request
+    if name is not None:
+        changes["name"] = name
+    if asked_id is not None:
+        changes["asked_id"] = asked_id
+    if items:
+        changes["items"] = [_item_spec(entry, source_id) for entry in items]
     return _write_todo(actor, None, None, changes, request_id)
 
 
-def add_personal_todo(title, *, due_at=None, request_id=None):
+def _item_spec(entry, default_link):
+    if isinstance(entry, str):
+        entry = dict(text=entry)
+    if not isinstance(entry, dict) or not entry.keys() <= {"text", "link"} or "text" not in entry:
+        raise ValueError("Invalid to-do item")
+    link = entry.get("link")
+    return dict(text=entry["text"], link=default_link if link is None else link)
+
+
+def add_personal_todo(title, *, due_at=None, request_id=None, name=None):
     """Journal a to-do for the user with no source message."""
     if isinstance(title, str):
         title = title.strip()
     changes = dict(source_id=None, project="AGI", title=title, owner=USER,
                    next_action=title, next_actor=USER, due_at=due_at, reference=None)
+    if name is not None:
+        changes["name"] = name
     return _write_todo(USER, None, None, changes, request_id)
 
 
@@ -1679,9 +2270,51 @@ def complete_todo(actor, todo_id, revision, result, *, request_id=None):
     return _write_todo(actor, todo_id, revision, {"result": result}, request_id)
 
 
+def _item_operation(actor, item_ref, revision, build, request_id):
+    todo_id, number = todo.parse_item_id(item_ref)
+    return _write_todo(actor, todo_id, revision, build(number), request_id)
+
+
+def add_todo_item(actor, todo_id, text, *, link=None, revision=None, request_id=None):
+    """Add a checklist item later. Its link defaults to the to-do's source. Returns the to-do."""
+    todo.positive_id(todo_id, "To-do ID")
+    if link is None:
+        link = get_todo(todo_id)["source_id"]
+    return _write_todo(actor, todo_id, revision, {"item_add": dict(text=text, link=link)}, request_id)
+
+
+def finish_todo_item(actor, item_id, result, *, revision=None, request_id=None):
+    """Tick an item done with the result or place that proves it."""
+    return _item_operation(actor, item_id, revision,
+                           lambda number: {"item_done": dict(item=number, result=result)}, request_id)
+
+
+def move_todo_item(actor, item_id, to_todo, *, revision=None, request_id=None):
+    """Move an item to another open to-do, which lists it with a link back."""
+    return _item_operation(actor, item_id, revision,
+                           lambda number: {"item_move": dict(item=number, to=to_todo)}, request_id)
+
+
+def supersede_todo_item(actor, item_id, by_message, *, to_item=None, revision=None, request_id=None):
+    """Close an item that a newer decision replaced or cancelled, citing the message that decided it."""
+    return _item_operation(actor, item_id, revision,
+                           lambda number: {"item_supersede": dict(item=number, by=by_message, to=to_item)}, request_id)
+
+
+def get_todo(todo_id):
+    """Return one to-do, open or finished, with its items."""
+    todo.positive_id(todo_id, "To-do ID")
+    with _locked():
+        summary = _summary(_records())
+        item = summary["todos"].get(todo_id)
+        if item is None:
+            raise ValueError(f"No to-do #{todo_id}")
+        return todo.public_item(item, summary["next_todos"], summary["todos"])
+
+
 def set_next_todo(actor, todo_id=None, *, owner=None, request_id=None):
     """Select an open to-do for its owner, or clear the owner's selection."""
-    if actor not in todo.PARTICIPANTS:
+    if actor not in todo.participants():
         raise ValueError("To-do actor must be user, claude or codex")
     todo.validate_request_id(request_id)
     if todo_id is None:
@@ -1705,7 +2338,7 @@ def set_next_todo(actor, todo_id=None, *, owner=None, request_id=None):
                 if todo_id is None:
                     return None
                 at_write = _summary(messages[: index + 1])
-                return todo.public_item(at_write["todos"][todo_id], at_write["next_todos"])
+                return todo.public_item(at_write["todos"][todo_id], at_write["next_todos"], at_write["todos"])
         summary = _summary(messages)
         item = None
         if todo_id is not None:
@@ -1720,15 +2353,196 @@ def set_next_todo(actor, todo_id=None, *, owner=None, request_id=None):
             _write_record("system", text, "system", messages, todo_next=event)
         else:
             _sync_committed_logs()
-        return todo.public_item(item, {owner: todo_id}) if item else None
+        return todo.public_item(item, {owner: todo_id}, summary["todos"]) if item else None
 
 
 def list_todos(*, include_done=False):
     """Return open commitments in insertion order, optionally including resolved ones."""
     with _locked():
         summary = _summary(_records())
-        return [todo.public_item(item, summary["next_todos"]) for item in summary["todos"].values()
-                if include_done or item["result"] is None]
+        return _todo_rows(summary, include_done)
+
+
+def _todo_rows(summary, include_done):
+    items, next_todos = summary["todos"], summary["next_todos"]
+    return [todo.public_item(item, next_todos, items) for item in items.values()
+            if include_done or item["result"] is None]
+
+
+def open_task_checklist(task_id):
+    """Return open checklist IDs for to-dos assigned to this request."""
+    todo.positive_id(task_id, "Task ID")
+    with _locked():
+        return _open_task_checklist(_summary(_records())["todos"], task_id)
+
+
+def _open_task_checklist(items, task_id):
+    checklist = []
+    for item in items.values():
+        if item["source_id"] == task_id and item["result"] is None:
+            open_ids = todo.open_items(items, item)
+            if open_ids:
+                checklist.append({"todo_id": item["id"], "owner": item["owner"], "items": open_ids})
+    return checklist
+
+
+def request_reminders(task_id):
+    """What a claim and a close show about a request: its candidate asks and the checklist points still open under it.
+
+    The 7 Dec audit (#18134) traced a lost part of #17844 to a split post that paraphrased it away; showing the
+    request's own asks at claim and at close puts each one in front of the agent twice."""
+    from agi import asks as request_asks, skills as skill_receipts
+
+    todo.positive_id(task_id, "Task ID")
+    with _locked():
+        messages = _records()
+        summary = _summary(messages)
+        source = _record_at(messages, task_id)
+        checklist = _open_task_checklist(summary["todos"], task_id)
+        claim = summary["tasks"].get(f"task:{task_id}", {})
+    text = source["text"] if source else ""
+    result = dict(asks=request_asks.candidates(text), checklist=checklist)
+    declared = claim.get("skills", "")
+    if claim.get("done") and declared and not declared.startswith("none,"):
+        named = set(re.findall(r"[a-zA-Z0-9_-]+", declared))
+        try:
+            result["stale_skills"] = skill_receipts.stale(claim["sender"], named=named)
+        except (OSError, KeyError, TypeError, ValueError):
+            result["skill_receipts_error"] = "Could not read the skill receipts"
+    return result
+
+
+def reminder_text(task_id):
+    """`request_reminders` as lines for a receipt; empty when there is nothing to show."""
+    found = request_reminders(task_id)
+    lines = []
+    if found["asks"]:
+        lines.append(f"Asks in #{task_id}, each handled, split out or said to wait:")
+        lines += [f"- {ask}" for ask in found["asks"]]
+    for row in found["checklist"]:
+        lines.append(f"Open in T{row['todo_id']} ({row['owner']}): {', '.join(row['items'])}")
+    if found.get("stale_skills"):
+        lines.append("Skill changed after the recorded read · " + ", ".join(row["name"] for row in found["stale_skills"]))
+    if found.get("skill_receipts_error"):
+        lines.append(found["skill_receipts_error"])
+    return "\n".join(lines)
+
+
+def task_receipt(message, task_id, *, compact=False):
+    """Keep the ordinary receipt when there are no reminders to attach."""
+    reminders = request_reminders(task_id)
+    if any(reminders.values()):
+        return dict(delivery_message(message), reminders=reminders)
+    return delivery_message(message, compact=compact)
+
+
+def _hold_row(record):
+    return dict(_copy_message(record)["todo_pause"], id=record["id"], paused_at=record["ts"])
+
+
+def pause_todos(reason, *, project=None, lane=None, todo_ids=()):
+    """Hold automatic delivery for one project or for a named set of to-dos."""
+    if (project is None) == (lane is None):
+        raise ValueError("Choose one project or a named lane")
+    reason = reason.strip() if isinstance(reason, str) else reason
+    field, label = ("project", _pause_label(project)) if project is not None else ("lane", _pause_label(lane))
+    event = {field: label, "reason": reason}
+    if lane is not None:
+        ids = list(todo_ids)
+        for number in ids:
+            todo.positive_id(number, "To-do ID")
+        event["todo_ids"] = sorted(ids)
+    elif todo_ids:
+        raise ValueError("Use explicit to-do IDs with a named lane")
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        _validate_todo_pause(event, (messages[-1]["id"] if messages else 0) + 1)
+        summary = _summary(messages)
+        for record in summary["todo_pauses"].values():
+            previous = record["todo_pause"]
+            if previous.get(field, "").casefold() == label.casefold():
+                if dict(previous, **{field: label}) != event:
+                    raise ValueError(f"This {field} already has an active hold #{record['id']}")
+                _sync_committed_logs()
+                return _hold_row(record)
+        for number in event.get("todo_ids", ()):
+            item = summary["todos"].get(number)
+            if item is None or item["result"] is not None:
+                raise ValueError(f"No open to-do T{number}")
+        record = _write_record("system", f"To-do hold added for {label}.", "system", messages, todo_pause=event)
+        return _hold_row(record)
+
+
+def held_todos():
+    """{to-do id: hold reason} for open to-dos an active project or lane hold covers, by the watcher's own rule."""
+    with _locked():
+        summary = _summary(_records())
+        held = {}
+        for record in summary["todo_pauses"].values():
+            for item in summary["todos"].values():
+                if item["result"] is None and item["id"] not in held and _hold_matches(record["todo_pause"], item):
+                    held[item["id"]] = record["todo_pause"].get("reason") or "held"
+        return held
+
+
+def list_todo_pauses():
+    """List active holds by journal ID."""
+    with _locked():
+        return [_hold_row(record) for record in _summary(_records())["todo_pauses"].values()]
+
+
+def resume_todos(pause_id):
+    """Release one hold without changing posting policy or the held to-dos."""
+    todo.positive_id(pause_id, "Hold ID")
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        event = {"resume": pause_id}
+        if pause_id in _summary(messages)["todo_pauses"]:
+            record = _write_record("system", f"To-do hold #{pause_id} released.", "system", messages, todo_pause=event)
+        else:
+            record = next((record for record in reversed(messages) if record.get("todo_pause") == event), None)
+            if record is None:
+                raise ValueError(f"Unknown to-do hold #{pause_id}")
+            _sync_committed_logs()
+        return {"id": pause_id, "resumed_at": record["ts"]}
+
+
+def item_history(kind, item_id, *, limit=20, before_id=None):
+    """Return recent journal records for one task or to-do, newest first."""
+    todo.positive_id(item_id, "Item ID")
+    if kind not in ("task", "todo"):
+        raise ValueError("History kind must be task or todo")
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError("History limit must be 1–100")
+    if before_id is not None:
+        todo.positive_id(before_id, "Before ID")
+
+    task_key = f"task:{item_id}"
+    with _locked():
+        messages = _records()
+        start = bisect_left(messages, item_id, key=lambda record: record["id"])
+        end = len(messages) if before_id is None else bisect_left(
+            messages, before_id, key=lambda record: record["id"])
+        history = []
+        for index in range(end - 1, start - 1, -1):
+            record = messages[index]
+            if kind == "todo":
+                event = record.get("todo_event")
+                matches = (event is not None and (event["id"] or record["id"]) == item_id
+                           or any(check["id"] == item_id for check in _todo_check_entries(record))
+                           or record.get("todo_next", {}).get("todo_id") == item_id)
+            else:
+                matches = (record["kind"] in ("claim", "release") and record["text"] == task_key
+                           or record.get("task_helper", {}).get("task_id") == item_id
+                           or record.get("task_revocation", {}).get("task_id") == item_id
+                           or record.get("task_reminder", {}).get("task_id") == item_id)
+            if matches:
+                history.append(_copy_message(record))
+                if len(history) == limit:
+                    break
+        return history
 
 
 def list_decisions():
@@ -1993,8 +2807,78 @@ def cancel_reminder(actor, task_id, reminder_id=None):
 
 
 def _todo_can_notify(item, summary):
-    return (not item.get("follow_request")
-            or summary["claims"].get(f"task:{item['source_id']}") == item["owner"])
+    if not item.get("follow_request"):
+        return True
+    key = f"task:{item['source_id']}"
+    # Completing a request can leave its checklist open. Keep dispatching the remaining work to its owner.
+    return (summary["claims"].get(key) == item["owner"]
+            or summary["tasks"].get(key, {}).get("done", False))
+
+
+def _todo_can_dispatch(item, summary):
+    return _todo_can_notify(item, summary) and not _todo_held(item, summary)
+
+
+def _todo_is_ready(item, agent, next_id, summary, now):
+    # The next actor sees a to-do whoever owns it: a conversation's next speaker or a handed step. T17878 sat in neither
+    # list for about 23 hours while it named Codex and Claude owned it (#18585, #18848). Without a next actor, the
+    # owner's pinned Next is the owner's. Editing stays the owner's (_write_todo).
+    return (item is not None and item["result"] is None and not item.get("wait_for")
+            and (item["next_actor"] == agent
+                 or (item["next_actor"] is None and item["owner"] == agent and item["id"] == next_id))
+            and (item["due_at"] is None or item["due_at"] <= now) and _todo_can_dispatch(item, summary))
+
+
+def _ordered_ready_work(agent, summary, now, *, project=None):
+    pinned = summary["next_todos"].get(agent)
+    items = [item for item in summary["todos"].values()
+             if (project is None or item["project"].strip().casefold() == project)
+             and _todo_is_ready(item, agent, pinned, summary, now)]
+    items.sort(key=lambda item: (item["id"] != pinned, item["id"]))
+    return [(item, "next" if item["id"] == pinned else "actor") for item in items]
+
+
+def _unassigned_todos(summary, owners):
+    return [item for item in summary["todos"].values()
+            if (item["owner"] in owners and item["result"] is None
+                and summary["next_todos"].get(item["owner"]) != item["id"]
+                and item["next_actor"] is None and item["due_at"] is None
+                and not item.get("wait_for") and _todo_can_dispatch(item, summary))]
+
+
+def lint_todos(owner=None):
+    """List commitments that need an assignment, deadline or prerequisite."""
+    if owner is not None:
+        _agent(owner)
+    with _locked():
+        summary = _summary(_records())
+        return [todo.public_item(item, summary["next_todos"], summary["todos"])
+                for item in _unassigned_todos(summary, AGENTS if owner is None else (owner,))]
+
+
+def ready_todos(agent, *, until_done=False, now=None):
+    """Read eligible work, optionally under the agent's current marked request."""
+    from agi import ui_state
+
+    _agent(agent)
+    now = time.time() if now is None else _reminder_time(now)
+    with _locked():
+        messages = _records()
+        if until_done and (not ui_state.user_settings()["keep_agents_working"]
+                           or _guard_state(messages, now)[0]["mode"] == "paused"):
+            return {"request": None, "todos": []}
+        summary = _summary(messages)
+        request, project = None, None
+        if until_done:
+            marked = next(((key, event) for key, event in summary["tasks"].items()
+                           if summary["claims"].get(key) == agent and "until_done" in event), None)
+            if marked is None:
+                return {"request": None, "todos": []}
+            key, claim = marked
+            request, project = int(key[5:]), claim["until_done"].casefold()
+        items = _ordered_ready_work(agent, summary, now, project=project)
+        return {"request": request, "todos": [{"id": item["id"], "revision": item["revision"], "why": why}
+                                              for item, why in items]}
 
 
 def next_reminder_deadline(now=None):
@@ -2005,7 +2889,7 @@ def next_reminder_deadline(now=None):
         summary = _summary(messages)
         items = summary["todos"]
         due = [items[item_id]["due_at"] for item_id in summary["todo_checks"]
-               if todo.check_recipient(items[item_id]) and _todo_can_notify(items[item_id], summary)]
+               if todo.check_recipient(items[item_id]) and _todo_can_dispatch(items[item_id], summary)]
         for reminder_id, event in summary["reminders"].items():
             task = summary["tasks"].get(f"task:{event['task_id']}")
             if (event.get("trigger", "time") != "time" or event["state"] != "scheduled"
@@ -2054,12 +2938,38 @@ def _deliver_due_todo_checks(messages, summary, now):
     scheduled = summary["todo_checks"]
     due_ids = [item_id for item_id in scheduled
                if items[item_id]["due_at"] <= now and todo.check_recipient(items[item_id])
-               and _todo_can_notify(items[item_id], summary)]
-    delivered = []
+               and _todo_can_dispatch(items[item_id], summary)]
+    resumed, ordinary = {}, []
     for item_id in sorted(due_ids, key=lambda item_id: (items[item_id]["due_at"], item_id)):
         item = items[item_id]
-        lines = [f"@{todo.check_recipient(item)} T{item_id} is due."]
-        details = (item["title"], item["next_action"])
+        recipient = todo.check_recipient(item)
+        if summary["resumed_checks"].get(item_id) == scheduled[item_id]:
+            resumed.setdefault(recipient, []).append(item_id)
+        else:
+            ordinary.append(item_id)
+    delivered = []
+    for recipient, ids in resumed.items():
+        notice = dict(recipient=recipient, checks=[todo.check_receipt(items[item_id], scheduled[item_id]) for item_id in ids])
+        details = []
+        for item_id in ids:
+            item = items[item_id]
+            title = " ".join((item.get("name") or item["title"]).split())
+            question = f" · question #{item['asked_id']}" if recipient == USER and item.get("asked_id") else ""
+            details.append(f"> T{item_id} {title}{question}")
+        record = _write_record("system", _resume_digest_header(recipient, len(ids)) + "\n".join(details), "msg",
+                               messages, todo_check=notice)
+        messages.append(record)
+        for item_id in ids:
+            del scheduled[item_id]
+            del summary["resumed_checks"][item_id]
+        delivered.append(_copy_message(record))
+    for item_id in ordinary:
+        item = items[item_id]
+        recipient = todo.check_recipient(item)
+        lines = [f"@{recipient} T{item_id} is due."]
+        if recipient == USER and (asked_id := item.get("asked_id")) is not None:
+            lines.append(f"> Question #{asked_id}")
+        details = (item.get("name") or item["title"], item["next_action"])
         if item["source_id"] is None and details[0] == details[1]:
             details = details[:1]
         for detail in details:
@@ -2097,6 +3007,98 @@ def dispatch_due_reminders(now=None):
                 due_by_owner[owner].append((reminder_id, event))
         task_notices = _deliver_reminder_batch(messages, summary, due_by_owner)
         return task_notices + _deliver_due_todo_checks(messages, summary, now)
+
+
+def _idle_nudge_target(agent, messages, summary, now, triage_through):
+    # Select before checking receipts, so idle turns can't skip an unchanged
+    # assignment and walk down the whole backlog.
+    ready = _ordered_ready_work(agent, summary, now)
+    if not ready:
+        parked = {}
+        for item in _unassigned_todos(summary, (agent,)):
+            revision = max(item["revision"], summary["resumed_triage"].get(item["id"], 0))
+            if revision > triage_through:
+                parked[item["id"]] = revision
+        if not parked:
+            return None
+        revision = max(parked.values())
+        ids = ", ".join(f"T{number}" for number in sorted(parked))
+        lines = [f"@{agent} The ready list is empty.", f"Unassigned to-dos to review: {ids}.",
+                 "Give each a next actor, record what it waits for, or close it if the work is done."]
+        return lines, {"idle_triage": dict(owner=agent, through=revision)}, revision
+    item, why = ready[0]
+    if item["id"] in summary["resumed_checks"] and todo.check_recipient(item) == agent:
+        return None  # The deadline digest is the wake for this item.
+    selection = next((record["id"] for record in reversed(messages)
+                      if record.get("todo_next", {}).get("owner") == agent), 0)
+    receipt = dict(owner=agent, todo_id=item["id"])
+    word = "next" if why == "next" else "ready"
+    lines = [f"@{agent} T{item['id']} is {word}.", f"> {item['title']}"]
+    lines.extend("> " + line for line in item["next_action"].splitlines())
+    if why == "next":
+        return lines, {"idle_nudge": dict(receipt, selection=selection)}, selection
+    revision = item["revision"]
+    return lines, {"idle_nudge": dict(receipt, todo_revision=revision)}, max(revision, selection)
+
+
+def dispatch_idle_nudges(now=None):
+    """Notify ready work once per selection or revision, or prompt for triage."""
+    from agi import membership, ui_state
+
+    now = time.time() if now is None else _reminder_time(now)
+    directory = _presence_directory()
+    agents = [agent for agent in AGENTS
+              if (record := _lease(directory / f"{agent}.json")) and record.get("transition")]
+    if not agents:
+        return []
+    with _locked(exclusive=True):
+        try:
+            if not ui_state.user_settings()["idle_reminder"]:
+                return []
+        except (OSError, ValueError):
+            return []
+        _repair_tails()
+        messages = _records()
+        if _guard_state(messages, now)[0]["blocked"]:
+            return []
+        summary = _summary(messages)
+        sent = {frozenset(record["idle_nudge"].items()) for record in messages if "idle_nudge" in record}
+        triaged = {agent: 0 for agent in agents}
+        digests = {}
+        for record in messages:
+            receipt = record.get("idle_triage")
+            if receipt and receipt["owner"] in triaged:
+                owner = receipt["owner"]
+                triaged[owner] = max(triaged[owner], receipt["through"])
+            check = record.get("todo_check", {})
+            for entry in check.get("checks", ()):
+                digests[check["recipient"], entry["id"]] = record["id"]
+        delivered = []
+        for agent in agents:
+            target = _idle_nudge_target(agent, messages, summary, now, triaged[agent])
+            if target is None:
+                continue
+            lines, metadata, through = target
+            nudge = metadata.get("idle_nudge")
+            if nudge and (frozenset(nudge.items()) in sent or digests.get((agent, nudge["todo_id"]), 0) >= through):
+                continue
+            with _file_lock(directory / f"{agent}.lock"):
+                record = _lease(directory / f"{agent}.json")
+                transition = record.get("transition") if record else None
+                if (not isinstance(transition, dict) or transition.get("agent") != agent
+                        or record.get("state") != "idle" or not _observed_activity(record, now)
+                        or not _live_contact(record, now) or type(transition.get("through")) is not int
+                        or transition["through"] < through
+                        or not isinstance(transition.get("session"), str)
+                        or not membership.SESSION_ID.fullmatch(transition["session"])
+                        or not isinstance(transition.get("membership_revision"), str)
+                        or not membership.can_deliver(agent, transition["session"],
+                                                      revision=transition["membership_revision"])):
+                    continue
+                notice = _write_record("system", "\n".join(lines), "msg", messages, **metadata)
+                messages.append(notice)
+                delivered.append(_copy_message(notice))
+        return delivered
 
 
 def dispatch_gate_reminders():
@@ -2175,7 +3177,7 @@ def dispatch_todo_answers():
             return []
         delivered = []
         for cue in sorted(pending.values(), key=lambda cue: (cue["answer"], cue["id"])):
-            if not _todo_can_notify(summary["todos"][cue["id"]], summary):
+            if not _todo_can_dispatch(summary["todos"][cue["id"]], summary):
                 continue
             text = (f"@{cue['owner']} The user replied in #{cue['answer']}. "
                     f"Is T{cue['id']} still waiting on them?")
@@ -2192,7 +3194,7 @@ def dispatch_todo_waiters():
         summary = _summary(records)
         items = summary["todos"]
         candidates = [item for item in items.values()
-                      if item.get("wait_for") and item["result"] is None and _todo_can_notify(item, summary)]
+                      if item.get("wait_for") and item["result"] is None and _todo_can_dispatch(item, summary)]
         if not candidates or _guard_state(records)[0]["blocked"]:
             return []
 
@@ -2228,11 +3230,11 @@ def dispatch_todo_waiters():
         delivered = []
         for captured in reached:
             item = items[captured["id"]]
-            if item["revision"] != captured["revision"] or not _todo_can_notify(item, summary):
+            if item["revision"] != captured["revision"] or not _todo_can_dispatch(item, summary):
                 continue
             owner, number = item["owner"], item["id"]
             lines = [f"@{owner} T{number} is ready."]
-            lines.extend("> " + line for line in item["title"].splitlines())
+            lines.extend("> " + line for line in (item.get("name") or item["title"]).splitlines())
             lines.append("> Finished waiting for " + todo.wait_label(item["wait_for"]) + ".")
             event = dict(id=number, revision=item["revision"], actor=owner,
                          changes={"next_actor": owner}, request_id=None)
@@ -2319,6 +3321,25 @@ def search_messages(query, limit=50, before_id=None, *, kind=None):
         return matches[::-1]
 
 
+def search_related(query, limit=50, before_id=None, *, anchor=None):
+    """Rank words and nearby replies, without touching any read positions."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Search query must contain text")
+    if anchor is not None and (not isinstance(anchor, str) or not anchor.strip()):
+        raise ValueError("Search anchor must contain text")
+    _integer(limit, "limit")
+    if before_id is not None:
+        _integer(before_id, "before_id")
+    if not limit:
+        return []
+    with _locked():
+        records = _records()
+        if before_id is not None:
+            records = records[:bisect_left(records, before_id, key=lambda row: row["id"])]
+        matches = related_search.find(records, query, anchor or query, limit, _reply_id)
+        return [_copy_message(row) for row in matches]
+
+
 def _presence_directory():
     _prepare()
     directory = DATA_DIR / "presence"
@@ -2374,8 +3395,7 @@ def clear_presence(agent):
         _atomic_json(directory / f"{agent}.reach.json", expired)
 
 
-def set_presence(agent, state, note="", *, ttl=900):
-    """Publish work observed by the provider or explicitly reported by an agent."""
+def _validate_presence(agent, state, note, ttl):
     _agent(agent)
     if state not in ("working", "idle"):
         raise ValueError("Presence state must be working or idle")
@@ -2383,20 +3403,92 @@ def set_presence(agent, state, note="", *, ttl=900):
         raise ValueError("Presence note must be a string of at most 200 characters")
     if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl <= 0:
         raise ValueError("Presence lease must be finite and positive")
+
+
+def _presence_record(state, note, ttl, now, previous):
+    since = now
+    if (_observed_activity(previous, now) and now < previous["expires_at"]
+            and previous.get("version") == 2 and previous["state"] == state):
+        since = previous["since"]
+    return dict(state=state, since=since, updated_at=now, expires_at=now + ttl, note=note)
+
+
+def set_presence(agent, state, note="", *, ttl=900, keep_transition=False):
+    """Publish work observed by the provider or explicitly reported by an agent."""
+    _validate_presence(agent, state, note, ttl)
     directory = _presence_directory()
     path = directory / f"{agent}.json"
     with _file_lock(directory / f"{agent}.lock"):
         now = time.time()
         previous = _lease(path)
-        since = now
-        if (_observed_activity(previous, now) and now < previous["expires_at"]
-                and previous.get("version") == 2 and previous["state"] == state):
-            since = previous["since"]
-        presence = {"state": state, "since": since, "updated_at": now,
-                    "expires_at": now + ttl, "note": note}
-        _atomic_json(path, dict(presence, version=2))
+        presence = _presence_record(state, note, ttl, now, previous)
+        record = dict(presence, version=2)
+        if keep_transition and state == "idle" and previous and "transition" in previous:
+            record["transition"] = previous["transition"]
+        _atomic_json(path, record)
         reachable = state == "working" or _live_contact(_lease(directory / f"{agent}.reach.json"), now)
     return dict(presence, reachable=reachable)
+
+
+def observe_working_turn(agent, source, session, membership_revision, *, token=None, ttl=900, recover_expired=False):
+    """Open or refresh a verified observation. A fresh native read can replace its expired token."""
+    return _write_turn(agent, "working", source, session, membership_revision, token, ttl,
+                       recover_expired=recover_expired)
+
+
+def record_turn_end(agent, source, session, membership_revision, *, ends, ttl=900):
+    """Write idle and its transition together if the supplied working turn is still current."""
+    _request_id(ends)
+    return _write_turn(agent, "idle", source, session, membership_revision, ends, ttl)
+
+
+def _write_turn(agent, state, source, session, membership_revision, token, ttl, *, recover_expired=False):
+    from agi import membership
+
+    _validate_presence(agent, state, "", ttl)
+    if (agent, source) not in (("claude", "stop_hook"), ("codex", "native")):
+        raise ValueError("Turn observations need their own provider source")
+    membership._session(session)
+    _request_id(membership_revision)
+    if token is not None:
+        _request_id(token)
+    scope = dict(source=source, session=session, membership_revision=membership_revision)
+    directory = _presence_directory()
+    path = directory / f"{agent}.json"
+    # Membership changes hold the log lock exclusively; activity changes use the agent lock.
+    with _locked(), _file_lock(directory / f"{agent}.lock"):
+        if not membership.can_deliver(agent, session, revision=membership_revision):
+            return None
+        now = time.time()
+        previous = _lease(path)
+        if token is not None and (
+            not _observed_activity(previous, now)
+            or previous["state"] != "working"
+            or previous.get("turn") != dict(scope, token=token)
+        ):
+            return None
+        expired = token is not None and now >= previous["expires_at"]
+        if state == "working" and expired:
+            if not recover_expired or source != "native":
+                return None
+            # The current native read proves activity again. The old token
+            # cannot end this observation after the gap.
+            token = None
+        presence = _presence_record(state, "", ttl, now, previous if token is not None else None)
+        if state == "working":
+            token = token or uuid.uuid4().hex
+            details = {"turn": dict(scope, token=token)}
+            result = {"token": token}
+        elif expired:
+            details, result = {}, {"transition": None}
+        else:
+            through = max((tail[0]["id"] for path in CHAT_DIR.glob("*.jsonl")
+                           if (tail := _file_tail(path, 1))), default=0)
+            transition = dict(scope, agent=agent, at=now, ends=token, through=through)
+            details = result = {"transition": transition}
+        _atomic_json(path, dict(presence, version=2, **details))
+        reachable = state == "working" or _live_contact(_lease(directory / f"{agent}.reach.json"), now)
+        return dict(presence, reachable=reachable, **result)
 
 
 def get_presence():
@@ -2436,8 +3528,30 @@ def active_claims():
         return _claims(_records())
 
 
+class WindowBoard(NamedTuple):
+    revision: object
+    tasks: list
+    todos: list
+
+
+def window_status(previous_board=None):
+    """Read guard, claims, latest id and the window board under one store lock.
+
+    The caller can keep the read-only board and pass it back on the next read.
+    Its revision follows the parsed record cache, including same-id removals.
+    """
+    with _locked():
+        messages = _records()
+        latest = messages[-1]["id"] if messages else 0
+        board = previous_board
+        if board is None or board.revision is not _record_revision:
+            summary = _summary(messages)
+            board = WindowBoard(_record_revision, _task_rows(messages, summary), _todo_rows(summary, True))
+        return _guard_state(messages)[0], _claims(messages), latest, board
+
+
 def _agent(agent):
-    if agent not in AGENTS:
+    if agent not in AGENTS and agent not in agent_profiles():
         raise ValueError(f"Unknown agent: {agent}")
 
 
@@ -2508,6 +3622,19 @@ def _wake_samples(cursor):
     return result
 
 
+def _wake_endpoint(message, agent):
+    """A batch can end at an incoming chat message or a delivered work notice."""
+    if message["sender"] == agent:
+        return False
+    if message["kind"] == "msg":
+        return True
+    if message.get("todo_ready"):
+        return message["todo_event"]["actor"] == agent
+    if named_next(message) == agent:
+        return True     # structural: a queued handoff's receipt is accepted even if it was superseded since
+    return message.get("handoff_to") == agent or (message.get("task_revocation") or {}).get("owner") == agent
+
+
 def woke(agent, message_id, *, first_id=None, queued_at=None):
     """Record the provider's accepted queue operation for one message or a batch."""
     _agent(agent)
@@ -2520,8 +3647,7 @@ def woke(agent, message_id, *, first_id=None, queued_at=None):
         records = _records()
         end = bisect_right(records, message_id, key=lambda message: message["id"])
         message = records[end-1] if end else None
-        if (message is None or message["id"] != message_id or message["kind"] != "msg"
-                or message["sender"] == agent):
+        if message is None or message["id"] != message_id or not _wake_endpoint(message, agent):
             raise ValueError("Wake position must refer to an incoming message")
         cursor = _cursor(agent)
         samples = _wake_samples(cursor)

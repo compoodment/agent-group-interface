@@ -16,14 +16,15 @@ import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 
-from agi import (__version__, backup, connect, delivery_probe, gate_reminders, installation, membership, store,
-                 todo as todo_state, ui_state)
-from agi.ui import clipboard, pixbuf, sound, when
+from agi import (__version__, backup, connect, delivery_probe, gate_reminders, installation, membership, startup,
+                 store, todo as todo_state, ui_state)
+from agi.ui import clipboard, panel_state, panel_style, pixbuf, secrets, sound, when
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
 from agi.ui_state import CHIP_FIRST, is_chip
 from agi.ui.text import (REPLY, cell_width, clean, clusters, duration, fit, held_over_a_day, helpers_tag,
                          parse_duration, text_width, waiting_for)
+from agi.ui.text import wrap as text_wrap
 
 
 QUIT_WINDOW = 2             # seconds for the second Ctrl+C
@@ -44,11 +45,13 @@ COMMAND_HELP = {            # the / menu: command -> (argument hint, what it doe
     "/join": ("claude | codex", "deliver the chat to that agent again"),
     "/leave": ("claude | codex", "stop delivering to that agent; its claims stay"),
     "/unclaim": ("#N", "take an agent's claim off request N"),
+    "/remove": ("#N", "remove message N for good: it stays as (removed)"),
+    "/secret": ("NAME", "type a password or key into your login keyring, never into the chat"),
     "/todo": ("[add what when | #N 30m | #N gate PROJECT SHA | #N off]",
               "to-dos, one of your own, or a check on a request"),
     "/gates": ("", "integration locks and waiting branches"),
     "/whatsnew": ("", "what's new in this version"),
-    "/settings": ("", "sound, notifications, mouse, agents' posting"),
+    "/settings": ("", "sound, notifications, mouse, agents' posting and reminders, start at login"),
     "/update": ("", "check for a newer AGI and install it"),
     "/backup": ("", "save a copy of this chat as a ZIP"),
     "/decisions": ("", "your answers to marked questions"),
@@ -62,8 +65,6 @@ ARGUMENT_CHOICES = {
     "/custom": (("off", "return to the default posting rate"),),
     "/connect": (("claude", "Claude Code"), ("codex", "Codex")),
     "/who": (("test claude", "check that messages reach Claude's session"),),
-    "/join": (("claude", "Claude's session"), ("codex", "Codex's session")),
-    "/leave": (("claude", "Claude's session"), ("codex", "Codex's session")),
 }
 START_LINE = {"claude": "start Claude with `claude --dangerously-load-development-channels server:agi` and say "
                         "\"join the chat\"",
@@ -79,6 +80,36 @@ def timestamp(value):
     return float(value) if isinstance(value, (int, float)) else datetime.fromisoformat(value).timestamp()
 
 
+ITEM_MARKS = {"done": "✓", "open": "☐", "moved": "→", "superseded": "⤳"}   # the picked 11a's symbols
+ITEM_NOTE = 24              # a note this short stays on its item's line; a longer result goes under it
+
+
+def item_number(item):
+    """An item's place in its to-do: T15601.3 is 3."""
+    try:
+        return todo_state.parse_item_id(item.get("id"))[1]
+    except ValueError:
+        return 0
+
+
+def item_count(todo):
+    """(still open, all) for a to-do's items, or None without any. Moved and superseded items count in the total but
+    not as left: a moved one is open on its new to-do, a superseded one is closed by its message (11a: 3/8 left with
+    one moved and one superseded)."""
+    items = todo.get("items") or ()
+    if not items:
+        return None
+    return sum(1 for item in items if item.get("state") == "open"), len(items)
+
+
+def todo_label(item_id):
+    """The to-do an item ID belongs to: T15712.3 -> T15712."""
+    try:
+        return f"T{todo_state.parse_item_id(item_id)[0]}"
+    except ValueError:
+        return "another to-do"
+
+
 def since_days(value):
     """How long ago a store time was, for to-dos that last days: "40m", "5h", "3d", "3d 2h"."""
     seconds = max(0, int(time.time() - timestamp(value)))
@@ -91,33 +122,31 @@ def since_days(value):
 WHEEL_ROWS = 3              # rows per touchpad/wheel step
 DRAG_ON, DRAG_OFF = "\x1b[?1002h", "\x1b[?1002l"   # motion reports while a button is held: a drag
 UNTIL_KEY = float("inf")    # a note's lifetime for lists you read (/claims, /who, /tasks): no time limit, and the next
+                            # key clears it, as timed notes are (the user, #2414: /claims "doesnt disappear")
 WAKE_LATE = 180             # /who: a message of yours unhandled this long (seconds) says whether a wake was queued;
                             # above the 120 s a watcher may hold a quiet message to batch a burst
-NAMES = ("@claude", "@codex", "@all")
 COMMANDS = tuple(COMMAND_HELP)
 PASTE_START, PASTE_END = "[200~", "[201~"
 PASTE_IDLE = 2.0             # a terminal sends a paste in one burst: this long without its end marker ends it
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")   # what Tab fills in /reply's number for
 CHIP_CHARS, CHIP_LINES = 1000, 12    # larger pastes show as a chip and expand on send
-# A numbered answer starts with a number and one letter, followed by the end of the line, space or punctuation.
+# an answer to numbered questions, "1a" or "2b but bluer" (the user, #6353): a number and one letter, then the end
+# of the line, a space or punctuation, so "3d printing" or "1am" doesn't count
 ANSWER = re.compile(r"([ \t]*)(\d{1,2})[a-zA-Z](?=[ \t,.;:!?)]|\Z)")
 
 
 def answer_run(lines):
-    """The last number of the answers 1, 2, … that end the given lines without a gap, or 0. It walks up from the
-    nearest line and stops at the first 1, so "2b" alone or after a line that isn't its 1 is no run, and a new run
-    after an earlier one counts on its own."""
+    """The last number of the answers that end the given lines without a gap, or 0. A run starts at a 1, or at any
+    number when that line is only the answer ("4a" when the open questions start at 4; the user, #6557); a line
+    with more words ("3d printing") only continues a run above it (Codex, #6368, #6371)."""
     last = expected = None
     for line in reversed(lines):
         found = ANSWER.match(line)
-        if not found:
-            return 0
+        if not found or (expected is not None and int(found.group(2)) != expected):
+            break
         number = int(found.group(2))
-        if last is None:
-            last = number
-        elif number != expected:
-            return 0
-        if number == 1:
+        last = number if last is None else last
+        if number == 1 or line.rstrip() == found.group(0):   # the nearest start: a 1, or a bare answer (Codex, #6566)
             return last
         expected = number - 1
     return 0
@@ -128,6 +157,11 @@ HISTORY_KEYS = {curses.KEY_SR: -1, curses.KEY_SF: 1,    # Shift+Up/Down as termi
                 b"kUP": -1, b"kDN": 1, b"kUP3": -1, b"kDN3": 1, b"kUP5": -1, b"kDN5": 1}   # and Shift/Alt/Ctrl, extended
 
 
+def onoff(value):
+    """A setting's state for /settings; None when the settings file can't be read."""
+    return "can't tell" if value is None else "on" if value else "off"
+
+
 @dataclass(frozen=True, slots=True)
 class MenuChoice:
     draft: str
@@ -136,14 +170,19 @@ class MenuChoice:
     runnable: bool
 
 
+BACKGROUND_LOCK = threading.Lock()     # guards Composer.background between its threads and the main loop
+
+
 class Composer:
     """The draft: keys, bracketed paste, chips, history, completion and sending. Mixed into Screen."""
     confirming = None           # a yes/no in the note line: (on yes, on no); set by ask()
+    secret = None               # /secret NAME: {"name", "value"} while its masked field is open (T6551)
     pick = None                 # the chosen row of a /find or /catchup list: ↑↓ move, Enter opens it
     pick_from = 0               # the list's first row (notes above it, like /find's own jump note, aren't in it)
-    background = None           # (then, result) from a /update or /backup thread, for the main loop to take
+    background = None           # [(then, result)] from /update, /backup or a link's opener, for the main loop to take
     row_actions = {}            # /settings: what Enter does on each chosen row (instead of opening a link)
     notify_on = True            # desktop notifications, from the saved settings (/settings)
+    todo_lines = {}             # /todo: each open to-do's status from recorded facts (T9729), by id; "by:<id>" its author
     kept_draft = None           # a message you were typing when Ctrl+A started a to-do: back once it's done
     command_place = None        # where you were reading when you typed the / of a command, before its menu
     restart_with = None         # after /update: the launcher to start once the screen has closed cleanly
@@ -153,6 +192,9 @@ class Composer:
 
     def composer_lines(self, width):
         """Visual rows of the draft, chips drawn as their labels, and the cursor's (row, col)."""
+        if self.secret is not None:          # /secret: dots only, never the draft (T6551)
+            shown = fit(f"secret {self.secret['name']}: " + "•" * min(len(self.secret["value"]), 40), width - 3)
+            return [shown], (0, text_width(shown))
         rows, _starts, cursor = self._composer_layout(width)
         if self.chips:
             rows = ["".join(fit(self.chip_label(ch), width - 2) if ch in self.chips else ch for ch in row)
@@ -348,6 +390,9 @@ class Composer:
                     return
                 self.selection, self.press = None, (y, x, self.spot(y, x))
             start_y, start_x, anchor = self.press
+            if released and getattr(self, "box_area", None) and (y, x) != (start_y, start_x):
+                self.press = None           # a box is open and the button moved before letting go: no click at
+                return                      # all, neither confirming nor closing it (Codex, #10975)
             end = self.spot(y, x, clamp=True)
             if anchor and end and (y, x) != (start_y, start_x):
                 self.selection = (anchor, end)
@@ -377,10 +422,21 @@ class Composer:
         towards quitting again. False when nothing is selected, or only what the screen adds."""
         text = self.selected_text()
         self.selection = self.press = None
+        return self.copy_text(text)
+
+    def copy_text(self, text):
+        """Copy a selection or a whole code block through the same clipboard action."""
         if not text.strip():
             return False
         lines = text.count("\n") + 1
         said = f"{lines} line{'s' if lines > 1 else ''}"
+        if clipboard.over_ssh():            # to the person's terminal, from this thread, between screen writes
+            try:
+                clipboard.osc52(text)       # the terminal may refuse it, so it says where it went
+                self.copied(None, None, sent=said)
+            except ValueError as error:
+                self.copied(None, error)
+            return True
         if self.writer:                     # GTK's cold start stays off the keyboard
             self.writer.submit("copy", functools.partial(_copy, said), text)
             self.note(f"Copying {said}…")
@@ -391,15 +447,17 @@ class Composer:
             self.copied(None, error)
         return True
 
-    def copied(self, said, error):
+    def copied(self, said, error, sent=None):
         if error:
             self.note(f"Not copied: {error}", "error")
+        elif sent:                          # OSC 52: the terminal may refuse it, so say only what AGI did (#10515)
+            self.note(f"Sent {sent} to your terminal's clipboard")
         else:
             self.note(f"Copied {said}")
 
     def paste_clipboard(self):
         """Ctrl+V, or an empty paste (a terminal pastes only text): the clipboard's text into the draft, or its
-        image attached."""
+        image attached (the user, #2132)."""
         if self.busy():
             return
         if self.writer:
@@ -414,6 +472,10 @@ class Composer:
     def pasted(self, found, error):
         """What the clipboard held: text goes in at the cursor, as a paste does; an image joins the draft."""
         self.notes = [note for note in self.notes if note[0] != "Reading the clipboard…"]
+        if self.secret is not None:          # read before /secret opened: into the masked field or nowhere
+            if found and found[0] == "text":
+                self.secret["value"] += "".join(found[1].splitlines())
+            return
         if error:
             self.note(f"Not pasted: {error}", "error")
         elif found is None:
@@ -441,6 +503,12 @@ class Composer:
         """Insert pasted text; a large paste becomes a chip so the composer stays fast. An empty paste (the
         clipboard holds an image, not text) attaches the clipboard's image; a paste that is only image files
         (a file dropped on the terminal pastes its path) attaches them."""
+        if self.secret is not None:          # the masked field: a pasted password goes there, not the draft;
+            self.secret["value"] += "".join(text.splitlines())   # a trailing newline doesn't save it (#10642)
+            return
+        if getattr(self, "todo_filter", None) is not None and self.todo_open is None:   # the find field has it
+            self.todo_filter += " ".join(text.split())   # one line (Codex, #10931: a paste went to the chat)
+            return
         if self.busy():                     # before any chip bookkeeping
             return
         if not text:
@@ -589,7 +657,7 @@ class Composer:
 
     def _answer_newline(self):
         """Answers to numbered questions continue like a list: at the end of "1a", a new line starts with "2", for
-        the letter. Only a 1 starts a run and each later line must follow the one above, so a
+        the letter (the user, #6353). Only a 1 starts a run and each later line must follow the one above, so a
         line that merely starts with a number and a letter is left alone; a new line on a lone number ends it."""
         start, end = self._line_bounds()
         if self.cursor != end:
@@ -598,7 +666,7 @@ class Composer:
         follows = lambda number: run and run + 1 == number
         line = self.draft[start:end]
         found = ANSWER.match(line)
-        if found and (found.group(2) == "1" or follows(int(found.group(2)))):
+        if found and (found.group(2) == "1" or follows(int(found.group(2))) or line.rstrip() == found.group(0)):
             self.insert("\n" + found.group(1) + str(int(found.group(2)) + 1))
             return True
         lone = re.fullmatch(r"[ \t]*(\d{1,2})", line)
@@ -628,8 +696,9 @@ class Composer:
     def menu(self):
         """Find command names, related actions, or choices for a command's argument."""
         if (self.menu_closed or not self.draft.startswith("/") or self.draft.startswith("//")
-                or "\n" in self.draft or "\r" in self.draft):
-            return []
+                or "\n" in self.draft or "\r" in self.draft
+                or self.history_pos is not None):   # a recalled command isn't being typed: ↑↓ keep walking the
+            return []                               # history, no menu (the user, #11059); editing clears it
         command, *rest = self.draft.split(maxsplit=1)
         query = command.casefold()
         if self.draft != command:
@@ -654,6 +723,9 @@ class Composer:
         if command == "/release":
             available = [(path, "release your claim") for path, owner in sorted(self.claims.items())
                          if owner == store.USER and not path.startswith("task:")]
+        elif command in ("/join", "/leave"):
+            available = [(name, f"{name.capitalize()}'s session") for name in store.AGENTS]
+            partial = partial.casefold()
         else:
             available = ARGUMENT_CHOICES.get(command, ())
             partial = partial.casefold()
@@ -704,19 +776,33 @@ class Composer:
         if refused:
             self.note(f"Not opened: {refused}", "error")
             return
+        command = link_command(path)
         try:
-            opener = os.environ.get("AGI_OPEN", "xdg-open")   # tests stand in a recorder here
-            subprocess.Popen([opener, path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+            child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError as error:
             self.note(f"Not opened: {error.strerror or error}", "error")
             return
+        # an opener that fails does so at once (xdg-open with no browser behind it, under WSL): say so after "Opening"
+        # rather than leave it standing (Codex, #21856), watched off the input loop so a click never waits (#21864);
+        # explorer.exe returns 1 even when it opened the page, so its status says nothing
+        if os.path.basename(command[0]) != "explorer.exe":
+            name = os.path.basename(command[0])
+
+            def watch():
+                try:
+                    return child.wait(timeout=2) != 0
+                except subprocess.TimeoutExpired:
+                    return False                # still running: a browser or viewer it started in place
+
+            self.in_background(watch, lambda failed: failed is True
+                               and self.note(f"Not opened: {name} couldn't open it", "error"))
         site = urllib.parse.urlsplit(path).hostname if re.match(r"https?://", path) else None
         self.note(f"Opening {site or os.path.basename(path.rstrip('/')) or path}")   # a page: its site, not "4"
 
     def start_reply(self, message_id):
         """The reply button (a click on '#N'): '/reply #N' on a line of its own, the answer below it, in front of
-        whatever is already typed."""
+        whatever is already typed (the user, #3272)."""
         if self.busy():
             return
         typed = REPLY_DRAFT.sub("", self.draft, count=1) if self.draft.startswith("/reply") else self.draft
@@ -732,7 +818,7 @@ class Composer:
             self.cache.clear()              # rows were drawn with the old highlight
 
     def enter_rail(self):
-        """/tasks beside the rail: the keyboard moves into its tasks, newest first."""
+        """/tasks beside the rail: the keyboard moves into its tasks, newest first (the user's rail, #3302)."""
         self.show_board()                   # the whole list below as before, with what the rail cuts (reminders, results)
         tasks = self.rail_tasks()
         if tasks:
@@ -745,17 +831,33 @@ class Composer:
         self.notes = []
 
     # --- joining, leaving and claims (#5982, #6005, #6007) ---------------------------------------------------
-    def ask(self, question, yes, no=None, keep=False, *, keep_draft=False):
-        """Enter accepts on an empty box, or with a draft when the action keeps it. Esc declines."""
+    def ask(self, question, yes, no=None, keep=False, *, keep_draft=False, action="Yes", danger=False, still=None,
+            cancel="Cancel"):
+        """Open a confirmation with named actions. Destructive actions initially focus Cancel."""
         self.confirming = (yes, no, keep_draft)
-        row = (f"Enter yes · Esc no · {question}", "user", None)   # keys first: a long question gets cut at its
-                                                                     # end, and the newcomer run lost them (#6130)
-        self.notes = self.notes + [row] if keep else [row]
+        self.confirm_labels, self.confirm_focus = (cancel, action), (0 if danger else 1)
+        self.confirm_still = still          # is what it acts on still as it was asked about? (Codex, #10969)
+        self.confirm_scroll, self.confirm_seen = 0, None    # None until a frame draws it; False while its end is unseen
+        self.confirm_warning = None
+        rows = [(question, "user", None), (self.confirm_row(), "buttons", None)]
+        self.notes = self.notes + rows if keep else rows
+
+    def confirm_row(self):
+        """[ Cancel ]   [ Remove #12 ], the focused one marked; drawn reversed by the box."""
+        return "   ".join(f"▸ {label} ◂" if at == self.confirm_focus else f"  {label}  "
+                          for at, label in enumerate(self.confirm_labels))
 
     def answer(self, yes):
+        if yes and getattr(self, "confirm_seen", True) is False:   # not all of it was on screen yet (Codex, #10991):
+            self.confirm_warning = "↓ read it all first"            # said on the key row, never in its words (#10999)
+            return
         action = self.confirming[0 if yes else 1]
+        still, self.confirm_still = getattr(self, "confirm_still", None), None
         self.confirming = None
         self.notes = []
+        if yes and still is not None and not still():   # it changed while the question was open: nothing is done
+            self.note("That changed while you were asked, so nothing was done · ask again to see it now", "error")
+            return
         if action:
             action()
 
@@ -817,52 +919,194 @@ class Composer:
 
     # --- /update and /backup (#6039, #6041): slow work off the keyboard, its result taken by the main loop --------
     # --- /settings (#6043): one list, ↑↓ choose, Enter changes it at once; the commands stay ------------------------
-    def show_settings(self, chosen=None):
+    # confirmation"; Codex, #10950): ←→ stage a value, shown as "old → new"; Enter saves the staged preferences, each
+    # to its own store with its own result; posting and start at login are their own actions, each asked first.
+    PREFERENCES = ("sound", "notifications", "mouse", "keep_agents_working", "idle_reminder")
+
+    def settings_now(self):
+        """What each setting is now, read fresh: a change made elsewhere while the box is open shows (#10950)."""
         try:
             saved = ui_state.user_settings()
         except (OSError, ValueError):
-            saved = {"notifications": self.notify_on, "mouse": self.mouse}
-        policy = (self.guard or {}).get("mode") or "normal"
-        rows = [("Settings · ↑↓ choose · Enter changes · Esc closes", "key", None),
-                (f"Sound when you're mentioned: {sound.mode()}", "dim", self.cycle_sound),
-                (f"Desktop notifications: {'on' if saved['notifications'] else 'off'}", "dim",
-                 lambda: self.toggle_setting("notifications")),
-                (f"Mouse scrolls the chat: {'on' if saved['mouse'] else 'off (select text normally)'}", "dim",
-                 lambda: self.toggle_setting("mouse")),
-                (f"Agents' posting: {policy}", "dim", self.cycle_policy),
-                (f"Chat folder: {str(store.DATA_DIR).replace(os.path.expanduser('~'), '~', 1)}", "dim", None)]
-        self.notes = [(text, kind, UNTIL_KEY) for text, kind, _ in rows]
-        self.row_actions = {index: action for index, (_, _, action) in enumerate(rows) if action}
-        self.start_pick(1)
-        if chosen is not None:
-            self.pick = chosen
+            saved = {"notifications": self.notify_on, "mouse": self.mouse, "keep_agents_working": None,
+                     "idle_reminder": None}
+        try:
+            login = startup.status()["enabled"]
+        except (OSError, ValueError):
+            login = None
+        return dict(saved, sound=sound.mode(), posting=(self.guard or {}).get("mode") or "normal", startup=login)
+
+    @staticmethod
+    def setting_choices(name):
+        if name == "sound":
+            return list(sound.MODES)
+        if name == "posting":
+            return ["normal", "wait", "paused"]
+        return [True, False]
+
+    @staticmethod
+    def setting_word(name, value):
+        if value is None:
+            return "can't tell"
+        if name == "mouse" and value is False:
+            return "off (select text normally)"
+        return value if isinstance(value, str) else ("on" if value else "off")
+
+    def show_settings(self, chosen=None):
+        now = self.settings_now()
+        pending = getattr(self, "settings_pending", None)
+        if pending is None or chosen is None:
+            pending = self.settings_pending = {}
+        for name in list(pending):          # staged back to what it already is (changed elsewhere): nothing staged
+            if pending[name] == now.get(name):
+                del pending[name]
+        labels = {"sound": "Sound when you're mentioned", "notifications": "Desktop notifications",
+                  "mouse": "Mouse scrolls the chat", "posting": "Agents' posting",
+                  "keep_agents_working": "Agents keep going until a marked request is done",
+                  "idle_reminder": "Remind an idle agent of its next to-do", "startup": "Start at login"}
+        rows = []
+        for name in ("sound", "notifications", "mouse", "posting", "keep_agents_working", "idle_reminder",
+                     "startup"):
+            word = self.setting_word(name, now.get(name))
+            if name in pending:
+                word += f" → {self.setting_word(name, pending[name])}"
+            rows.append(panel_state.Row(f"{labels[name]}\t{word}", "user" if name in pending else "dim", name,
+                                        self.settings_enter))
+        rows.append(panel_state.Row(f"Chat folder\t{str(store.DATA_DIR).replace(os.path.expanduser('~'), '~', 1)}",
+                                    "dim"))
+        panel = getattr(self, "panel_state", None)
+        if panel is None or panel.kind != "settings":
+            panel = self.panel_state = panel_state.Panel("settings", "Settings", rows)
+            panel.choose_first()
+        else:
+            panel.rows = rows
+        if chosen is not None and chosen in panel.choices():
+            panel.chosen = chosen
+        def enter():                        # read when the key row is drawn: the row chosen now (Codex's audit, T11065)
+            if panel.chosen in ("posting", "startup"):
+                return "Enter asks" if panel.chosen in pending else "←→ first"
+            count = sum(1 for name in self.PREFERENCES if name in pending)
+            return f"Enter saves {count} change{'s' * (count != 1)}" if count else "Enter saves"
+        panel.actions = [panel_state.Action("Esc closes", (), None, 0),
+                         panel_state.Action(enter, ("\r", curses.KEY_ENTER), self.settings_enter, 1),
+                         panel_state.Action("←→ change", (curses.KEY_LEFT,), lambda name: self.stage_setting(name, -1), 2),
+                         panel_state.Action("", (curses.KEY_RIGHT,), lambda name: self.stage_setting(name, 1), 2),
+                         panel_state.Action("↑↓ choose", (), None, 2)]
+        self.sync_panel()
 
     def settings_changed(self):
-        self.show_settings(self.pick)
+        self.show_settings((getattr(self, "panel_state", None) or panel_state.Panel("", "", [])).chosen)
 
-    def cycle_sound(self):
-        modes = sound.MODES
-        sound.set_mode(modes[(modes.index(sound.mode()) + 1) % len(modes)])
-        self.settings_changed()
-
-    def toggle_setting(self, name):
-        try:
-            now = ui_state.set_user_setting(name, not ui_state.user_settings()[name])
-        except (OSError, ValueError) as error:
-            self.note(f"Not changed: {error}", "error")
+    def stage_setting(self, name, step):
+        """←→ on a setting: its next or previous value, staged; back to where it is unstages it. Nothing is written."""
+        if name is None:
             return
-        if name == "mouse":
-            self.set_mouse(now["mouse"])
+        now = self.settings_now()
+        choices = self.setting_choices(name)
+        current = self.settings_pending.get(name, now.get(name))
+        here = choices.index(current) if current in choices else 0
+        value = choices[(here + step) % len(choices)]
+        started = getattr(self, "settings_from", None)
+        if started is None:
+            started = self.settings_from = {}
+        if value == now.get(name):
+            self.settings_pending.pop(name, None)
+            started.pop(name, None)
         else:
-            self.notify_on = now["notifications"]
-        self.settings_changed()
+            self.settings_pending[name] = value
+            started.setdefault(name, now.get(name))   # what it was when this edit began: saving checks it
+        self.show_settings(name)
 
-    def cycle_policy(self):
-        policy = (self.guard or {}).get("mode") or "normal"
-        command = {"normal": ("/mode", "wait"), "wait": ("/pause", ""), "paused": ("/resume", "")}.get(policy,
-                                                                                                    ("/mode", "normal"))
-        if self.set_mode(*command):
-            self.settings_changed()
+    def settings_enter(self, name):
+        """Enter: on posting or start at login, its own question; on a preference, save every staged preference."""
+        pending = getattr(self, "settings_pending", {})
+        if name == "posting":
+            value = pending.get("posting")
+            if value is None:
+                self.panel_state.note = "←→ choose the posting mode first"
+                return
+            command = {"normal": ("/mode", "normal"), "wait": ("/mode", "wait"), "paused": ("/pause", "")}[value]
+            def apply():
+                pending.pop("posting", None)
+                self.set_mode(*command)
+                self.show_settings("posting")
+            self.ask(f"Set the agents' posting to {value}?", apply, lambda: self.show_settings("posting"),
+                     action=f"Set {value}", danger=value == "paused")
+            return
+        if name == "startup":
+            value = pending.get("startup")
+            if value is None:
+                self.panel_state.note = "←→ choose on or off first"
+                return
+            def turn():
+                try:
+                    (startup.enable if value else startup.disable)()
+                    pending.pop("startup", None)
+                    said = f"Start at login is {'on' if value else 'off'}"
+                except (OSError, ValueError) as error:   # its own result, on its own row's box (Codex, #10950)
+                    said = f"Start at login not changed: {error} · it's as it was"
+                self.show_settings("startup")
+                self.panel_state.note = said
+                self.sync_panel()
+            self.ask(f"Turn start at login {'on' if value else 'off'}?", turn, lambda: self.show_settings("startup"),
+                     action=f"Turn {'on' if value else 'off'}", danger=True)
+            return
+        self.save_settings()
+
+    def save_settings(self):
+        """The staged preferences: the switches in one write to settings.json, sound to sound.json, each only if it's
+        still what it was when its edit began. One changed elsewhere isn't overwritten: it shows its new value and
+        asks to be chosen again (Codex, #10983)."""
+        pending = getattr(self, "settings_pending", {})
+        started = getattr(self, "settings_from", None) or {}
+        saved, failed = [], []
+        switches = {name: pending[name] for name in self.PREFERENCES if name in pending and name != "sound"}
+        if switches:
+            try:
+                now = ui_state.set_user_settings(switches, {name: started.get(name) for name in switches})
+                if "mouse" in switches:
+                    self.set_mouse(now["mouse"])
+                if "notifications" in switches:
+                    self.notify_on = now["notifications"]
+                saved += list(switches)
+            except ui_state.SettingsChanged as changed:
+                failed += [f"{name} changed elsewhere to {self.setting_word(name, value)}, choose again"
+                           for name, value in changed.now.items()]
+                for name in changed.now:     # the stale edit goes; the others stay staged for another Enter
+                    pending.pop(name, None)
+                    started.pop(name, None)
+            except (OSError, ValueError) as error:
+                failed.append(f"not saved: {error}")
+            else:
+                for name in switches:
+                    pending.pop(name, None)
+                    started.pop(name, None)
+        if "sound" in pending:
+            try:
+                sound.set_mode_if(started.get("sound"), pending["sound"])   # its own file (Codex, #10958)
+                saved.append("sound")
+            except (OSError, ValueError) as error:
+                failed.append(f"sound {error}, choose again" if "elsewhere" in str(error) else f"sound: {error}")
+            pending.pop("sound", None)
+            started.pop("sound", None)
+        chosen = self.panel_state.chosen if getattr(self, "panel_state", None) else None
+        self.show_settings(chosen)
+        if failed:
+            self.panel_state.note = "; ".join(failed) + (f" · saved {len(saved)}" if saved else "")
+        elif saved:
+            self.panel_state.note = f"Saved {len(saved)} change{'s' * (len(saved) != 1)}"
+        else:
+            self.panel_state.note = "Nothing to save · ←→ change a setting first"
+        self.sync_panel()
+
+    def startup_row(self):
+        """Start at login (the user, #6605): the joined agents' saved sessions and the chat open when you log in;
+        off until you turn it on. The state is the login entry itself, read each time the list opens."""
+        try:
+            state = startup.status()
+        except (OSError, ValueError) as error:
+            return f"Start at login: can't tell ({error})"
+        return f"Start at login: {'on' if state['enabled'] else 'off'}"
 
     def in_background(self, work, then):
         def run():
@@ -870,16 +1114,19 @@ class Composer:
                 result = work()
             except Exception as error:      # shown by `then`, never a dead thread
                 result = error
-            self.background = (then, result)
+            # a queue: a link's opener ending as /update or /backup does mustn't drop either (Codex, #21888)
+            with BACKGROUND_LOCK:
+                self.background = (self.background or []) + [(then, result)]
         threading.Thread(target=run, daemon=True).start()
 
     def take_background(self):
-        """The main loop's look for a finished /update or /backup: True if there was one (redraw)."""
-        if self.background is None:
+        """The main loop's look for finished background work (/update, /backup, a link's opener): True if any (redraw)."""
+        with BACKGROUND_LOCK:
+            finished, self.background = self.background, None
+        if not finished:
             return False
-        then, result = self.background
-        self.background = None
-        then(result)
+        for then, result in finished:
+            then(result)
         return True
 
     def update_check(self):
@@ -896,7 +1143,8 @@ class Composer:
         lines = [line for line in installation.update_notes(offer).splitlines() if line.strip()][:12]
         self.notes = ([(f"AGI {offer.version} is out · what's new:", "key", UNTIL_KEY)]
                       + [("  " + line, "dim", UNTIL_KEY) for line in lines])
-        self.ask(f"Install AGI {offer.version}? Your chat stays as it is", lambda: self.update_apply(offer), keep=True)
+        self.ask(f"Install AGI {offer.version}? Your chat stays as it is", lambda: self.update_apply(offer), keep=True,
+                 action="Install")
 
     def update_apply(self, offer):
         self.note(f"Installing AGI {offer.version}: download, check, switch…", sticky=True)
@@ -907,7 +1155,7 @@ class Composer:
             self.note(f"Not installed: {launcher} · AGI {__version__} stays as it was", "error", sticky=True)
             return
         self.ask(f"AGI {offer.version} is installed. Restart now? Your draft and your place stay",
-                 lambda: self.restart_into(launcher), keep_draft=True)
+                 lambda: self.restart_into(launcher), keep_draft=True, action="Restart now")
 
     def restart_into(self, launcher):
         """Close as /quit does (open writes finish first, #6041), then start the new version in this terminal."""
@@ -926,13 +1174,52 @@ class Composer:
         brings it back, as after Esc clears a draft (#6096)."""
         if self.todo_focus is not None:
             self.leave_todo()
-        kept = self.draft.strip() and not self.draft.startswith("/todo add")
+        kept = (self.draft.strip() or self.images) and not self.draft.startswith("/todo add")
         if kept:                            # back in the box once the to-do is saved or cancelled (#6103)
-            self.kept_draft = (self.draft, dict(self.chips))
-            self.chips = {}
+            self.kept_draft = (self.draft, dict(self.chips), list(self.images))   # its images too (#10931)
+            self.chips, self.images = {}, []
         self.draft, self.cursor = "/todo add ", len("/todo add ")
         if kept:
             self.note("Your message is kept · it comes back after the to-do")
+
+    def start_todo_done(self, todo):
+        """Ctrl+D on an opened to-do (T6712): the box gets /todo done T<n>, for the result in your words; the to-do's
+        revision now is kept, so a change by someone else meanwhile is refused at saving (Codex, #10790)."""
+        self.todo_done_revision = (todo["id"], todo["revision"])
+        number = todo["id"]
+        self.leave_todo()
+        kept = (self.draft.strip() or self.images) and not self.draft.startswith("/todo ")
+        if kept:                            # text, chips and images: all of it comes back (Codex, #10931)
+            self.kept_draft = (self.draft, dict(self.chips), list(self.images))
+            self.chips, self.images = {}, []
+        self.draft = f"/todo done T{number} "
+        self.cursor = len(self.draft)
+        self.note("Say what came of it, then Enter" + (" · your message is kept" if kept else ""))
+
+    def finish_todo(self, text):
+        """/todo done T12 what came of it: closes the to-do with that result."""
+        number, _, result = text.partition(" ")
+        number = number.removeprefix("T").removeprefix("t")
+        if not number.isascii() or not number.isdigit() or not result.strip():
+            self.note("Usage: /todo done T12 what came of it", "error")
+            return False
+        number = int(number)
+        known = {todo["id"]: todo for todo in self.todo_all or ()}
+        kept = getattr(self, "todo_done_revision", None)
+        revision = kept[1] if kept and kept[0] == number else known.get(number, {}).get("revision")
+        if revision is None:
+            self.note(f"T{number} isn't an open to-do here", "error")
+            return False
+        try:
+            store.complete_todo(store.USER, number, revision, " ".join(result.split()))
+        except (OSError, ValueError) as error:   # the revision stays pinned: Enter again can't close a changed one
+            self.note(f"T{number} not closed: {error}", "error")
+            return False
+        self.todo_done_revision = None
+        self.note(f"T{number} is done")
+        self.request_status()
+        self.restore_after_submit = True    # your message comes back once submit clears the command (#10920)
+        return True
 
     def add_own_todo(self, text):
         """/todo add check the release tomorrow 9:00 (#6054): a to-do of your own, with the time it read shown for a
@@ -946,9 +1233,26 @@ class Composer:
             self.note(f"{error} · e.g. 30m · 2h · tomorrow 9:00 · fri 17:00 · 2026-11-25", "error")
             return False
 
+        name, separator, details = title.partition(" | ")
+        if separator:
+            title = details.strip()
+            if not title:
+                self.note("Add a description after the name", "error")
+                return False
+        else:
+            printable = "".join(char for char in title if char.isprintable())
+            words = textwrap.wrap(printable, width=todo_state.NAME_LIMIT, break_long_words=False,
+                                  break_on_hyphens=False)
+            name = words[0][:todo_state.NAME_LIMIT] if words else "Personal to-do"
+        try:
+            name = todo_state.short_name(name)
+        except ValueError as error:
+            self.note(f"{error} · use name | details, then the due time", "error")
+            return False
+
         def save():
             try:
-                todo = store.add_personal_todo(title, due_at=due.timestamp() if due else None)
+                todo = store.add_personal_todo(title, name=name, due_at=due.timestamp() if due else None)
             except (OSError, ValueError) as error:
                 self.note(f"To-do not added: {error}", "error")
                 return
@@ -962,22 +1266,30 @@ class Composer:
                 self.restore_kept_draft()
             return run
 
-        self.ask("Add a to-do for you?", then(save), then(None))
+        self.ask(f"Add “{title}” for you?", then(save), then(None), action="Add it")   # its name with it (#10977)
         schedule = f"due {when.say(due)}" if due else "no due time"
         self.notes.insert(0, (f"{schedule} · {title}", "user", None))
         return True
 
     def restore_kept_draft(self):
         """The message you were typing before Ctrl+A, back in the box, unless you've typed something else since."""
-        if self.kept_draft and not self.draft.strip():
-            (self.draft, self.chips), self.kept_draft = self.kept_draft, None
+        if self.kept_draft and not self.draft.strip() and not self.images:
+            (self.draft, self.chips, self.images), self.kept_draft = self.kept_draft, None
             self.cursor = len(self.draft)
 
     def membership_command(self, command, agent):
         if agent not in store.AGENTS:
-            self.note(f"Usage: {command} claude · {command} codex", "error")
+            choices = " · ".join(f"{command} {name}" for name in store.AGENTS)
+            self.note(f"Usage: {choices}", "error")
             return False
         name = agent.capitalize()
+        if agent not in START_LINE:
+            from agi import on_demand
+
+            participant = on_demand.Participant(agent)
+            action = participant.resume if command == "/join" else participant.stop
+            done = f"{name} rejoined the saved session" if command == "/join" else f"{name} left · its claims stay"
+            return self.membership_step(lambda _agent: action(), agent, done)
         try:
             state = membership.status(agent)
         except ValueError as error:
@@ -994,7 +1306,7 @@ class Composer:
                      lambda: self.membership_step(functools.partial(resume, session=pending), agent,
                                                   f"{name} moved to the new session"),
                      lambda: self.membership_step(functools.partial(membership.decline, session=pending), agent,
-                                                  f"{name} stays in its session"))
+                                                  f"{name} stays in its session"), action=f"Move {name}", danger=True)
             return True
         if not state.get("session") or (agent == "claude" and not state.get("reachable")):
             # Codex's watcher may be stopped while its session is fine: bridge.resume checks and starts it (#6026)
@@ -1027,7 +1339,125 @@ class Composer:
             return False
         doing = f" (doing: {claim['doing']})" if claim.get("doing") else ""
         self.ask(f"Take #{number} from {claim['owner']}{doing}? It goes back to open",
-                 lambda: self.release_claim(int(number), claim))
+                 lambda: self.release_claim(int(number), claim), action=f"Take #{number}", danger=True,
+                 still=lambda: store.task_claim(int(number)) == claim)
+        return True
+
+    def remove(self, argument):
+        """/remove #N (the user's 27c, #10606; T6551): one participant message, asked first, then gone for good:
+        its words and the pictures only it used leave the chat files and the next backup (Codex's store)."""
+        number = argument.strip().lstrip("#")
+        if not number.isdigit() or int(number) < 1:
+            self.note("Usage: /remove #N · removes message N for good", "error")
+            return False
+        found = store.read_messages(int(number) - 1, limit=1)
+        message = found[0] if found and found[0]["id"] == int(number) else None
+        if message is None or message["kind"] != "msg" or message["sender"] not in (store.USER, *store.AGENTS):
+            self.note(f"#{number} isn't a message you or an agent posted", "error")
+            return False
+        if message.get("removed"):
+            self.note(f"#{number} is already removed", "error")
+            return False
+        words = " ".join(clean(message["text"]).split())
+        pictures = len(message.get("attachments") or ())
+        what = f"{message['sender']}: {words[:60]}{'…' if len(words) > 60 else ''}" + \
+            (f" (+{pictures} picture{'s' if pictures > 1 else ''})" if pictures else "")
+        self.ask(f"Remove #{number} for good? {what}", lambda: self.remove_now(int(number)),
+                 action=f"Remove #{number}", danger=True,
+                 still=lambda: [m["text"] for m in store.read_messages(int(number) - 1, 1)][:1] == [message["text"]])
+        return True
+
+    def remove_now(self, number):
+        try:
+            store.remove_message(number)
+        except (ValueError, OSError) as error:
+            if "incomplete" in str(error):   # the words may be gone already, the pictures or receipt not (#10642)
+                self.note(f"#{number} removal didn't finish: {error} · AGI finishes it when it next starts", "error")
+            else:
+                self.note(f"#{number} not removed: {error}", "error")
+            return
+        self.notes = [(f"Removed #{number}: its words and any pictures only it used are gone from the chat files; "
+                       "the next backup won't have it · checking older backups…", "dim", UNTIL_KEY)]
+        self.request_status()
+        # a separate question from whether it was removed (Codex, #10630), and off the keyboard: it opens archives
+        self.in_background(lambda: self.older_copies(number), lambda notes: self.copies_found(number, notes))
+
+    @staticmethod
+    def older_copies(number):
+        from agi import backup
+        notes = []
+        try:
+            copies = backup.message_removal_copies(number)
+        except (ValueError, OSError) as error:
+            return [(f"Couldn't check older backups: {error}", "error", UNTIL_KEY)]
+        if copies.get("matches"):
+            names = ", ".join(os.path.basename(path) for path in copies["matches"][:4])
+            more = f" +{len(copies['matches']) - 4}" if len(copies["matches"]) > 4 else ""
+            notes.append((f"Still in older backups: {names}{more} · left as they are", "dim", UNTIL_KEY))
+        if copies.get("unreadable"):
+            notes.append((f"Couldn't read {len(copies['unreadable'])} older backup(s) to check", "error", UNTIL_KEY))
+        return notes
+
+    def copies_found(self, number, notes):
+        if isinstance(notes, Exception):
+            notes = [(f"Couldn't check older backups: {notes}", "error", UNTIL_KEY)]
+        head = [(f"Removed #{number}: its words and any pictures only it used are gone from the chat files; the "
+                 "next backup won't have it", "dim", UNTIL_KEY)]
+        tail = [("Not reachable from here: Claude's and Codex's own logs (ask them to scrub theirs) and anything "
+                 "already sent to a provider", "dim", UNTIL_KEY)]
+        self.notes = head + notes + tail
+
+    SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+    def secret_entry(self, argument):
+        """/secret NAME (the user's 27c, #10606): a value typed into a masked field goes straight to the login
+        keyring (Secret Service, service agi-secret, account NAME) and never into the chat, the draft or the input
+        history; no model is involved. /secret alone lists the saved names; /secret NAME --forget removes one."""
+        words = argument.split()
+        try:
+            if not words:
+                names = secrets.names()
+                self.note("Saved secrets: " + (", ".join(names) if names else "none") + " · /secret NAME adds one")
+                return True
+            if len(words) == 2 and words[1] == "--forget" and self.SECRET_NAME.fullmatch(words[0]):
+                secrets.forget(words[0])
+                self.note(f"Removed {words[0]} from your keyring")
+                return True
+        except (ValueError, OSError) as error:
+            self.note(f"Keyring: {error}", "error")
+            return False
+        if len(words) != 1 or not self.SECRET_NAME.fullmatch(words[0]):
+            self.note("Usage: /secret NAME (letters, digits, . _ -) · /secret lists · /secret NAME --forget", "error")
+            return False
+        self.secret = {"name": words[0], "value": ""}
+        self.notes = [("Type it: saved to your login keyring, never posted · Enter saves · Esc cancels", "key", None)]
+        return True
+
+    def secret_key(self, key):
+        if key == curses.KEY_MOUSE:         # ignored here, but its packet is taken, so it can't act after the field
+            if self.mouse_events:           # closes (Codex's audit, T11065)
+                self.mouse_events.popleft()
+            return True
+        if key in ("\x1b", "\x03"):        # Esc or Ctrl+C: nothing kept (Ctrl+C was swallowed, T11065)
+            self.secret, self.notes = None, []
+            self.note("Not saved")
+        elif key in ("\r", "\n", curses.KEY_ENTER):
+            name, value = self.secret["name"], self.secret["value"]
+            self.secret = None
+            if not value:
+                self.note("Not saved: nothing typed")
+                return True
+            try:
+                secrets.store(name, value)
+            except (ValueError, OSError) as error:
+                self.note(f"Not saved: {error}", "error")
+                return True
+            self.notes = []
+            self.note(f"Saved {name} to your login keyring")
+        elif key in (curses.KEY_BACKSPACE, "\x7f", "\x08"):
+            self.secret["value"] = self.secret["value"][:-1]
+        elif isinstance(key, str) and key.isprintable():
+            self.secret["value"] += key
         return True
 
     def release_claim(self, number, claim):
@@ -1041,8 +1471,26 @@ class Composer:
 
     def escape(self):
         now = time.time()
+        if self.secret is not None:          # Esc as the terminal sends it alone reaches here, not secret_key: the
+            return self.secret_key("\x1b")   # masked field closes, nothing kept (Codex's audit, T11065)
         if self.confirming:                 # a question waiting for Enter: Esc says no
             self.answer(False)
+            return
+        back = getattr(self, "panel_back", None)
+        if back is not None and self.notes == getattr(self, "task_detail_notes", None):
+            self.panel_state, self.panel_back = back, None   # a task's detail: back to the Tasks list, its row
+            self.show_board("tasks", fresh=False)          # still chosen (Codex, #11007)
+            return
+        self.panel_back = None
+        panel = getattr(self, "panel_state", None)
+        staged = getattr(self, "settings_pending", None)
+        if (panel is not None and panel.kind == "settings" and staged and self.notes == getattr(self, "panel_notes", None)):
+            count = len(staged)             # staged settings: drop them only when asked (Codex, #10950)
+            def drop():
+                staged.clear()
+                self.notes, self.panel_state = [], None
+            self.ask(f"Drop {count} unsaved change{'s' * (count != 1)} to Settings?", drop,
+                     lambda: self.show_settings(panel.chosen), action="Drop them", danger=True, cancel="Keep editing")
             return
         notes = getattr(self, "notes", ())
         if notes and notes[0][2] is UNTIL_KEY and not self.draft:
@@ -1052,6 +1500,9 @@ class Composer:
             return
         if self.todo_open is not None:      # /todo: from one to-do back to the list, then out of the list
             self.todo_open, self.todo_scroll = None, 0
+            return
+        if self.todo_open is None and getattr(self, "todo_filter", None) is not None:
+            self.todo_filter = None         # Esc: the find field first, then the list (T6712)
             return
         if self.todo_focus is not None:
             self.leave_todo()
@@ -1073,8 +1524,12 @@ class Composer:
         elif (self.draft or self.images) and now - self.esc_at < QUIT_WINDOW and not self.busy():
             self.stash, self.stash_chips = self.draft, dict(self.chips)   # the text and its chips go together,
             self.stash_images, self.images = self.images, []              # and its images
+            cancelled = self.draft.startswith("/todo done ")
             self.draft, self.cursor, self.chips = "", 0, {}
             self.note("Draft cleared · ↑ brings it back")
+            if cancelled:                   # Ctrl+D cancelled: the message you were typing comes back (#10920)
+                self.todo_done_revision = None
+                self.restore_kept_draft()
             self.esc_at = 0
             return
         if getattr(self, "whatsnew", None) and not self.notes:   # nothing else left to close: the new-version line
@@ -1114,7 +1569,7 @@ class Composer:
             offset += 1
         wrapped = target + 1 < len(starts) and starts[target + 1] == starts[target] + len(rows[target])
         if wrapped and offset == starts[target + 1] and rows[target]:
-            offset -= 1                     # wrapping puts the row boundary on the following line; a
+            offset -= 1
                                             # terminal 1 or 2 columns wide has empty rows (crashed: playtest, #1941)
         self.cursor = self.snap(offset, forward=step > 0)
 
@@ -1144,7 +1599,7 @@ class Composer:
 
     def complete(self):
         """Tab: fill in the @name, /command or /reply number at the cursor. False when there's nothing to fill in,
-        so Tab can go back after a jump instead, typed text or not."""
+        so Tab can go back after a jump instead, typed text or not (the user, #3506)."""
         if self.busy():
             return True
         if self.cursor == len(self.draft) and REPLY_DRAFT.fullmatch(self.draft):
@@ -1155,7 +1610,7 @@ class Composer:
             start -= 1
         token = self.draft[start:self.cursor]
         if token.startswith("@"):
-            pool = NAMES
+            pool = tuple(f"@{agent}" for agent in (*store.AGENTS, "all"))
         elif token.startswith("/") and start == 0:
             pool = COMMANDS
         else:
@@ -1179,6 +1634,8 @@ class Composer:
             self.typed_ahead.append(key)    # text typed while a send lands: kept in order and applied after
             return True                     # it, never dropped (a slow USB fsync can hold a send for seconds);
                                             # scrolling and other named keys still act at once
+        if self.secret is not None:          # the masked field takes every key until Enter or Esc
+            return self.secret_key(key)
         height = self.win.getmaxyx()[0]
         if isinstance(key, int) and key > 255:
             try:
@@ -1200,6 +1657,13 @@ class Composer:
                 return True
         if key == "/" and not self.draft:   # a command starts: remember the reading place before its menu opens
             self.command_place = self.here()
+        panel = getattr(self, "panel_state", None)
+        if (panel is not None and self.notes == getattr(self, "panel_notes", None) and not self.draft
+                and key not in (curses.KEY_MOUSE, curses.KEY_RESIZE) and panel.key(key)):
+            if (self.panel_state is panel and not self.confirming   # an action that opened something else (a
+                    and self.notes == getattr(self, "panel_notes", None)):   # question, a jump) leaves it shown (#11007)
+                self.sync_panel()
+            return True
         if self.pick is not None and key not in (curses.KEY_MOUSE, curses.KEY_RESIZE) and self.pick_key(key):
             return True                     # a list's keys aren't reading: nothing below is marked read (#6096)
         if key == "\x01" and getattr(self, "board_kind", None) == "todo" and self.notes and self.notes == self.board:
@@ -1209,6 +1673,9 @@ class Composer:
             self.interacted = True
         if key == curses.KEY_MOUSE:          # wheel, click or drag: the transcript, never the sent history
             self.pointer()
+            return True
+        if key == curses.KEY_RESIZE:        # not a key anyone pressed: whatever is open stays open, its row and any
+            curses.update_lines_cols()      # question with it; the next frame lays it out again (Codex, #10983)
             return True
         if self.todo_focus is not None and self.todo_key(key):
             return True
@@ -1244,7 +1711,12 @@ class Composer:
             self.cut(0, 1)                  # Enter after ? closes the keys; it doesn't send a lone "?"
             self.help = self.asked = False
             return True
+        if self.help and key in (curses.KEY_UP, curses.KEY_DOWN, curses.KEY_PPAGE, curses.KEY_NPAGE):
+            step = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -8, curses.KEY_NPAGE: 8}[key]
+            self.help_scroll = max(0, getattr(self, "help_scroll", 0) + step)   # the ? box scrolls (#10933)
+            return True
         self.help = self.asked = False
+        self.help_scroll = 0
         options = self.menu()
         if options and key in (curses.KEY_UP, curses.KEY_DOWN):
             step = 1 if key == curses.KEY_DOWN else -1
@@ -1253,9 +1725,17 @@ class Composer:
         if options and key in ("\t", "\r", curses.KEY_ENTER):
             self.menu_pick(run=key != "\t")
             return self.running
+        if self.confirming and key in (curses.KEY_UP, curses.KEY_DOWN):   # a long question: read the rest
+            self.confirm_scroll = max(0, getattr(self, "confirm_scroll", 0) + (1 if key == curses.KEY_DOWN else -1))
+            return True
+        if self.confirming and key in (curses.KEY_LEFT, curses.KEY_RIGHT, "\t", curses.KEY_BTAB):
+            self.confirm_focus = 1 - getattr(self, "confirm_focus", 1)   # the other button
+            self.notes = [(self.confirm_row(), kind, until) if kind == "buttons" else (text, kind, until)
+                          for text, kind, until in self.notes]
+            return True
         if (key in ("\r", curses.KEY_ENTER) and self.confirming
                 and (not self.draft.strip() or self.confirming[2])):
-            self.answer(True)
+            self.answer(getattr(self, "confirm_focus", 1) == 1)   # the focused button
             return self.running             # a yes that closes the screen (/update's restart) must end the loop
         if self.confirming and key != curses.KEY_RESIZE:   # typing instead of answering: the question goes, unanswered,
             self.confirming, self.notes = None, []          # so a later Enter can't say yes to it
@@ -1314,8 +1794,6 @@ class Composer:
                 self.unseen = {}
         elif key == "\x0c":                 # Ctrl+L: a full repaint, inside the next frame
             self.win.clearok(True)
-        elif key == curses.KEY_RESIZE:     # the app's resize handler already cleared: once is enough
-            curses.update_lines_cols()
         elif isinstance(key, str) and (key.isprintable() or key == " "):
             self.insert(key)
         return True
@@ -1391,10 +1869,20 @@ class Composer:
             ago = "not yet" if spoke is None else self._ago(spoke)
             timing, kind = self._timing(agent)
             rows.append((f"{agent}: {state} · {unread} unread · spoke {ago}{timing}", kind))
+            if self.todo_list is not None:
+                rows.append((self.next_row(agent), "dim"))
             connection = self.connection_row(agent)
             if connection:
                 rows.append(connection)
         return rows
+
+    def next_row(self, agent):
+        """Under an agent's /who row: its explicit Next (`agi todo next`), the one to-do the idle nudge would wake it
+        for, or that there is none, so nobody gets woken (T9036; conversation 5 point 6, #9101-#9102)."""
+        chosen = next((todo for todo in self.todo_list if todo["owner"] == agent and todo.get("is_next")), None)
+        if chosen is None:
+            return "  no next set"
+        return f"  next: T{chosen['id']} {' '.join(clean(chosen.get('name') or chosen['title']).split())}"   # its name (T6712)
 
     def connection_row(self, agent):
         """Under an agent's /who row (#6020, #6107): left by choice, a connection that stopped (when it was last in
@@ -1458,6 +1946,8 @@ class Composer:
             name = names[client]
             if kind == "missing":
                 line = f"{name}: not installed here"
+            elif kind in ("unreadable", "custom"):     # the backend's reason; nothing offered (T10236, #10233)
+                line = folder
             elif kind == "none":
                 line = f"{name}: not set up · /connect {client}"
             elif kind == "other":
@@ -1486,9 +1976,11 @@ class Composer:
             kind, folder = result
             if kind == "missing":
                 self.note(f"{client} isn't installed here, or not on your PATH", "error")
+            elif kind in ("unreadable", "custom"):     # never moved or replaced from here
+                self.note(folder, "error")
             elif kind == "other":
                 self.ask(f"{client} is set up for another chat ({folder}). Point it at this one instead?",
-                         lambda: run(result))
+                         lambda: run(result), action="Point it here", danger=True)
             else:
                 run(result)
 
@@ -1554,11 +2046,79 @@ class Composer:
         self.note("Delivery test sent to Claude's session · /who shows when it answers")
         return True
 
-    def show_board(self, kind="tasks"):
-        """/tasks or /todo as notes until a key; the status thread keeps the one shown current (apply_status)."""
+    def show_board(self, kind="tasks", fresh=True):
+        """/tasks or /todo as notes until a key; the status thread keeps the one shown current (apply_status). On
+        /tasks ↑↓ choose a task and Enter opens it in a box, as on the rail (Codex, #10922); a refresh keeps the
+        chosen row."""
         self.board_kind = kind
         rows = self.todo_rows() if kind == "todo" else self.task_rows()
         self.notes = self.board = [(text, style, UNTIL_KEY) for text, style in rows]
+        open_panel = getattr(self, "panel_state", None)
+        keep = (not fresh and open_panel is not None and open_panel.kind == "tasks")
+        if kind != "tasks" or (getattr(self, "rail_shown", False) and not keep):   # /tasks beside the rail: the rail
+            self.panel_state = None         # has the keyboard; a Tasks list already open stays open, its row
+            return                          # chosen by ID, when the window widens (Codex, #10979, #10980)
+        rows = []                           # Tasks on the shared panel state (T6712, Codex #10965-#10975)
+        shown = self.task_rows()
+        ids = list(getattr(self, "task_row_ids", []))[:len(shown)]
+        ids += [None] * (len(shown) - len(ids))   # "No requests taken yet" has none
+        for (text, style), number in zip(shown, ids):
+            rows.append(panel_state.Row(text, style, number, self.open_task if number is not None else None))
+        panel = getattr(self, "panel_state", None)
+        if fresh or panel is None or panel.kind != "tasks":
+            panel = self.panel_state = panel_state.Panel("tasks", "Tasks", rows, [
+                panel_state.Action("Esc closes", (), None, 0),
+                panel_state.Action("Enter opens", ("\r", curses.KEY_ENTER), lambda item: panel.open_chosen(), 1),
+                panel_state.Action("↑↓ choose", (), None, 2)])
+            panel.choose_first()
+        else:
+            panel.refresh(rows)
+        self.sync_panel()
+
+    def show_read(self, kind, title, rows, opens=None):
+        """A board to read on the shared panel state (/who, /decisions, /whatsnew): ↑↓ and PgUp/PgDn scroll it (they
+        closed these boards before, Codex #10965), Esc closes it. Rows given an item ID through `opens` ({index:
+        (item, action)}) can be chosen and opened with Enter or a click."""
+        opens = opens or {}
+        made = [panel_state.Row(text, style, *(opens[at] if at in opens else (None, None)))
+                for at, (text, style) in enumerate(rows)]
+        panel = self.panel_state = panel_state.Panel(kind, title, made)
+        actions = [panel_state.Action("Esc closes", (), None, 0)]
+        if opens:
+            actions.append(panel_state.Action("Enter opens", ("\r", curses.KEY_ENTER),
+                                              lambda item: panel.open_chosen(), 1))
+            actions.append(panel_state.Action("↑↓ choose", (), None, 2))
+            panel.choose_first()
+        else:
+            actions.append(panel_state.Action("↑↓ scroll", (), None, 2))
+        panel.actions = actions
+        self.sync_panel()
+
+    def sync_panel(self):
+        """The panel's rows as the notes the box draws: a title row carrying its keys, then its rows; the chosen
+        row marked by its place (one after the title)."""
+        panel = self.panel_state
+        self.notes = [(f"── {panel.title} · {panel.key_row()} ", "rule", UNTIL_KEY)] + [
+            (row.text, row.kind, UNTIL_KEY) for row in panel.rows]
+        if panel.note:                      # what the last change did: a line of its own, above the keys
+            self.notes.append((panel.note, "user", UNTIL_KEY))
+        if panel.kind == "tasks":           # only a board the status pass rebuilds: a refresh must never put
+            self.board = self.notes         # /tasks over Settings or a question (flaky close, 29 Nov)
+        self.panel_notes = self.notes
+        at = panel.index()
+        self.pick, self.row_actions = (None if at is None else at + 1), {}
+
+    def open_task(self, task_id):
+        """One task in a box (task_detail), from /tasks' Enter."""
+        task = next((task for task in self.task_list or () if task["id"] == task_id), None)
+        if task is None:
+            self.note(f"#{task_id} isn't a task here any more", "dim")
+            return
+        back = self.panel_state if getattr(self, "panel_state", None) and self.panel_state.kind == "tasks" else None
+        self.pick, self.row_actions = None, {}
+        detail = self.task_detail(task, self.chat_width() - 2)   # its title row, then rows to read and scroll
+        self.show_read("task", detail[0][0].strip("─ ").strip(), detail[1:-1])
+        self.task_detail_notes, self.panel_back = self.notes, back   # Esc goes back to that list, same row (#11007)
 
     def todo_entries(self):
         """/todo in order: what waits on the user first, then each owner's, oldest first: (text, style, to-do or
@@ -1568,21 +2128,76 @@ class Composer:
             return [("Checking to-dos…", "dim", None)]
         if not self.todo_list:
             return [("Nothing promised for later: agents record it with agi todo before saying later", "dim", None)]
-        yours = [todo for todo in self.todo_list if todo.get("next_actor") == store.USER]
-        groups = [("You", store.USER, yours)] + [
-            (owner, owner, [todo for todo in self.todo_list if todo not in yours and todo["owner"] == owner])
-            for owner in sorted({todo["owner"] for todo in self.todo_list if todo not in yours})]
+        wanted = (getattr(self, "todo_filter", None) or "").casefold()
+        shown = [todo for todo in self.todo_list
+                 if wanted in f"{todo.get('name') or ''} {todo['title']}".casefold()]
+
+        def group(todo):
+            if todo.get("next_actor") == store.USER:
+                return 0
+            return 2 if todo.get("wait_for") or not todo.get("next_actor") else 1
+        # who can move it now (the user, #10933: "Ours" said nothing; Codex, #10958)
+        groups = [("Needs you", store.USER), ("Ready for agents", "dim"), ("Waiting", "dim")]
         entries = []
-        for label, colour, todos in groups:
+        for number, (label, colour) in enumerate(groups):
+            todos = [todo for todo in shown if group(todo) == number]
             if not todos:
                 continue
             entries.append((f"{label} · {len(todos)}", colour if colour in self.attr else "dim", None))
-            for todo in sorted(todos, key=lambda todo: (not todo.get("is_next"), timestamp(todo["created_at"]))):
-                title, step = (" ".join(clean(todo[key]).split()) for key in ("title", "next_action"))
-                up = "up next · " if todo.get("is_next") else ""          # the owner's pick (#4189, #4208)
-                entries.append((f"  T{todo['id']} {self.todo_when(todo)} · {up}{title} · next: {step}",
-                                todo["owner"] if up and todo["owner"] in self.attr else "dim", todo))
+            for todo in sorted(todos, key=lambda todo: (not todo.get("is_next"), todo.get("due_at") or 1e12,
+                                                        timestamp(todo["created_at"]))):
+                entries.append((self.todo_row(todo, number),
+                                todo["owner"] if todo.get("is_next") and todo["owner"] in self.attr else "dim", todo))
+        if wanted and not shown:
+            entries.append((f"Nothing named or titled “{self.todo_filter}”", "dim", None))
         return entries
+
+    def todo_row(self, todo, group):
+        """Draw a compact to-do row. The focused detail shows its ID and metadata."""
+        name = " ".join(clean(todo.get("name") or todo["title"]).split())
+        if group == 2:
+            who = ("on " + todo_state.wait_label(todo["wait_for"])) if todo.get("wait_for") else "no next step"
+        else:
+            who = "you" if group == 0 else todo["owner"]
+        when = ""
+        if todo.get("due_at") is not None:
+            try:
+                when = panel_style.friendly(todo["due_at"])
+            except (OverflowError, OSError, ValueError):
+                when = "due"
+        else:
+            when = since_days(todo["created_at"])
+        up = " · next" if todo.get("is_next") else ""
+        fact = self.todo_lines.get(todo["id"], "")
+        if fact.startswith("gate running"):    # the one status worth a row: it's moving now (T9729)
+            when = "gate running"
+        count = item_count(todo)               # 11a (the user, #16072): "3/8 left" ends the row; none without items
+        return f"  {name}\t{who}{up} · {when}" + (f"\t{count[0]}/{count[1]} left" if count else "")
+
+    def task_detail(self, task, width):
+        """Show the request and its current status in a detail panel."""
+        name = " ".join(clean(task.get("name") or "").split())
+        since = self._since(task["event_ts"])
+        if task["state"] == "claimed":
+            status = f"{task['owner'].capitalize()}{helpers_tag(task)} is on it · {since}"
+        elif task["state"] == "done":
+            status = f"Done by {task['owner'].capitalize()} · {since} ago"
+        else:
+            status = (waiting_for(task).capitalize() if task.get("handoff_to") or task.get("deferred_todos")
+                      else "Released") + f" · {since} ago"
+        lines = [(f"── {name + ' · ' if name else ''}#{task['id']} ", "rule"), (status, "dim"), ("", "panel")]
+        fields = [("Asked", clean(task["text"]))]
+        if task.get("doing") and task["state"] == "claimed":
+            fields.append(("Doing", clean(task["doing"])))
+        if task.get("until_done") and task["state"] == "claimed":
+            fields.append(("Until", f"all {clean(task['until_done'])} to-dos are done"))
+        if task.get("note"):
+            fields.append(("Note", clean(task["note"])))
+        if task.get("result"):
+            fields.append(("Result", clean(task["result"])))
+        for label, text in fields:
+            lines += panel_style.field_rows(label, text, width - 4)
+        return lines + [(f"Its request is #{task['id']} · Esc closes", "dim")]   # a click on #N goes there
 
     def todo_rows(self):
         return [(text, style) for text, style, _ in self.todo_entries()]
@@ -1601,28 +2216,138 @@ class Composer:
         return when
 
     def todo_detail(self, todo, width):
-        """One to-do in full, wrapped: everything the list line cuts at a narrow width."""
-        lines = [(" ".join(clean(todo["title"]).split()), todo["owner"] if todo["owner"] in self.attr else "dim")]
-        if todo.get("is_next") and todo.get("result") is None:
-            lines.append((f"up next for {todo['owner']}", "dim"))
-        actor = todo.get("next_actor")
-        done = [f"done · {' '.join(clean(todo['result']).split())}"] if todo.get("result") is not None else []
-        fields = done + [f"next: {' '.join(clean(todo['next_action']).split())}",
-                  f"{todo['project']} · owner {todo['owner']} · "
-                  + (f"{'you' if actor == store.USER else actor} can act now" if actor else "waiting to start"),
-                  self.todo_when(todo, short=False),
-                  f"from #{todo['source_id']}" + (f" · see {todo['reference']}" if todo.get("reference") else "")]
-        if wait := todo.get("wait_for"):
-            fields.insert(1, "Waiting for " + todo_state.wait_label(wait))
-        for field in fields:
-            lines += [(line, "dim") for line in textwrap.wrap(field, max(10, width - 4), subsequent_indent="  ")]
+        """Open a to-do and display its details as labelled fields."""
+        say = panel_style.friendly
+        actor, done = todo.get("next_actor"), todo.get("result") is not None
+        title = " ".join(clean(todo["title"]).split())
+        lines = [(line, todo["owner"] if todo["owner"] in self.attr else "panel")
+                 for line in textwrap.wrap(title, max(10, width - 4))]
+        if done:
+            status = "Done"
+        elif wait := todo.get("wait_for"):
+            status = "Waiting for " + todo_state.wait_label(wait)
+        elif actor:
+            status = ("Needs you" if actor == store.USER else f"Ready for {actor.capitalize()}")   # (#10958)
+        else:
+            status = "No next step yet"
+        status += f" · {todo['project']}" + (" · up next" if todo.get("is_next") and not done else "")
+        lines += [(status, "dim"), ("", "panel")]
+        items = self.todo_item_rows(todo, width)
+        fields = [("Done", clean(todo["result"]))] if done else []
+        fields.append(("Next", clean(todo["next_action"])))
+        if todo.get("due_at") is not None:
+            try:
+                fields.append(("Due", say(todo["due_at"])))
+            except (OverflowError, OSError, ValueError):
+                fields.append(("Due", "a date is set"))
+        # what AGI last recorded about it (T9729, the user's 22a): a gate on it, an open pick, a finished
+        # candidate; a wait or "waiting on you" is the status line above already
+        fact = self.todo_lines.get(todo["id"], "") if not done else ""
+        if fact and not fact.startswith(("waiting for ", "waiting on you")):
+            fields.append(("Status", fact[:1].upper() + fact[1:]))
+        fields.append(("Owner", todo["owner"].capitalize()))
+        author = self.todo_lines.get(f"by:{todo['id']}")
+        by = f" by {'you' if author == store.USER else author.capitalize()}" if author else ""
+        fields.append(("Made", say(todo["created_at"]) + (f" · changed {say(todo['updated_at'])}{by}"
+                                                           if todo["updated_at"] != todo["created_at"] else "")))
+        if todo.get("source_id") is not None:
+            fields.append(("From", f"#{todo['source_id']}"))
+        if todo.get("asked_id") is not None:   # the message that asks the user, found at once (#11788, T11790)
+            asked = self.by_id.get(todo["asked_id"])
+            words = " ".join(re.sub(r"\*\*|`", "", clean(asked["text"])).split())[:120] if asked else ""
+            fields.append(("Asked", f"#{todo['asked_id']}" + (f" · {words}" if words else "")))
+        if todo.get("reference"):
+            fields.append(("Report", os.path.basename(todo["reference"].rstrip("/")) or todo["reference"]))
+        first = [field for field in fields if field[0] in ("Next", "Asked")] if items and actor == store.USER and not done else []
+        for label, text in first:           # what you're asked to do stays above a long checklist (#16061, #16118)
+            lines += panel_style.field_rows(label, text, width - 4)
+        lines += ([("", "panel")] if first else []) + items
+        for label, text in fields:
+            if (label, text) not in first:
+                lines += panel_style.field_rows(label, text, width - 4)
+        saved = getattr(self, "todo_history", {}).get(todo["id"])   # the store's read, newest first, once it's in
+        source = saved if saved is not None else reversed(getattr(self, "messages", None) or [])
+        history = [(message, line) for message in source
+                   if (line := panel_style.history_line(message, todo["id"]))][:8]
+        if history:
+            lines += [("", "panel"), ("History", "dim")]
+            dates = [say(message["ts"]) for message, _ in history]
+            column = max(len(date) for date in dates) + 2        # wrapped under its sentence, not cut (T6712)
+            for date, (_, line) in zip(dates, history):
+                for at, part in enumerate(textwrap.wrap(line, max(10, width - 4 - column))):
+                    lines.append(((date if at == 0 else "").ljust(column) + part, "panel"))
         return lines
+
+    @staticmethod
+    def todo_item_rows(todo, width):
+        """A to-do's checklist, opened (11a, the user #16072): every item in ID order, ✓ done with its result,
+        ☐ open, → moved to its to-do, ⤳ superseded with the deciding message. A short note shares the item's line, a
+        long result goes under it. Ends with a blank row; none for a to-do without items."""
+        items = sorted(todo.get("items") or (), key=item_number)
+        if not items:
+            return []
+        left, total = item_count(todo)
+        rows = [(f"Items · {left}/{total} left", "dim")]
+        entries = []
+        for item in items:
+            state = item.get("state")
+            text = " ".join(clean(item.get("text") or "").split())
+            if state == "done":
+                note = " ".join(clean(item.get("result") or "").split())
+            elif state == "moved":
+                note = "moved to " + todo_label(item.get("moved_to"))
+            elif state == "superseded":
+                note = f"superseded #{item.get('superseded_by')}" + (
+                    f" · now {item['superseded_to']}" if item.get("superseded_to") else "")
+            else:
+                note = ""
+            entries.append((ITEM_MARKS.get(state, ITEM_MARKS["open"]), text, note))
+        full = max(14, width - 4)                                   # cells in a row, the 4-cell lead included
+
+        def laid(segments, first, base):
+            """Wrapped rows as (text, panel kind) whose spans are the styled segments' own cells (wrap() measures in
+            terminal cells, so is every position here: a CJK word or an emoji is 2)."""
+            out = []
+            for row in text_wrap(first, "    ", segments, full):
+                spans, at, text = [], 0, ""
+                for piece, name in row:
+                    name = name if isinstance(name, str) else base
+                    size = text_width(piece)
+                    if name != "panel":
+                        if spans and spans[-1][1] == at and spans[-1][2] == name:
+                            spans[-1] = (spans[-1][0], at + size, name)        # one span for a run of one style
+                        else:
+                            spans.append((at, at + size, name))
+                    text, at = text + piece, at + size
+                text = text.rstrip()                                # (a wrapped row keeps the space it broke at)
+                out.append((text, [(a, min(b, text_width(text)), name) for a, b, name in spans if a < text_width(text)]))
+            return out
+
+        def lead(mark):
+            return [("  ", "panel"), (mark, "ok" if mark == ITEM_MARKS["done"] else "panel"), (" ", "panel")]
+
+        wrapped = [laid([(text, "panel")], lead(mark), "panel") for mark, text, _ in entries]
+        short = [(at, note) for at, (_, _, note) in enumerate(entries) if note and text_width(note) <= ITEM_NOTE]
+        column = max([text_width(wrapped[at][-1][0]) for at, _ in short] + [0]) + 2
+        beside = all(column + text_width(note) <= full for _, note in short)   # all or none, so they line up
+        for (mark, text, note), body in zip(entries, wrapped):
+            if beside and note and text_width(note) <= ITEM_NOTE:
+                last, spans = body[-1]
+                last += " " * (column - text_width(last))
+                body[-1] = (last + note, spans + [(text_width(last), text_width(last + note), "dim")])
+                note = ""
+            rows += [(text, panel_style.spanned("panel", spans)) for text, spans in body]
+            if note:                                                # a sentence of result: under it, dim (a span: the
+                rows += [(text, panel_style.spanned("panel", spans))   # box turns a plain dim row into the panel's)
+                         for text, spans in laid([(note, "dim")], [("    ", "dim")], "dim")]
+        return rows + [("", "panel")]
 
     def enter_todo(self):
         """/todo: the list below the transcript, the keyboard in it: ↑ ↓ choose, Enter opens one, Esc leaves."""
         self.show_board("todo")
         items = [todo["id"] for _, _, todo in self.todo_entries() if todo]
-        self.todo_focus, self.todo_open, self.todo_scroll = (items[0] if items else None), None, 0
+        first = items[0] if items else (0 if getattr(self, "todo_list", None) is None else None)   # not loaded: it waits
+        self.todo_focus, self.todo_open, self.todo_scroll = first, None, 0
 
     def open_todo(self, number):
         """A clicked T number: that to-do in full, open or done; the list behind it for Esc (#4257)."""
@@ -1634,8 +2359,21 @@ class Composer:
         self.todo_focus = self.todo_open = number
         self.todo_scroll = 0
 
+    def read_todo_history(self, item_id):
+        """The opened to-do's saved history, off the keyboard (Codex, #10920: a fresh screen holds 1,000 messages, so
+        an older item's events may be outside them). Until it's in, the box shows what the screen holds."""
+        if getattr(self, "todo_history", None) is None:
+            self.todo_history = {}
+        if self.writer:
+            self.writer.submit("todo-history", lambda: (item_id, store.item_history("todo", item_id, limit=20)))
+        else:
+            try:
+                self.todo_history[item_id] = store.item_history("todo", item_id, limit=20)
+            except (OSError, ValueError):
+                pass
+
     def leave_todo(self):
-        self.todo_focus = self.todo_open = None
+        self.todo_focus = self.todo_open = self.todo_filter = None
         self.todo_scroll = 0
         self.notes = []
 
@@ -1647,9 +2385,20 @@ class Composer:
         everything = {todo["id"]: todo for todo in self.todo_all or items}
         if self.todo_open not in everything:   # removed meanwhile (Codex, #4147): back to the list
             self.todo_open, self.todo_scroll = None, 0
-        if self.todo_focus not in ids and self.todo_focus != self.todo_open:
-            self.todo_focus = ids[0] if ids else None
+        waiting = getattr(self, "todo_filter", None) is not None or getattr(self, "todo_list", None) is None   # no match,
+        if self.todo_focus not in ids and self.todo_focus != self.todo_open:   # or the list not in yet: 0 keeps
+            self.todo_focus = ids[0] if ids else (0 if waiting else None)      # the board and its keys (#10920, #10931)
         opened = everything.get(self.todo_open)
+        finding = getattr(self, "todo_filter", None) is not None and not opened
+        if key == "\x06" and not opened:     # Ctrl+F: a find field over the list; typing goes there, not to the box
+            self.todo_filter = getattr(self, "todo_filter", None) or ""   # (an explicit field, so #6817's typed text stays safe)
+            return True
+        if finding and isinstance(key, str) and len(key) == 1 and key.isprintable():
+            self.todo_filter += key
+            return True
+        if finding and key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
+            self.todo_filter = self.todo_filter[:-1]
+            return True
         if key == "\x01":                   # Ctrl+A: add one of your own (Codex, #6088). Not a letter: typed letters
             self.start_todo_add()            # start a message here (screen audit B2)
             return True
@@ -1660,8 +2409,10 @@ class Composer:
             here = ids.index(self.todo_focus) if self.todo_focus in ids else 0
             self.todo_focus = ids[(here + (1 if key == curses.KEY_DOWN else -1)) % len(ids)]
             return True
-        if key == "n" and opened and opened["result"] is None and self.todo_open in ids:
-            # Reserve n for a displayed item so typing can leave the list and return to the draft.
+        if key == "\x0e" and opened and opened["result"] is None and self.todo_open in ids:
+            # Ctrl+N: the user picks what an owner does next (#4189, #4208); a done one can't be. A chord, not
+            # "n": a bare letter, even only in an opened to-do, still ate "nice, thanks" typed there (screen audit
+            # B2; the bug audit, #6817)
             if self.writer:                 # the lock and the journal's sync stay off the keyboard (Codex, #4239)
                 self.writer.submit("todo-next", store.set_next_todo, store.USER, self.todo_focus)
                 self.todo_said = (f"Marking T{self.todo_focus} next…", "dim")
@@ -1671,7 +2422,10 @@ class Composer:
                 except (OSError, ValueError) as error:
                     self.next_todo_result(None, error)
             return True
-        if key == "o" and opened:           # its report or checklist, in the desktop's app for it
+        if key == "\x04" and opened and opened["result"] is None:   # Ctrl+D: done, with the result typed in the box
+            self.start_todo_done(opened)
+            return True
+        if key == "\x0f" and opened:        # Ctrl+O: its report or checklist, in the desktop's app for it
             if opened.get("reference"):
                 self.open_link(opened["reference"])
             else:
@@ -1680,10 +2434,13 @@ class Composer:
         if key in ("\r", curses.KEY_ENTER) and (self.todo_focus in ids or opened):
             if self.todo_open is None:
                 self.todo_open, self.todo_scroll = self.todo_focus, 0
-            else:                           # the second Enter: where it was promised
-                source = opened["source_id"]
+                self.read_todo_history(self.todo_open)
+            elif question(opened) is not None:   # the second Enter: the question it waits on, else where it began
+                target = question(opened)
                 self.leave_todo()
-                self.go_to(source)
+                self.go_to(target)
+            else:                           # your own to-do came from no message (Codex, #10957: it crashed)
+                self.todo_said = ("This one of yours has no message it came from", "dim")
             return True
         self.leave_todo()                   # typing goes back to the box
         return False
@@ -1731,7 +2488,7 @@ class Composer:
             return [("Checking tasks…", "dim")]
         held, handoffs, ended = [], [], []
         for task in self.task_list:         # newest change first
-            about = fit(" ".join(clean(task["text"]).split()), 48)
+            about = " ".join(clean(task.get("name") or "").split()) or fit(" ".join(clean(task["text"]).split()), 48)
             since = self._since(task["event_ts"])
             due = task.get("reminder_due")
             gate = task.get("reminder_gate")
@@ -1747,8 +2504,10 @@ class Composer:
             if task["state"] == "claimed":
                 doing = fit(" ".join(clean(task.get("doing") or "").split()), 48)
                 stale = " · over a day" if held_over_a_day(task) else ""
-                held.append(" · ".join(part for part in (f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since}{stale}",
-                                                         f"▸ {doing}" if doing else "", about) if part))
+                project = " ".join(clean(task.get("until_done") or "").split())     # one line (Codex, #10377)
+                until = f"until all {project} to-dos are done" if project else ""
+                held.append((task["id"], " · ".join(part for part in (f"#{task['id']} {task['owner']}{helpers_tag(task)} on it {since}{stale}",
+                                                         until, f"▸ {doing}" if doing else "", about) if part)))
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to") or gate is not None
                                                   or due is not None):
                 named = task.get("handoff_to") or task.get("deferred_todos")
@@ -1758,13 +2517,19 @@ class Composer:
                     note = ""
                 label = waiting_for(task) if named else "handoff"
                 note = fit(note or ("" if named else "Waiting for an owner"), 60)
-                handoffs.append(" · ".join(part for part in (f"#{task['id']} {label}", note, about) if part))
+                handoffs.append((task["id"], " · ".join(part for part in (f"#{task['id']} {label}", note, about) if part)))
             elif len(ended) < ended_shown:
                 who = f"{task['owner']} done ✓" if task["state"] == "done" else "released"
                 result = f" · {fit(task['result'], 40)}" if task.get("result") else ""
-                ended.append(f"#{task['id']} {who} {since} ago{result} · {about}")
-        rows = held[::-1] + handoffs[::-1] + ended
-        return [(text, "dim") for text in rows] or [("No requests taken yet: agents take one with agi take", "dim")]
+                ended.append((task["id"], f"#{task['id']} {who} {since} ago{result} · {about}"))
+        rows, self.task_row_ids = [], []    # grouped like /todo, a heading with its count (T6712, #10785); each row's
+                                            # task ID kept beside it, never read back from its text (Codex, #10979)
+        for label, group in (("Working", held[::-1]), ("Waiting", handoffs[::-1]), ("Done lately", ended)):
+            if group:
+                rows += [(f"{label} · {len(group)}" if label != "Done lately" else label, "heading")]
+                rows += [("  " + text, "dim") for _, text in group]
+                self.task_row_ids += [None] + [number for number, _ in group]
+        return rows or [("No requests taken yet: agents take one with agi take", "dim")]
 
     @staticmethod
     def _since(ts):
@@ -1847,6 +2612,8 @@ class Composer:
         self.running = True
         command, argument = (text.split(maxsplit=1) + ["", ""])[:2]
         command, argument = command.casefold(), argument.strip()
+        if command.startswith("/") and command != "/reply":
+            self.panel_command = command    # the box names the board it shows (T6712)
         if command == "/reply":             # '/reply 42 text' becomes the message '↪ #42 text'
             target, rest = (argument.split(None, 1) + ["", ""])[:2]   # a new line after the number works too
             if not re.fullmatch(r"#?[0-9]{1,12}", target) or not rest.strip():
@@ -1878,7 +2645,7 @@ class Composer:
                     self.saved_state = ("", 0, {}, self.chip_count, [])
                 else:
                     store.append_message(store.USER, final, **extra)
-                self.images = []
+                self.images = []                # your place in the chat stays, as the user asked (#3458)
                 self.set_highlight(None)
                 changed = True
             elif command == "/quit":
@@ -1949,6 +2716,9 @@ class Composer:
                 self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)   # the name survives a cut
             elif command == "/tasks":
                 self.enter_rail() if self.rail_shown else self.show_board()
+            elif command == "/todo" and argument.startswith("done "):
+                if not self.finish_todo(argument[5:].strip()):
+                    return
             elif command == "/todo" and (argument == "add" or argument.startswith("add ")):
                 if not self.add_own_todo(argument[3:].strip()):
                     return
@@ -1968,11 +2738,17 @@ class Composer:
             elif command == "/unclaim":
                 if not self.unclaim(argument):
                     return
+            elif command == "/secret":
+                if not self.secret_entry(argument):
+                    return
+            elif command == "/remove":
+                if not self.remove(argument):
+                    return
             elif command == "/who" and argument == "test claude":
                 if not self.delivery_test():
                     return
             elif command == "/who":
-                self.notes = [(text, kind, UNTIL_KEY) for text, kind in self.who()]   # a row each, until a key
+                self.show_read("who", "Who's here", self.who())   # scrolls with ↑↓, Esc closes (T6712)
             elif command == "/help":
                 self.help = True
             else:
@@ -1992,6 +2768,9 @@ class Composer:
         self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
         self.chips, self.stash_chips = {}, {}
         self.notes = [n for n in self.notes if n[1] != "error"]
+        if getattr(self, "restore_after_submit", False):   # /todo done saved: the message you were typing is back
+            self.restore_after_submit = False
+            self.restore_kept_draft()
         self.save_draft(now=True)           # a crash right after sending must not restore the sent text
         if changed:
             try:
@@ -2005,7 +2784,7 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".ti
 
 def image_files(text):
     """The image files a paste names, or []: one per line (a path, or file:// as file managers drop them), or several
-    quoted on one line, as xfce4-terminal drops them."""
+    quoted on one line, as xfce4-terminal drops them (screen audit B3; the user's #4546 shows two that way)."""
     from urllib.parse import unquote, urlparse
     import shlex
 
@@ -2053,6 +2832,29 @@ def _attach_file(path):
     return store.attach(data)
 
 
+def on_wsl():
+    """Whether this runs under Windows' WSL, where a Linux opener usually has no browser behind it."""
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        with open("/proc/sys/kernel/osrelease", encoding="utf-8") as release:
+            return "microsoft" in release.read().lower()
+    except OSError:
+        return False
+
+
+def link_command(path):
+    """Build the desktop opener. Under WSL, send web URLs to the Windows browser."""
+    chosen = os.environ.get("AGI_OPEN")
+    if chosen:
+        return [chosen, path]
+    if re.match(r"https?://", path) and on_wsl():
+        # the URL goes to Windows as one argument, data, never through a shell (wslview's backends include
+        # PowerShell and cmd: Codex, #21864)
+        return ["explorer.exe", path]
+    return ["xdg-open", path]
+
+
 def _open_checks(request):
     return [item for item in store.list_todos() if item["source_id"] == request and item.get("follow_request")]
 
@@ -2094,7 +2896,7 @@ def _add_check(request, project, due_at, commit, note):
         return f"T{item['id']} now checks #{request} {when}"
     item = store.add_todo(store.USER, request, label, note or f"Check on #{request}", holder,
                           note or "See where it stands", next_actor=holder, due_at=due_at, wait_for=wait,
-                          follow_request=True)
+                          follow_request=True, name=f"Check #{request}")
     return f"T{item['id']} checks #{request} {when}, with whoever holds it then"
 
 
@@ -2104,3 +2906,10 @@ def _cancel_check(request):
         raise ValueError(f"No open check on #{request}")
     store.complete_todo(store.USER, check["id"], check["revision"], "Cancelled")
     return f"Cancelled T{check['id']}"
+
+
+def question(todo):
+    """Where a to-do's Enter goes: the message that asked the user (`asked_id`, recorded when we ask), else the
+    message it began from. the user couldn't find the question behind T4269 and T9595: both pointed at their
+    week-old start (#11788)."""
+    return todo.get("asked_id") if todo.get("asked_id") is not None else todo.get("source_id")

@@ -6,7 +6,6 @@ not loss of USB power or filesystem caches. Each failed child exits with code 86
 import argparse
 import json
 from pathlib import Path
-import os
 import tempfile
 
 from terminal_probe import Probe
@@ -79,7 +78,7 @@ def main():
               'after_directory', 'before_sequence', 'after_sequence')
     for stage in stages:
         with tempfile.TemporaryDirectory(prefix='agi-durability-',
-                dir=os.environ.get('AGI_SCRATCH')) as directory:
+                dir=os.environ.get("AGI_SCRATCH")) as directory:
             root = Path(directory)
             data = root / 'data'
             data.mkdir()

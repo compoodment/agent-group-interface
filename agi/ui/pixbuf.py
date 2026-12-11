@@ -1,19 +1,10 @@
-"""Images for the chat screen, through GTK in a short-lived helper process so the screen itself never loads GTK.
-
-    file_png(path)           an image file (any format GdkPixbuf reads) as PNG bytes, or None
-
-The clipboard, images included, is clipboard.py's, through a helper of the same kind.
-
-The helper is this module run with python3 -m; each call times out, and a timeout says so (ValueError);
-any other failure is None, never an error on screen: a paste that isn't an image just stays text.
-The one exception: no GTK for Python at all (python3-gi, or its typelibs, missing) makes the helper exit with
-NO_GTK, and the caller gets ImageSupportMissing (a ValueError) so the screen can say so once.
-"""
+"""Convert images to PNG in a short-lived GTK helper process. The chat screen never imports GTK."""
 import os
 import subprocess
 import sys
 
-TIMEOUT_S = 15               # Loading GTK and decoding a valid image can take several seconds under load.
+TIMEOUT_S = 15               # the helper loads GTK cold for each image: ~0.6 s when idle, but over 4 s on a busy
+                             # constrained machine, which may then refuse a valid picture (T4218, #5258)
 MAX_PIXELS = 16_000_000      # the store's own limit: a bigger file isn't decoded at all
 NO_GTK = 3                   # the helper's exit code for "gi or its typelibs aren't installed", not "not an image"
 # two notes (Codex, #6145): Ctrl+V can't read any clipboard without GTK, text included; a dropped picture can't be read

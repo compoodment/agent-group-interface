@@ -1,0 +1,78 @@
+"""Resume an existing conversation through the Antigravity CLI."""
+
+import json
+import subprocess
+import uuid
+
+from agi import connect, participant_command, store
+
+
+def conversation_id(value):
+    try:
+        canonical = str(uuid.UUID(value))
+    except (ValueError, TypeError, AttributeError) as error:
+        raise ValueError("An existing Antigravity conversation UUID is required") from error
+    if value != canonical:
+        raise ValueError("Use the canonical lowercase Antigravity conversation UUID")
+    return canonical
+
+
+def _check_saved_conversation(executable, workspace, conversation):
+    try:
+        listing = subprocess.run(
+            [executable, "conversations", "list", "--limit", "0"], cwd=workspace, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=15,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise OSError("Antigravity could not list its saved conversations in time") from error
+    if listing.returncode:
+        raise OSError("Antigravity could not list its saved conversations")
+    if not any(line.split(maxsplit=1)[0] == conversation for line in listing.stdout.splitlines() if line.strip()):
+        raise OSError("The configured Antigravity conversation is missing. Select an existing conversation to rejoin.")
+
+
+def run_turn(workspace, conversation, prompt, *, executable=None, model=None,
+             timeout=300, sandbox=True, tools=()):
+    """Resume one conversation and check its result. Only the MCP acknowledgment handles inbox records."""
+    conversation = conversation_id(conversation)
+    executable = executable or connect.find("agy")
+    if executable is None:
+        raise OSError("Antigravity CLI (agy) is not installed")
+    _check_saved_conversation(executable, workspace, conversation)
+    settings = json.dumps({"permissions": {"allow": list(dict.fromkeys(("mcp(agi/*)", *tools)))}})
+    command = [
+        executable, "-p", prompt, "--conversation", conversation,
+        "--mode", "auto", "--disable-slash-commands", "--settings", settings,
+        "--output-format", "json", "--print-timeout", f"{timeout}s",
+    ]
+    if sandbox:
+        command.append("--sandbox")
+    if model:
+        command.extend(("--model", model))
+    return participant_command.turn_receipt(command, workspace, conversation, provider="Antigravity", timeout=timeout + 15)
+
+
+def configure_tools(workspace, agent):
+    directory = workspace / ".agents"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    path = directory / "mcp_config.json"
+    expected = {
+        "command": str(connect.stable_root() / "bin" / "agi-mcp"),
+        "args": ["--as", agent],
+        "env": {"AGI_DATA": str(store.DATA_DIR.absolute())},
+        "tools": {name: {"eager": True} for name in ("chat_read", "chat_post", "chat_ack")},
+    }
+    try:
+        config = json.loads(path.read_text())
+    except FileNotFoundError:
+        config = {}
+    servers = config.setdefault("mcpServers", {})
+    if "agi" in servers and servers["agi"] != expected:
+        raise ValueError("This workspace already has a different AGI MCP configuration")
+    if "agi" not in servers:
+        servers["agi"] = expected
+        store._atomic_json(path, config)
+
+
+def resolve_executable(executable):
+    return participant_command.find_executable(executable or "agy")

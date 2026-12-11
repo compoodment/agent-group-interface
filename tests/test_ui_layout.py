@@ -20,6 +20,10 @@ from agi.ui import composer, desktop, render, text  # noqa: E402
 from tests.test_ui import ScreenCase, Terminal, admin_ack, seed, woke  # noqa: E402
 
 
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # the scratch chat helper, beside these tests
+from scratch_chat import setUpModule, tearDownModule  # noqa: E402,F401  (no test touches the live chat)
+
 def flat(rows):
     return ["".join(part for part, _ in row) for row in rows]
 
@@ -112,10 +116,11 @@ class NarrowScreenTests(ScreenCase):
             self.assertEqual(replay.text().splitlines()[row], hint, "the hint row changed mid-scroll (flicker)")
 
     def test_the_rail_stays_still_while_the_chat_scrolls(self):
+        # the user (#3342): "scrolling on the new agi flickers the left panel": the terminal's line
         # scrolling moved the rail's rows with the chat's, then they were drawn back
         # (the sweep after it: the same when the box, the / list or a note grows under the chat)
         screen = self.open(200, rows=24, cols=100)
-        self.assertTrue(screen.until(lambda: "people" in screen.term.text() and "checking" not in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "agents" in screen.term.text().casefold() and "checking" not in screen.term.text()))
         screen.pump(0.5)                    # the status is in: from here the rail has no reason to change
         for keys in ("\x1b[<64;60;5M", "abc", "\n", "x" * 80, "\x15\x15/", "\x1b?"):   # wheel, a line more,
             start = len(screen.raw)                                                  # a wrap, the / list, ?
@@ -123,10 +128,11 @@ class NarrowScreenTests(ScreenCase):
             screen.pump(0.4)
             replay = Terminal(len(screen.term.grid), len(screen.term.grid[0]))
             replay.feed(screen.raw[:start].decode(errors="replace"))
-            rail = [line[:render.RAIL_WIDTH + 1] for line in replay.text().splitlines()]
+            # rstrip: B+C's band paints its empty cells by erase-to-end or by spaces, the same on screen (T6712)
+            rail = [line[:render.RAIL_WIDTH + 1].rstrip() for line in replay.text().splitlines()]
             for ch in screen.raw[start:].decode(errors="replace"):   # every state the terminal passes through
                 replay.feed(ch)
-                now = [line[:render.RAIL_WIDTH + 1] for line in replay.text().splitlines()]
+                now = [line[:render.RAIL_WIDTH + 1].rstrip() for line in replay.text().splitlines()]
                 self.assertEqual(now, rail, f"the rail moved after {keys!r} (flicker)")
 
     def test_a_fast_flick_keeps_every_wheel_step(self):
@@ -137,7 +143,7 @@ class NarrowScreenTests(ScreenCase):
         screen.type("\x1b[<64;30;5M" * 40)                        # forty steps up, in one read
         self.assertTrue(screen.until(lambda: "Esc" in screen.term.text()))
         screen.pump(0.5)
-        shown = [int(n) for n in re.findall(r"#(\d+) \d\d:\d\d", screen.term.text())]
+        shown = [int(n) for n in re.findall(r"#(\d+) (?:\d+ \w{3} )?\d\d:\d\d", screen.term.text())]   # dated when not today
         self.assertLess(max(shown), 400 - 15, shown)               # 120 rows up (about 29 messages), not 24 (6)
 
     def test_scrolled_hint_with_new_arrivals_is_cut_not_dropped(self):
@@ -149,7 +155,6 @@ class NarrowScreenTests(ScreenCase):
         self.assertIn("Esc", next(line for line in screen.term.text().splitlines() if "▼ 1" in line))
 
     def test_the_new_count_goes_down_as_new_messages_scroll_into_view(self):
-        # A newly visible message is removed from the unread count.
         screen = self.open(60, rows=24, cols=80)
         self.assertTrue(screen.until(lambda: "#60" in screen.term.text()))
         for _ in range(3):
@@ -175,6 +180,7 @@ class NarrowScreenTests(ScreenCase):
             (line for line in screen.term.text().splitlines() if "▼" in line), "")))   # all on screen: none left
 
     def test_the_shortcuts_hint_shows_once_at_any_width(self):
+        # the user (#5881): "? for shortcuts" was in the empty box and on the bottom line at once
         for cols, where in ((100, -1), (34, None)):
             screen = self.open(0, rows=20, cols=cols)
             self.assertTrue(screen.until(lambda: "Message clau" in screen.term.text()))
@@ -237,7 +243,7 @@ class ShortScreenTests(ScreenCase):
 
 
 class TranscriptTests(ScreenCase):
-    """Test activity rows, breaks between messages, the reply button, jumping to quotes."""
+    """the user's picks (#1077): activity rows, breaks between messages, the reply button, jumping to quotes."""
 
     def scene(self):
         screen = self.open(0, rows=30, cols=78)
@@ -252,6 +258,29 @@ class TranscriptTests(ScreenCase):
 
     def click(self, screen, y, x):
         screen.type(f"\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m")   # SGR press and release, 1-based
+
+    def test_a_click_over_an_open_box_never_reaches_the_message_behind_it(self):
+        # Codex (#10969): a click inside Settings at a hidden message's number closed it and started "/reply"
+        screen = self.scene()
+        lines = screen.term.text().splitlines()
+        y = next(at for at, line in enumerate(lines) if "second thought" in line)
+        stamp = lines[y].rstrip()
+        x = len(stamp) - 3                                           # its "#N 09:00" corner, a reply on a click
+        screen.type("/settings\r")
+        self.assertTrue(screen.until(lambda: "Settings" in screen.term.text()))
+        top = next(at for at, line in enumerate(screen.term.text().splitlines()) if "╔" in line)
+        self.assertGreaterEqual(y, top, "the box should cover that message")
+        self.click(screen, y, x)
+        screen.pump(0.8)                                             # long enough for a wrong click to show
+        self.assertNotIn("❯ /reply", screen.term.text())
+        self.assertIn("╔", screen.term.text())                       # a box is still open (that row's own action)
+        screen.type("\x1b")                                         # back to Settings, if a question opened
+        if "Settings" not in screen.term.text():
+            screen.type("/settings\r")
+        self.assertTrue(screen.until(lambda: "Settings" in screen.term.text()))
+        self.click(screen, 0, 40)                                    # outside the box: it closes, nothing else
+        self.assertTrue(screen.until(lambda: "╔" not in screen.term.text()))
+        self.assertNotIn("❯ /reply", screen.term.text())
 
     def test_activity_rows_and_breaks(self):
         lines = self.scene().term.text().splitlines()
@@ -340,16 +369,18 @@ class TranscriptTests(ScreenCase):
         (Path(self.data) / "seq").write_text(f"{len(records)}\n")
 
     def test_admin_posts_like_an_agent(self):
-        self.prefill([("user", "@admin did the test service restart?"), ("admin", "the service is back and checked"),
+        # the user (#3581): the admin can post here too; its messages read like an agent's, in its own colour
+        self.prefill([("user", "@admin how did the Mini restart go?"), ("admin", "back on the new kernel, all checked"),
                       ("admin", "and backups are on"), ("claude", "thanks")])
         screen = self.open(0, rows=24, cols=70)
         self.assertTrue(screen.until(lambda: "backups are on" in screen.term.text()))
         lines = screen.term.text().splitlines()
         self.assertTrue(any(line.startswith("● admin") for line in lines), lines)   # a name header, not a "·" line
         self.assertEqual(sum(line.startswith("● admin") for line in lines), 1)       # two in a row share it
-        self.assertFalse(any("· the service is back and checked" in line for line in lines))
+        self.assertFalse(any("· back on the new kernel" in line for line in lines))
 
     def test_a_reply_to_admin_reaches_admin_and_carries_its_mark(self):
+        # the user (#3650, #3654): a direct reply reaches its author; for admin, that reply alone
         self.prefill([("user", "@admin all good there?"), ("admin", "yes, the restart went fine")])
         screen = self.open(0, rows=20, cols=70)
         self.assertTrue(screen.until(lambda: "restart went fine" in screen.term.text()))
@@ -370,6 +401,7 @@ class TranscriptTests(ScreenCase):
         return next((line for line in screen.term.text().splitlines() if re.search(rf"#{message_id} \d\d:\d\d$", line)), None)
 
     def test_tasks_moves_the_keyboard_into_the_rail(self):
+        # the user's rail (#3302): /tasks beside the rail goes into it; arrows choose, Enter opens, Esc returns
         self.prefill([("user", "@claude the zebra request"), ("claude", "claim", "task:1"),
                       ("user", "@codex the yak request"), ("codex", "claim", "task:3")]
                      + [("user", f"filler {n}") for n in range(30)])
@@ -385,6 +417,153 @@ class TranscriptTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "Enter opens it" not in screen.term.text()))
         screen.type("hello")                                        # typing goes to the box again
         self.assertTrue(screen.until(lambda: "❯ hello" in screen.term.text()))
+
+    def test_an_open_tasks_list_keeps_its_row_through_a_resize(self):
+        # Codex (#10980, #10983): 50 → 108 → 50 columns closed Tasks, and Enter no longer opened the chosen task
+        self.prefill([("user", "@claude the zebra request"), ("claude", "claim", "task:1"),
+                      ("user", "@codex the yak request"), ("codex", "claim", "task:3")])
+        screen = self.open(0, rows=30, cols=50)
+        self.assertTrue(screen.until(lambda: "yak request" in screen.term.text()))
+        screen.type("/tasks\r")
+        self.assertTrue(screen.until(lambda: "Working · 2" in screen.term.text()))
+        screen.type("\x1b[B")                                      # down: the second task
+        screen.pump(0.3)
+        screen.resize(30, 108)
+        screen.pump(0.5)
+        screen.resize(30, 50)
+        screen.pump(0.5)
+        self.assertIn("Working · 2", screen.term.text())             # still open
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "── #" in screen.term.text() or "Asked" in screen.term.text()))
+        self.assertIn("the yak request", screen.term.text())        # the second row, chosen before the resize
+
+    def test_the_todo_list_counts_items_left_and_opening_one_lists_them(self):
+        # 11a (the user, #16072) through the real screen: "3/8 left" ends the row, even at 40 columns with a long
+        # title, and Enter opens the checklist with ✓ ☐ → ⤳; Esc goes back to the list, then out
+        self.prefill([("user", "@claude the caps"), ("user", "@claude more caps"), ("user", "@claude later")])
+        screen = self.open(0, rows=24, cols=60)
+        screen.pump(1)
+        title = "Remove or raise every artificial limit that blocks making art for everyone"
+        added = screen.chat("todo", "add", "--as", "claude", "--owner", "claude", "--source", "1", "--project", "AGI",
+                            "--name", title[:24], "--title", title, "--next-action", "go", "--next-actor", "claude",
+                            *[arg for text in ("12 effects per object", "24 Record frames", "1,000 artboards",
+                                               "PDF 256 pages", "256 Paint strokes")
+                              for arg in ("--item", text)])
+        other = screen.chat("todo", "add", "--as", "claude", "--owner", "claude", "--source", "1", "--project", "AGI",
+                            "--name", "Receiving", "--title", "Receives a moved item", "--next-action", "go",
+                            "--next-actor", "claude")
+        item = lambda number: f"T{added['id']}.{number}"
+        screen.chat("todo", "item", "done", "--as", "claude", item(1), "--result", "7a84c6e1")
+        screen.chat("todo", "item", "done", "--as", "claude", item(2), "--result", "#15896")
+        screen.chat("todo", "item", "move", "--as", "claude", item(4), "--to", str(other["id"]))
+        screen.chat("todo", "item", "supersede", "--as", "claude", item(5), "--by", "3")
+        screen.type("/todo\r")
+        self.assertTrue(screen.until(lambda: "1/5 left" in screen.term.text()), screen.term.text())
+        listing = screen.term.text()
+        self.assertIn("1/5 left", listing)                           # 1 open of 5: moved and superseded aren't left
+        self.assertNotIn("Receiving", next(line for line in listing.splitlines() if "left" in line))
+        row = next(line for line in listing.splitlines() if "left" in line)
+        self.assertTrue(row.rstrip(" ║").endswith("1/5 left"), row)    # the count is the row's end
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "Items · 1/5 left" in screen.term.text()), screen.term.text())
+        opened = screen.term.text()
+        for line in ("✓ 12 effects per object", "✓ 24 Record frames", "☐ 1,000 artboards", "→ PDF 256 pages",
+                     "⤳ 256 Paint strokes"):
+            self.assertIn(line, opened)
+        self.assertLess(opened.index("12 effects"), opened.index("1,000 artboards"))   # in ID order
+        self.assertIn("7a84c6e1", opened)
+        self.assertIn(f"moved to T{other['id']}", opened)
+        self.assertIn("superseded #3", opened)
+        screen.type("\x1b")                                          # Esc: the list again
+        self.assertTrue(screen.until(lambda: "Items ·" not in screen.term.text() and "1/5 left" in screen.term.text()))
+        screen.resize(24, 40)
+        screen.pump(0.5)
+        narrow = screen.term.text()
+        self.assertIn("1/5 left", narrow)                              # narrow: the count stays, the title is cut
+        self.assertIn("…", next(line for line in narrow.splitlines() if "left" in line))
+
+    def test_a_question_survives_a_resize_a_stray_release_and_a_paste(self):
+        # Codex (#10971, #10975): an armed question across a resize, a release whose press was outside, a paste
+        screen = self.open(0, rows=20, cols=70)
+        screen.pump(1)
+        added = lambda: any("To-do added" in m["text"] for m in screen.messages())
+        screen.type("/todo add buy milk\r")
+        self.assertTrue(screen.until(lambda: "Add it" in screen.term.text()))
+        screen.resize(20, 100)                                       # a resize: still asking
+        screen.pump(0.5)
+        self.assertIn("Add it", screen.term.text())
+        lines = screen.term.text().splitlines()
+        y = next(at for at, line in enumerate(lines) if "Add it" in line)
+        x = lines[y].index("Add it")
+        screen.type("\x1b[<0;5;2M")                                 # pressed outside the box: that's Esc...
+        screen.type(f"\x1b[<0;{x + 1};{y + 1}m")                    # ...and letting go on the button adds nothing
+        screen.pump(0.4)
+        self.assertNotIn("Add it", screen.term.text())
+        self.assertFalse(added())
+        screen.type("/todo add buy milk\r")
+        self.assertTrue(screen.until(lambda: "Add it" in screen.term.text()))
+        screen.type("\x1b[200~pasted words\x1b[201~")             # a paste goes to the message, not the buttons
+        screen.pump(0.4)
+        self.assertFalse(added())
+        screen.type("\x15")                                         # clear what was pasted
+        screen.type("\x1b")
+        screen.pump(0.4)
+        self.assertFalse(added())
+
+    def test_a_long_question_is_read_to_its_end_before_enter_does_it(self):
+        # Codex (#10991): at 30×8 "Add “First marker for a lon…" and Enter wrote the whole record
+        screen = self.open(0, rows=8, cols=30)
+        screen.pump(1)
+        added = lambda: any("To-do added" in m["text"] for m in screen.messages())
+        screen.type("/todo add first marker for a long title that needs several lines to read\r")
+        self.assertTrue(screen.until(lambda: "Add it" in screen.term.text()))
+        screen.type("\r")                                           # its end hasn't shown: nothing is added
+        screen.pump(0.5)
+        self.assertFalse(added())
+        self.assertIn("read it all first", screen.term.text())     # said on the key row (Codex, #10999)
+        seen, frames = False, []
+        for _ in range(12):
+            screen.type("\x1b[B")                                   # ↓ through the rest of it
+            screen.pump(0.2)
+            frames.append(screen.term.text())
+            seen = seen or "for you?" in frames[-1]                   # its last line, on screen
+        self.assertGreater(len(set(frames)), 1, "↓ must move the question")
+        self.assertTrue(seen, frames[-1])
+        self.assertFalse(added())
+        screen.type("\r")
+        self.assertTrue(screen.until(added))
+
+    def test_enter_on_a_decision_goes_to_it_and_esc_from_a_task_returns_to_its_row(self):
+        # Codex (#11007): Enter on a Decisions row redrew the list over the jump; Esc from a task's detail went to chat
+        self.prefill([("user", "@claude the zebra request"), ("claude", "claim", "task:1"),
+                      ("user", "@codex the yak request"), ("codex", "claim", "task:3")])
+        screen = self.open(0, rows=30, cols=60)
+        self.assertTrue(screen.until(lambda: "yak request" in screen.term.text()))
+        screen.chat("decision", "ask", "--as", "claude", "--project", "AGI", "--choice", "1a", "--choice", "1b",
+                    "Which zebra? 1a stripes, 1b spots")
+        screen.pump(1)
+        screen.type("/decisions\r")
+        self.assertTrue(screen.until(lambda: "Decisions" in screen.term.text()))
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "Tab goes back" in screen.term.text()))   # the jump, not the list
+        screen.type("\x1b")
+        screen.type("/decisions\r")                                # a click does the same
+        self.assertTrue(screen.until(lambda: "Decisions" in screen.term.text()))
+        lines = screen.term.text().splitlines()
+        y = next(at for at, line in enumerate(lines) if "AGI ·" in line and "║" in line)
+        screen.type(f"\x1b[<0;10;{y + 1}M\x1b[<0;10;{y + 1}m")
+        self.assertTrue(screen.until(lambda: "Tab goes back" in screen.term.text()))
+        screen.type("\x1b")
+        screen.type("/tasks\r")
+        self.assertTrue(screen.until(lambda: "Working · 2" in screen.term.text()))
+        screen.type("\x1b[B")                                      # the second task
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "Asked" in screen.term.text()))
+        screen.type("\x1b")                                        # back to the list, not the chat
+        self.assertTrue(screen.until(lambda: "Working · 2" in screen.term.text()))
+        screen.type("\r")                                          # still on that task
+        self.assertTrue(screen.until(lambda: "Asked" in screen.term.text()))
+        self.assertIn("the yak request", screen.term.text())
 
     def test_sending_keeps_your_place(self):
         self.prefill([("claude", "an older zebra thought")] + [("user", f"filler {n}") for n in range(25)])
@@ -403,7 +582,7 @@ class TranscriptTests(ScreenCase):
 
 
 class LinkTests(ScreenCase):
-    """Links in messages should be clickable and open."""
+    """the user (#1476): links in messages should be clickable and open."""
 
     def test_a_link_shows_its_words_and_a_click_opens_it(self):
         import os, stat, tempfile
@@ -429,9 +608,10 @@ class LinkTests(ScreenCase):
         with open(second, "w") as file:                               # words, and one quoted in code
             file.write("# second\n")
         screen.chat("say", "--from", "codex", f"`[Audit]({report})` then [Audit]({report}) then [Audit]({second})")
-        self.assertTrue(screen.until(lambda: screen.term.text().count("Audit ↗") == 2))   # the quoted one isn't
-        lines = screen.term.text().splitlines()                                         # a link
-        row = [n for n, line in enumerate(lines) if "Audit ↗" in line][-1]              # the last, wherever it wraps
+        # A long scratch path can push the link arrow onto the next line. The quoted label has brackets.
+        self.assertTrue(screen.until(lambda: len(re.findall(r"Audit\s+↗", screen.term.text())) == 2))
+        lines = screen.term.text().splitlines()
+        row = [n for n, line in enumerate(lines) if re.search(r"(?<!\[)\bAudit\b(?!\])", line)][-1]
         self.click(screen, row, lines[row].rindex("Audit") + 1)
         self.assertTrue(screen.until(lambda: Path(opened).read_text().split() == [report, second]))
         screen.chat("say", "--from", "codex", "the [page](https://example.com/a/very/long/path/4) itself")
@@ -448,6 +628,258 @@ class LinkTests(ScreenCase):
             self.assertEqual(file.read().split(), [report, second, "https://example.com/a/very/long/path/4"])
 
     click = TranscriptTests.click
+
+
+class LinkOpenerTests(unittest.TestCase):
+    """Check the desktop opener for Windows, Linux and direct file paths."""
+
+    def test_a_web_page_under_wsl_opens_in_windows_and_the_rest_with_xdg_open(self):
+        from unittest import mock
+        from agi.ui import composer
+        page, report = "https://example.com/a", "/home/someone/report.md"
+        with mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": "Debian"}, clear=False):
+            os.environ.pop("AGI_OPEN", None)
+            with mock.patch("shutil.which", return_value="/usr/bin/wslview"):
+                self.assertEqual(composer.link_command(page), ["explorer.exe", page], "never through wslview's shells")
+            fancy = "https://example.com/a?b=1&c=two%20words#part"
+            self.assertEqual(composer.link_command(fancy), ["explorer.exe", fancy], "a query and fragment as one argument")
+            self.assertEqual(composer.link_command(report), ["xdg-open", report], "a file isn't Windows'")
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(composer, "on_wsl", return_value=False):
+            os.environ.pop("AGI_OPEN", None)
+            self.assertEqual(composer.link_command(page), ["xdg-open", page])
+
+    def test_two_background_results_before_one_ui_turn_are_both_taken(self):
+        # Codex, #21888: one shared slot dropped a link's result when /backup or /update finished in the same turn
+        import threading
+        from agi.ui import composer
+        box = composer.Composer.__new__(composer.Composer)
+        box.background = None
+        got, done = [], threading.Event()
+        count = [0]
+
+        def finished(name):
+            def then(result):
+                got.append((name, result))
+            return then
+
+        def work(value):
+            def run():
+                count[0] += 1
+                return value
+            return run
+
+        composer.Composer.in_background(box, work("opened"), finished("link"))
+        composer.Composer.in_background(box, work("saved"), finished("backup"))
+        for _ in range(200):
+            if box.background and len(box.background) == 2:
+                break
+            time.sleep(0.01)
+        self.assertTrue(composer.Composer.take_background(box))
+        self.assertEqual(sorted(got), [("backup", "saved"), ("link", "opened")])
+        self.assertFalse(composer.Composer.take_background(box), "nothing twice")
+
+    def test_an_opener_that_fails_at_once_says_not_opened(self):
+        import tempfile, stat
+        from unittest import mock
+        from agi.ui import composer
+        root = tempfile.mkdtemp()
+        failing = os.path.join(root, "opener")
+        with open(failing, "w") as file:
+            file.write("#!/bin/sh\nexit 3\n")
+        os.chmod(failing, stat.S_IRWXU)
+        said, later = [], []
+        fake = mock.Mock(note=lambda words, *rest, **more: said.append(words),
+                         in_background=lambda work, then: later.append((work, then)))
+        with mock.patch.dict(os.environ, {"AGI_OPEN": failing}), \
+             mock.patch("agi.ui.render.safe_target", return_value=("https://example.com/", None)):
+            started = time.monotonic()
+            composer.Composer.open_link(fake, "https://example.com/")
+            self.assertLess(time.monotonic() - started, 0.3, "the click doesn't wait for the opener")
+        self.assertEqual(said, ["Opening example.com"])
+        work, then = later[0]
+        then(work())                                      # the main loop's turn, once the opener has ended
+        self.assertEqual(said, ["Opening example.com", "Not opened: opener couldn't open it"])
+
+
+class TodoColourTests(unittest.TestCase):
+    """11a's colour and click (the user, #16072; Codex, #16118, #16119): the count amber while items are left and dim at
+    none, ✓ green and the references and long results dim, each drawn at the exact terminal cells of those words, and a
+    click on a row's name or count opening that to-do. Drawn into a fake window, as the box draws it."""
+
+    GREEN, AMBER, DIM, BASE, REVERSE = 100, 200, 300, 0, 1 << 30
+    WIDE = "中文示例 😀"                                   # 2 cells a character
+
+    class Win:
+        def __init__(self):
+            self.calls = []
+
+        def getmaxyx(self):
+            return 30, 80
+
+        def addstr(self, y, x, text, attr=0):
+            self.calls.append((y, x, text, attr))
+
+    def setUp(self):
+        import curses
+        from unittest import mock
+        from agi import store
+        for name, value in (("A_REVERSE", self.REVERSE), ("A_DIM", self.DIM)):   # the test's own attribute values
+            patcher = mock.patch.object(curses, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(store, "item_history", return_value=[])       # never the live chat
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def item(number, state, text=None, **more):
+        return dict(id=f"T1.{number}", text=text or f"Point {number}", link=1, state=state, **more)
+
+    def screen(self, todos, width=80):
+        from datetime import datetime
+        from agi import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": self.DIM, "menu_on": self.REVERSE, "rule": 6,
+                       "key": 7, "panel": 0, "ok": self.GREEN, "warn": self.AMBER}
+        screen.win, screen.left, screen.pick, screen.notes_first, screen.notes = self.Win(), 0, None, 0, []
+        screen.todo_scroll, screen.todo_said, screen.todo_filter = 0, None, None
+        screen.messages, screen.confirming, screen.panel_state, screen.writer = [], None, None, None
+        screen.by_id, screen.todo_lines, screen.board_kind = {}, {}, "todo"
+        screen.request_status = lambda: None
+        made = datetime.now().astimezone().isoformat()
+        screen.todo_list = screen.todo_all = [
+            dict({"id": number, "source_id": 5, "project": "AGI", "title": name, "name": name, "owner": "codex",
+                  "next_action": "go", "next_actor": "codex", "due_at": None, "reference": None, "result": None,
+                  "created_at": made, "updated_at": made, "revision": 1, "items": items}, **more)
+            for number, name, items, more in todos]
+        return screen
+
+    def draw(self, screen, want=14, body=24, width=80):
+        """One frame of the box, the way render() builds it: /todo's rows, shaped, drawn."""
+        from agi.ui import panel_style
+        screen.win.calls.clear()
+        screen.panel = panel_style.shape(screen.todo_view(width, want), todo=True, command="/todo")
+        screen.panel_lead = 1
+        screen._draw_box(body, width)
+        return screen.win.calls
+
+    @staticmethod
+    def cells(calls):
+        """{(row, cell): attribute} as the terminal ends up showing it: later writes over earlier ones, every
+        character on the cells its own width takes (a wide one starts at its first)."""
+        from agi.ui.text import cell_width
+        shown = {}
+        for y, x, text, attr in calls:
+            for ch in text:
+                shown[(y, x)] = (ch, attr)
+                if cell_width(ch) == 2:
+                    shown[(y, x + 1)] = ("", attr)      # the second cell of a wide character
+                x += cell_width(ch)
+        return shown
+
+    def where(self, calls, needle):
+        """(row, first cell, last cell + 1) of the last row drawn holding `needle`, by terminal cells."""
+        from agi.ui.text import cell_width
+        shown = self.cells(calls)
+        for y in sorted({y for y, _ in shown}, reverse=True):
+            line = "".join(ch for (yy, _), (ch, _) in sorted(shown.items()) if yy == y)
+            at = line.find(needle)
+            if at >= 0:
+                cell = sum(cell_width(ch) for ch in line[:at])
+                return y, cell, cell + sum(cell_width(ch) for ch in needle)
+        self.fail(f"{needle!r} was not drawn")
+
+    def attrs(self, calls, needle):
+        y, start, end = self.where(calls, needle)
+        shown = self.cells(calls)
+        return [shown[(y, cell)][1] for cell in range(start, end)]
+
+    def test_the_count_is_amber_while_items_are_left_dim_at_none_and_absent_without_items(self):
+        some = [self.item(1, "done", result="7a84c6e1"), self.item(2, "open"), self.item(3, "moved", moved_to="T9.1")]
+        none = [self.item(1, "done", result="x"), self.item(2, "superseded", superseded_by=7, superseded_to=None)]
+        screen = self.screen([(1, "Some left", some, {}), (2, "None left", none, {}), (3, "No items", [], {})])
+        screen.todo_open = None
+        screen.todo_focus = 1
+        calls = self.draw(screen)
+        self.assertEqual(self.attrs(calls, "1/3 left"), [self.AMBER | self.REVERSE] * 8)   # the chosen row stays reversed
+        self.assertEqual(self.attrs(calls, "0/2 left"), [self.DIM] * 8)
+        self.assertFalse([1 for _, _, text, _ in calls if "No items" in text and "left" in text])   # no items: no count
+        y, start, end = self.where(calls, "1/3 left")
+        self.assertEqual((end - start, self.cells(calls)[(y, start - 1)][0]), (8, " "))
+
+    def test_ticks_are_green_and_references_dim_on_the_exact_cells_with_wide_characters(self):
+        # Codex (#16118): the spans counted characters, so "✓ 中文示例 😀  #123" dimmed the wrong cells
+        items = [self.item(1, "done", f"{self.WIDE} first", result="#123 👍"),
+                 self.item(2, "done", "plain", result="7a84c6e1"),
+                 self.item(3, "moved", f"{self.WIDE} moved", moved_to="T9.1"),
+                 self.item(4, "open", self.WIDE),
+                 self.item(5, "superseded", "最后", superseded_by=7, superseded_to=None)]
+        screen = self.screen([(1, "Wide", items, {})])
+        screen.todo_open = screen.todo_focus = 1
+        calls = self.draw(screen)
+        self.assertEqual(self.attrs(calls, "#123 👍"), [self.DIM] * 7)                  # 5 cells + the emoji's 2
+        self.assertEqual(self.attrs(calls, "7a84c6e1"), [self.DIM] * 8)
+        self.assertEqual(self.attrs(calls, "moved to T9"), [self.DIM] * 11)
+        self.assertEqual(self.attrs(calls, "superseded #7"), [self.DIM] * 13)
+        for text in (f"{self.WIDE} first", "plain", f"{self.WIDE} moved", "最后"):       # the item's own words stay bright
+            self.assertEqual(set(self.attrs(calls, text)), {self.BASE}, text)
+        ticks = [self.cells(calls)[(y, start)] for y, start, _ in (self.where(calls, "✓ " + t) for t in ("中", "plain"))]
+        self.assertEqual([attr for _, attr in ticks], [self.GREEN, self.GREEN])
+        self.assertEqual({self.attrs(calls, "☐")[0], self.attrs(calls, "→")[0]}, {self.BASE})   # no colour of their own
+
+    def test_a_long_result_is_dim_over_its_cells_in_the_box_and_in_the_short_compact_box(self):
+        # Codex (#16118): it reached the box as a plain "dim" row, which the panel turns into normal text
+        long = "On private main da5db76a after the full Mini gate passed 1,969 tests 中文结果 😀 and 8 were ignored"
+        items = [self.item(1, "done", "Point", result=long), self.item(2, "open")]
+        for body, want in ((24, 14), (6, 5)):                              # the box, and the compact one (no borders)
+            screen = self.screen([(1, "Long", items, {})])
+            screen.todo_open = screen.todo_focus = 1
+            seen = []
+            for scroll in range(0, 12):
+                screen.todo_scroll = scroll
+                calls = self.draw(screen, want=want, body=body, width=40)
+                seen += [text for text in ("On private main", "中文结果", "ignored")
+                         if any(text in t for _, _, t, _ in calls)]
+                for text in ("On private main", "中文结果", "ignored"):
+                    if any(text in t for _, _, t, _ in calls):
+                        self.assertEqual(set(self.attrs(calls, text)), {self.DIM}, (body, scroll, text))
+            self.assertEqual({"On private main", "中文结果", "ignored"}, set(seen), body)
+
+    def test_clicking_a_rows_name_or_count_opens_that_to_do_also_after_scrolling_and_a_filter(self):
+        # the user's 11a (#16072), Codex #16119: the click carries the displayed row's to-do, not its index
+        names = ["Alpha", "Bravo", "Charlie", "Delta zeta", "Echo zeta", "Foxtrot zeta"]
+        screen = self.screen([(number, name, [self.item(1, "open")], {}) for number, name in enumerate(names, 1)])
+
+        def click(name, on_count, **view):
+            screen.todo_open = None
+            calls = self.draw(screen, **view)
+            y, start, _ = self.where(calls, name)
+            x = self.where(calls, "1/1 left")[1] + 2 if on_count else start + 1
+            self.assertEqual(self.where(calls, name)[0], y)
+            self.assertTrue(screen.clicked(y, x))
+            return screen.todo_open
+
+        screen.todo_focus = 1
+        self.assertEqual(click("Bravo", False), 2)                             # on its name
+        self.assertEqual(click("Charlie", True), 3)                            # on its count
+        # scrolled: a short room keeps the chosen last rows, and the click opens the row drawn there
+        screen.todo_focus = 6
+        calls = self.draw(screen, want=5)
+        self.assertFalse([1 for _, _, text, _ in calls if "Alpha" in text])    # Alpha scrolled out
+        self.assertEqual(click("Foxtrot zeta", False, want=5), 6)
+        self.assertEqual(click("Echo zeta", True, want=5), 5)
+        # a Ctrl+F filter: the first row drawn is T4, not the first of the unfiltered list
+        screen.todo_filter, screen.todo_focus = "zeta", 4
+        self.assertEqual(click("Delta zeta", False), 4)
+        self.assertEqual(click("Echo zeta", True), 5)
+        self.assertEqual(click("Foxtrot zeta", False), 6)
+        # a click on an opened to-do's own rows does nothing more
+        calls = self.draw(screen)
+        y, start, _ = self.where(calls, "Items · 1/1 left")
+        screen.todo_open, screen.todo_focus = 6, 6
+        calls = self.draw(screen)
+        self.assertTrue(screen.clicked(self.where(calls, "Items · 1/1 left")[0], 4))
+        self.assertEqual(screen.todo_open, 6)
 
 
 class ActivityTests(unittest.TestCase):
@@ -476,7 +908,7 @@ class ActivityTests(unittest.TestCase):
 
 
 class RailTests(unittest.TestCase):
-    """The rail's tasks."""
+    """The rail's tasks (the user picked the rail, #3302; the pass after #3342)."""
 
     class Win:
         def __init__(self):
@@ -496,7 +928,10 @@ class RailTests(unittest.TestCase):
         screen.task_list, screen.todo_list = tasks, todos
         screen.win = self.Win()
         screen.draw_rail(height)
-        return [screen.win.cells.get(y, "")[:render.RAIL_WIDTH].rstrip() for y in range(height)]
+        rows = [screen.win.cells.get(y, "")[:render.RAIL_WIDTH].rstrip() for y in range(height)]
+        heading = lambda row: row.split()[0].lower() if row.split() and row.split()[0] in ("AGENTS", "TASKS", "TO-DO", "GATES") \
+            else row                        # B+C's headings, "TASKS ───", read as the word (T6712)
+        return [heading(row) for row in rows]
 
     @staticmethod
     def task(number, state="claimed", owner="claude", text="@claude @codex: fix the export dialog"):
@@ -511,16 +946,18 @@ class RailTests(unittest.TestCase):
     def test_a_full_rail_says_how_many_more(self):
         rows = self.rail([self.task(n) for n in range(20, 10, -1)], 12)
         self.assertIn("#20 claude", rows[rows.index("tasks") + 1])     # the newest stays
-        self.assertTrue(any(row.startswith("+") and row.endswith("more · /tasks") for row in rows), rows)
+        self.assertTrue(any(row.startswith("+") and row.endswith(" more") for row in rows), rows)
 
     def test_todo_shows_what_you_can_do_now_then_the_rest(self):
+        # #4099, #4100: the count for the user only when they can act now; the agents' items in one line
         todo = lambda actor: {"next_actor": actor}
         rows = self.rail([self.task(5)], 20, [todo("user"), todo("claude"), todo(None)])
-        self.assertEqual(rows[rows.index("you 1 · /todo") + 1], "later 2 · /todo")
+        self.assertEqual(rows[rows.index("needs you 1") + 1], "ready 1 · waiting 1")
+        self.assertEqual(rows[rows.index("needs you 1") - 1], "to-do")   # its own heading (the user, #11039)   # the list's groups (T6712)
         rows = self.rail([self.task(5)], 20, [todo("codex")])
-        self.assertFalse(any(row.startswith("you") for row in rows), rows)
-        self.assertIn("later 1 · /todo", rows)
-        self.assertFalse(any("/todo" in row for row in self.rail([self.task(5)], 20, [])))   # nothing: no lines
+        self.assertFalse(any(row.startswith("needs you") for row in rows), rows)
+        self.assertIn("ready 1", rows)
+        self.assertFalse(any(row.startswith(("ready", "to-do")) for row in self.rail([self.task(5)], 20, [])))
 
     def test_a_task_shows_its_helpers(self):
         # #4168: "#N claude +codex" in the rail
@@ -586,9 +1023,11 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(spans["Done, merged."], 0)
         self.assertEqual(spans["Skills: test-runs, release-readiness"], 1 << 21)
         self.assertEqual(dict(self.spans("Skills are fun"))["Skills are fun"], 0)   # only the "Skills:" line
+        # the user (#8316): the line is written lowercase now, and older posts stay grey too
+        self.assertEqual(dict(self.spans("Done.\nskills: test-runs"))["skills: test-runs"], 1 << 21)
 
-    def test_wrapped_rows_keep_their_line_s_bar_gutter_or_hanging_indent(self):
-        # UI hunt (2026-11-18): continuation rows of lists, quotes and code fell back to the bare margin
+    def test_wrapped_rows_keep_list_and_quote_hangs_and_leave_code_plain(self):
+        # Lists and quotes retain their hanging styles. Fenced commands can be selected in the terminal.
         self.spans("")                                # builds the screen
         from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
@@ -599,8 +1038,8 @@ class FormattingTests(unittest.TestCase):
                               "```\nalpha beta gamma\n```", hangs=hangs)
         rows = [row.rstrip() for row in flat(text.wrap([("  ", 0)], "  ", spans, 16, hangs=hangs))]
         self.assertEqual(rows, ["  • one two", "    three four", "    • five six", "      seven",
-                                "  12. eight nine", "      ten", "  ▎ ab cd ef gh", "  ▎ ij", "  ──", "  │ alpha beta",
-                                "  │ gamma", "  ──"])
+                                "  12. eight nine", "      ten", "  ▎ ab cd ef gh", "  ▎ ij", "", "  alpha beta",
+                                "  gamma", ""])
 
     def test_a_hang_never_pushes_a_row_past_its_width(self):
         # a nested list in a narrow window gave every character its own over-wide row
