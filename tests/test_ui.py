@@ -428,6 +428,19 @@ class MentionAndActivityTests(unittest.TestCase):
         self.assertIn(("✻ gemini working", 9), [(text.split(" · ")[0], attr) for text, attr in rows])
         self.assertEqual((screen.attr["gemini"], screen.attr["gemini_mention"], screen.attr["claude"]), (9, 10, 1))
 
+    def test_a_participants_saved_colour_maps_to_the_nearest_terminal_colour(self):
+
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agi.ui import screen
+        self.assertEqual(screen.colour_rgb("#a8daff"), (168, 218, 255))
+        self.assertEqual(screen.colour_rgb("lightblue"), (190, 225, 255))
+        self.assertIsNone(screen.colour_rgb("#zzzzzz"))
+        self.assertEqual(screen.nearest_256((168, 218, 255)), 153)
+        self.assertEqual(screen.nearest_256((255, 255, 255)), 231)
+        self.assertEqual(screen.nearest_256((128, 128, 128)), 244)
+        self.assertGreater(screen.luminance((168, 218, 255)), 0.55)
+
     def test_an_expired_report_reads_idle_for_as_long_as_it_has_been_quiet_not_connected(self):
 
         import sys, time

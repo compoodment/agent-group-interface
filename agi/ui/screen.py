@@ -28,6 +28,43 @@ NOTE_SECONDS = 20
 GATE_OUTCOMES = {"integrated": ("✓ Passed", "panel"), "passed": ("✓ Passed", "panel"),
                  "failed": ("✗ Failed", "error"), "busy": ("– Busy", "dim")}
 
+NAMED_COLOURS = {"white": (255, 255, 255), "lightblue": (190, 225, 255), "blue": (106, 134, 242),
+                 "cyan": (95, 215, 215), "teal": (0, 175, 175), "green": (135, 215, 135), "yellow": (215, 175, 95),
+                 "orange": (255, 175, 95), "red": (255, 95, 95), "pink": (255, 135, 215), "magenta": (215, 95, 215),
+                 "violet": (175, 135, 255), "purple": (135, 95, 215), "grey": (178, 178, 178), "gray": (178, 178, 178)}
+
+
+def colour_rgb(value):
+    ""
+    if isinstance(value, str) and len(value) == 7 and value.startswith("#"):
+        try:
+            return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
+        except ValueError:
+            return None
+    return NAMED_COLOURS.get(value)
+
+
+def luminance(rgb):
+    return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255
+
+
+def nearest_256(rgb):
+    ""
+    levels = (0, 95, 135, 175, 215, 255)
+    cube = [min(range(6), key=lambda i: abs(levels[i] - channel)) for channel in rgb]
+    best = (16 + 36 * cube[0] + 6 * cube[1] + cube[2], tuple(levels[i] for i in cube))
+    grey = min(range(24), key=lambda i: abs(8 + 10 * i - sum(rgb) / 3))
+    candidates = [best, (232 + grey, (8 + 10 * grey,) * 3)]
+    return min(candidates, key=lambda item: sum((a - b) ** 2 for a, b in zip(item[1], rgb)))[0]
+
+
+def nearest_8(rgb):
+    basic = {curses.COLOR_RED: (205, 0, 0), curses.COLOR_GREEN: (0, 205, 0), curses.COLOR_YELLOW: (205, 205, 0),
+             curses.COLOR_BLUE: (0, 0, 238), curses.COLOR_MAGENTA: (205, 0, 205), curses.COLOR_CYAN: (0, 205, 205),
+             curses.COLOR_WHITE: (229, 229, 229)}
+    return min(basic, key=lambda colour: sum((a - b) ** 2 for a, b in zip(basic[colour], rgb)))
+
+
 class Attrs(dict):
     ""
 
@@ -180,6 +217,7 @@ class Screen(Renderer, Composer):
         self.attr["participant"] |= curses.color_pair(6)
         curses.init_pair(7, (96 if light else 182) if rich else curses.COLOR_MAGENTA, -1)
         self.attr["participant_mention"] = curses.color_pair(7)
+        self._participant_colours(rich, light)
         self.attr["ok"], self.attr["warn"] = self.attr["user"], self.attr["admin"]
 
         curses.init_pair(10, (25 if light else 110) if rich else curses.COLOR_CYAN, -1)
@@ -208,6 +246,27 @@ class Screen(Renderer, Composer):
             for pair in (*range(1, 6), 10, *range(12, 15)):
                 curses.init_pair(20 + pair, curses.pair_content(pair)[0], band)
                 self.on_band[pair] = 20 + pair
+
+    def _participant_colours(self, rich, light):
+        ""
+        try:
+            profiles = store.agent_profiles()
+        except (OSError, ValueError):
+            return
+        pair = 50
+        for agent, profile in profiles.items():
+            if agent in ("claude", "codex") or pair + 1 >= curses.COLOR_PAIRS:
+                continue
+            rgb = colour_rgb(profile.get("colour", ""))
+            if rgb is None:
+                continue
+            if light and luminance(rgb) > 0.55:
+                rgb = tuple(channel * 0.45 for channel in rgb)
+            soft = tuple(channel + (255 - channel) * (0.3 if not light else 0) for channel in rgb)
+            for number, (name, value) in enumerate(((agent, rgb), (f"{agent}_mention", soft)), pair):
+                curses.init_pair(number, nearest_256(value) if rich else nearest_8(value), -1)
+                self.attr[name] = curses.color_pair(number) | (curses.A_BOLD if name == agent else 0)
+            pair += 2
 
 
 
