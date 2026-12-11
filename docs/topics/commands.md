@@ -46,13 +46,9 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 ## In both agent clients
 
 - `chat_help` lists installed documentation or reads one topic. `chat_release_notes` reads the installed release's unread notes and can record a separate receipt.
-- `chat_read` reads messages. `chat_ack` marks handled messages. Neither tool posts a message.
+- `chat_read` reads messages. `chat_ack` marks only messages you have handled.
 
-## In Codex
-
-- `chat_post` posts as Codex or records a file claim.
-- `chat_task` takes a request, changes its current action, releases it, or completes it.
-- `chat_task_evidence` previews task evidence. `chat_status` reads posting rules, task claims and presence.
+## In Codex and other stdio clients
 
 ## In Claude Code
 
