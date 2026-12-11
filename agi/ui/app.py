@@ -15,7 +15,7 @@ from pathlib import Path
 
 from agi import admin_view, gates, membership, reminders, store, ui_state
 from agi.ui import keys as modified
-from agi.ui.composer import DRAG_OFF
+from agi.ui.composer import DRAG_OFF, SLOW_SEND, QuitWhileWaiting
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
 from agi.ui.text import clean, fit
 
@@ -172,14 +172,10 @@ def _run(win, screen_box):
     sys.stdout.flush()
     screen = Screen(win)
     screen_box.append(screen)
-    recovery = None
-    try:                                    # a removal cut off last time finishes before anything is read (T6551)
-        store.recover_message_removal()
-    except (OSError, ValueError) as error:
-        recovery = f"An interrupted message removal didn't finish: {error}"
-    screen.refresh_data(initial=True)
-    if recovery:
-        screen.note(recovery, "error")
+    screen.background_reads = True          # the chat is read off this thread: the first frame never waits for the drive
+    background_read, background_write = _pipe()
+    screen.background_wake = background_write
+    screen.refresh_data(initial=True, first=_recover_removal)
     try:                                    # the saved /settings; AGI_MOUSE and AGI_NOTIFY still override them
         settings = ui_state.user_settings()
     except (OSError, ValueError):
@@ -191,7 +187,10 @@ def _run(win, screen_box):
         screen.show_setup(quiet=True)       # a chat no agent has joined yet says how to set one up (#6027)
     try:
         position = _open_reading_position(screen)
-        _loop(win, screen)
+        try:
+            _loop(win, screen, background_read)
+        except QuitWhileWaiting:            # Ctrl+C twice while a store call waited on the drive: leave, text printed
+            screen.force_quit = True
         if position is not None and not screen.force_quit and screen.row_owners:
             historical = screen.view is not None or screen.scroll
             anchor = screen.row_owners[0] if historical else None
@@ -201,20 +200,29 @@ def _run(win, screen_box):
         screen.close_state()
 
 
+def _recover_removal():
+    """A removal cut off last time finishes before anything is read (T6551). It takes the store's lock, so it runs
+    with the first read, off the input thread; the note comes back with it. Only when one was cut off."""
+    if not (store.CHAT_DIR / store._REMOVAL_INTENT).exists():
+        return None
+    try:
+        store.recover_message_removal()
+    except (OSError, ValueError) as error:
+        return f"An interrupted message removal didn't finish: {error}"
+    return None
+
+
 def _open_reading_position(screen):
     try:
         position = ui_state.ReadingPosition()
     except OSError:
         return None                    # a temporary UI preference never prevents opening the chat
     anchor = position.anchor
-    if anchor is not None:
-        try:
-            if anchor not in screen.by_id:
-                screen.view = store.read_messages(max(0, anchor - 15), limit=40)
-            if not screen.jump_to(anchor):
-                screen.view = None
-        except (OSError, ValueError):
-            screen.view = None
+    if anchor is not None:             # once the chat is loaded: its history may have to be read
+        if screen.loaded:
+            screen.open_position(anchor)
+        else:
+            screen.after_load.append(lambda: screen.open_position(anchor))
     return position
 
 
@@ -233,7 +241,7 @@ def _drain(fd):
         pass
 
 
-def _loop(win, screen):
+def _loop(win, screen, background_read):
     wake_read, wake_write = _pipe()
     resize_read, resize_write = _pipe()
     signal.signal(signal.SIGWINCH, lambda signum, frame: os.write(resize_write, b"r"))
@@ -250,12 +258,16 @@ def _loop(win, screen):
     screen.draw()                           # first paint: messages only; status arrives from its thread
     stdin = sys.stdin.fileno()
     poller = select.poll()
-    for fd in (stdin, wake_read, resize_read, status_read, writes_read):
+    for fd in (stdin, wake_read, resize_read, status_read, writes_read, background_read):
         poller.register(fd, select.POLLIN)
     hangup = select.POLLHUP | select.POLLERR | select.POLLNVAL
+    slow_shown = (False, False)             # what the last frame said about a slow drive
+    seen_by_watcher = False                 # the watcher woke us and waits until the screen has read what it saw
     while True:
         edited = screen.edited_at           # a draft waiting to be saved wakes the loop when it's due, not up to a
         due = 1000 if edited is None else int((edited + 1 - time.monotonic()) * 1000) + 5   # second late: a
+        if screen.reads or screen.sending:  # a read or send is waiting on the drive: look again soon, so its
+            due = min(due, 250)             # "Waiting for the drive…" appears by itself once it has waited a while
         try:                                # power cut then loses about a second of typing at most (playtest, #1941)
             events = poller.poll(max(10, min(1000, due)))
         except InterruptedError:
@@ -279,10 +291,10 @@ def _loop(win, screen):
                 screen.note(f"Store error: {watcher.error}", "error")
                 watcher.error = None
             try:
-                screen.refresh_data()
+                screen.refresh_data()       # read off this thread; the watcher is released when the read lands
             except (ValueError, OSError) as error:
                 screen.note(f"Store error: {error}", "error")
-            watcher.advance(screen.last_id)
+            seen_by_watcher = True
             dirty = True
         screen.read_keys()
         if screen.pending:
@@ -308,7 +320,15 @@ def _loop(win, screen):
             _drain(writes_read)
             if screen.apply_writes():
                 dirty = True
-        dirty |= screen.take_background()    # a finished /update or /backup step
+        if background_read in ready:
+            _drain(background_read)
+        dirty |= screen.take_background()    # a finished /update or /backup step, or a store read
+        if seen_by_watcher and not screen.refreshing:
+            watcher.advance(screen.last_id)
+            seen_by_watcher = False
+        slow = (screen.waiting_for_drive(), screen.sending_since is not None and bool(screen.sending) and time.monotonic() - screen.sending_since > SLOW_SEND)
+        if slow != slow_shown:
+            slow_shown, dirty = slow, True  # "Waiting for the drive…" / "sending… slow drive" on time
         if status_read in ready:
             _drain(status_read)
             dirty |= screen.apply_status(status.result)

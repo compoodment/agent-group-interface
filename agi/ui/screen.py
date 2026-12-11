@@ -73,6 +73,22 @@ class Attrs(dict):
         return self["participant_mention"] if str(key).endswith("_mention") else self["participant"]
 
 
+def without_enter(keys):
+    """`keys` without the Enter presses outside a bracketed paste (a pasted line break stays)."""
+    kept, index, inside = [], 0, False
+    while index < len(keys):
+        key = keys[index]
+        if key == "\x1b" and "".join(str(k) for k in keys[index + 1:index + 6]) == (composer.PASTE_END if inside
+                                                                                    else composer.PASTE_START):
+            kept += keys[index:index + 6]
+            index, inside = index + 6, not inside
+            continue
+        if inside or key not in ("\r", curses.KEY_ENTER):
+            kept.append(key)
+        index += 1
+    return kept
+
+
 class Writer(threading.Thread):
     """Runs disk writes (sends, draft saves) in order off the input thread; results return through a pipe."""
 
@@ -140,6 +156,20 @@ class Screen(Renderer, Composer):
         self.title = "AGI"
         self.saved_state, self.edited_at = None, None
         self.writer = None          # Writer thread, set by the app; None means write in place (tests)
+        # Store reads wait behind the store's lock, which a send stuck on a slow drive holds for minutes
+        # while a storage operation holds the lock. The app sets background_reads: every read the input thread would make then runs
+        # off it (read_store), and the screen keeps what it has and says it is waiting. Tests read in place.
+        self.background_reads = False
+        self.background_wake = None     # fd written when background work finishes, so the loop wakes at once
+        self.reads, self.read_since = 0, None   # background store reads in flight, and when the first began
+        self.refreshing = self.refresh_wanted = False   # a refresh read is in flight; another is wanted after it
+        self.loaded = False         # the first read of the chat has come back
+        self.after_load = []        # what waits for that first read: the reading position
+        self.opening = False        # the draft session is still opening: keys wait in `held` until it has
+        self.held = []              # raw keys, pastes included, read meanwhile; handled in order once it is open
+        self.fresh_rows = {}        # removed message number -> its row as the store has it, read with a refresh
+        self.nav = 0                # bumped by each jump and by Esc: a late history read for an older one is dropped
+        self.sending_since = None
         self.sending = None         # draft snapshot of the send in flight; the draft stays until it commits
         self.typed_ahead = []       # keys pressed while it was in flight, replayed once it lands
         self.closing = False        # quit asked while a write was in flight: waiting for it, visibly
@@ -280,11 +310,92 @@ class Screen(Renderer, Composer):
 
     # -- data -------------------------------------------------------------
 
-    def refresh_data(self, initial=False):
+    def refresh_data(self, initial=False, first=None):
+        """Show what the store has that the screen doesn't. With background_reads (the app) the read runs off the
+        input thread: the screen keeps what it has and shows "Waiting for the drive…" until it returns. `first`
+        is work for that same thread before the read (the startup recovery of a cut-off removal)."""
+        if not self.background_reads:
+            new, fresh, early = self._fetch(initial, self.last_id, first)
+            self._show_new(new, fresh, initial)
+            if early:
+                self.note(early, "error")
+            return
+        if self.refreshing:                 # one read at a time; the next starts when this one lands
+            self.refresh_wanted = True
+            return
+        self.refreshing, after = True, self.last_id
+        self.read_store(lambda: self._fetch(initial, after, first), lambda result: self._fetched(result, initial))
+
+    def _fetch(self, initial, after, first=None):
+        """The store reads of a refresh: (new messages, the stored row of each removed one, first's result)."""
+        early = first() if first else None
         if initial and hasattr(store, "read_tail"):
             new = store.read_tail(HISTORY)  # only the newest messages: fast first paint on long logs
         else:
-            new = store.read_messages(self.last_id)
+            new = store.read_messages(after)
+        fresh = {}
+        for message in new:                 # _forget needs the removed row: read here, not on the input thread
+            if "removal_of" in message:
+                number = message["removal_of"]
+                found = store.read_messages(number - 1, limit=1)
+                fresh[number] = found[0] if found and found[0]["id"] == number else None
+        return new, fresh, early
+
+    def _fetched(self, result, initial):
+        """A background refresh came back (main thread)."""
+        self.refreshing = False
+        if isinstance(result, Exception):
+            self.note(f"Store error: {result}", "error")
+        else:
+            new, fresh, early = result
+            try:
+                self._show_new(new, fresh, initial)
+            except (ValueError, OSError) as error:   # a bad log line: say so, keep the screen and the draft
+                self.note(f"Store error: {error}", "error")
+            if early:
+                self.note(early, "error")
+        if initial:
+            self.loaded, waiting, self.after_load = True, self.after_load, []
+            for work in waiting:
+                work()
+        if self.refresh_wanted:
+            self.refresh_wanted = False
+            self.refresh_data()
+
+    def read_store(self, work, then):
+        """Run a store read off the input thread and hand its result (or the exception) to `then` on it. The read
+        waits behind the store's lock; the input thread never does (a send stuck in an fsync holds it for
+        minutes, and the screen stayed empty and deaf to Esc). Without background_reads it runs here."""
+        if not self.background_reads:
+            try:
+                result = work()
+            except Exception as error:      # the same hand-over as the background run
+                result = error
+            then(result)
+            return
+        if not self.reads:
+            self.read_since = time.monotonic()
+        self.reads += 1
+
+        def landed(result):
+            self.reads -= 1
+            then(result)
+        self.in_background(work, landed)
+
+    def waiting_for_drive(self):
+        """True once a background store read has been pending long enough that it isn't just a slow frame."""
+        return bool(self.reads and self.read_since is not None and time.monotonic() - self.read_since > composer.SLOW_READ)
+
+    def _show_new(self, new, fresh, initial):
+        if not initial:
+            new = [message for message in new if message["id"] > self.last_id]
+        self.fresh_rows = fresh
+        try:
+            self._apply_new(new, initial)
+        finally:
+            self.fresh_rows = {}
+
+    def _apply_new(self, new, initial):
         ring, notify, mentioned = None, [], None   # the message that rang, and why
         # reading older messages: what's on screen stays put as new ones arrive below it (UI bug hunt,
         # 2026-11-18). Anchored on the message at the bottom of the view, not a row count: at the history
@@ -344,8 +455,11 @@ class Screen(Renderer, Composer):
     def _forget(self, number):
         """A message removed for good (T6551): its words leave this screen too: the row is read again as the store
         now has it, rows quoting it redraw, and it leaves the input history."""
-        found = store.read_messages(number - 1, limit=1)
-        fresh = found[0] if found and found[0]["id"] == number else None
+        if number in self.fresh_rows:       # read with the refresh, off the input thread
+            fresh = self.fresh_rows[number]
+        else:
+            found = store.read_messages(number - 1, limit=1)
+            fresh = found[0] if found and found[0]["id"] == number else None
         old = self.by_id.get(number)
         old_texts = {old["text"]} if old else set()
         posted = getattr(self, "posted", {})
@@ -442,24 +556,64 @@ class Screen(Renderer, Composer):
         try:
             marker = ui_state.get_read_marker()
             self.marked = self.seen = marker
-            if self.messages and self.messages[0]["id"] <= marker < self.last_id:
-                self.new_after = marker
         except (ValueError, OSError) as error:
             self.note(f"Read marker unavailable: {error}", "error")
-        try:
-            self.drafts = ui_state.DraftSession()
-        except (ValueError, OSError) as error:
-            self.note(f"Draft saving unavailable: {error}", "error")
+        if self.loaded or not self.background_reads:
+            self.mark_new()
+        else:
+            self.after_load.append(self.mark_new)   # the rule needs the messages
+        # The draft session may ask the store whether a send it journalled before a quit went through, and that
+        # waits behind the store's lock: open it off the input thread, keys typed meanwhile wait in typed_ahead
+        # and are replayed once it is open, so a restored draft never lands on top of new text.
+        self.opening = True
+        self.read_store(ui_state.DraftSession, self.drafts_opened)
+
+    def mark_new(self):
+        if self.messages and self.messages[0]["id"] <= self.marked < self.last_id:
+            self.new_after = self.marked
+
+    def drafts_opened(self, session):
+        self.opening = False
+        held, self.held = self.held, []
+        if isinstance(session, Exception):
+            self.note(f"Draft saving unavailable: {session}", "error")
+        else:
+            self.drafts = session
+            for warning in self.drafts.warnings:
+                self.note(warning, "error", sticky=True)
+            restored = self.drafts.restored
+            if restored:
+                self.draft, self.cursor = restored["draft"], restored["cursor"]
+                self.chips, self.chip_count = dict(restored["chips"]), restored["chip_count"]
+                self.images = [dict(ref) for ref in restored.get("attachments", [])]
+                self.note("Restored your unsent draft")
+                kept = without_enter(held)  # an Enter pressed before the draft was on screen sends nothing: you
+                if len(kept) < len(held):   # see the draft with what you typed after it, and press Enter again
+                    self.note("Restored your unsent draft · your Enter waited: press it again to send")
+                held = kept
+            self.saved_state = self._draft_state()
+        self.pending = held + self.pending  # typed, pasted and pressed meanwhile, now handled on top of it
+        if held and self.background_wake is not None:
+            try:
+                os.write(self.background_wake, b"k")    # the loop looks at the keys now, not at its next idle second
+            except OSError:
+                pass
+
+    def open_position(self, anchor):
+        """Back where you were reading last time: the message is on screen, or its history is read first."""
+        if anchor in self.by_id:
+            if not self.jump_to(anchor):
+                self.view = None
             return
-        for warning in self.drafts.warnings:
-            self.note(warning, "error", sticky=True)
-        restored = self.drafts.restored
-        if restored:
-            self.draft, self.cursor = restored["draft"], restored["cursor"]
-            self.chips, self.chip_count = dict(restored["chips"]), restored["chip_count"]
-            self.images = [dict(ref) for ref in restored.get("attachments", [])]
-            self.note("Restored your unsent draft")
-        self.saved_state = self._draft_state()
+        self.nav += 1
+
+        def show(view, nav=self.nav):
+            if nav != self.nav:
+                return
+            self.view = None if isinstance(view, Exception) else view
+            if not self.jump_to(anchor):
+                self.view = None
+        self.read_store(lambda: store.read_messages(max(0, anchor - 15), limit=40), show)
 
     def _draft_state(self):
         return (self.draft, self.cursor, dict(self.chips), self.chip_count, [dict(ref) for ref in self.images])
@@ -601,16 +755,57 @@ class Screen(Renderer, Composer):
             self.writer.submit("seen", ui_state.mark_read, self.seen)
             self.marked = self.seen
 
+    def absorb_unhandled(self):
+        """On the way out: the keys and pastes still waiting (`held` while the draft session opened, `pending` while
+        a command waited on the store) are applied, in order, to the draft, so what was typed is printed and saved
+        with it. An Enter among them sends nothing; Ctrl+C is the quit itself. If the box still held a command left
+        waiting and something was typed after it, the typing is the draft: that command was submitted, not typed."""
+        keys = [key for key in self.held + self.pending if key != "\x03"]
+        self.held, self.pending = [], []
+        if not keys:
+            return False
+        keys = without_enter(keys)
+        had = (self.draft, self.cursor, dict(self.chips), list(self.images))
+        if self.abandoned is not None and self.draft == self.abandoned:
+            self.draft, self.cursor, self.chips = "", 0, {}
+        self.opening = False
+        self.pending = keys
+        try:
+            self._handle_pending()
+            if self.pasting is not None:    # a paste cut off before its end marker is still what was pasted
+                self.paste("".join(self.pasting).replace("\r\n", "\n").replace("\r", "\n"))
+                self.pasting = None
+        except Exception:                   # leaving must never fail on a key: keep the draft as it was
+            self.draft, self.cursor, self.chips, self.images = had[0], had[1], had[2], had[3]
+        self.pending = []
+        return True
+
     def close_state(self):
+        before_session = self.opening
+        if self.opening and not self.force_quit:    # normally open within milliseconds: let it, so the text typed
+            end = time.monotonic() + 1.5            # meanwhile is saved with the draft, not only printed
+            while self.opening and time.monotonic() < end and self.background_reads:
+                self.take_background()
+                time.sleep(0.02)
+        absorbed = self.absorb_unhandled()
+        if before_session or self.abandoned is not None:   # no draft session yet, or leaving mid-command
+            if self.draft.strip() or self.images:
+                self.unsaved = self.expand(self.draft)
+            if self.drafts and not self.opening and not self.force_quit:
+                self.unsaved = ""           # the session opened in time: the draft is saved below, nothing to print
+        if absorbed and self.writer and not self.force_quit:
+            self.save_draft(now=True)
         if self.writer:
-            finished = self.writer.drain(0 if self.force_quit else 15)
+            if self.abandoned is not None:
+                self.save_draft(now=True)   # the drive may be fine, only the lock held: try, but never wait for long
+            finished = self.writer.drain(3 if self.abandoned is not None else 0 if self.force_quit else 15)
             self.apply_writes()
             self.writer = None
             dirty = bool(self.draft or self.images) and self._draft_state() != self.saved_state
             if self.force_quit or not finished:
                 # Forced or signal exit, or a stuck disk: no writes from here (they could block on the same
                 # disk) and no assumption that a journal landed. Print anything not known to be saved.
-                if self.sending or dirty or not finished:
+                if self.sending or dirty or not finished or self.abandoned is not None:
                     draft, _, chips, *_ = self.sending or self._draft_state()
                     self.chips = chips      # print what the user typed and pasted, not chip labels
                     self.unsaved = self.expand(draft)
@@ -688,7 +883,7 @@ class Screen(Renderer, Composer):
         self.whatsnew = None
         if version:
             try:
-                updates.acknowledge_release(store.USER, version)
+                self.off_thread(updates.acknowledge_release, store.USER, version)
             except (ValueError, OSError) as error:
                 self.note(f"Couldn't record that you've read it: {error}", "error")
 
@@ -696,7 +891,7 @@ class Screen(Renderer, Composer):
         """/decisions (T4178): each marked question, newest first, with the picks and where they were given, so
         the user's own words, qualifiers included, are a click away; an unclear answer says it needs a look."""
         try:
-            records = store.list_decisions()
+            records = self.off_thread(store.list_decisions)
         except (OSError, ValueError) as error:
             self.note(f"Decisions unavailable: {error}", "error")
             return
@@ -732,7 +927,7 @@ class Screen(Renderer, Composer):
         reading position alone (#6079)."""
         from agi import history_view
         try:
-            result = history_view.find(query, before=before, limit=8)
+            result = self.off_thread(history_view.find, query, before=before, limit=8)
         except (OSError, ValueError) as error:
             if not below:
                 self.note(str(error), "error")
@@ -765,7 +960,7 @@ class Screen(Renderer, Composer):
         from agi import history_view
         after = self.new_after if self.new_after is not None else self.marked
         try:
-            view = history_view.catch_up(after or 0)
+            view = self.off_thread(history_view.catch_up, after or 0)
         except (OSError, ValueError) as error:
             self.note(f"Catch-up unavailable: {error}", "error")
             return

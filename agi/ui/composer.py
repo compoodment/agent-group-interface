@@ -170,11 +170,26 @@ class MenuChoice:
     runnable: bool
 
 
+SLOW_READ = 0.5             # a store read pending longer than this says "Waiting for the drive…"
+SLOW_SEND = 3               # a send pending longer than this says the drive is slow, not that AGI froze
+WAITING = "Waiting for the drive…"
+class QuitWhileWaiting(BaseException):
+    """Ctrl+C twice while a store call is out: leave now, without waiting for it. Not an Exception, so no handler
+    along the way (they catch OSError and ValueError) mistakes it for a failed command."""
+
+
 BACKGROUND_LOCK = threading.Lock()     # guards Composer.background between its threads and the main loop
 
 
 class Composer:
     """The draft: keys, bracketed paste, chips, history, completion and sending. Mixed into Screen."""
+    # the drive-wait state; Screen.__init__ sets it too, tests that skip __init__ read these
+    background_reads, background_wake, opening, loaded = False, None, False, False
+    abandoned = None            # the draft that held a command still waiting on the store when the screen was left
+    handling = -1               # index in `pending` of the key being handled, -1 when none is
+    held = ()                   # the keys that came while the draft session opened (Screen.__init__ makes a list)
+    reads, read_since, refreshing, refresh_wanted, sending_since, nav = 0, None, False, False, None, 0
+    fresh_rows = {}
     confirming = None           # a yes/no in the note line: (on yes, on no); set by ask()
     secret = None               # /secret NAME: {"name", "value"} while its masked field is open (T6551)
     pick = None                 # the chosen row of a /find or /catchup list: ↑↓ move, Enter opens it
@@ -259,10 +274,29 @@ class Composer:
 
     def handle_pending(self):
         """Handle buffered keys. Returns False to quit."""
+        try:
+            return self._handle_pending()
+        except QuitWhileWaiting:            # what the key being handled had before it is done; what came after is not
+            self.pending = self.pending[self.handling + 1:]
+            raise
+        finally:
+            self.handling = -1
+
+    def _handle_pending(self):
+        if self.opening:                    # the draft session isn't open: what you type, paste and press waits,
+            for key in self.pending:        # in order and untouched, to act on the draft once it is there; only
+                if key != "\x03":           # Ctrl+C acts now, so the screen can still be left
+                    self.held.append(key)
+                elif not self.key(key):
+                    self.pending = []
+                    return False
+            self.pending = []
+            return True
         keys = self.pending
         index = 0
         while index < len(keys):
             key = keys[index]
+            self.handling = index           # off_thread looks for Ctrl+C in the keys after this one
             if self.pasting is not None and time.monotonic() - self.paste_at > PASTE_IDLE:
                 self.paste("".join(self.pasting).replace("\r\n", "\n").replace("\r", "\n"))
                 self.pasting = None          # its end marker never came: what arrived is the paste, and this
@@ -1063,7 +1097,7 @@ class Composer:
         switches = {name: pending[name] for name in self.PREFERENCES if name in pending and name != "sound"}
         if switches:
             try:
-                now = ui_state.set_user_settings(switches, {name: started.get(name) for name in switches})
+                now = self.off_thread(ui_state.set_user_settings, switches, {name: started.get(name) for name in switches})
                 if "mouse" in switches:
                     self.set_mouse(now["mouse"])
                 if "notifications" in switches:
@@ -1083,7 +1117,7 @@ class Composer:
                     started.pop(name, None)
         if "sound" in pending:
             try:
-                sound.set_mode_if(started.get("sound"), pending["sound"])   # its own file (Codex, #10958)
+                self.off_thread(sound.set_mode_if, started.get("sound"), pending["sound"])   # its own file (Codex, #10958)
                 saved.append("sound")
             except (OSError, ValueError) as error:
                 failed.append(f"sound {error}, choose again" if "elsewhere" in str(error) else f"sound: {error}")
@@ -1108,6 +1142,49 @@ class Composer:
             return f"Start at login: can't tell ({error})"
         return f"Start at login: {'on' if state['enabled'] else 'off'}"
 
+    def off_thread(self, function, *args, **kwargs):
+        """Run a store call off the input thread, wait for its result here and return it (or raise what it raised).
+        A store call waits behind the store's lock, which a send stuck on a slow drive holds for minutes, and a
+        write fsyncs on that same drive: on this thread either would freeze the screen and the quit keys. The call
+        runs on its own thread; this one keeps reading the keyboard and redrawing ("Waiting for the drive…").
+        Keys that arrive meanwhile wait in the pending list and act once it returns; Ctrl+C twice leaves at once
+        (QuitWhileWaiting), the call going on without us, its outcome as undecided as any quit's. Tests read in place."""
+        if not self.background_reads:
+            return function(*args, **kwargs)
+        outcome, finished = [], threading.Event()
+
+        def run():
+            try:
+                outcome.append((True, function(*args, **kwargs)))
+            except Exception as error:      # re-raised where the command handles it, as when called in place
+                outcome.append((False, error))
+            finished.set()
+        threading.Thread(target=run, daemon=True).start()
+        if not self.reads:
+            self.read_since = time.monotonic()
+        self.reads += 1
+        try:
+            drawn, hinted = 0.0, False
+            while not finished.wait(0.03):
+                self.read_keys()
+                for index in range(len(self.pending) - 1, self.handling, -1):   # the keys after the one running this
+                    if self.pending[index] != "\x03":
+                        continue
+                    del self.pending[index]
+                    if time.time() - self.ctrl_c_at < QUIT_WINDOW:
+                        raise QuitWhileWaiting()
+                    self.ctrl_c_at = time.time()
+                    drawn, hinted = 0.0, True   # "ctrl+c again to quit" shows at once
+                if (hinted or self.waiting_for_drive()) and time.monotonic() - drawn > 0.25:
+                    drawn = time.monotonic()
+                    self.draw()
+        finally:
+            self.reads -= 1
+        ok, value = outcome[0]
+        if not ok:
+            raise value
+        return value
+
     def in_background(self, work, then):
         def run():
             try:
@@ -1117,6 +1194,11 @@ class Composer:
             # a queue: a link's opener ending as /update or /backup does mustn't drop either (Codex, #21888)
             with BACKGROUND_LOCK:
                 self.background = (self.background or []) + [(then, result)]
+            if self.background_wake is not None:    # the loop answers now, not at its next idle second
+                try:
+                    os.write(self.background_wake, b"b")
+                except OSError:
+                    pass                    # full: the loop is already due to wake
         threading.Thread(target=run, daemon=True).start()
 
     def take_background(self):
@@ -1211,7 +1293,7 @@ class Composer:
             self.note(f"T{number} isn't an open to-do here", "error")
             return False
         try:
-            store.complete_todo(store.USER, number, revision, " ".join(result.split()))
+            self.off_thread(store.complete_todo, store.USER, number, revision, " ".join(result.split()))
         except (OSError, ValueError) as error:   # the revision stays pinned: Enter again can't close a changed one
             self.note(f"T{number} not closed: {error}", "error")
             return False
@@ -1252,7 +1334,7 @@ class Composer:
 
         def save():
             try:
-                todo = store.add_personal_todo(title, name=name, due_at=due.timestamp() if due else None)
+                todo = self.off_thread(store.add_personal_todo, title, name=name, due_at=due.timestamp() if due else None)
             except (OSError, ValueError) as error:
                 self.note(f"To-do not added: {error}", "error")
                 return
@@ -1316,7 +1398,7 @@ class Composer:
 
     def membership_step(self, step, agent, done):
         try:
-            step(agent)
+            self.off_thread(step, agent)
         except (ValueError, OSError) as error:
             self.note(f"{agent.capitalize()}: {error}", "error")
             return False
@@ -1330,7 +1412,7 @@ class Composer:
             self.note("Usage: /unclaim #N · takes an agent's claim off request N", "error")
             return False
         try:
-            claim = store.task_claim(int(number))
+            claim = self.off_thread(store.task_claim, int(number))
         except ValueError as error:
             self.note(str(error), "error")
             return False
@@ -1340,7 +1422,7 @@ class Composer:
         doing = f" (doing: {claim['doing']})" if claim.get("doing") else ""
         self.ask(f"Take #{number} from {claim['owner']}{doing}? It goes back to open",
                  lambda: self.release_claim(int(number), claim), action=f"Take #{number}", danger=True,
-                 still=lambda: store.task_claim(int(number)) == claim)
+                 still=lambda: self.off_thread(store.task_claim, int(number)) == claim)
         return True
 
     def remove(self, argument):
@@ -1350,7 +1432,7 @@ class Composer:
         if not number.isdigit() or int(number) < 1:
             self.note("Usage: /remove #N · removes message N for good", "error")
             return False
-        found = store.read_messages(int(number) - 1, limit=1)
+        found = self.off_thread(store.read_messages, int(number) - 1, limit=1)
         message = found[0] if found and found[0]["id"] == int(number) else None
         if message is None or message["kind"] != "msg" or message["sender"] not in (store.USER, *store.AGENTS):
             self.note(f"#{number} isn't a message you or an agent posted", "error")
@@ -1364,12 +1446,13 @@ class Composer:
             (f" (+{pictures} picture{'s' if pictures > 1 else ''})" if pictures else "")
         self.ask(f"Remove #{number} for good? {what}", lambda: self.remove_now(int(number)),
                  action=f"Remove #{number}", danger=True,
-                 still=lambda: [m["text"] for m in store.read_messages(int(number) - 1, 1)][:1] == [message["text"]])
+                 still=lambda: [m["text"] for m in self.off_thread(store.read_messages, int(number) - 1, 1)][:1]
+                 == [message["text"]])
         return True
 
     def remove_now(self, number):
         try:
-            store.remove_message(number)
+            self.off_thread(store.remove_message, number)
         except (ValueError, OSError) as error:
             if "incomplete" in str(error):   # the words may be gone already, the pictures or receipt not (#10642)
                 self.note(f"#{number} removal didn't finish: {error} · AGI finishes it when it next starts", "error")
@@ -1462,7 +1545,7 @@ class Composer:
 
     def release_claim(self, number, claim):
         try:
-            store.release_task_claim(number, claim["claim_id"])
+            self.off_thread(store.release_task_claim, number, claim["claim_id"])
         except (ValueError, OSError, store.ClaimConflict) as error:
             self.note(f"#{number} not released: {error}", "error")
             return
@@ -1541,6 +1624,7 @@ class Composer:
         """Back to the newest messages, out of history or a scroll: Esc's job once nothing else is open, and the
         centred jump button's whatever is open (Codex, #4373: it closed the / menu instead)."""
         self.view, self.scroll, self.unseen = None, 0, {}
+        self.nav += 1                       # a history view still being read for an earlier jump is dropped
 
     def _line_bounds(self):
         start = self.draft.rfind("\n", 0, self.cursor) + 1
@@ -1805,17 +1889,17 @@ class Composer:
             return False
         parts = argument.split()
         if command == "/custom" and parts == ["off"] or command == "/mode" and parts == ["normal"]:
-            self.set_guard(store.set_policy("normal"))
+            self.set_guard(self.off_thread(store.set_policy, "normal"))
         elif command == "/mode" and parts == ["wait"]:
-            self.set_guard(store.set_policy("wait"))
+            self.set_guard(self.off_thread(store.set_policy, "wait"))
         elif command == "/pause" and not parts:
-            self.set_guard(store.set_policy("paused"))
+            self.set_guard(self.off_thread(store.set_policy, "paused"))
         elif command == "/resume" and not parts:
-            self.set_guard(store.resume_policy())
+            self.set_guard(self.off_thread(store.resume_policy))
         elif command == "/custom" and len(parts) in (2, 3) and all(part.isdigit() and int(part) > 0 for part in parts):
             limit, minutes, *lasting = (int(part) for part in parts)       # no D: until you change it (#1823)
-            self.set_guard(store.set_policy("custom", limit=limit, window_s=minutes * 60,
-                                            duration_s=lasting[0] * 60 if lasting else None))
+            self.set_guard(self.off_thread(store.set_policy, "custom", limit=limit, window_s=minutes * 60,
+                                           duration_s=lasting[0] * 60 if lasting else None))
         else:
             usage = {"/custom": "/custom 10 1 60 (10 messages per 1 min, for 60 min) · /custom 10 1 (no end) · /custom off",
                      "/mode": "/mode normal · /mode wait", "/pause": "/pause", "/resume": "/resume"}[command]
@@ -1839,7 +1923,7 @@ class Composer:
                 self.note("Usage: /export (everything) · /export 300-404", "error")
                 return None
             first, last = int(bounds.group(1)), int(bounds.group(2))
-        messages = [m for m in store.read_messages(first - 1) if last is None or m["id"] <= last]
+        messages = [m for m in self.off_thread(store.read_messages, first - 1) if last is None or m["id"] <= last]
         if not messages:
             self.note("Nothing to export in that range", "error")
             return None
@@ -1863,7 +1947,7 @@ class Composer:
         rows = []
         for agent in store.AGENTS:
             state = self.presence.get(agent, {}).get("state", "unknown")
-            acked = store.get_ack(agent)
+            acked = self.off_thread(store.get_ack, agent)
             unread = sum(1 for m in self.messages if m["id"] > acked and m["kind"] == "msg" and m["sender"] != agent)
             spoke = next((m for m in reversed(self.messages) if m["sender"] == agent and m["kind"] == "msg"), None)
             ago = "not yet" if spoke is None else self._ago(spoke)
@@ -2545,7 +2629,7 @@ class Composer:
         guard lets agents be woken and the agent isn't mid-turn (an active turn holds new wakes on purpose).
         A queued one is only waiting for the agent to finish what it's doing."""
         try:
-            timing = store.wake_timing(agent)
+            timing = self.off_thread(store.wake_timing, agent)
         except (OSError, ValueError):
             return "", "dim"
         waiting = timing.get("oldest_unacked")
@@ -2594,13 +2678,27 @@ class Composer:
                 self.note(f"Found #{message['id']} · /find for older · Esc to return")
                 return
         oldest = shown[0]["id"] if shown else None
-        hits = store.search_messages(query, limit=1, before_id=min(filter(None, (before, oldest)), default=None),
-                                     kind="msg")    # only messages can be shown, not claims or notices
-        older = hits[-1] if hits else None
+        before_id = min(filter(None, (before, oldest)), default=None)
+
+        def search():                       # the store's part, off the input thread: the match, then its history view
+            hits = store.search_messages(query, limit=1, before_id=before_id,
+                                         kind="msg")    # only messages can be shown, not claims or notices
+            older = hits[-1] if hits else None
+            return older, (store.read_messages(max(0, older["id"] - 15), limit=40) if older else None)
+        self.nav += 1
+        self.read_store(search, functools.partial(self.found_older, query, self.nav))
+
+    def found_older(self, query, nav, result):
+        if nav != self.nav:                 # Esc or another jump came first: this one is no longer wanted
+            return
+        if isinstance(result, Exception):
+            self.note(f"Couldn't search: {result}", "error")
+            return
+        older, view = result
         if older:                           # older than the screen holds: open a history view around it
             self.found = (query, older["id"])
             self.set_highlight(query)
-            self.view = store.read_messages(max(0, older["id"] - 15), limit=40)
+            self.view = view
             self.jump_to(older["id"], query)
             self.note(f"Found #{older['id']} in history · /find for older · Esc returns to latest")
         else:
@@ -2609,6 +2707,13 @@ class Composer:
 
     def submit(self, text):
         """Send or run `text`. The draft is cleared only when this succeeds."""
+        try:
+            return self._submit(text)
+        except QuitWhileWaiting:            # left while its store call waited: the box still holds the command
+            self.abandoned = self.draft
+            raise
+
+    def _submit(self, text):
         self.running = True
         command, argument = (text.split(maxsplit=1) + ["", ""])[:2]
         command, argument = command.casefold(), argument.strip()
@@ -2630,7 +2735,7 @@ class Composer:
                 if not final.strip() and not images:
                     return                          # a paste of only whitespace: nothing to send
                 if self.writer:                 # write off the input thread; the draft stays until it commits
-                    self.sending = self._draft_state()
+                    self.sending, self.sending_since = self._draft_state(), time.monotonic()
                     if self.drafts:
                         self.writer.submit("send", functools.partial(self.drafts.send, **extra), final,
                                            self.draft, self.cursor, self.chips, self.chip_count)
@@ -2658,7 +2763,7 @@ class Composer:
                 if not argument:
                     self.note(f"Usage: {command} path/to/file", "error")
                     return
-                store.append_message(store.USER, argument, command[1:])
+                self.off_thread(store.append_message, store.USER, argument, command[1:])
                 changed = True
             elif command == "/mouse" and argument not in ("on", "off"):
                 self.note("Usage: /mouse on (scroll the chat) · /mouse off (select text normally)", "error")
@@ -2666,7 +2771,7 @@ class Composer:
             elif command == "/mouse":
                 self.set_mouse(argument == "on")
                 try:                                # remembered, as /settings does (#6043)
-                    ui_state.set_user_setting("mouse", argument == "on")
+                    self.off_thread(ui_state.set_user_setting, "mouse", argument == "on")
                 except (OSError, ValueError):
                     pass                            # a convenience: the choice works now either way
                 self.note("Scrolling moves the chat · drag selects, Ctrl+C copies" if self.mouse
@@ -2677,7 +2782,7 @@ class Composer:
                 return
             elif command == "/sound":
                 try:
-                    sound.set_mode(argument)
+                    self.off_thread(sound.set_mode, argument)
                 except OSError as error:
                     self.note(f"Couldn't save the sound setting: {error}", "error")
                     return
