@@ -64,6 +64,7 @@ class MCPTests(unittest.TestCase):
 
     def test_structured_reply_receipt_exposes_missed_ids_without_ack(self):
         request = store.append_message("user", "Which option?")
+        self.server.call("chat_post", {"text": "I’ll check."})
         other = store.append_message("user", "One more detail.")
         args = dict(text="I checked the details.", reply_to=request["id"], seen_through=request["id"],
                     project="Demo", choices=["1a", "1b"], request_id="3" * 32)
