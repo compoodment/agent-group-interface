@@ -53,6 +53,41 @@ class StoreFixture(unittest.TestCase):
 
 
 class BoardDataTests(StoreFixture):
+    def test_window_reuses_unchanged_board_but_rereads_policy(self):
+        source = self.user("A project request")
+        store.take_task("codex", source["id"])
+        store.add_todo("codex", source["id"], "AGI", "Check the request", "codex", "Review the evidence")
+        guard, claims, latest, board = store.window_status()
+        self.assertEqual((guard, claims, latest), (store.guard_status(), store.active_claims(), store.last_id()))
+        self.assertEqual((board.tasks, board.todos), (store.list_tasks(), store.list_todos(include_done=True)))
+
+
+        with mock.patch.object(store, "_write_record", side_effect=OSError("interrupted policy notice")):
+            store.set_policy("paused")
+        next_guard, next_claims, next_latest, next_board = store.window_status(board)
+        self.assertTrue(next_guard["blocked"])
+        self.assertEqual((next_claims, next_latest), (claims, latest))
+        self.assertIs(next_board, board)
+
+        self.user("A new record")
+        _, _, added, next_board = store.window_status(board)
+        self.assertGreater(added, latest)
+        self.assertIsNot(next_board, board)
+
+    def test_window_refreshes_board_after_removal_without_a_new_id(self):
+        source = self.user("A request to remove")
+        store.take_task("codex", source["id"])
+        _, _, latest, board = store.window_status()
+        self.assertEqual(board.tasks[0]["text"], source["text"])
+
+        with mock.patch.object(store, "_cleanup_removed_images", side_effect=OSError("interrupted cleanup")):
+            with self.assertRaisesRegex(OSError, "removal cleanup incomplete"):
+                store.remove_message(source["id"])
+        _, _, next_latest, next_board = store.window_status(board)
+        self.assertEqual(next_latest, latest)
+        self.assertIsNot(next_board, board)
+        self.assertEqual(next_board.tasks[0]["text"], "(removed)")
+
     def test_names_replay_and_todo_history_pages_by_record(self):
         source = self.user("Please check the whole report")
         task = source["id"]

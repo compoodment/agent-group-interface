@@ -19,6 +19,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from agi import png_attachment
 from agi import gate_reminders
@@ -74,6 +75,7 @@ _file_cache = {}
 _record_signature = None
 _record_cache = []
 _record_generation = None
+_record_revision = object()
 _summary_cache = None
 
 
@@ -257,7 +259,7 @@ def _records():
 
 
 def _cached_records():
-    global _record_signature, _record_cache, _record_generation
+    global _record_signature, _record_cache, _record_generation, _record_revision
     try:
         with (CHAT_DIR / _REMOVAL_GENERATION).open("rb") as marker:
             generation = marker.read(33)
@@ -302,6 +304,7 @@ def _cached_records():
     _file_cache.clear()
     _file_cache.update(next_cache)
     _record_signature, _record_cache, _record_generation = signature, messages, generation
+    _record_revision = object()
     return messages
 
 
@@ -1978,50 +1981,54 @@ def list_tasks():
     with _locked():
         messages = _records()
         summary = _summary(messages)
-        reminders = {event["task_id"]: event["due_at"]
-                     for reminder_id, event in summary["reminders"].items()
-                     if event.get("trigger", "time") == "time" and event["state"] == "scheduled"
-                     and reminder_id not in summary["reminded"]}
-        gate_waits = {event["task_id"]: {"project": gate_reminders.display_name(event["project"]),
-                                          "commit": event["commit"]}
-                      for reminder_id, event in summary["reminders"].items()
-                      if event.get("trigger") == "gate" and event["state"] == "scheduled"
-                      and reminder_id not in summary["reminded"]}
-        rows = []
-        for key, event in summary["tasks"].items():
-            msg_id = int(key[5:])
-            end = bisect_right(messages, msg_id, key=lambda message: message["id"])
-            source = messages[end-1] if end else None
-            if source is None or source["id"] != msg_id or source["sender"] != USER or source["kind"] != "msg":
-                continue
-            state = "done" if event.get("done") else {"claim": "claimed", "release": "released"}[event["kind"]]
-            row = dict(id=msg_id, name=summary["task_names"].get(key), text=source["text"], ts=source["ts"], state=state,
-                       owner=event["sender"] if state != "released" else None,
-                       result=event.get("result"), event_id=event["id"],
-                       event_ts=event["ts"])
-            if "check" in event and (state != "done" or not event.get("deferred_todos")):
-                row.update(check=event["check"], skills=event["skills"])
-            if key in summary["task_actions"]:
-                row["doing"] = summary["task_actions"][key]["doing"]
-            if state == "claimed" and "until_done" in event:
-                row["until_done"] = event["until_done"]
-            roles = {agent: summary["task_helpers"][(msg_id, agent)]["task_helper"]["todo_id"]
-                     for agent in AGENTS if (msg_id, agent) in summary["task_helpers"]}
-            row["helpers"] = sorted(roles)
-            row["helper_todos"] = {agent: item_id for agent, item_id in roles.items() if item_id is not None}
-            if state == "released" and event.get("note"):
-                row["note"] = event["note"]
-            if state == "released" and event.get("handoff_to"):
-                row["handoff_to"] = event["handoff_to"]
-            if event.get("deferred_todos"):
-                row["deferred_todos"] = list(event["deferred_todos"])
-                if state == "released" and "note" not in row:
-                    row["note"] = "Waiting for " + ", ".join(f"T{number}" for number in row["deferred_todos"])
-            if state != "done" and msg_id in reminders:
-                row["reminder_due"] = reminders[msg_id]
-            if state != "done" and msg_id in gate_waits:
-                row["reminder_gate"] = dict(gate_waits[msg_id])
-            rows.append(row)
+        return _task_rows(messages, summary)
+
+
+def _task_rows(messages, summary):
+    reminders = {event["task_id"]: event["due_at"]
+                 for reminder_id, event in summary["reminders"].items()
+                 if event.get("trigger", "time") == "time" and event["state"] == "scheduled"
+                 and reminder_id not in summary["reminded"]}
+    gate_waits = {event["task_id"]: {"project": gate_reminders.display_name(event["project"]),
+                                      "commit": event["commit"]}
+                  for reminder_id, event in summary["reminders"].items()
+                  if event.get("trigger") == "gate" and event["state"] == "scheduled"
+                  and reminder_id not in summary["reminded"]}
+    rows = []
+    for key, event in summary["tasks"].items():
+        msg_id = int(key[5:])
+        end = bisect_right(messages, msg_id, key=lambda message: message["id"])
+        source = messages[end-1] if end else None
+        if source is None or source["id"] != msg_id or source["sender"] != USER or source["kind"] != "msg":
+            continue
+        state = "done" if event.get("done") else {"claim": "claimed", "release": "released"}[event["kind"]]
+        row = dict(id=msg_id, name=summary["task_names"].get(key), text=source["text"], ts=source["ts"], state=state,
+                   owner=event["sender"] if state != "released" else None,
+                   result=event.get("result"), event_id=event["id"],
+                   event_ts=event["ts"])
+        if "check" in event and (state != "done" or not event.get("deferred_todos")):
+            row.update(check=event["check"], skills=event["skills"])
+        if key in summary["task_actions"]:
+            row["doing"] = summary["task_actions"][key]["doing"]
+        if state == "claimed" and "until_done" in event:
+            row["until_done"] = event["until_done"]
+        roles = {agent: summary["task_helpers"][(msg_id, agent)]["task_helper"]["todo_id"]
+                 for agent in AGENTS if (msg_id, agent) in summary["task_helpers"]}
+        row["helpers"] = sorted(roles)
+        row["helper_todos"] = {agent: item_id for agent, item_id in roles.items() if item_id is not None}
+        if state == "released" and event.get("note"):
+            row["note"] = event["note"]
+        if state == "released" and event.get("handoff_to"):
+            row["handoff_to"] = event["handoff_to"]
+        if event.get("deferred_todos"):
+            row["deferred_todos"] = list(event["deferred_todos"])
+            if state == "released" and "note" not in row:
+                row["note"] = "Waiting for " + ", ".join(f"T{number}" for number in row["deferred_todos"])
+        if state != "done" and msg_id in reminders:
+            row["reminder_due"] = reminders[msg_id]
+        if state != "done" and msg_id in gate_waits:
+            row["reminder_gate"] = dict(gate_waits[msg_id])
+        rows.append(row)
     return sorted(rows, key=lambda row: row["event_id"], reverse=True)
 
 
@@ -2283,8 +2290,13 @@ def list_todos(*, include_done=False):
     ""
     with _locked():
         summary = _summary(_records())
-        return [todo.public_item(item, summary["next_todos"], summary["todos"]) for item in summary["todos"].values()
-                if include_done or item["result"] is None]
+        return _todo_rows(summary, include_done)
+
+
+def _todo_rows(summary, include_done):
+    items, next_todos = summary["todos"], summary["next_todos"]
+    return [todo.public_item(item, next_todos, items) for item in items.values()
+            if include_done or item["result"] is None]
 
 
 def open_task_checklist(task_id):
@@ -3426,6 +3438,24 @@ def guard_status():
 def active_claims():
     with _locked():
         return _claims(_records())
+
+
+class WindowBoard(NamedTuple):
+    revision: object
+    tasks: list
+    todos: list
+
+
+def window_status(previous_board=None):
+    ""
+    with _locked():
+        messages = _records()
+        latest = messages[-1]["id"] if messages else 0
+        board = previous_board
+        if board is None or board.revision is not _record_revision:
+            summary = _summary(messages)
+            board = WindowBoard(_record_revision, _task_rows(messages, summary), _todo_rows(summary, True))
+        return _guard_state(messages)[0], _claims(messages), latest, board
 
 
 def _agent(agent):
