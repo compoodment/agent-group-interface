@@ -12,7 +12,7 @@ from datetime import datetime
 
 from agi import __version__, admin_view, gates, store
 from agi.ui import panel_style
-from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, UNTIL_KEY, question
+from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, SLOW_SEND, UNTIL_KEY, WAITING, question
 from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
                          helpers_tag, text_width, waiting_for, wrap)
 
@@ -927,12 +927,24 @@ class Renderer:
         here = (self.view, self.row_owners[0] if self.scroll and self.row_owners else None)
         if not self.jumped_from or self.jumped_from[-1] != here:
             self.jumped_from = (self.jumped_from + [here])[-20:]
+        if self.jump_to(message_id):
+            self.note(f"#{message_id} · Tab goes back · Esc to latest")
+            return
+        self.nav += 1
+        self.read_store(lambda: store.read_messages(max(0, message_id - 15), limit=40),
+                        functools.partial(self.went_to, message_id, self.nav))
+
+    def went_to(self, message_id, nav, view):
+        if nav != self.nav:
+            return
+        if isinstance(view, Exception):
+            self.note(f"#{message_id} couldn't be read: {view}", "error")
+            return
+        self.view = view
         if not self.jump_to(message_id):
-            self.view = store.read_messages(max(0, message_id - 15), limit=40)
-            if not self.jump_to(message_id):
-                self.view = None
-                self.note(f"#{message_id} isn't in the chat log")
-                return
+            self.view = None
+            self.note(f"#{message_id} isn't in the chat log")
+            return
         self.note(f"#{message_id} · Tab goes back · Esc to latest")
 
     def go_back(self):
@@ -1392,7 +1404,10 @@ class Renderer:
         x = 1
         status = []
         if self.sending:
-            status.append(("sending…", self.attr["sending"]))
+            slow = self.sending_since is not None and time.monotonic() - self.sending_since > SLOW_SEND
+            status.append(("sending… slow drive" if slow else "sending…", self.attr["sending"]))
+        elif self.waiting_for_drive() or (self.opening and not self.loaded):
+            status.append((WAITING, self.attr["sending"]))
         if time.time() - self.ctrl_c_at < QUIT_WINDOW:
             status.append(("ctrl+c again to quit", self.attr["dim"]))
         elif self.draft and time.time() - self.esc_at < QUIT_WINDOW:

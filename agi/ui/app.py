@@ -15,7 +15,7 @@ from pathlib import Path
 
 from agi import admin_view, gates, membership, reminders, store, ui_state
 from agi.ui import keys as modified
-from agi.ui.composer import DRAG_OFF
+from agi.ui.composer import DRAG_OFF, SLOW_SEND, QuitWhileWaiting
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
 from agi.ui.text import clean, fit
 
@@ -170,14 +170,10 @@ def _run(win, screen_box):
     sys.stdout.flush()
     screen = Screen(win)
     screen_box.append(screen)
-    recovery = None
-    try:
-        store.recover_message_removal()
-    except (OSError, ValueError) as error:
-        recovery = f"An interrupted message removal didn't finish: {error}"
-    screen.refresh_data(initial=True)
-    if recovery:
-        screen.note(recovery, "error")
+    screen.background_reads = True
+    background_read, background_write = _pipe()
+    screen.background_wake = background_write
+    screen.refresh_data(initial=True, first=_recover_removal)
     try:
         settings = ui_state.user_settings()
     except (OSError, ValueError):
@@ -189,7 +185,10 @@ def _run(win, screen_box):
         screen.show_setup(quiet=True)
     try:
         position = _open_reading_position(screen)
-        _loop(win, screen)
+        try:
+            _loop(win, screen, background_read)
+        except QuitWhileWaiting:
+            screen.force_quit = True
         if position is not None and not screen.force_quit and screen.row_owners:
             historical = screen.view is not None or screen.scroll
             anchor = screen.row_owners[0] if historical else None
@@ -199,6 +198,17 @@ def _run(win, screen_box):
         screen.close_state()
 
 
+def _recover_removal():
+    ""
+    if not (store.CHAT_DIR / store._REMOVAL_INTENT).exists():
+        return None
+    try:
+        store.recover_message_removal()
+    except (OSError, ValueError) as error:
+        return f"An interrupted message removal didn't finish: {error}"
+    return None
+
+
 def _open_reading_position(screen):
     try:
         position = ui_state.ReadingPosition()
@@ -206,13 +216,10 @@ def _open_reading_position(screen):
         return None
     anchor = position.anchor
     if anchor is not None:
-        try:
-            if anchor not in screen.by_id:
-                screen.view = store.read_messages(max(0, anchor - 15), limit=40)
-            if not screen.jump_to(anchor):
-                screen.view = None
-        except (OSError, ValueError):
-            screen.view = None
+        if screen.loaded:
+            screen.open_position(anchor)
+        else:
+            screen.after_load.append(lambda: screen.open_position(anchor))
     return position
 
 
@@ -231,7 +238,7 @@ def _drain(fd):
         pass
 
 
-def _loop(win, screen):
+def _loop(win, screen, background_read):
     wake_read, wake_write = _pipe()
     resize_read, resize_write = _pipe()
     signal.signal(signal.SIGWINCH, lambda signum, frame: os.write(resize_write, b"r"))
@@ -248,12 +255,16 @@ def _loop(win, screen):
     screen.draw()
     stdin = sys.stdin.fileno()
     poller = select.poll()
-    for fd in (stdin, wake_read, resize_read, status_read, writes_read):
+    for fd in (stdin, wake_read, resize_read, status_read, writes_read, background_read):
         poller.register(fd, select.POLLIN)
     hangup = select.POLLHUP | select.POLLERR | select.POLLNVAL
+    slow_shown = (False, False)
+    seen_by_watcher = False
     while True:
         edited = screen.edited_at
         due = 1000 if edited is None else int((edited + 1 - time.monotonic()) * 1000) + 5
+        if screen.reads or screen.sending:
+            due = min(due, 250)
         try:
             events = poller.poll(max(10, min(1000, due)))
         except InterruptedError:
@@ -280,7 +291,7 @@ def _loop(win, screen):
                 screen.refresh_data()
             except (ValueError, OSError) as error:
                 screen.note(f"Store error: {error}", "error")
-            watcher.advance(screen.last_id)
+            seen_by_watcher = True
             dirty = True
         screen.read_keys()
         if screen.pending:
@@ -306,7 +317,15 @@ def _loop(win, screen):
             _drain(writes_read)
             if screen.apply_writes():
                 dirty = True
+        if background_read in ready:
+            _drain(background_read)
         dirty |= screen.take_background()
+        if seen_by_watcher and not screen.refreshing:
+            watcher.advance(screen.last_id)
+            seen_by_watcher = False
+        slow = (screen.waiting_for_drive(), screen.sending_since is not None and bool(screen.sending) and time.monotonic() - screen.sending_since > SLOW_SEND)
+        if slow != slow_shown:
+            slow_shown, dirty = slow, True
         if status_read in ready:
             _drain(status_read)
             dirty |= screen.apply_status(status.result)

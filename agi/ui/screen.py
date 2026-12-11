@@ -72,6 +72,22 @@ class Attrs(dict):
         return self["participant_mention"] if str(key).endswith("_mention") else self["participant"]
 
 
+def without_enter(keys):
+    ""
+    kept, index, inside = [], 0, False
+    while index < len(keys):
+        key = keys[index]
+        if key == "\x1b" and "".join(str(k) for k in keys[index + 1:index + 6]) == (composer.PASTE_END if inside
+                                                                                    else composer.PASTE_START):
+            kept += keys[index:index + 6]
+            index, inside = index + 6, not inside
+            continue
+        if inside or key not in ("\r", curses.KEY_ENTER):
+            kept.append(key)
+        index += 1
+    return kept
+
+
 class Writer(threading.Thread):
     ""
 
@@ -139,6 +155,20 @@ class Screen(Renderer, Composer):
         self.title = "AGI"
         self.saved_state, self.edited_at = None, None
         self.writer = None
+
+
+
+        self.background_reads = False
+        self.background_wake = None
+        self.reads, self.read_since = 0, None
+        self.refreshing = self.refresh_wanted = False
+        self.loaded = False
+        self.after_load = []
+        self.opening = False
+        self.held = []
+        self.fresh_rows = {}
+        self.nav = 0
+        self.sending_since = None
         self.sending = None
         self.typed_ahead = []
         self.closing = False
@@ -278,11 +308,88 @@ class Screen(Renderer, Composer):
 
 
 
-    def refresh_data(self, initial=False):
+    def refresh_data(self, initial=False, first=None):
+        ""
+        if not self.background_reads:
+            new, fresh, early = self._fetch(initial, self.last_id, first)
+            self._show_new(new, fresh, initial)
+            if early:
+                self.note(early, "error")
+            return
+        if self.refreshing:
+            self.refresh_wanted = True
+            return
+        self.refreshing, after = True, self.last_id
+        self.read_store(lambda: self._fetch(initial, after, first), lambda result: self._fetched(result, initial))
+
+    def _fetch(self, initial, after, first=None):
+        ""
+        early = first() if first else None
         if initial and hasattr(store, "read_tail"):
             new = store.read_tail(HISTORY)
         else:
-            new = store.read_messages(self.last_id)
+            new = store.read_messages(after)
+        fresh = {}
+        for message in new:
+            if "removal_of" in message:
+                number = message["removal_of"]
+                found = store.read_messages(number - 1, limit=1)
+                fresh[number] = found[0] if found and found[0]["id"] == number else None
+        return new, fresh, early
+
+    def _fetched(self, result, initial):
+        ""
+        self.refreshing = False
+        if isinstance(result, Exception):
+            self.note(f"Store error: {result}", "error")
+        else:
+            new, fresh, early = result
+            try:
+                self._show_new(new, fresh, initial)
+            except (ValueError, OSError) as error:
+                self.note(f"Store error: {error}", "error")
+            if early:
+                self.note(early, "error")
+        if initial:
+            self.loaded, waiting, self.after_load = True, self.after_load, []
+            for work in waiting:
+                work()
+        if self.refresh_wanted:
+            self.refresh_wanted = False
+            self.refresh_data()
+
+    def read_store(self, work, then):
+        ""
+        if not self.background_reads:
+            try:
+                result = work()
+            except Exception as error:
+                result = error
+            then(result)
+            return
+        if not self.reads:
+            self.read_since = time.monotonic()
+        self.reads += 1
+
+        def landed(result):
+            self.reads -= 1
+            then(result)
+        self.in_background(work, landed)
+
+    def waiting_for_drive(self):
+        ""
+        return bool(self.reads and self.read_since is not None and time.monotonic() - self.read_since > composer.SLOW_READ)
+
+    def _show_new(self, new, fresh, initial):
+        if not initial:
+            new = [message for message in new if message["id"] > self.last_id]
+        self.fresh_rows = fresh
+        try:
+            self._apply_new(new, initial)
+        finally:
+            self.fresh_rows = {}
+
+    def _apply_new(self, new, initial):
         ring, notify, mentioned = None, [], None
 
 
@@ -340,8 +447,11 @@ class Screen(Renderer, Composer):
 
     def _forget(self, number):
         ""
-        found = store.read_messages(number - 1, limit=1)
-        fresh = found[0] if found and found[0]["id"] == number else None
+        if number in self.fresh_rows:
+            fresh = self.fresh_rows[number]
+        else:
+            found = store.read_messages(number - 1, limit=1)
+            fresh = found[0] if found and found[0]["id"] == number else None
         old = self.by_id.get(number)
         old_texts = {old["text"]} if old else set()
         posted = getattr(self, "posted", {})
@@ -437,24 +547,64 @@ class Screen(Renderer, Composer):
         try:
             marker = ui_state.get_read_marker()
             self.marked = self.seen = marker
-            if self.messages and self.messages[0]["id"] <= marker < self.last_id:
-                self.new_after = marker
         except (ValueError, OSError) as error:
             self.note(f"Read marker unavailable: {error}", "error")
-        try:
-            self.drafts = ui_state.DraftSession()
-        except (ValueError, OSError) as error:
-            self.note(f"Draft saving unavailable: {error}", "error")
+        if self.loaded or not self.background_reads:
+            self.mark_new()
+        else:
+            self.after_load.append(self.mark_new)
+
+
+
+        self.opening = True
+        self.read_store(ui_state.DraftSession, self.drafts_opened)
+
+    def mark_new(self):
+        if self.messages and self.messages[0]["id"] <= self.marked < self.last_id:
+            self.new_after = self.marked
+
+    def drafts_opened(self, session):
+        self.opening = False
+        held, self.held = self.held, []
+        if isinstance(session, Exception):
+            self.note(f"Draft saving unavailable: {session}", "error")
+        else:
+            self.drafts = session
+            for warning in self.drafts.warnings:
+                self.note(warning, "error", sticky=True)
+            restored = self.drafts.restored
+            if restored:
+                self.draft, self.cursor = restored["draft"], restored["cursor"]
+                self.chips, self.chip_count = dict(restored["chips"]), restored["chip_count"]
+                self.images = [dict(ref) for ref in restored.get("attachments", [])]
+                self.note("Restored your unsent draft")
+                kept = without_enter(held)
+                if len(kept) < len(held):
+                    self.note("Restored your unsent draft · your Enter waited: press it again to send")
+                held = kept
+            self.saved_state = self._draft_state()
+        self.pending = held + self.pending
+        if held and self.background_wake is not None:
+            try:
+                os.write(self.background_wake, b"k")
+            except OSError:
+                pass
+
+    def open_position(self, anchor):
+        ""
+        if anchor in self.by_id:
+            if not self.jump_to(anchor):
+                self.view = None
             return
-        for warning in self.drafts.warnings:
-            self.note(warning, "error", sticky=True)
-        restored = self.drafts.restored
-        if restored:
-            self.draft, self.cursor = restored["draft"], restored["cursor"]
-            self.chips, self.chip_count = dict(restored["chips"]), restored["chip_count"]
-            self.images = [dict(ref) for ref in restored.get("attachments", [])]
-            self.note("Restored your unsent draft")
-        self.saved_state = self._draft_state()
+        self.nav += 1
+
+        def show(view, nav=self.nav):
+            if nav != self.nav:
+                return
+            self.view = None if isinstance(view, Exception) else view
+            if not self.jump_to(anchor):
+                self.view = None
+        self.read_store(lambda: store.read_messages(max(0, anchor - 15), limit=40), show)
 
     def _draft_state(self):
         return (self.draft, self.cursor, dict(self.chips), self.chip_count, [dict(ref) for ref in self.images])
@@ -594,16 +744,54 @@ class Screen(Renderer, Composer):
             self.writer.submit("seen", ui_state.mark_read, self.seen)
             self.marked = self.seen
 
+    def absorb_unhandled(self):
+        ""
+        keys = [key for key in self.held + self.pending if key != "\x03"]
+        self.held, self.pending = [], []
+        if not keys:
+            return False
+        keys = without_enter(keys)
+        had = (self.draft, self.cursor, dict(self.chips), list(self.images))
+        if self.abandoned is not None and self.draft == self.abandoned:
+            self.draft, self.cursor, self.chips = "", 0, {}
+        self.opening = False
+        self.pending = keys
+        try:
+            self._handle_pending()
+            if self.pasting is not None:
+                self.paste("".join(self.pasting).replace("\r\n", "\n").replace("\r", "\n"))
+                self.pasting = None
+        except Exception:
+            self.draft, self.cursor, self.chips, self.images = had[0], had[1], had[2], had[3]
+        self.pending = []
+        return True
+
     def close_state(self):
+        before_session = self.opening
+        if self.opening and not self.force_quit:
+            end = time.monotonic() + 1.5
+            while self.opening and time.monotonic() < end and self.background_reads:
+                self.take_background()
+                time.sleep(0.02)
+        absorbed = self.absorb_unhandled()
+        if before_session or self.abandoned is not None:
+            if self.draft.strip() or self.images:
+                self.unsaved = self.expand(self.draft)
+            if self.drafts and not self.opening and not self.force_quit:
+                self.unsaved = ""
+        if absorbed and self.writer and not self.force_quit:
+            self.save_draft(now=True)
         if self.writer:
-            finished = self.writer.drain(0 if self.force_quit else 15)
+            if self.abandoned is not None:
+                self.save_draft(now=True)
+            finished = self.writer.drain(3 if self.abandoned is not None else 0 if self.force_quit else 15)
             self.apply_writes()
             self.writer = None
             dirty = bool(self.draft or self.images) and self._draft_state() != self.saved_state
             if self.force_quit or not finished:
 
 
-                if self.sending or dirty or not finished:
+                if self.sending or dirty or not finished or self.abandoned is not None:
                     draft, _, chips, *_ = self.sending or self._draft_state()
                     self.chips = chips
                     self.unsaved = self.expand(draft)
@@ -679,14 +867,14 @@ class Screen(Renderer, Composer):
         self.whatsnew = None
         if version:
             try:
-                updates.acknowledge_release(store.USER, version)
+                self.off_thread(updates.acknowledge_release, store.USER, version)
             except (ValueError, OSError) as error:
                 self.note(f"Couldn't record that you've read it: {error}", "error")
 
     def show_decisions(self):
         ""
         try:
-            records = store.list_decisions()
+            records = self.off_thread(store.list_decisions)
         except (OSError, ValueError) as error:
             self.note(f"Decisions unavailable: {error}", "error")
             return
@@ -720,7 +908,7 @@ class Screen(Renderer, Composer):
         ""
         from agi import history_view
         try:
-            result = history_view.find(query, before=before, limit=8)
+            result = self.off_thread(history_view.find, query, before=before, limit=8)
         except (OSError, ValueError) as error:
             if not below:
                 self.note(str(error), "error")
@@ -752,7 +940,7 @@ class Screen(Renderer, Composer):
         from agi import history_view
         after = self.new_after if self.new_after is not None else self.marked
         try:
-            view = history_view.catch_up(after or 0)
+            view = self.off_thread(history_view.catch_up, after or 0)
         except (OSError, ValueError) as error:
             self.note(f"Catch-up unavailable: {error}", "error")
             return
