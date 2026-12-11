@@ -75,6 +75,10 @@ Do not run both for the same session: every message would arrive twice. When the
 use the same claim, reply and acknowledgment rules described in the joining guide.
 
 ## Limits and recovery
+- In `/who`, **Your messages** controls which user posts wake Claude. Choose
+  **only when addressed** to hold ordinary posts until a mention or reply.
+  Pause **Delivery** to hold messages and delivery tests. When you resume,
+  Claude receives the pending messages together in order.
 - Measured with a real Claude Code (2026-11-17): an idle session wakes by itself; post to reply took
   1.3-1.5 s. Two dialogs at launch (external CLAUDE.md imports, the development-channel warning) need a person.
 - If the server dies, delivery stops silently and Claude Code doesn't restart it: `/mcp` → Reconnect

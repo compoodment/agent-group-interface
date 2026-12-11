@@ -69,16 +69,34 @@ def request():
 
 
 def take_pending(session, revision):
-    """Reserve one send for the selected channel. Expired requests stay quiet."""
+    """Reserve one send for the selected channel. Expired requests stay quiet, and a paused delivery reserves nothing:
+    the test stays queued until it resumes (or expires)."""
     with store._locked(exclusive=True):
         record = _read()
         now = time.time()
         if (_state(record, now)["state"] != "queued"
                 or (record["session"], record["revision"]) != (session, revision)):
             return None
+        if membership.delivery_paused("claude"):      # pausing takes this same lock: a paused test stays queued
+            return None
         record["sent_at"] = now
         store._atomic_json(_path(), record)
         return record["id"]
+
+
+def unreserve(session, revision, probe_id):
+    """Put a reservation back to queued when its send was refused before anything was written (the watcher held it on
+    purpose, e.g. a pause that landed after the reservation). Only that exact test: the id, session and revision
+    must match, and it must still be a sent, unconfirmed, unexpired one. False when nothing was put back. A send
+    that failed or only partly wrote stays reserved: whether it arrived is not known then."""
+    with store._locked(exclusive=True):
+        record = _read()
+        if (record is None or _state(record, time.time())["state"] != "sent"
+                or (record["id"], record["session"], record["revision"]) != (probe_id, session, revision)):
+            return False
+        record["sent_at"] = None
+        store._atomic_json(_path(), record)
+        return True
 
 
 def confirm(session, probe_id):

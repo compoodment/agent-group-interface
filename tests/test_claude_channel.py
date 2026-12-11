@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -27,7 +28,8 @@ class ChannelTest(unittest.TestCase):
     LONG_HOLD = {"test_user_message_notifies_quickly_and_ack_works", "test_code_and_quoted_mentions_do_not_wake",
                  "test_an_answer_to_claude_wakes_it_like_a_mention", "test_a_peer_message_waits_for_the_next_wake",
                  "test_a_held_note_acked_by_hand_does_not_come_with_the_next_wake",
-                 "test_a_request_handed_to_claude_wakes_it"}
+                 "test_a_request_handed_to_claude_wakes_it",
+                 "test_with_your_messages_set_to_only_when_addressed_a_plain_user_message_waits_for_a_mention"}
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="agi-channel-", dir=SCRATCH)
@@ -891,6 +893,70 @@ class ChannelTest(unittest.TestCase):
         self.assertIn(f"codex handed request #{request['id']} to you", note["params"]["content"])
         self.assertIn("the window part is yours", note["params"]["content"])
 
+    def test_with_your_messages_set_to_only_when_addressed_a_plain_user_message_waits_for_a_mention(self):
+        # membership.set_all_user_messages("claude", False): the user's ordinary message no longer wakes
+        # Claude; it is held like a peer's and goes out, in order, with the next real wake
+        from agi import membership
+        membership.set_all_user_messages("claude", False)
+        self.start()
+        plain = self.store.append_message("user", "just thinking out loud")
+        self.assertIsNone(self.notification(QUIET))         # past the settle: it is held, not sent
+        mention = self.store.append_message("user", "@claude what do you think?")
+        note = self.notification(ARRIVES)
+        self.assertEqual((note["params"]["meta"]["first_id"], note["params"]["meta"]["last_id"],
+                          note["params"]["meta"]["count"]), (str(plain["id"]), str(mention["id"]), "2"))
+        self.assertLess(note["params"]["content"].index("just thinking out loud"),
+                        note["params"]["content"].index("what do you think?"))
+        self.assertIsNone(self.notification(1))
+
+    def test_the_default_switches_still_wake_on_every_user_message(self):
+        # claude's defaults (all user messages on, not paused) behave as before the switches existed
+        from agi import membership
+        self.assertEqual({k: membership.delivery_settings("claude")[k] for k in ("all_user_messages", "delivery_paused")},
+                         {"all_user_messages": True, "delivery_paused": False})
+        self.start()
+        user = self.store.append_message("user", "no mention here")
+        note = self.notification(ARRIVES)
+        self.assertEqual(note["params"]["meta"]["last_id"], str(user["id"]))
+
+    def test_a_paused_delivery_holds_events_and_resuming_sends_them_once_in_order(self):
+        from agi import membership
+        self.start()
+        membership.set_delivery_paused("claude", True)
+        first = self.store.append_message("user", "first while paused")
+        second = self.store.append_message("codex", "@claude second while paused")
+        third = self.store.append_message("user", "@claude third while paused")
+        self.assertIsNone(self.notification(QUIET))        # nothing goes out, not even a mention
+        membership.set_delivery_paused("claude", False)
+        note = self.notification(ARRIVES)                  # resuming wakes the held events at once
+        meta = note["params"]["meta"]
+        self.assertEqual((meta["first_id"], meta["last_id"], meta["count"]), (str(first["id"]), str(third["id"]), "3"))
+        content = note["params"]["content"]
+        self.assertEqual([content.index(f"#{m['id']} ") for m in (first, second, third)],
+                         sorted(content.index(f"#{m['id']} ") for m in (first, second, third)))
+        self.assertIsNone(self.notification(QUIET))        # exactly once: no second copy
+        later = self.store.append_message("user", "after the resume")
+        self.assertEqual(self.notification(ARRIVES)["params"]["meta"]["first_id"], str(later["id"]))
+
+    def test_a_pause_made_before_the_session_starts_still_holds(self):
+        from agi import membership
+        membership.set_delivery_paused("claude", True)
+        self.start()
+        self.store.append_message("user", "@claude anyone there?")
+        self.assertIsNone(self.notification(QUIET))
+        membership.set_delivery_paused("claude", False)
+        self.assertIn("anyone there?", self.notification(ARRIVES)["params"]["content"])
+
+    def test_a_delivery_test_waits_while_paused(self):
+        from agi import delivery_probe, membership
+        self.start()
+        membership.set_delivery_paused("claude", True)
+        time.sleep(0.5)
+        delivery_probe.request()
+        self.assertIsNone(self.notification(QUIET))        # the test is an event too: held until it resumes
+        membership.set_delivery_paused("claude", False)
+        self.assertIn("delivery test", self.notification(ARRIVES)["params"]["content"])
+
     def test_own_messages_not_echoed(self):
         self.start()
         self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "mine"}})
@@ -1012,6 +1078,208 @@ class HoldTest(unittest.TestCase):
     def test_a_claim_taken_back_from_claude_wakes_it(self):
         self.assertWakes(record(1, sender="system", kind="system", text="You released claude's claim on task #9.",
                                 task_revocation={"task_id": 9, "claim_id": 10, "owner": "claude"}))
+
+    def test_with_user_messages_off_the_user_wakes_only_when_addressed(self):
+        # the all_user_messages switch: off, an ordinary user message is carried but waits like a peer's
+        plain, mention = record(1, sender="user", text="anything"), record(2, sender="user", text="@claude look")
+        hold = self.channel.Hold()
+        self.assertEqual(hold.add([plain], self.NOW, all_user_messages=False), [plain], "still reaches Claude")
+        self.assertGreater(hold.due(self.NOW), self.NOW + 600, "held, not due soon")
+        hold.add([mention], self.NOW + 5, all_user_messages=False)
+        self.assertLessEqual(hold.due(self.NOW + 5), self.NOW + 5 + self.channel.SETTLE)
+        self.assertEqual([m["id"] for m in hold.take()], [1, 2])
+        for message, wakes in ((plain, False), (mention, True), (record(3, sender="user", text="@all hi"), True)):
+            self.assertEqual(self.channel.wakes(message, all_user_messages=False), wakes, message["text"])
+            self.assertTrue(self.channel.wakes(message), "on by default")
+
+    def test_switching_user_messages_while_held_follows_the_new_setting(self):
+        hold = self.channel.Hold()
+        hold.add([record(1, sender="user", text="plain")], self.NOW)         # on: it called for a wake
+        self.assertLessEqual(hold.due(self.NOW), self.NOW + self.channel.SETTLE)
+        hold.rethink(self.NOW + 1, False)                                    # off: it no longer does
+        self.assertGreater(hold.due(self.NOW + 1), self.NOW + 600)
+        hold.rethink(self.NOW + 2, True)                                     # back on: the held message wakes it
+        self.assertLessEqual(hold.due(self.NOW + 2), self.NOW + 2 + self.channel.SETTLE)
+        self.assertEqual([m["id"] for m in hold.take()], [1])
+
+    def joined_channel(self):
+        """A channel in this process whose session is the joined, reachable one, as chat_join makes it."""
+        from agi import membership
+        channel = self.channel.Channel(out=io.StringIO())
+        membership.observe("claude", channel.session, ttl=300)
+        membership.request_join("claude", channel.session)
+        return channel
+
+    def stop_watching(self, channel, watcher):
+        channel.stopping.set()
+        self.store.append_message("claude", "a post that ends the watcher's wait")
+        watcher.join(10)
+
+    def test_a_queued_delivery_test_does_not_end_every_wait_while_paused(self):
+        # the probe predicate stayed true during a pause, but nothing took the probe, so
+        # wait_for_change returned at once on every pass until it expired
+        from agi import delivery_probe, membership
+        channel = self.joined_channel()
+        delivery_probe.request()
+        membership.set_delivery_paused("claude", True)
+        calls, real = [], self.store.wait_for_change
+
+        def counting(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+        watcher = threading.Thread(target=channel.watch, daemon=True)
+        with mock.patch.object(self.store, "wait_for_change", counting):
+            watcher.start()
+            time.sleep(2.0)
+            waits_paused = len(calls)
+            self.assertTrue(delivery_probe.pending_for(channel.session), "the test is still queued")
+            self.assertFalse(channel.wake_wanted(), "paused: a queued test is not a reason to wake")
+            self.stop_watching(channel, watcher)
+        self.assertLessEqual(waits_paused, 4, f"{waits_paused} waits in 2 s: it spins")
+
+    def test_a_queued_delivery_test_is_sent_once_the_pause_ends(self):
+        from agi import delivery_probe, membership
+        out = io.StringIO()
+        channel = self.channel.Channel(out=out)
+        membership.observe("claude", channel.session, ttl=300)
+        membership.request_join("claude", channel.session)
+        delivery_probe.request()
+        membership.set_delivery_paused("claude", True)
+        watcher = threading.Thread(target=channel.watch, daemon=True)
+        watcher.start()
+        try:
+            time.sleep(1.5)
+            self.assertNotIn("delivery test", out.getvalue())
+            membership.set_delivery_paused("claude", False)
+            deadline = time.time() + 10
+            while time.time() < deadline and "delivery test" not in out.getvalue():
+                time.sleep(0.05)
+            self.assertEqual(out.getvalue().count("AGI delivery test"), 1)
+        finally:
+            self.stop_watching(channel, watcher)
+
+    def test_a_pause_between_the_pass_check_and_the_reservation_keeps_the_test_queued_through_resume(self):
+        # the pass looked, then a pause landed, then answer_probe reserved the test and sent it
+        from agi import delivery_probe, membership
+        sent = []
+        channel = self.joined_channel()
+        channel.send = sent.append
+        self.assertTrue(channel.joined())               # takes the membership revision a delivery is made under
+        delivery_probe.request()
+        self.assertFalse(channel.paused)                # the pass-level check passed
+        membership.set_delivery_paused("claude", True)  # ... and now the pause lands
+        channel.answer_probe()
+        self.assertEqual(sent, [])
+        self.assertEqual(delivery_probe.status()["state"], "queued", "not reserved: still queued while paused")
+        self.assertIsNone(delivery_probe.take_pending(channel.session, channel.revision))
+        membership.set_delivery_paused("claude", False)
+        channel.answer_probe()                          # resumed: it goes now, once
+        channel.answer_probe()
+        self.assertEqual([m["params"]["meta"].keys() for m in sent], [{"delivery_test": 0}.keys()])
+        self.assertEqual(delivery_probe.status()["state"], "sent")
+
+    def test_a_pause_after_the_reservation_stops_the_send_at_the_final_check(self):
+        from agi import delivery_probe, membership
+        sent = []
+        channel = self.joined_channel()
+        channel.send = sent.append
+        self.assertTrue(channel.joined())
+        delivery_probe.request()
+        real = delivery_probe.take_pending
+
+        def reserve_then_pause(session, revision):
+            probe = real(session, revision)
+            membership.set_delivery_paused("claude", True)
+            return probe
+        with mock.patch.object(delivery_probe, "take_pending", reserve_then_pause):
+            channel.answer_probe()
+        self.assertEqual(sent, [], "paused at the moment of sending: nothing goes out")
+        self.assertEqual(delivery_probe.status()["state"], "queued", "put back: the panel doesn't show it as sent")
+        channel.answer_probe()
+        self.assertEqual(sent, [], "still paused")
+        membership.set_delivery_paused("claude", False)
+        channel.answer_probe()
+        channel.answer_probe()
+        self.assertEqual(len(sent), 1, "one delivery on resume")
+        self.assertEqual(delivery_probe.status()["state"], "sent")
+
+    def test_only_the_exact_unconfirmed_reservation_is_put_back_and_a_failed_write_stays_reserved(self):
+        from agi import delivery_probe
+        channel = self.joined_channel()
+        self.assertTrue(channel.joined())
+        delivery_probe.request()
+        probe = delivery_probe.take_pending(channel.session, channel.revision)
+        session, revision = channel.session, channel.revision
+        for wrong in ((session, revision, "0" * 32), ("other-session", revision, probe), (session, "1" * 32, probe)):
+            self.assertFalse(delivery_probe.unreserve(*wrong), wrong)
+            self.assertEqual(delivery_probe.status()["state"], "sent")
+        delivery_probe.confirm(session, probe)
+        self.assertFalse(delivery_probe.unreserve(session, revision, probe), "a confirmed test stays confirmed")
+        self.assertEqual(delivery_probe.status()["state"], "confirmed")
+        # a send that raised after the reservation: delivery can't be ruled out, so it stays reserved
+        delivery_probe.request()
+        failing = []
+
+        def broken(message):
+            failing.append(message)
+            raise BrokenPipeError("stdout closed")
+        channel.send = broken
+        channel.answer_probe()
+        self.assertEqual(len(failing), 1)
+        self.assertEqual(delivery_probe.status()["state"], "sent")
+
+    def test_the_never_joined_nudge_does_not_go_out_while_paused(self):
+        from agi import membership
+        sent = []
+        channel = self.channel.Channel(out=io.StringIO())
+        channel.send = sent.append
+        rows = [self.store.append_message("user", "@claude are you there?")]
+        membership.set_delivery_paused("claude", True)
+        channel.nudge(rows)
+        self.assertEqual(sent, [])
+        self.assertFalse(channel.nudged, "not used up: it can still go once the pause ends")
+        membership.set_delivery_paused("claude", False)
+        channel.nudge(rows)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("no Claude session has joined", sent[0]["params"]["content"])
+        channel.nudge(rows)
+        self.assertEqual(len(sent), 1, "once")
+
+    def test_turning_your_messages_off_just_before_the_send_holds_the_ordinary_message(self):
+        # the last read before a send rechecked only the pause; a message held as waking, whose setting
+        # was switched off in between, still woke Claude
+        from agi import membership
+        out = io.StringIO()
+        channel = self.channel.Channel(out=out)
+        membership.observe("claude", channel.session, ttl=300)
+        membership.request_join("claude", channel.session)
+        flipped = []
+
+        def still_joined():                             # the moment between the hold being due and the final read
+            if not flipped:
+                flipped.append(membership.set_all_user_messages("claude", False))
+            return True
+        channel.still_joined = still_joined
+        watcher = threading.Thread(target=channel.watch, daemon=True)
+        watcher.start()
+        try:
+            plain = self.store.append_message("user", "just thinking out loud")
+            deadline = time.time() + 10
+            while time.time() < deadline and not flipped:
+                time.sleep(0.05)
+            time.sleep(1.5)
+            self.assertTrue(flipped)
+            self.assertNotIn("notifications/claude/channel", out.getvalue(), "it was switched off: no wake")
+            mention = self.store.append_message("user", "@claude what do you think?")
+            deadline = time.time() + 10
+            while time.time() < deadline and "notifications/claude/channel" not in out.getvalue():
+                time.sleep(0.05)
+        finally:
+            self.stop_watching(channel, watcher)
+        sent = [json.loads(line) for line in out.getvalue().splitlines() if "notifications/claude/channel" in line]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual((sent[0]["params"]["meta"]["first_id"], sent[0]["params"]["meta"]["last_id"]),
+                         (str(plain["id"]), str(mention["id"])))
 
     def test_a_rejoin_brings_everything_held_at_once(self):
         self.hold.add([record(1), record(2)], self.NOW)

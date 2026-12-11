@@ -104,10 +104,12 @@ def split(batch):
     return batch, []
 
 
-def urgent(message):
+def urgent(message, all_user_messages=True):
     """The user, or a message addressed to Claude: a real @claude/@all in prose (quoted or code mentions don't
-    count) or an answer to one of Claude's own messages, by the store's one rule (store.addressed_to)."""
-    return (message["sender"] == "user" or store.addressed_to(message, AGENT)
+    count) or an answer to one of Claude's own messages, by the store's one rule (store.addressed_to). With
+    `all_user_messages` off (the participant setting, membership.set_all_user_messages) the user's ordinary
+    messages stop being urgent: only one addressed to Claude is, as for any other sender."""
+    return ((all_user_messages and message["sender"] == "user") or store.addressed_to(message, AGENT)
             or taken_back(message) or store.handoff_ready(message, AGENT))
 
 
@@ -117,21 +119,21 @@ def handed_over(message):
             and not message.get("done"))
 
 
-def wakes(message):
-    """Whether a message wakes Claude at once: the user, a real @claude/@all, an answer to Claude's own message, a
-    to-do ready or due for Claude, a request handed to Claude, or one taken back from it. Anything else Claude
-    carries waits for the next of these (T9713)."""
-    return urgent(message) or handed_over(message)
+def wakes(message, all_user_messages=True):
+    """Whether a message wakes Claude at once: the user (unless the participant setting says only when addressed),
+    a real @claude/@all, an answer to Claude's own message, a to-do ready or due for Claude, a request handed to
+    Claude, or one taken back from it. Anything else Claude carries waits for the next of these (T9713)."""
+    return urgent(message, all_user_messages) or handed_over(message)
 
 
-def carried(message):
+def carried(message, all_user_messages=True):
     """Whether a message reaches Claude at all, at once or held: others' chat messages and anything that wakes it;
     not claims, to-do events, or reminders and cues meant for someone else."""
     if taken_back(message) or handed_over(message) or store.handoff_ready(message, AGENT):
         return True
     reminder = any(key in message for key in ("task_reminder_ids", "todo_ready", "todo_check", "todo_answer"))
     return (message["sender"] != AGENT and (message["kind"] == "msg" or bool(message.get("todo_ready")))
-            and (not reminder or urgent(message)))
+            and (not reminder or urgent(message, all_user_messages)))
 
 
 def posted_at(message, fallback):
@@ -149,15 +151,26 @@ class Hold:
     def __init__(self):
         self.held, self.last, self.called, self.draining = [], 0.0, None, False
 
-    def add(self, rows, now):
+    def add(self, rows, now, all_user_messages=True):
         """Hold what Claude carries out of `rows`; a message that wakes it makes the whole hold due soon."""
-        fresh = [message for message in rows if carried(message)]
+        fresh = [message for message in rows if carried(message, all_user_messages)]
         if fresh:
             self.held += fresh
             self.last = now
-            if self.called is None and any(wakes(message) for message in fresh):
+            if self.called is None and any(wakes(message, all_user_messages) for message in fresh):
                 self.called = now           # soon, but a burst arriving together still wakes once
         return fresh
+
+    def rethink(self, now, all_user_messages):
+        """The user-message setting changed while messages were held: whether the hold wakes follows the new setting.
+        Turned off, a user's ordinary message already held no longer calls for a wake; turned on, one does."""
+        if not self.held:
+            return
+        if any(wakes(message, all_user_messages) for message in self.held):
+            if self.called is None:
+                self.called, self.last = now, max(self.last, now)
+        elif not self.draining:
+            self.called = None
 
     def call(self, now):
         """Due soon whatever it holds: a rejoin brings everything since the ack at once."""
@@ -271,6 +284,8 @@ class Channel(StdioServer):
         self.revision = None                # the membership revision deliveries are made under
         self.nudged = False                 # told once, while not joined, that messages for Claude are waiting
         self.preface = ""                   # "N messages arrived while this session was away", once after a rejoin
+        self.all_user_messages, self.paused = True, False   # the participant's switches, read by the watcher
+        self.seen_settings = None
         self._handshake["capabilities"]["tools"]["listChanged"] = True   # after a restart in place, tools may differ
 
     def notify(self, batch):
@@ -290,10 +305,11 @@ class Channel(StdioServer):
             delivered = 0
         delivered = self.delivered = max(delivered, self.resumed_from)   # a restart in place re-sends nothing
         hold = Hold()
+        self.delivery()                             # what the settings are now, so only a change wakes the wait
 
         while not self.stopping.is_set():
             now = time.monotonic()
-            due = hold.due(time.time())
+            due = None if self.paused else hold.due(time.time())   # paused: events wait, whatever their age
             wait = 25.0 if due is None else max(0.05, due - time.time())
             if self.away:                           # a join isn't a new message: look for it every second
                 wait = min(wait, 1.0)
@@ -307,12 +323,14 @@ class Channel(StdioServer):
                 self.reached = now
             try:
                 store.wait_for_change(delivered, timeout=reminders.wait_limit(min(wait, 25.0)),
-                                      wake_when=lambda: delivery_probe.pending_for(self.session))
+                                      wake_when=self.wake_wanted)
                 rows = store.read_messages(delivered)
             except Exception as error:
                 log(f"store error: {error}")
                 time.sleep(5)
                 continue
+            before = self.all_user_messages
+            self.delivery()                         # the participant's two switches (membership), read each pass
             if not self.joined():                   # left, or another session is joined: nothing goes out
                 if rows:
                     delivered = self.delivered = rows[-1]["id"]
@@ -321,7 +339,8 @@ class Channel(StdioServer):
                 self.nudge(rows)
                 continue
             self.nudged = False
-            self.answer_probe()                     # /who test claude: one test, only to the joined session
+            if not self.paused:
+                self.answer_probe()                 # /who test claude: one test, only to the joined session
             rejoined = self.away
             if self.away:                           # back: everything since the ack, at once
                 self.away = False
@@ -333,13 +352,16 @@ class Channel(StdioServer):
             if rows:
                 delivered = max(delivered, rows[-1]["id"])   # read; a held one isn't handed over yet
             now = time.time()
-            hold.add(rows, now)
+            if before != self.all_user_messages:
+                hold.rethink(now, self.all_user_messages)
+            used = self.all_user_messages           # the setting these rows are held under
+            hold.add(rows, now, used)
             if rejoined and hold.held:
                 hold.call(now)
             hold.drop_through(self.ack())          # acked by hand while held: handled already
             with self._delivery:
                 self.mark(delivered, hold.held)
-            due = hold.due(now)
+            due = None if self.paused else hold.due(now)   # paused: held in order, sent once when it resumes
             if due is not None and now >= due:
                 if not self.still_joined():         # left (or left and came back) while it waited: the rejoin
                     hold.clear()                    # starts again from the ack
@@ -347,8 +369,12 @@ class Channel(StdioServer):
                     continue
                 with self._delivery:                # chat_ack takes it too: an ack that has returned is seen here
                     hold.drop_through(self.ack())   # (Codex, #9767)
-                    due = hold.due(now)
-                    if due is None or now < due:    # all of it handled by hand, or only held notes left
+                    self.delivery()                 # a pause set since this pass began holds the batch back
+                    if self.all_user_messages != used:    # and so does a change of what wakes Claude: the hold
+                        hold.rethink(now, self.all_user_messages)   # is judged again under the new setting
+                        used = self.all_user_messages
+                    due = None if self.paused else hold.due(now)
+                    if due is None or now < due:    # all of it handled by hand, only held notes left, or paused
                         self.mark(delivered, hold.held)
                         continue
                     batch = hold.take()
@@ -362,6 +388,35 @@ class Channel(StdioServer):
                     store.woke(AGENT, batch[-1]["id"], first_id=batch[0]["id"])   # failed write can't stop delivery
                 except Exception as error:
                     log(f"wake receipt not written: {error}")
+
+    def delivery(self):
+        """The participant's switches now (membership.delivery_settings): `all_user_messages` (the user's ordinary
+        messages wake it) and `delivery_paused` (hold everything). Unreadable settings hold messages back, never
+        send them, as an unreadable membership does; a read that fails keeps wake-on-user as it is by default."""
+        try:
+            settings = membership.delivery_settings(AGENT)
+        except Exception as error:
+            if self.paused is not True:
+                log(f"delivery settings not read, holding messages: {error}")
+            self.paused, self.seen_settings = True, None
+            return self.all_user_messages, True
+        self.all_user_messages, self.paused = settings["all_user_messages"], settings["delivery_paused"]
+        self.seen_settings = settings
+        return self.all_user_messages, self.paused
+
+    def wake_wanted(self):
+        """What ends the watcher's wait besides a new message: a delivery test waiting for this session (not while
+        paused: it isn't taken then, so it would end every wait at once until it expires), or a change of the
+        participant's switches."""
+        return bool((not self.paused and delivery_probe.pending_for(self.session)) or self.delivery_moved())
+
+    def delivery_moved(self):
+        """Whether the switches differ from what the watcher last read: wakes its wait, so a resume (or a change of
+        the wake rule) takes effect now rather than at the next message."""
+        try:
+            return membership.delivery_settings(AGENT) != self.seen_settings
+        except Exception:
+            return False
 
     def mark(self, read, held):
         """What a restart in place may skip: everything read, except what's still held (it was never sent).
@@ -493,12 +548,13 @@ class Channel(StdioServer):
         the messages. After the join/leave update went live, the channel went quiet and so did Claude, since the
         channel is what wakes it; nothing came until the user asked in the terminal (2026-11-22). Joining stays
         Claude's explicit choice (#6019); a session that left by choice, or another joined one, is never nudged."""
-        waiting = [m for m in rows if m["sender"] != AGENT and m["kind"] == "msg" and urgent(m)]
+        waiting = [m for m in rows if m["sender"] != AGENT and m["kind"] == "msg" and urgent(m, self.all_user_messages)]
         if self.nudged or not waiting:
             return
         try:
-            if membership.status(AGENT)["session"] is not None:
-                return
+            state = membership.status(AGENT)
+            if state["session"] is not None or state["delivery_paused"]:
+                return                              # chosen already, or paused: nothing goes out, nudge included
         except Exception:
             return
         self.nudged = True
@@ -519,8 +575,14 @@ class Channel(StdioServer):
         except Exception as error:
             log(f"delivery test not read: {error}")
             return
-        if probe is None or not self.still_joined():   # the same check as a delivery, at the moment of sending
-            return                                     # (Codex, #6113)
+        if probe is None:
+            return
+        if not self.can_send():                        # the same check as a delivery, at the moment of sending
+            try:                                       # A pause since the reservation too: nothing was
+                delivery_probe.unreserve(self.session, self.revision, probe)   # written, so it is queued again
+            except Exception as error:
+                log(f"delivery test not put back: {error}")
+            return
         try:
             self.send({"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": {
                 "content": f"AGI delivery test: the person is checking that messages reach you. Call chat_confirm_delivery with "
@@ -528,6 +590,15 @@ class Channel(StdioServer):
                 "meta": {"delivery_test": probe}}})
         except Exception as error:
             log(f"delivery test not sent: {error}")
+
+    def can_send(self):
+        """At the moment of sending a delivery test: still the joined session, and not paused. (The reservation itself
+        refuses a pause atomically: delivery_probe.take_pending.) Unreadable settings send nothing."""
+        try:
+            return self.still_joined() and not membership.delivery_paused(AGENT)
+        except Exception as error:
+            log(f"delivery settings not read: {error}")
+            return False
 
     def still_joined(self):
         """At the moment of sending: the same membership the batch was prepared under."""
