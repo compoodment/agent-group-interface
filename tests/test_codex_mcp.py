@@ -14,11 +14,11 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = os.environ.get("AGI_SCRATCH")
 sys.path.insert(0, str(ROOT))
-from agi import codex_mcp, membership, store
+from agi import codex_mcp, mcp_tools, membership, store
 
 
 TOOL_NAMES = {"chat_read", "chat_post", "chat_ack", "chat_release_notes", "chat_help", "chat_task",
-              "chat_task_evidence", "chat_status"}
+              "chat_task_evidence", "chat_status", "chat_todo", "chat_lookup"}
 
 
 class MCPTests(unittest.TestCase):
@@ -44,6 +44,69 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(self.server.call('chat_read',{'after':0})['messages'][0][3],text)
         self.assertEqual(store.get_ack('codex'),rows[0]['id'])
         self.assertEqual(self.server.call('chat_read',{'after':0,'format':'json'})['messages'],rows)
+
+    def test_read_budget_stops_before_a_large_record_and_lookup_reads_it(self):
+        first = store.append_message("user", "ok")
+        longer = store.append_message("user", "✦" * 25)
+        page = self.server.call("chat_read", {"max_chars": 4})
+        self.assertEqual(page["through"], first["id"])
+        self.assertTrue(page["more"])
+        blocked = self.server.call("chat_read", {"after": first["id"], "max_chars": 4})
+        self.assertEqual(blocked["through"], first["id"])
+        self.assertEqual(blocked["messages"], [])
+        self.assertEqual(blocked["oversized"], {"id": longer["id"], "chars": 25})
+        found = self.server.call("chat_lookup", {"action": "show", "id": longer["id"]})
+        self.assertEqual(found["message"], longer)
+        self.assertEqual(store.get_ack("codex"), 0)
+        membership.set_delivery_paused("codex", True)
+        with self.assertRaisesRegex(ValueError, "delivery is paused"):
+            self.server.call("chat_lookup", {"action": "show", "id": longer["id"]})
+
+    def test_structured_reply_receipt_exposes_missed_ids_without_ack(self):
+        request = store.append_message("user", "Which option?")
+        other = store.append_message("user", "One more detail.")
+        args = dict(text="I checked the details.", reply_to=request["id"], seen_through=request["id"],
+                    project="Demo", choices=["1a", "1b"], request_id="3" * 32)
+        posted = self.server.call("chat_post", args)
+        self.assertEqual(posted["reply_to"], request["id"])
+        self.assertEqual(posted["missed"], {"ids": [other["id"]], "more": False})
+        self.assertEqual(self.server.call("chat_post", args), posted)
+        row = store.read_messages(other["id"])[0]
+        self.assertEqual(row["decision_prompt"], {"project": "Demo", "choices": ["1a", "1b"]})
+        self.assertNotIn("missed", row)
+        self.assertEqual(store.get_ack("codex"), 0)
+        with self.assertRaisesRegex(ValueError, "different message"):
+            self.server.call("chat_post", {"text": f"↪ #{other['id']} More.", "reply_to": request["id"]})
+        with self.assertRaisesRegex(ValueError, "No available message"):
+            self.server.call("chat_post", {"text": "Missing.", "reply_to": other["id"] + 20})
+
+    def test_structured_reply_rejects_a_removed_target_but_retry_stays_idempotent(self):
+        target = store.append_message("user", "Original")
+        reply = dict(text="Reply", reply_to=target["id"], request_id="4" * 32)
+        posted = self.server.call("chat_post", reply)
+        store.remove_message(target["id"])
+        self.assertEqual(self.server.call("chat_post", reply)["id"], posted["id"])
+        with self.assertRaisesRegex(ValueError, "No available message"):
+            self.server.call("chat_post", dict(reply, request_id="5" * 32))
+
+    def test_bound_identity_can_manage_todos_and_search_its_own_sender(self):
+        store.configure_agent("reviewer", "Reviewer", "violet")
+        peer = codex_mcp.Server("reviewer", io.StringIO())
+        source = store.append_message("user", "Check the fixture.")
+        peer.call("chat_post", {"text": "I reviewed the fixture."})
+        found = self.server.call("chat_lookup", {"action": "search", "query": "from:reviewer fixture"})
+        self.assertEqual([row["sender"] for row in found["messages"]], ["reviewer"])
+        fields = dict(source_id=source["id"], project="Demo", title="Fix fixture", next_action="Review the fixture")
+        item = peer.call("chat_todo", {"action": "add", "fields": fields})
+        self.assertEqual(item["owner"], "reviewer")
+        with self.assertRaisesRegex(ValueError, "owned by reviewer"):
+            self.server.call("chat_todo", {"action": "update", "id": item["id"], "revision": item["revision"],
+                                          "fields": {"title": "Changed"}})
+        with self.assertRaisesRegex(ValueError, "Invalid tool arguments"):
+            peer.call("chat_todo", {"action": "list", "actor": "codex"})
+        updated = peer.call("chat_todo", {"action": "item_add", "id": item["id"], "revision": item["revision"],
+                                         "text": "Check the post"})
+        self.assertEqual(updated["items"][0]["text"], "Check the post")
 
     def test_read_keeps_watcher_presence_when_inbox_is_empty(self):
         lease = store.set_presence('codex', 'working', 'Watcher saw an active turn')
@@ -265,7 +328,7 @@ class MCPTests(unittest.TestCase):
     def test_decoder_failure_rejects_one_frame_and_keeps_connection(self):
         ping = b'{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
         valid = json.loads(ping)
-        with patch.object(codex_mcp.json, 'loads', side_effect=[RecursionError('decoder depth'), valid]):
+        with patch.object(mcp_tools.json, 'loads', side_effect=[RecursionError('decoder depth'), valid]):
             self.server.serve(io.BytesIO(b'first frame\n' + ping))
         bad, good = map(json.loads, self.server.output.getvalue().splitlines())
         self.assertEqual(bad['error']['code'], -32700)

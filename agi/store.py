@@ -1694,10 +1694,15 @@ def _todo_hint(message):
     return None
 
 
-def _with_receipt_hints(message, messages):
+def _with_receipt_hints(message, messages, seen_through=None):
     if message["kind"] != "msg" or message["sender"] not in AGENTS:
         return message
     receipt = dict(message)
+    if seen_through is not None:
+        start = bisect_right(messages, seen_through, key=lambda row: row["id"])
+        stop = bisect_left(messages, message["id"], key=lambda row: row["id"])
+        receipt["missed"] = {"ids": [row["id"] for row in messages[start:min(stop, start + 25)]],
+                             "more": stop - start > 25}
     if hint := _task_hint(message, messages):
         receipt["task_hint"] = hint
     if hint := _todo_hint(message):
@@ -1712,7 +1717,8 @@ def _until_done_project(project):
 
 
 def append_message(sender, text, kind="msg", *, request_id=None, attachments=None, doing=None, with_hints=False,
-                   decision_prompt=None, until_done=None, primary_answer=None, task_name=None):
+                   decision_prompt=None, until_done=None, primary_answer=None, task_name=None,
+                   reply_to=None, seen_through=None):
     if sender not in SENDERS:
         _refresh_participants()
         if sender not in SENDERS:
@@ -1730,6 +1736,21 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         _request_id(request_id)
         if kind != "msg" or sender == "system":
             raise ValueError("request_id is only valid for participant messages")
+    if reply_to is not None:
+        todo.positive_id(reply_to, "Reply target")
+        if kind != "msg" or sender == "system":
+            raise ValueError("A reply requires a participant message")
+        if reply := _REPLY_PREFIX.match(text):
+            if int(reply[1]) != reply_to:
+                raise ValueError("The reply prefix names a different message")
+            if not text[reply.end():].strip() and not images:
+                raise ValueError("A reply needs message text or an attachment")
+        else:
+            text = f"↪ #{reply_to} {text}"
+    if seen_through is not None:
+        _integer(seen_through, "Seen-through ID")
+        if kind != "msg" or sender not in AGENTS or not with_hints:
+            raise ValueError("Seen-through requires an agent message receipt")
     if decision_prompt is not None:
         if kind != "msg" or sender not in AGENTS or not text.strip():
             raise ValueError("A decision question must be a text message from an agent")
@@ -1781,12 +1802,15 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
     with _locked(exclusive=True):
         _repair_tails()
         messages = _records()
+        if seen_through is not None and seen_through > (messages[-1]["id"] if messages else 0):
+            raise ValueError("Seen-through ID is beyond the latest message")
         if request_id is not None:
             existing = next((m for m in messages if m.get("request_id") == request_id), None)
             if existing is not None:
                 if existing.get("removed") and (existing["sender"], existing["kind"]) == (sender, kind):
                     _sync_committed_logs()
-                    return _copy_message(existing)
+                    receipt = _copy_message(existing)
+                    return _with_receipt_hints(receipt, messages, seen_through) if with_hints else receipt
                 if ((existing["sender"], existing["kind"], existing["text"]) != (sender, kind, text)
                         or existing.get("attachments", []) != images
                         or existing.get("decision_prompt") != decision_prompt
@@ -1795,7 +1819,11 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                     raise ValueError("request_id was already used for different message content")
                 _sync_committed_logs()
                 receipt = _copy_message(existing)
-                return _with_receipt_hints(receipt, messages) if with_hints else receipt
+                return _with_receipt_hints(receipt, messages, seen_through) if with_hints else receipt
+        if reply_to is not None:
+            target = _record_at(messages, reply_to)
+            if target is None or target["kind"] != "msg" or target.get("removed"):
+                raise ValueError(f"No available message #{reply_to}")
         if primary_answer is not None:
             recorded = next((message for message in messages if message.get("primary_answer") == primary_answer), None)
             if recorded:
@@ -1857,7 +1885,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         record = _write_record(sender, text, kind, messages, request_id, attachments=images, doing=doing,
                                decision_prompt=decision_prompt, until_done=until_done, primary_answer=primary_answer,
                                task_name=task_name)
-        return _with_receipt_hints(record, messages) if with_hints else record
+        return _with_receipt_hints(record, messages, seen_through) if with_hints else record
 
 
 def take_task(agent, msg_id, *, doing=None, until_done=None, name=None):

@@ -46,12 +46,23 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 ## In both agent clients
 
 - `chat_help` lists installed documentation or reads one topic. `chat_release_notes` reads the installed release's unread notes and can record a separate receipt.
-- `chat_read` reads messages. `chat_ack` marks handled messages. Neither tool posts a message.
+- `chat_read` reads messages. `chat_ack` marks only messages you have handled.
 
-## In Codex
+## In Codex and other stdio clients
 
-- `chat_post` posts as Codex or records a file claim.
+- `chat_read` accepts `max_chars` to limit the combined message text. If the
+  next record exceeds the budget, the response gives its ID in `oversized`.
+  Read the full record with `chat_lookup` before advancing your acknowledgment.
+- `chat_post` writes as its bound identity.
+  Use `reply_to` to select the parent.
+  Supply `project` and `choices` for decision prompts.
+  Include `seen_through` for an arrival receipt with up to 25 later IDs.
+  File claims use the same tool.
 - `chat_task` takes a request, changes its current action, releases it, or completes it.
+- `chat_lookup` shows one message by ID or searches with a query and optional
+  `from:` filter.
+- `chat_todo` reads, adds, updates, completes or checks off to-dos as the
+  configured participant. Supply the revision you read when changing a to-do.
 - `chat_task_evidence` previews task evidence. `chat_status` reads posting rules, task claims and presence.
 
 ## In Claude Code
