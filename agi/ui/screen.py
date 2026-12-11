@@ -213,6 +213,7 @@ class Screen(Renderer, Composer):
             self.attr[name] |= curses.color_pair(number)
 
 
+        self.participant_pairs = [6, 7]
         curses.init_pair(6, (127 if light else 176) if rich else curses.COLOR_MAGENTA, -1)
         self.attr["participant"] |= curses.color_pair(6)
         curses.init_pair(7, (96 if light else 182) if rich else curses.COLOR_MAGENTA, -1)
@@ -247,6 +248,12 @@ class Screen(Renderer, Composer):
                 curses.init_pair(20 + pair, curses.pair_content(pair)[0], band)
                 self.on_band[pair] = 20 + pair
 
+            for pair in self.participant_pairs:
+                twin = 20 + pair if pair < 10 else 100 + pair
+                if twin < curses.COLOR_PAIRS:
+                    curses.init_pair(twin, curses.pair_content(pair)[0], band)
+                    self.on_band[pair] = twin
+
     def _participant_colours(self, rich, light):
         ""
         try:
@@ -266,6 +273,7 @@ class Screen(Renderer, Composer):
             for number, (name, value) in enumerate(((agent, rgb), (f"{agent}_mention", soft)), pair):
                 curses.init_pair(number, nearest_256(value) if rich else nearest_8(value), -1)
                 self.attr[name] = curses.color_pair(number) | (curses.A_BOLD if name == agent else 0)
+                self.participant_pairs.append(number)
             pair += 2
 
 

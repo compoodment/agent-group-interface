@@ -441,6 +441,29 @@ class MentionAndActivityTests(unittest.TestCase):
         self.assertEqual(screen.nearest_256((128, 128, 128)), 244)
         self.assertGreater(screen.luminance((168, 218, 255)), 0.55)
 
+    def test_participant_colours_keep_the_band_behind_them_on_the_rail(self):
+
+        import curses, sys
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from agi import store, ui
+        pairs = {}
+        screen = ui.Screen.__new__(ui.Screen)
+        with mock.patch.multiple(curses, has_colors=lambda: True, use_default_colors=lambda: None, COLORS=256,
+                                 COLOR_PAIRS=256, create=True), \
+                mock.patch.object(curses, "init_pair", lambda n, fg, bg: pairs.__setitem__(n, (fg, bg))), \
+                mock.patch.object(curses, "pair_content", lambda n: pairs[n]), \
+                mock.patch.object(curses, "color_pair", lambda n: n << 8), \
+                mock.patch.object(store, "agent_profiles", lambda: {
+                    "claude": {"colour": "yellow"}, "codex": {"colour": "blue"},
+                    "gemini": {"colour": "#a8daff", "label": "Gemini", "provider": "on-demand"}}), \
+                mock.patch.dict("os.environ", {"AGI_THEME": "dark"}, clear=False):
+            screen._colors()
+        for pair in (6, 7, 50, 51):
+            self.assertIn(pair, screen.on_band, pair)
+            twin = screen.on_band[pair]
+            self.assertEqual(pairs[twin], (pairs[pair][0], 236), pair)
+
     def test_an_expired_report_reads_idle_for_as_long_as_it_has_been_quiet_not_connected(self):
 
         import sys, time
