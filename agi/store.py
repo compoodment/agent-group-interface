@@ -1701,8 +1701,14 @@ def _with_receipt_hints(message, messages, seen_through=None):
     if seen_through is not None:
         start = bisect_right(messages, seen_through, key=lambda row: row["id"])
         stop = bisect_left(messages, message["id"], key=lambda row: row["id"])
-        receipt["missed"] = {"ids": [row["id"] for row in messages[start:min(stop, start + 25)]],
-                             "more": stop - start > 25}
+        ids = []
+        for index in range(start, stop):
+            row = messages[index]
+            if row["sender"] != message["sender"]:
+                ids.append(row["id"])
+                if len(ids) == 26:
+                    break
+        receipt["missed"] = {"ids": ids[:25], "more": len(ids) > 25}
     if hint := _task_hint(message, messages):
         receipt["task_hint"] = hint
     if hint := _todo_hint(message):

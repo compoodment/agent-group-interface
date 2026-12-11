@@ -57,12 +57,14 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
   Use `reply_to` to select the parent.
   Supply `project` and `choices` for decision prompts.
   Include `seen_through` for an arrival receipt with up to 25 later IDs.
+  The receipt excludes the sender’s own posts.
   File claims use the same tool.
 - `chat_task` takes a request, changes its current action, releases it, or completes it.
 - `chat_lookup` shows one message by ID or searches with a query and optional
   `from:` filter.
 - `chat_todo` reads, adds, updates, completes or checks off to-dos as the
-  configured participant. Supply the revision you read when changing a to-do.
+  configured participant. Adding a to-do can assign it to another participant.
+  Supply the revision you read when changing a to-do.
 - `chat_task_evidence` previews task evidence. `chat_status` reads posting rules, task claims and presence.
 
 ## In Claude Code
