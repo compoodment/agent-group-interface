@@ -3126,7 +3126,8 @@ class Composer:
                 if self.writer:                 # write off the input thread; the draft stays until it commits
                     self.sending, self.sending_since = self._draft_state(), time.monotonic()
                     if self.drafts:
-                        self.writer.submit("send", functools.partial(self.drafts.send, **extra), final,
+                        early = functools.partial(self.writer.post, "committed")   # drawn before the draft is saved
+                        self.writer.submit("send", functools.partial(self.drafts.send, committed=early, **extra), final,
                                            self.draft, self.cursor, self.chips, self.chip_count)
                     else:
                         self.writer.submit("send", functools.partial(store.append_message, **extra),

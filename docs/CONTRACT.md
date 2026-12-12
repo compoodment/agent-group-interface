@@ -563,6 +563,11 @@ selection of `command-v1` with a saved session ID.
   remains available. Draft saves are not queued behind an in-flight send, avoiding ghost drafts.
 - Send completion clears the draft only after success. Save/send failures preserve retryable text. Marker
   completion is handled separately and never clears the composer. Background completion wakes the UI.
+- A successful send hands its committed record to the screen with the writer's result, so your own message is
+  drawn at once, without a store read or the watcher. The record is inserted only when its id is the screen's
+  `last_id + 1`; if another message landed first, the normal background refresh reads everything after
+  `last_id` in order and shows both, so `last_id` never passes a record the screen has not seen. A later
+  delivery of the same id is dropped and leaves the read marker and the "new" rule alone.
 - Normal quit queues any dirty draft and final marker, waits visibly for completion, and cancels closing
   if saving fails. A further Ctrl+C explicitly forces exit. Signals also force exit without disk writes.
 - Forced exit prints full unsaved text, expanding paste chips, if persistence is not known to have completed.

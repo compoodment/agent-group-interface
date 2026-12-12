@@ -324,8 +324,9 @@ class DraftSession:
             self._last_payload = payload
             self.restored = None
 
-    def send(self, text, draft, cursor, chips=None, chip_count=0, *, attachments=None):
-        """Journal the intent before append; a committed retry never becomes a second message."""
+    def send(self, text, draft, cursor, chips=None, chip_count=0, *, attachments=None, committed=None):
+        """Journal the intent before append; a committed retry never becomes a second message. `committed`, if
+        given, is called with the record as soon as it is durable, before the cleared draft is saved."""
         payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)
         images = payload.get('attachments', [])
         if not isinstance(text, str) or (not text.strip() and not images):
@@ -345,6 +346,8 @@ class DraftSession:
             store._atomic_json(self.path, record)
             self._pending, self._last_payload, self.restored = pending, payload, None
             message = store.append_message(store.USER, text, request_id=pending['request_id'], attachments=images)
+            if committed is not None:
+                committed(message)
             try:
                 self.save('', 0)
             except OSError:

@@ -82,6 +82,14 @@ class Writer(threading.Thread):
     def submit(self, kind, function, *args):
         self.jobs.put((kind, function, args))
 
+    def post(self, kind, result):
+        """Hand a result to the screen before the running job has finished (a send's record, once it is durable)."""
+        self.done.put((kind, result, None))
+        try:
+            os.write(self.wake_fd, b"w")
+        except BlockingIOError:
+            pass
+
     def run(self):
         while True:
             kind, function, args = self.jobs.get()
@@ -682,6 +690,13 @@ class Screen(Renderer, Composer):
             changed = True
             if kind in ("seen", "position"):   # read marker and reading position are convenience saves
                 continue
+            if kind == "committed":         # the send is durable; the cleared draft is still being saved
+                try:
+                    if not self._take_receipt(result):
+                        self.refresh_data()
+                except (ValueError, OSError) as error:
+                    self.note(f"Store error: {error}", "error")
+                continue
             if kind == "todo-next":
                 self.next_todo_result(result, error)
                 continue
@@ -727,11 +742,28 @@ class Screen(Renderer, Composer):
             self.saved_state = self._draft_state()  # the send cleared the saved draft; your place in the chat stays
             self.notes = [n for n in self.notes if n[1] != "error"]
             try:
-                self.refresh_data()
+                if not self._take_receipt(result):
+                    self.refresh_data()     # a gap before it, or no usable receipt: the normal read fills it
             except (ValueError, OSError) as error:
                 self.note(f"Sent · the screen couldn't refresh yet: {error}", "error", sticky=True)
             self._replay_typed_ahead()
         return changed
+
+    def _take_receipt(self, receipt):
+        """Show your own send the moment it is durable, from the writer's result, without waiting for a store
+        read. True when the record is on screen. It is inserted only when it is the very next id: if another
+        message landed first the screen has not seen it, so the record is left to the refresh that reads
+        everything after `last_id` in order, and `last_id` never jumps past an unseen record. A record the
+        watcher already delivered is skipped, so a late delivery shows no second row."""
+        number = receipt.get("id") if isinstance(receipt, dict) else None
+        if not isinstance(number, int) or not (self.loaded or not self.background_reads):
+            return False                    # the first read is still coming and will include it
+        if number <= self.last_id:
+            return True
+        if number != self.last_id + 1:
+            return False
+        self._apply_new([dict(receipt)], False)
+        return True
 
     def _keep_typed_ahead(self):
         """After a failed send, what was typed meanwhile joins the draft as text, an Enter as a new line, so
