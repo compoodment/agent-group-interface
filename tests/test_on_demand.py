@@ -142,6 +142,25 @@ class ParticipantTests(unittest.TestCase):
         self.assertEqual(len([m for m in store.read_messages(request["id"])
                               if "could not complete its wake" in m["text"]]), 1)
 
+    def test_unexpected_adapter_exception_keeps_watcher_running(self):
+        self.participant._save(dict(
+            enabled=True, conversation=CONVERSATION, workspace=self.directory.name, model=None,
+            adapter="command", executable="missing", timeout=1, sandbox=None, tools=[],
+            floor=0, attempted=0, status="stopped", error="",
+        ))
+        request = store.append_message("user", "@reviewer Please check the fixture")
+        with (patch.object(store, "wait_for_change", side_effect=lambda *args, **kwargs: membership.leave("reviewer")) as idle,
+              patch.object(on_demand.ADAPTERS["command"], "run_turn", side_effect=KeyError("vendor data")),
+              patch.object(on_demand.traceback, "print_exc") as local_log):
+            self.participant.watch()
+        idle.assert_called_once()
+        local_log.assert_called_once()
+        self.assertIn("KeyError", self.participant.status()["error"])
+        notice = store.read_messages(request["id"])[-1]["text"]
+        self.assertIn("KeyError", notice)
+        self.assertNotIn("vendor data", notice)
+        self.assertEqual(store.get_ack("reviewer"), 0)
+
     def test_timeout_is_visible_once_and_recovery_is_visible(self):
         workspace = Path(self.directory.name)
         executable = workspace / "adapter"
