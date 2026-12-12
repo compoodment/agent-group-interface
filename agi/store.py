@@ -356,7 +356,7 @@ def _read_file(path, messages, offset, line_number):
             record = _parse_record(line, f"{path.name}:{line_number}")
 
 
-            record["sender"] = _SHARED_HEADER_VALUES[record["sender"]]
+            record["sender"] = _SHARED_HEADER_VALUES.get(record["sender"], record["sender"])
             record["kind"] = _SHARED_HEADER_VALUES[record["kind"]]
             messages.append({_SHARED_FIELD_NAMES.get(key, key): value for key, value in record.items()})
             offset += len(line)
@@ -418,7 +418,7 @@ def _todo_check_entries(record):
 def _check_notice_prefix(check, message_id):
     if isinstance(check, dict) and "checks" in check:
         receipts = check["checks"]
-        if (check.keys() != {"recipient", "checks"} or check["recipient"] not in todo.participants()
+        if (check.keys() != {"recipient", "checks"} or not todo.historical_participant(check["recipient"])
                 or not isinstance(receipts, list) or not receipts):
             raise ValueError("Invalid resumed to-do checks")
         for receipt in receipts:
@@ -436,11 +436,15 @@ def _resume_digest_header(recipient, count):
     return f"@{recipient} {count} {label} due after resume.\n"
 
 
+def _historical_sender(sender):
+    return sender in (USER, ADMIN, "system") or participant_registry.valid_id(sender)
+
+
 def _parse_record(line, location):
     try:
         message = json.loads(line)
         if (not isinstance(message, dict) or type(message.get("id")) is not int
-                or message["id"] < 1 or message.get("sender") not in SENDERS
+                or message["id"] < 1 or not _historical_sender(message.get("sender"))
                 or message.get("kind") not in KINDS
                 or not isinstance(message.get("ts"), str)
                 or not isinstance(message.get("text"), str)):
@@ -469,7 +473,7 @@ def _parse_record(line, location):
                 raise ValueError("Invalid reply target")
         if "primary_answer" in message:
             todo.positive_id(message["primary_answer"], "Primary answer target")
-            if (message["sender"] not in AGENTS or message.get("reply_to") != message["primary_answer"]):
+            if (not participant_registry.valid_id(message["sender"]) or message.get("reply_to") != message["primary_answer"]):
                 raise ValueError("A primary answer must be an agent reply to its request")
         if "request_id" in message:
             _request_id(message["request_id"])
@@ -480,33 +484,33 @@ def _parse_record(line, location):
                 raise ValueError("Attachments require a participant message")
         if "done" in message:
             if (message.get("done") is not True or message["kind"] != "release"
-                    or message["sender"] not in AGENTS or not TASK_KEY.fullmatch(message["text"])):
+                    or not participant_registry.valid_id(message["sender"]) or not TASK_KEY.fullmatch(message["text"])):
                 raise ValueError("Completion requires an agent task release")
             if "result" in message and (not isinstance(message["result"], str) or not message["result"].strip()):
                 raise ValueError("Task result must contain text")
         if "check" in message or "skills" in message:
-            if (message["kind"] != "release" or message["sender"] not in AGENTS
+            if (message["kind"] != "release" or not participant_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"])):
                 raise ValueError("Evidence requires an agent task release")
             _task_evidence(message.get("result"), message.get("check"), message.get("skills"))
         if "note" in message:
-            if (message["kind"] != "release" or message["sender"] not in AGENTS
+            if (message["kind"] != "release" or not participant_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"]) or "done" in message
                     or not isinstance(message["note"], str) or not message["note"].strip()
                     or len(message["note"]) > MAX_HANDOFF_NOTE_CHARS):
                 raise ValueError("Handoff note requires an agent task release and must contain text")
         if "doing" in message:
-            if (message["kind"] != "claim" or message["sender"] not in AGENTS
+            if (message["kind"] != "claim" or not participant_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"])):
                 raise ValueError("Current action requires an agent task claim")
             _task_doing(message["doing"])
         if "task_name" in message:
-            if (message["kind"] != "claim" or message["sender"] not in AGENTS
+            if (message["kind"] != "claim" or not participant_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"]) or message.get("doing_update")
                     or todo.short_name(message["task_name"]) != message["task_name"]):
                 raise ValueError("A task name requires an agent task claim")
         if "until_done" in message:
-            if (message["kind"] != "claim" or message["sender"] not in AGENTS
+            if (message["kind"] != "claim" or not participant_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"]) or message.get("doing_update")):
                 raise ValueError("An until-done project requires an agent task claim")
             _until_done_project(message["until_done"])
@@ -516,19 +520,19 @@ def _parse_record(line, location):
             event = message["task_revocation"]
             if (message["sender"] != "system" or message["kind"] != "system"
                     or not isinstance(event, dict) or set(event) != {"task_id", "claim_id", "owner"}
-                    or event["owner"] not in AGENTS
+                    or not participant_registry.valid_id(event["owner"])
                     or type(event["task_id"]) is not int or type(event["claim_id"]) is not int
                     or not 0 < event["task_id"] < event["claim_id"] < message["id"]):
                 raise ValueError("Invalid user task claim release")
         if "handoff_to" in message:
             target = message["handoff_to"]
-            if (message["kind"] != "release" or message["sender"] not in AGENTS
+            if (message["kind"] != "release" or not participant_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"]) or "done" in message
-                    or target not in AGENTS or target == message["sender"]):
+                    or not participant_registry.valid_id(target) or target == message["sender"]):
                 raise ValueError("Named handoff requires an open task release to the other agent")
         if "deferred_todos" in message:
             items = message["deferred_todos"]
-            if (message["kind"] != "release" or message["sender"] not in AGENTS
+            if (message["kind"] != "release" or not participant_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"]) or "done" in message or "handoff_to" in message
                     or not isinstance(items, list) or not items
                     or any(type(item) is not int or not 0 < item < message["id"] for item in items)
@@ -582,7 +586,7 @@ def _parse_record(line, location):
                 raise ValueError("Invalid task reminder delivery")
         if "todo_event" in message:
             event = message["todo_event"]
-            todo.validate_event(event)
+            todo.validate_event(event, historical=True)
             if message["kind"] != "system" or message["sender"] != "system":
                 raise ValueError("To-do events require a system record")
             asked_id = event["changes"].get("asked_id")
@@ -648,7 +652,7 @@ def _parse_record(line, location):
             if (message["kind"] != "msg" or message["sender"] != "system"
                     or not isinstance(receipt, dict)
                     or receipt.keys() not in ({"owner", "todo_id", "selection"}, {"owner", "todo_id", "todo_revision"})
-                    or receipt["owner"] not in AGENTS):
+                    or not participant_registry.valid_id(receipt["owner"])):
                 raise ValueError("Invalid idle nudge")
             explicit = "selection" in receipt
             basis = "selection" if explicit else "todo_revision"
@@ -663,7 +667,7 @@ def _parse_record(line, location):
             receipt = message["idle_triage"]
             if (message["kind"] != "msg" or message["sender"] != "system" or "idle_nudge" in message
                     or not isinstance(receipt, dict) or receipt.keys() != {"owner", "through"}
-                    or receipt["owner"] not in AGENTS):
+                    or not participant_registry.valid_id(receipt["owner"])):
                 raise ValueError("Invalid idle triage reminder")
             revision = receipt["through"]
             todo.positive_id(revision, "Idle triage revision")
@@ -674,14 +678,14 @@ def _parse_record(line, location):
             if message["kind"] != "system" or message["sender"] != "system":
                 raise ValueError("Next to-do changes require a system record")
             event = message["todo_next"]
-            todo.validate_next(event)
+            todo.validate_next(event, historical=True)
             if event["todo_id"] is not None and event["todo_id"] >= message["id"]:
                 raise ValueError("Next to-do must precede its selection record")
         if "task_helper" in message:
             event = message["task_helper"]
             if (message["kind"] != "system" or message["sender"] != "system"
                     or not isinstance(event, dict) or set(event) != {"task_id", "agent", "action", "todo_id"}
-                    or event["agent"] not in AGENTS or event["action"] not in ("join", "leave")):
+                    or not participant_registry.valid_id(event["agent"]) or event["action"] not in ("join", "leave")):
                 raise ValueError("Invalid task helper record")
             if type(event["task_id"]) is not int or not 0 < event["task_id"] < message["id"]:
                 raise ValueError("Helper task ID must precede its record")
@@ -690,7 +694,7 @@ def _parse_record(line, location):
                                         or not 0 < item_id < message["id"]):
                 raise ValueError("Invalid helper to-do ID")
         if "decision_prompt" in message:
-            if message["kind"] != "msg" or message["sender"] not in AGENTS:
+            if message["kind"] != "msg" or not participant_registry.valid_id(message["sender"]):
                 raise ValueError("A decision question must be an agent message")
             decisions.validate_prompt(message["decision_prompt"])
         return message
@@ -898,7 +902,7 @@ def _summary(messages):
                 if question is not None and not message.get("removed"):
                     body = _REPLY_PREFIX.sub("", text, count=1)
                     result["decisions"][question_id] = decisions.apply_reply(question, body, message["id"])
-            elif kind == "msg" and sender in GUARDED_SENDERS:
+            elif kind == "msg" and sender != "system":
                 result["streak"] += 1
                 result["times"].append(_timestamp(message, now))
             elif kind == "system" and sender == "system":
@@ -941,8 +945,7 @@ def _summary(messages):
                     task_id = int(text[5:])
                     _refresh_following_todos(result, task_id, message)
                     if message.get("done"):
-                        for agent in AGENTS:
-                            helpers.pop((task_id, agent), None)
+                        _clear_task_helpers(helpers, task_id)
                     elif kind == "claim":
                         helpers.pop((task_id, sender), None)
         result["times"].sort()
@@ -1019,9 +1022,15 @@ def _finish_deferred_tasks(summary, item, completion):
             continue
         event = dict(release, id=completion["id"], ts=completion["ts"], done=True, result=item["result"])
         summary["tasks"][key] = event
-        _refresh_following_todos(summary, int(key[5:]), event)
-        for agent in AGENTS:
-            summary["task_helpers"].pop((int(key[5:]), agent), None)
+        task_id = int(key[5:])
+        _refresh_following_todos(summary, task_id, event)
+        _clear_task_helpers(summary["task_helpers"], task_id)
+
+
+def _clear_task_helpers(helpers, task_id):
+    for key in tuple(helpers):
+        if key[0] == task_id:
+            del helpers[key]
 
 
 def _timestamp(message, fallback):
@@ -1124,7 +1133,7 @@ def _guard_state(messages, now=None):
         for message in reversed(messages):
             if message['id'] <= policy['start_after_id'] or (message['kind'] == 'msg' and message['sender'] == USER):
                 break
-            if message['kind'] == 'msg' and message['sender'] in GUARDED_SENDERS:
+            if message['kind'] == 'msg' and message['sender'] != 'system':
                 used += 1
             if message['sender'] == 'system' and message['text'].startswith(_GUARD_NOTICE):
                 noticed = True
@@ -1254,6 +1263,8 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
                   check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, idle_triage=None, until_done=None,
                   primary_answer=None, removal_of=None, task_name=None, todo_name=None, todo_pause=None):
+    if sender not in SENDERS:
+        raise ValueError(f"Unknown sender: {sender}")
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
     last = messages[-1]["id"] if messages else 0
@@ -1784,6 +1795,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             raise ValueError("An until-done project requires an agent task claim")
         until_done = _until_done_project(until_done)
     with _locked(exclusive=True):
+        if sender not in SENDERS:
+            raise ValueError(f"Unknown sender: {sender}")
         _repair_tails()
         messages = _records()
         if seen_through is not None and seen_through > (messages[-1]["id"] if messages else 0):
@@ -1884,11 +1897,11 @@ def take_task(agent, msg_id, *, doing=None, until_done=None, name=None):
 
 def set_task_doing(agent, msg_id, doing):
     ""
-    _agent(agent)
     todo.positive_id(msg_id, "Task ID")
     doing = _task_doing(doing)
     key = f"task:{msg_id}"
     with _locked(exclusive=True):
+        _agent(agent)
         _repair_tails()
         messages = _records()
         summary = _summary(messages)
@@ -1972,7 +1985,6 @@ def defer_task(agent, msg_id, todo_ids, *, result=None, check=None, skills=None,
 
 
 def _release_task(agent, msg_id, *, evidence, done=False, note=None, handoff_to=None, deferred_todos=None):
-    _agent(agent)
     _integer(msg_id, "task id")
     if msg_id == 0:
         raise ValueError("Task id must be positive")
@@ -1984,10 +1996,11 @@ def _release_task(agent, msg_id, *, evidence, done=False, note=None, handoff_to=
         note = note.strip()
         if len(note) > MAX_HANDOFF_NOTE_CHARS:
             raise ValueError(f"Handoff note can contain at most {MAX_HANDOFF_NOTE_CHARS} characters")
-    if handoff_to is not None and (handoff_to not in AGENTS or handoff_to == agent or done):
-        raise ValueError("A named handoff must release the request to the other agent")
     key = f"task:{msg_id}"
     with _locked(exclusive=True):
+        _agent(agent)
+        if handoff_to is not None and (handoff_to not in AGENTS or handoff_to == agent or done):
+            raise ValueError("A named handoff must release the request to the other agent")
         _repair_tails()
         messages = _records()
         summary = _summary(messages)
@@ -2012,12 +2025,12 @@ def _release_task(agent, msg_id, *, evidence, done=False, note=None, handoff_to=
 
 
 def _set_task_helper(agent, msg_id, action, todo_id=None):
-    _agent(agent)
     todo.positive_id(msg_id, "Task ID")
     if todo_id is not None:
         todo.positive_id(todo_id, "To-do ID")
     key = f"task:{msg_id}"
     with _locked(exclusive=True):
+        _agent(agent)
         _repair_tails()
         messages = _records()
         summary = _summary(messages)
@@ -2136,13 +2149,15 @@ def _write_todo(actor, item_id, revision, changes, request_id):
     name_only = item_id is not None and name is not None and not changes
     implicit_item_revision = (item_id is not None and revision is None
                               and len(changes) == 1 and next(iter(changes)) in todo.ITEM_OPS)
-    if not name_only and not implicit_item_revision:
-        todo.validate_event(event)
     if wait is not _UNCHANGED_WAIT and wait is not None:
         kind, project, target = todo.wait_target(wait)
         if kind == "gate":
             gate_reminders.validate_commit(project, target)
     with _locked(exclusive=True):
+        if actor not in todo.participants():
+            raise ValueError("To-do actor must be a registered participant or the user")
+        if not name_only and not implicit_item_revision:
+            todo.validate_event(event)
         _repair_tails()
         messages = _records()
         if request_id is not None:
@@ -2323,8 +2338,6 @@ def get_todo(todo_id):
 
 def set_next_todo(actor, todo_id=None, *, owner=None, request_id=None):
     ""
-    if actor not in todo.participants():
-        raise ValueError("To-do actor must be user, claude or codex")
     todo.validate_request_id(request_id)
     if todo_id is None:
         owner = actor if owner is None else owner
@@ -2333,6 +2346,8 @@ def set_next_todo(actor, todo_id=None, *, owner=None, request_id=None):
         if owner is not None:
             raise ValueError("Specify an owner only when clearing the next to-do")
     with _locked(exclusive=True):
+        if actor not in todo.participants():
+            raise ValueError("To-do actor must be a registered participant or the user")
         _repair_tails()
         messages = _records()
         if request_id is not None:
@@ -3565,9 +3580,9 @@ def get_ack(agent):
 
 
 def set_ack(agent, msg_id):
-    _agent(agent)
     _integer(msg_id, "message id")
     with _locked(exclusive=True):
+        _agent(agent)
         messages = _records()
         last = messages[-1]["id"] if messages else 0
         if msg_id > last:
@@ -3624,13 +3639,13 @@ def _wake_endpoint(message, agent):
 
 def woke(agent, message_id, *, first_id=None, queued_at=None):
     ""
-    _agent(agent)
     _integer(message_id, "wake position")
     first = message_id if first_id is None else _integer(first_id, "first wake message")
     stamp = time.time() if queued_at is None else queued_at
     if not 0 < first <= message_id or not _timestamp_value(stamp):
         raise ValueError("Invalid wake range or time")
     with _locked(exclusive=True):
+        _agent(agent)
         records = _records()
         end = bisect_right(records, message_id, key=lambda message: message["id"])
         message = records[end-1] if end else None
@@ -3659,17 +3674,15 @@ def _elapsed(start, end):
 
 def wake_ranges(agent):
     ""
-    _agent(agent)
     with _locked():
-        samples = _wake_samples(_cursor(agent))
+        samples = _wake_samples(_historical_cursor(agent))
     return tuple((sample["first_id"], sample["id"]) for sample in samples)
 
 
 def wake_timing(agent):
     ""
-    _agent(agent)
     with _locked():
-        cursor = _cursor(agent)
+        cursor = _historical_cursor(agent)
         samples = _wake_samples(cursor)
         records = _records()
         start = bisect_right(records, cursor["acked"], key=lambda message: message["id"])
@@ -3682,6 +3695,14 @@ def wake_timing(agent):
     recent = [dict(id=sample["id"], wake_s=_elapsed(sample["posted_at"], sample["queued_at"]),
                    ack_s=_elapsed(sample["posted_at"], sample["acked_at"])) for sample in samples]
     return dict(oldest_unacked=waiting, last=recent[-1] if recent else None, recent=recent)
+
+
+def _historical_cursor(agent):
+    if not participant_registry.valid_id(agent):
+        raise ValueError(f"Unknown agent: {agent}")
+    if agent not in AGENTS and not (CURSOR_DIR / f"{agent}.json").is_file():
+        raise ValueError(f"Unknown agent: {agent}")
+    return _cursor(agent)
 
 
 def _inotify(directories=None, *, event_mask=0x00000FCE):

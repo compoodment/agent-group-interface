@@ -29,9 +29,9 @@ def find(query, *, before=None, limit=30):
         store._integer(before, "before")
 
     with store._locked():
-        if sender is not None and sender not in store.SENDERS:
-            raise ValueError("Unknown sender. Use from: with a registered participant or system.")
         rows = store._records()
+        if sender is not None and sender not in store.SENDERS and not any(row["sender"] == sender for row in rows):
+            raise ValueError("Unknown sender. Use from: with a participant in this chat or system.")
         stop = len(rows) if before is None else bisect_right(rows, before - 1, key=lambda row: row["id"])
         found = []
         for row in reversed(rows[:stop]):
