@@ -1801,6 +1801,11 @@ class Composer:
 
     def key(self, key):
         """Handle one key. Returns False to quit."""
+        if getattr(self, "too_small", False) and key not in ("\x03", curses.KEY_RESIZE):
+            if key == curses.KEY_MOUSE and self.mouse_events:
+                self.mouse_events.popleft()     # its packet goes with it, as the masked field's does
+            return True                     # "Please enlarge the terminal": nothing acts unseen, an Enter sent a draft
+                                            # you couldn't read (#22917, T22907.1); Ctrl+C still quits
         if self.secret is not None:          # the masked field takes every key until Enter or Esc
             return self.secret_key(key)
         self.check_picker()

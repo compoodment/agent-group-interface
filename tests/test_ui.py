@@ -771,6 +771,20 @@ class SelectionTests(unittest.TestCase):
         screen.selection = ((3, last, 39), (1, first, 0))       # dragged upwards: the same text
         self.assertIn("short one", screen.selected_text())
 
+    def test_a_window_too_small_to_draw_takes_no_keys_but_ctrl_c(self):
+        # #22917, T22907.1: under 8 x 30 Enter still sent a draft nobody could see
+        screen = self.screen()
+        sent = []
+        screen.submit = lambda text: sent.append(text)
+        screen.draft, screen.cursor = "unseen", 6
+        screen.too_small = True
+        for key in ("x", "\r", "\x7f"):
+            self.assertTrue(screen.key(key))
+        self.assertEqual((screen.draft, sent), ("unseen", []))
+        screen.too_small = False
+        screen.key("!")
+        self.assertEqual(screen.draft, "unseen!")
+
     def test_a_restored_draft_keeps_the_warning_that_it_may_have_been_sent(self):
         # #22917, T22907.1: "Restored your unsent draft" replaced "Draft delivery could not be confirmed" at once
         from types import SimpleNamespace

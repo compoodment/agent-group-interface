@@ -1390,7 +1390,8 @@ class Renderer:
     def draw(self):
         self.win.erase()
         height, width = self.win.getmaxyx()
-        if height < 8 or width < 30:
+        self.too_small = height < 8 or width < 30
+        if self.too_small:
             self._put(0, 0, "Please enlarge the terminal")
             self._show()
             return
