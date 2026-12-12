@@ -89,6 +89,7 @@
 
 ### Fixed
 
+- File a timed check on a request under your configured project, or "Requests" when there are several or none, instead of always under AGI.
 - Keep a watch's findings new until the watching agent has posted, so a turn that ends early doesn't lose them.
 - Say in plain words why an agent couldn't finish its turn, for example that it ran out of time, instead of a code like "provider: exit".
 - Try an agent again later when its launcher answers busy, instead of showing an error.

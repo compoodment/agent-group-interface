@@ -1183,5 +1183,46 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(len(rows), 4)
 
 
+
+class TimeCheckProjectTests(unittest.TestCase):
+    """T24745 (Ollama, #24727): a "/todo #N 30m" check used to be filed under "AGI" on any machine. Checked through
+    the real save and list, not the helper alone (Codex, #24765)."""
+
+    def listed_project(self, setting):
+        import json
+        from unittest import mock
+        from agi import projects, store
+        from agi.ui.todo_panel import _add_check
+        with mock.patch.dict(os.environ, AGI_PROJECTS=json.dumps(setting) if setting else ""):
+            projects._load.cache_clear()
+            try:
+                request = store.append_message("user", "Please fix the thing")
+                store.take_task("codex", request["id"], doing="fixing")
+                _add_check(request["id"], None, time.time() + 1800, None, None)
+                return next(item["project"] for item in store.list_todos() if item["source_id"] == request["id"])
+            finally:
+                projects._load.cache_clear()
+
+    def project(self, ident, label):
+        return {"id": ident, "label": label, "repo": f"/x/{ident.lower()}"}
+
+    def test_no_project_or_several_file_it_under_a_neutral_heading(self):
+        self.assertEqual(self.listed_project(None), "Requests")
+        two = {"projects": [self.project("Site", "Site"), self.project("App", "App")]}
+        self.assertEqual(self.listed_project(two), "Requests")
+
+    def test_the_only_project_is_named_even_with_a_label_too_long_to_store(self):
+        self.assertEqual(self.listed_project({"projects": [self.project("Site", "Site")]}), "Site")
+        long = "L" * 81                         # projects accepts it; a to-do's project holds 80 characters
+        self.assertEqual(self.listed_project({"projects": [self.project("Site", long)]}), long)
+
+    def test_the_heading_never_reads_as_a_configured_project(self):
+        # Codex, #24765: a project with ID "Requests" and label "Help desk" took the timed checks
+        taken = {"projects": [self.project("Site", "Site"), self.project("Requests", "Help desk")]}
+        self.assertEqual(self.listed_project(taken), "Request checks")
+        all_taken = {"projects": [self.project("Requests", "a"), self.project("Request_checks", "Request checks"),
+                                  self.project("Checks", "Checks on requests")]}
+        self.assertEqual(self.listed_project(all_taken), "Requests 2")
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@ import os
 import re
 import textwrap
 import time
-from agi import gate_reminders, store, todo as todo_state
+from agi import gate_reminders, projects, store, todo as todo_state
 from agi.ui import panel_style, when
 from agi.ui.composer import _open_checks, question
 from agi.ui.text import clean, duration, parse_duration, problem, reason, text_width, wrap as text_wrap
@@ -67,6 +67,24 @@ def _one_check(request):
     return checks[0] if checks else None
 
 
+def _time_check_project(existing):
+    """A check due at a time names no repository, so its project is only where the to-do is listed (T24745, Ollama
+    #24727): the one it already has, else the chat's only configured project, else a neutral heading. Never a
+    project name written into the code."""
+    if existing is not None and existing.get("project"):
+        return existing["project"]
+    configured = projects.all_projects()
+    if len(configured) == 1:
+        return configured[0].id                # short and stored as an ID, shown as its label (Codex, #24765)
+    for heading in ("Requests", "Request checks", "Checks on requests"):
+        if projects.find(heading) is None:     # never one that reads as a configured project's ID or label
+            return heading
+    number = 2
+    while projects.find(f"Requests {number}") is not None:
+        number += 1
+    return f"Requests {number}"
+
+
 def _add_check(request, project, due_at, commit, note):
     """A to-do following request N: due at a time, or when the commit reaches main; an open one is rescheduled, not
     doubled, switching between a time and a commit (Codex, #5775). The said line, or ValueError."""
@@ -75,10 +93,10 @@ def _add_check(request, project, due_at, commit, note):
     if holder is None:
         raise ValueError(f"Nobody holds #{request} now; a check follows whoever holds it")
     wait = f"gate:{gate_reminders.project_id(project)}:{commit}" if commit else None
-    # the shown name (Artlab), as list_todos gives it back; the gate target keeps the store's key (ArtLab; Codex, #5794)
-    label = gate_reminders.display_name(gate_reminders.project_id(project)) if commit else project
-    when = f"when {commit[:7]} reaches {label} main" if commit else f"at {time.strftime('%H:%M', time.localtime(due_at))}"
     existing = _one_check(request)
+    # the shown name (Artlab), as list_todos gives it back; the gate target keeps the store's key (ArtLab; Codex, #5794)
+    label = gate_reminders.display_name(gate_reminders.project_id(project)) if commit else _time_check_project(existing)
+    when = f"when {commit[:7]} reaches {label} main" if commit else f"at {time.strftime('%H:%M', time.localtime(due_at))}"
     if existing is not None:
         changes = {}                        # only what changes: the store refuses clearing what isn't set
         if due_at != existing.get("due_at"):
@@ -549,7 +567,7 @@ class TodoPanel:
             delay = parse_duration(rest[0])
             if not delay:
                 raise ValueError(usage)
-            job = (_add_check, request, "AGI", time.time() + delay, None, rest[1] if len(rest) > 1 else None)
+            job = (_add_check, request, None, time.time() + delay, None, rest[1] if len(rest) > 1 else None)
         if self.writer:
             self.writer.submit("todo-check", *job)
             self.note("Saving the check…")
