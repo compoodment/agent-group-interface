@@ -625,17 +625,22 @@ class Screen(Renderer, Composer):
             self.note(f"Draft saving unavailable: {session}", "error")
         else:
             self.drafts = session
-            for warning in self.drafts.warnings:
+            warnings = list(self.drafts.warnings)
+            for warning in warnings:
                 self.note(warning, "error", sticky=True)
             restored = self.drafts.restored
             if restored:
                 self.draft, self.cursor = restored["draft"], restored["cursor"]
                 self.chips, self.chip_count = dict(restored["chips"]), restored["chip_count"]
                 self.images = [dict(ref) for ref in restored.get("attachments", [])]
-                self.note("Restored your unsent draft")
                 kept = without_enter(held)  # an Enter pressed before the draft was on screen sends nothing: you
-                if len(kept) < len(held):   # see the draft with what you typed after it, and press Enter again
-                    self.note("Restored your unsent draft · your Enter waited: press it again to send")
+                waited = len(kept) < len(held)    # see the draft with what you typed after it, and press Enter again
+                if warnings:                # the warning says the draft may already be in the chat: a plain
+                    self.note(" · ".join(warnings) + " · Restored your draft: it may already have been sent, so "
+                              "check the chat before pressing Enter", "error", sticky=True)   # "Restored" hid it
+                else:                       # and invited a duplicate (#22917, T22907.1)
+                    self.note("Restored your unsent draft · your Enter waited: press it again to send" if waited
+                              else "Restored your unsent draft")
                 held = kept
             self.saved_state = self._draft_state()
             unsent = self.drafts.unsent

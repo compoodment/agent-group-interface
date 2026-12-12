@@ -769,6 +769,23 @@ class SelectionTests(unittest.TestCase):
         screen.selection = ((3, last, 39), (1, first, 0))       # dragged upwards: the same text
         self.assertIn("short one", screen.selected_text())
 
+    def test_a_restored_draft_keeps_the_warning_that_it_may_have_been_sent(self):
+        # #22917, T22907.1: "Restored your unsent draft" replaced "Draft delivery could not be confirmed" at once
+        from types import SimpleNamespace
+        screen = self.screen()
+        screen.pending, screen.held = [], []
+        session = SimpleNamespace(warnings=["Draft delivery could not be confirmed; preserved (OSError)"], unsent=None,
+                                  restored={"draft": "ship it", "cursor": 7, "chips": {}, "chip_count": 0})
+        screen.drafts_opened(session)
+        self.assertEqual(screen.draft, "ship it")
+        shown = " ".join(note[0] for note in screen.notes)
+        self.assertIn("could not be confirmed", shown)
+        self.assertIn("may already have been sent", shown)
+        self.assertTrue(all(note[2] is None for note in screen.notes))         # sticky: no timer hides it
+        session.warnings = []
+        screen.drafts_opened(session)
+        self.assertEqual(screen.notes[-1][0], "Restored your unsent draft")
+
     def test_export_says_which_messages_lost_their_images(self):
         # #22905, T22907: the file is text only, and the images left it without a word
         import tempfile
