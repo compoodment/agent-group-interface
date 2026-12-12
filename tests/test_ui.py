@@ -769,6 +769,24 @@ class SelectionTests(unittest.TestCase):
         screen.selection = ((3, last, 39), (1, first, 0))       # dragged upwards: the same text
         self.assertIn("short one", screen.selected_text())
 
+    def test_export_says_which_messages_lost_their_images(self):
+        # #22905, T22907: the file is text only, and the images left it without a word
+        import tempfile
+        from unittest import mock
+        from agi import store
+        screen = self.screen()
+        messages = [dict(id=1, sender="user", kind="msg", text="look", ts="2026-12-12T10:00:00",
+                         attachments=[{"sha256": "a" * 64}, {"sha256": "b" * 64}]),
+                    dict(id=2, sender="codex", kind="msg", text="nice", ts="2026-12-12T10:01:00")]
+        folder = tempfile.mkdtemp(dir=os.environ.get("AGI_SCRATCH"))
+        with mock.patch.object(store, "read_messages", lambda after=0: messages), \
+                mock.patch.object(type(screen), "exports_folder", staticmethod(lambda: folder)):
+            path = screen.export("")
+        text = Path(path).read_text()
+        self.assertIn("*(2 images not included in this export)*", text)
+        self.assertEqual(text.count("not included"), 1)
+        self.assertEqual(screen.export_images, 2)
+
     def test_a_failed_copy_keeps_the_selection_and_a_good_one_clears_it(self):
         # #22905, T22907: a refused clipboard lost the selection, so trying again meant selecting it again
         from unittest import mock

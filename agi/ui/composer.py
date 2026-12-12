@@ -2016,11 +2016,15 @@ class Composer:
             self.note("Nothing to export in that range", "error")
             return None
         lines = [f"# AGI #{messages[0]['id']}–#{messages[-1]['id']}", ""]
+        self.export_images = 0              # the file is text: each message says what it left out (#22905, T22907)
         for message in messages:
             name = "you" if message["sender"] == store.USER else message["sender"]
             when = message["ts"][:16].replace("T", " ")
             if message["kind"] == "msg":
                 lines += [f"**#{message['id']} {name}** · {when}", "", message["text"], ""]
+                if pictures := len(message.get("attachments") or ()):
+                    self.export_images += pictures
+                    lines += [f"*({pictures} image{'s' if pictures > 1 else ''} not included in this export)*", ""]
             else:
                 lines += [f"*#{message['id']} {name} {message['kind']}: {message['text']}* · {when}", ""]
         folder = self.exports_folder()
@@ -3284,7 +3288,10 @@ class Composer:
                 if path is None:            # its note says why; the draft stays to fix (it vanished before)
                     return
                 folder = os.path.dirname(path).replace(os.path.expanduser("~"), "~", 1)
-                self.note(f"Saved {os.path.basename(path)} · in {folder}", sticky=True)   # the name survives a cut
+                left = getattr(self, "export_images", 0)
+                self.note(f"Saved {os.path.basename(path)} · in {folder}"
+                          + (f" · {left} image{'s' if left > 1 else ''} left out (text only)" if left else ""),
+                          sticky=True)   # the name survives a cut
             elif command == "/tasks":
                 self.enter_rail() if self.rail_shown else self.show_board()
             elif command == "/todo" and argument.startswith("done "):
