@@ -58,11 +58,13 @@ def _png(pixbuf):
 
 def cap_address_space(limit=ADDRESS_SPACE):
     """Lower this process's address space to `limit`, or keep a lower limit it was started under: a process may
-    not raise its hard limit, and trying failed every image under a parent capped at 800 MiB (Codex, #24212)."""
+    not raise its hard limit, and trying failed every image under a parent capped at 800 MiB (Codex, #24212). Only
+    the soft limit changes, which is the one enforced: the inherited hard limit stays, so a long-lived process
+    isn't capped for good (OpenCode, #24323). clipboard_owner._own keeps a copy of this rule."""
     import resource
-    inherited = [value for value in resource.getrlimit(resource.RLIMIT_AS) if value != resource.RLIM_INFINITY]
-    limit = min([limit, *inherited])        # the soft limit too: 640/800 must not become 800/800 (Codex, #24219)
-    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    limit = min([limit, *(value for value in (soft, hard) if value != resource.RLIM_INFINITY)])   # 640/800 stays 640
+    resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
     return limit
 
 

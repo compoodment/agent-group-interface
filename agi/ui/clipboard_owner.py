@@ -100,9 +100,9 @@ def _own(data, report, address_space):
     or the display closes."""
     import resource
     import select
-    inherited = [value for value in resource.getrlimit(resource.RLIMIT_AS) if value != resource.RLIM_INFINITY]
-    address_space = min([address_space, *inherited])   # never above a limit it was started under (#24212, #24219)
-    resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)     # pixbuf.cap_address_space's rule, kept alike by a test
+    address_space = min([address_space, *(value for value in (soft, hard) if value != resource.RLIM_INFINITY)])
+    resource.setrlimit(resource.RLIMIT_AS, (address_space, hard))     # only the soft limit: it lives long (#24323)
     if not os.environ.get("DISPLAY"):
         raise ValueError("no desktop display to copy to (DISPLAY isn't set)")
     x = _xlib()

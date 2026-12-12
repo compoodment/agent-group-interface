@@ -4069,24 +4069,28 @@ class DurationTests(unittest.TestCase):
 
 
 class AddressSpaceTests(unittest.TestCase):
-    def test_a_helper_keeps_a_lower_limit_it_was_started_under(self):
-        # Codex, #24212: raising the hard limit to 1536 MiB failed under an 800 MiB parent and dropped every image
+    def test_both_copies_lower_only_the_soft_limit_and_never_raise_one(self):
+        # Codex, #24212: raising the hard limit to 1536 MiB failed under an 800 MiB parent and dropped every image.
+        # #24219: a lower soft limit stays. OpenCode, #24323: the hard limit is kept, and the two copies agree.
         import resource
         import subprocess
-        code = ("import resource, sys; sys.path.insert(0, sys.argv[1]); from agi.ui.pixbuf import cap_address_space;"
-                " print(cap_address_space() >> 20)")
-        for soft, hard, expected in ((800, 800, "800"), (640, 800, "640")):     # the soft limit too (#24219)
-            done = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT)], capture_output=True, text=True,
-                                  preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (soft << 20, hard << 20)),
-                                  timeout=30)
-            self.assertEqual(done.stdout.strip(), expected, done.stderr)
-        owner = ("import resource, sys; sys.path.insert(0, sys.argv[1]); from agi.ui import clipboard_owner as o;"
-                 " import os; os.environ.pop('DISPLAY', None)\ntry: o._own(b'', None, 1536 << 20)\nexcept ValueError: pass"
-                 "\nprint(resource.getrlimit(resource.RLIMIT_AS)[0] >> 20)")
-        done = subprocess.run([sys.executable, "-I", "-c", owner, str(ROOT)], capture_output=True, text=True,
-                              preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (640 << 20, 800 << 20)),
-                              timeout=30)
-        self.assertEqual(done.stdout.strip(), "640", done.stderr)     # the standalone copy follows the same rule
+        helper = ("import resource, sys; sys.path.insert(0, sys.argv[1]); from agi.ui.pixbuf import cap_address_space;"
+                  "\ncap_address_space()")
+        owner = ("import resource, sys, os; sys.path.insert(0, sys.argv[1]); from agi.ui import clipboard_owner as o;"
+                 " os.environ.pop('DISPLAY', None)\ntry: o._own(b'', None, 1536 << 20)\nexcept ValueError: pass")
+        show = "\nprint(*(v >> 20 if v != resource.RLIM_INFINITY else 'none' for v in resource.getrlimit(resource.RLIMIT_AS)))"
+        none = resource.RLIM_INFINITY
+        cases = (((800 << 20, 800 << 20), "800 800"), ((640 << 20, 800 << 20), "640 800"),
+                 ((none, none), "1536 none"), ((2048 << 20, none), "1536 none"), ((512 << 20, none), "512 none"))
+        ceiling = resource.getrlimit(resource.RLIMIT_AS)[1]
+        for inherited, expected in cases:
+            if ceiling != none and none in inherited:
+                continue                    # this run is itself capped: a child can't be started unlimited
+            for code in (helper, owner):
+                done = subprocess.run([sys.executable, "-I", "-c", code + show, str(ROOT)], capture_output=True,
+                                      text=True, timeout=30,
+                                      preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, inherited))
+                self.assertEqual(done.stdout.strip(), expected, (inherited, code[:60], done.stderr))
 
 
 class CtrlDeleteTests(unittest.TestCase):
