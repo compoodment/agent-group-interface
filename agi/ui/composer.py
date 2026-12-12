@@ -2402,8 +2402,8 @@ class Composer:
                         else f"{name}: your messages reach it only when addressed")
             else:
                 status = self.off_thread(membership.set_delivery_paused, agent, not now["delivery_paused"])
-                said = (f"{name}: delivery paused · messages wait until you turn it on" if status["delivery_paused"]
-                        else f"{name}: delivery on again")
+                said = (f"{name}: messages paused · they wait until you turn them back on" if status["delivery_paused"]
+                        else f"{name}: messages on again")
         except (OSError, ValueError) as error:
             self.panel_state.note = f"{name}: not changed · {error}"
             self.sync_panel()
@@ -2642,12 +2642,12 @@ class Composer:
             return None
         state = test.get("state")
         if state == "confirmed" and (remote or test.get("session") == member.get("session")):
-            return (f"  delivery confirmed {duration(time.time() - test['confirmed_at'])} ago", "dim")
+            return (f"  messages arrive · tested {duration(time.time() - test['confirmed_at'])} ago", "dim")
         if state in ("queued", "sent"):
-            return (f"  delivery test sent · waiting for {participants.label(agent)} to answer it", "dim")
+            return (f"  test sent · waiting for {participants.label(agent)} to answer it", "dim")
         if state in ("expired", "failed"):
-            return (f"  delivery test {state} · {participants.fix_line(agent)}", "error")
-        return (f"  delivery unverified · /who test {agent} checks it", "dim")
+            return (f"  test {state} · {participants.fix_line(agent)}", "error")
+        return (f"  not tested yet · /who test {agent} checks that messages arrive", "dim")
 
     # --- the empty chat (#6027): who's set up, read before anything is written; one command each to connect -------
     def show_setup(self, quiet=False):
@@ -2799,9 +2799,9 @@ class Composer:
         if state == "queued":
             return (f"  woken{f' for #{through}' if through else ''} · waiting for its session to handle it", "dim")
         if health.get("testing"):
-            return ("  delivery test requested · waiting for the watcher", "dim")
+            return ("  test requested · waiting for AGI to send it", "dim")
         if health.get("confirmed_at"):
-            return (f"  delivery confirmed {duration(time.time() - health['confirmed_at'])} ago", "dim")
+            return (f"  messages arrive · tested {duration(time.time() - health['confirmed_at'])} ago", "dim")
         return None
 
     def delivery_test(self, agent):
@@ -2813,7 +2813,7 @@ class Composer:
             return False
         remote = participants.provider(agent) == "ssh"     # its own connection is its binding (T23531.8)
         if (not member["joined"] and not remote) or member["delivery_paused"]:
-            self.note(f"Join {agent} and resume delivery in /who before testing.", "error")
+            self.note(f"Join {agent} and turn its messages on in /who before testing.", "error")
             return False
 
         def send():
@@ -2822,13 +2822,13 @@ class Composer:
             except (OSError, ValueError) as error:
                 self.note(f"Not tested: {error}", "error")
                 return
-            self.note(f"Delivery test requested for {participants.label(agent)} · /who shows the result")
+            self.note(f"Test sent to {participants.label(agent)} · /who shows the result")
 
-        detail = "" if participants.is_native(agent) else " A test message will appear in this room."
+        detail = "" if participants.is_native(agent) else " A test message will appear in this chat."
         if remote:
             detail += " It counts once that computer acknowledges it, within 10 minutes."
-        self.ask(f"Test delivery to {participants.label(agent)}? This uses one model turn.{detail}",
-                 send, action="Test delivery", danger=True)
+        self.ask(f"Send a test to {participants.label(agent)}? It asks the agent to respond and may use your quota.{detail}",
+                 send, action="Send test", danger=True)
         return True
 
     def show_board(self, kind="tasks", fresh=True):
@@ -3602,7 +3602,7 @@ class Composer:
                     return
             elif command == "/who" and argument.startswith("test ") and argument[5:].strip() in store.AGENTS:
                 if not participants.has_delivery_test(argument[5:].strip()):
-                    self.note(f"There is no delivery test for {participants.label(argument[5:].strip())}", "error")
+                    self.note(f"{participants.label(argument[5:].strip())} can't be sent a test", "error")
                     return
                 if not self.delivery_test(argument[5:].strip()):
                     return

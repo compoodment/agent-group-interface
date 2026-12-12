@@ -140,7 +140,7 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
                 screen = plain_screen()
                 screen.submit(f"/who test {agent}")
                 self.assertEqual(screen.confirm_focus, 0)
-                self.assertIn("uses one model turn", screen.notes[0][0])
+                self.assertIn("may use your quota", screen.notes[0][0])
                 screen.answer(False)
                 request.assert_not_called()
                 screen.submit(f"/who test {agent}")
@@ -600,7 +600,7 @@ class WhoSettingsTests(unittest.TestCase):
             screen.key(" ")
             self.assertEqual(membership.delivery_settings("gemini"),
                              {"delivery_paused": True, "all_user_messages": True})
-            self.assertIn("Gemini: delivery paused", screen.panel_state.note)
+            self.assertIn("Gemini: messages paused", screen.panel_state.note)
             screen.key("\r")
             self.assertFalse(membership.delivery_paused("gemini"))
             screen.panel_state.chosen = ("gemini", "messages")

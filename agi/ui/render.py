@@ -1716,7 +1716,7 @@ class Renderer:
         quiet = self.out_of_touch(task)
         attention = self.attr.get("error", self.attr["dim"])
         if quiet:                           # the owner went quiet: the fix where the problem is (#6043)
-            words_rows = [(fit(f"  away {quiet}: /unclaim", RAIL_WIDTH - 1), attention,
+            words_rows = [(fit(f"  quiet {quiet}: /unclaim", RAIL_WIDTH - 1), attention,
                            action)]           # the number is in the header just above; the rail is 26 wide
         elif task["state"] == "claimed" and held_over_a_day(task):   # a forgotten claim, visible to all (T4253)
             words_rows = [(fit("  held over a day", RAIL_WIDTH - 1), attention, action)]

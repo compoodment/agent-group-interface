@@ -2555,7 +2555,7 @@ class StaleClaimTests(unittest.TestCase):
         task = {"id": 800, "owner": "codex", "state": "claimed", "text": "Run the gate", "event_ts": "x"}
         screen.presence = {"codex": {"member": {"reachable": False, "last_contact": clock.time() - 41 * 60}}}
         rows = [row[0] for row in screen.rail_task(task, "codex", 2)]
-        self.assertIn("  away 41m: /unclaim", rows)
+        self.assertIn("  quiet 41m: /unclaim", rows)
         self.assertTrue(all(len(row) <= 25 for row in rows))
         screen.presence["codex"]["member"]["last_contact"] = clock.time() - 5 * 60   # 5 minutes: nothing said
         self.assertFalse(any("away" in row[0] for row in screen.rail_task(task, "codex", 2)))
@@ -2585,11 +2585,11 @@ class ConnectionRowTests(unittest.TestCase):
         screen = JoinLeaveTests.screen(self)
         screen.presence = {"claude": {"member": {"session": "s1", "joined": True, "reachable": True}}}
         with mock.patch.object(delivery_probe, "status", return_value={"state": "idle"}) as status:
-            self.assertIn("delivery unverified · /who test claude", screen.connection_row("claude")[0])
+            self.assertIn("not tested yet · /who test claude", screen.connection_row("claude")[0])
             status.assert_called_once_with("claude")
         with mock.patch.object(delivery_probe, "status",
                                return_value={"state": "confirmed", "session": "s1", "confirmed_at": clock.time() - 120}):
-            self.assertIn("delivery confirmed 2m ago", screen.connection_row("claude")[0])
+            self.assertIn("messages arrive · tested 2m ago", screen.connection_row("claude")[0])
         screen.presence["claude"]["member"].update(reachable=False, last_contact=clock.time() - 300)
         self.assertIn("connection stopped · last contact 5m ago", screen.connection_row("claude")[0])
 
