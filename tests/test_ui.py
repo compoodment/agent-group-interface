@@ -4454,8 +4454,10 @@ class ChatScreenTests(ScreenCase):
     def test_light_markdown_is_rendered(self):
         screen = self.open()
         screen.chat("say", "--from", "codex", "Run `agi show 5` **now**\n- first item\n```py\nx = 1\n```")
-        self.assertTrue(screen.until(lambda: "• first item" in screen.term.text()))
+        # A terminal read can stop after the bullet, before the code block in the same message.
+        self.assertTrue(screen.until(lambda: "x = 1" in screen.term.text() and "Copy code" in screen.term.text()))
         text = screen.term.text()
+        self.assertIn("• first item", text)
         self.assertIn("Run agi show 5 now", text)
         self.assertIn("x = 1", text)
         self.assertIn("Copy code", text)
