@@ -1,5 +1,6 @@
 """One selected, explicitly joined session per agent in a conversation."""
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -15,10 +16,15 @@ SESSION_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}")
 EMPTY = {"session": None, "joined": False, "pending": None, "revision": None}
 
 
-def _session(value):
-    if not isinstance(value, str) or not SESSION_ID.fullmatch(value):
-        raise ValueError("Invalid AGI session ID.")
-    return value
+def _session(value, *, agent=None, profiles=None):
+    if isinstance(value, str) and SESSION_ID.fullmatch(value):
+        return value
+    if agent is not None:
+        profiles = store.agent_profiles() if profiles is None else profiles
+        if profiles.get(agent, {}).get("provider") == "on-demand":
+            from agi.participant_command import conversation_id
+            return conversation_id(value)
+    raise ValueError("Invalid AGI session ID.")
 
 
 def _path():
@@ -37,14 +43,14 @@ def _validate(data, profiles):
     if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
             or not isinstance(data.get("agents"), dict) or set(data["agents"]) - profiles.keys()):
         raise ValueError("Invalid AGI session membership.")
-    for entry in data["agents"].values():
+    for agent, entry in data["agents"].items():
         if (not isinstance(entry, dict) or entry.keys() != EMPTY.keys()
                 or type(entry["joined"]) is not bool or (entry["joined"] and entry["session"] is None)
                 or (entry["pending"] is not None and entry["pending"] == entry["session"])):
             raise ValueError("Invalid AGI session membership entry.")
         for key in ("session", "pending"):
             if entry[key] is not None:
-                _session(entry[key])
+                _session(entry[key], agent=agent, profiles=profiles)
         store._request_id(entry["revision"])
     return data["agents"]
 
@@ -56,7 +62,10 @@ def detached_snapshot(data, profiles):
 
 
 def _lease_path(agent, session):
-    return store.DATA_DIR / "presence" / f"{agent}-session-{session}.json"
+    # Opaque provider IDs may contain separators. Keep the exact ID in membership
+    # and reserve a disjoint filename namespace for leases that need encoding.
+    key = session if SESSION_ID.fullmatch(session) else "~" + hashlib.sha256(session.encode()).hexdigest()
+    return store.DATA_DIR / "presence" / f"{agent}-session-{key}.json"
 
 
 def _reachable(agent, session):
@@ -144,11 +153,11 @@ def _workspaces():
         return {}
     if not isinstance(data, dict) or set(data) - store.agent_profiles().keys():
         raise ValueError("Invalid AGI session workspaces.")
-    for sessions in data.values():
+    for agent, sessions in data.items():
         if not isinstance(sessions, dict) or len(sessions) > 2:
             raise ValueError("Invalid AGI session workspaces.")
         for session, path in sessions.items():
-            _session(session)
+            _session(session, agent=agent)
             if _workspace_path(path) is None:
                 raise ValueError("Invalid AGI session workspace.")
     return data
@@ -156,7 +165,7 @@ def _workspaces():
 
 def workspace(agent, session):
     store._agent(agent)
-    return _workspaces().get(agent, {}).get(_session(session))
+    return _workspaces().get(agent, {}).get(_session(session, agent=agent))
 
 
 def _remember_workspace(agent, session, directory, keep):
@@ -176,7 +185,7 @@ def _remember_workspace(agent, session, directory, keep):
 def remember_workspace(agent, session, directory):
     """Backfill the directory of the exact client already joined to this chat."""
     store._agent(agent)
-    _session(session)
+    _session(session, agent=agent)
     with store._locked(exclusive=True):
         entry = _read().get(agent, EMPTY)
         if not entry["joined"] or entry["session"] != session or _workspace_path(directory) is None:
@@ -212,7 +221,7 @@ def resume_arguments(agent, *, session):
 
 def observe(agent, session, *, ttl=90):
     store._agent(agent)
-    _session(session)
+    _session(session, agent=agent)
     if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl <= 0:
         raise ValueError("Session presence needs a finite positive lifetime.")
     store._presence_directory()
@@ -236,7 +245,7 @@ def request_join(agent, session, *, workspace=None):
 
 def _request_join(agent, session, *, workspace=None):
     store._agent(agent)
-    _session(session)
+    _session(session, agent=agent)
     with store._locked(exclusive=True):
         agents = _read()
         entry = agents.get(agent, EMPTY)
@@ -267,7 +276,7 @@ def _resume(agent, session=None, *, expected_session=None):
             selected = entry["session"]
             pending = entry["pending"]
         else:
-            selected = _session(session)
+            selected = _session(session, agent=agent)
             if entry["pending"] != selected:
                 raise ValueError(f"The {agent} join request has changed.")
             pending = None
@@ -280,7 +289,7 @@ def _resume(agent, session=None, *, expected_session=None):
 
 def decline(agent, session):
     store._agent(agent)
-    _session(session)
+    _session(session, agent=agent)
     with store._locked(exclusive=True):
         agents = _read()
         entry = agents.get(agent, EMPTY)
@@ -294,14 +303,14 @@ def leave(agent, session=None):
     with store._locked(exclusive=True):
         agents = _read()
         entry = agents.get(agent, EMPTY)
-        if session is not None and _session(session) != entry["session"]:
+        if session is not None and _session(session, agent=agent) != entry["session"]:
             raise ValueError(f"This {agent} session is not the joined one.")
         return _change(agents, agent, entry, joined=False, pending=None)
 
 
 def can_deliver(agent, session, *, revision=None):
     store._agent(agent)
-    _session(session)
+    _session(session, agent=agent)
     entry = _read().get(agent, EMPTY)
     return (entry["joined"] and entry["session"] == session
             and (revision is None or entry["revision"] == revision))
