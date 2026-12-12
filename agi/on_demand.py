@@ -162,8 +162,9 @@ class Participant:
             return state.get("model") or "provider default"
         return None
 
-    def displayed_access(self):
-        """The /who line for its access preset, or None before it has a session (a read, never a write)."""
+    def displayed_access(self, brief=False):
+        """The /who line for its access preset (`brief`: the few words of its one-line row), or None before it has
+        a session (a read, never a write)."""
         path = store.DATA_DIR / "bridge" / f"participant-{self.agent}.json"
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
@@ -171,9 +172,9 @@ class Participant:
             return None
         if not state.get("adapter"):
             return None
-        return access_module.describe(state.get("access", access_module.DEFAULT), state["adapter"],
-                                      state.get("executable"), state.get("access_verified"),
-                                      state.get("access_by_adapter", False))
+        return (access_module.short if brief else access_module.describe)(
+            state.get("access", access_module.DEFAULT), state["adapter"], state.get("executable"),
+            state.get("access_verified"), state.get("access_by_adapter", False))
 
     def models(self, *, apply=None):
         state = self._state()

@@ -77,9 +77,9 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
   `/tasks` beside the rail lists them below as well and puts the keyboard in the rail: ↑ ↓ choose, Enter opens,
   Esc goes back to typing.
 - Narrower, the row above the box says what each agent is doing.
-- Either way, only what is true: **working** (its own turn is running; its task and for how long), **waiting · #N**
-  (holds a task between turns), **idle** (reachable, nothing held), **away** or **left** (it left the chat by
-  choice; see `/leave` below).
+- Either way, only what is true: **working** (its own turn is running; its task and for how long),
+  **listening** (between turns, with its task if it holds one), **paused**, **error**, **not running** (its
+  program is off), **last seen 3h ago** (joined, but no contact since), or **not joined** (see `/leave` below).
 - A coloured dot beside your message means that agent's session received it. A check appears when the agent has
   marked it handled. `/who` shows the connection details for each agent.
 - A chat can also have an **admin** agent: an optional, restricted session that posts text only (see the
@@ -104,13 +104,11 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
   chat's location in that program's settings. If it already points to another chat, AGI shows the folder and
   asks before changing it. To add Gemini, OpenCode or another program, see
   [saved sessions](topics/commands.md#saved-sessions).
-- `/who` shows whether each agent can receive your messages and how to reconnect it.
-  For a local participant, `/who test NAME` asks before using one model turn.
-  Run `/who` again to see whether it answered.
-- In `/who`, use ↑ and ↓ to choose a participant setting and Enter to change it.
-  **Your messages** controls whether all your posts wake the participant or only mentions and replies.
-  Pause **Delivery** to hold messages until you resume. Press `c` to preview a colour.
-  Enter saves the choice, Esc cancels it, and Reset restores the default.
+- `/who` shows one line per agent: its state, its model and its access. Enter on a line opens that agent's
+  settings, and Esc goes back to the list. There, **Notify on** chooses whether all your messages wake it or only
+  mentions and replies, **Messages** pauses delivery until you turn it back on, and **Send test** asks the agent
+  to respond (it may use your quota); `/who test NAME` does the same. Model, Access and Colour change there too,
+  and `c` picks a colour from the list or the settings: Enter saves it, Esc cancels, Reset restores the default.
 - `/model` lists each agent's model. `/model NAME` lets you choose one between its turns where AGI can switch
   it, and otherwise says where it is chosen (Claude Code and Codex in their own windows).
   Choose **Reasoning effort** here if the session offers it. Changing models clears your effort choice.

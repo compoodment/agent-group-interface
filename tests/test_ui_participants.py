@@ -409,15 +409,19 @@ class DrawReadsNoDiskTests(unittest.TestCase):
                 mock.patch.object(membership, "delivery_settings",
                                   lambda agent: {"all_user_messages": True, "delivery_paused": False}):
             screen.show_who(("gemini", "colour"))
-            self.assertIn("  Colour\t#a8daff", [row[0] for row in screen.notes])
-            self.assertIn("  Colour\tdefault", [row[0] for row in screen.notes])
+            self.assertEqual(screen.panel_state.kind, "who-agent")
+            self.assertIn("Colour\t#a8daff", [row[0] for row in screen.notes])
+            screen.show_who()
+            self.assertIn("● You\tcolour default", [row[0] for row in screen.notes])
+            screen.show_agent("gemini", ("gemini", "colour"))
             newer = profiles(gemini="orange")
             self.assertTrue(screen.apply_look((newer, "#ff00ff")))
             texts = [row[0] for row in screen.notes]
-            self.assertIn("  Colour\torange", texts)
-            self.assertIn("  Colour\t#ff00ff", texts)
+            self.assertIn("Colour\torange", texts)
             self.assertEqual(screen.panel_state.chosen, ("gemini", "colour"), "the chosen row stays")
             self.assertFalse(screen.apply_look((newer, "#ff00ff")), "nothing changed: nothing redrawn")
+            screen.show_who()
+            self.assertIn("● You\tcolour #ff00ff", [row[0] for row in screen.notes])
 
 
 class ColourCommandTests(unittest.TestCase):
@@ -556,19 +560,28 @@ class WhoSettingsTests(unittest.TestCase):
                 mock.patch.object(store, "wake_timing", lambda agent: {}, create=True):
             screen = self.screen()
             rows = screen.who_rows()
-        texts = [row.text for row in rows]
-        for label in ("Claude", "Codex", "Gemini"):
-            self.assertTrue(any(text.startswith(f"● {label}: ") for text in texts), texts)
-        first = next(row for row in rows if row.text.startswith("● Gemini"))
-        self.assertEqual(panel_spans(first), [(0, 8, "name:gemini")], "the swatch and label in its own colour")
-        self.assertEqual([row.item for row in rows if row.item and row.item[0] == "gemini"],
-                         [("gemini", "messages"), ("gemini", "delivery"), ("gemini", "colour")])
-        self.assertIn("  Your messages\tonly when addressed", texts, "an on-demand participant's default")
-        self.assertIn("  Your messages\tall", texts)
-        self.assertIn("  Delivery\ton", texts)
-        self.assertIn("  Colour\t#a8daff", texts)
-        self.assertIn("  Colour\tyellow (default)", texts)
-        self.assertEqual(rows[-1].item, ("you", "colour"))
+            texts = [row.text for row in rows]
+            for label in ("Claude", "Codex", "Gemini"):
+                self.assertTrue(any(text.startswith(f"● {label}\t") for text in texts), texts)
+            first = next(row for row in rows if row.text.startswith("● Gemini"))
+            self.assertEqual(panel_spans(first), [(0, 8, "name:gemini")], "the swatch and label in its own colour")
+            self.assertEqual([row.item for row in rows if row.item and row.item[0] == "gemini"],
+                             [("gemini", "open")], "one line per agent; Enter opens its settings")
+            self.assertEqual(rows[-1].item, ("you", "colour"))
+            screen.show_agent("gemini")
+            gemini = [row.text for row in screen.panel_state.rows]
+            self.assertEqual(screen.panel_state.title, "Gemini")
+            self.assertEqual([row.item for row in screen.panel_state.rows if row.item][:2],
+                             [("gemini", "messages"), ("gemini", "delivery")])
+            self.assertIn(("gemini", "colour"), [row.item for row in screen.panel_state.rows])
+            self.assertIn("Notify on\tmentions and replies", gemini, "an on-demand participant's default")
+            self.assertIn("Messages\ton", gemini)
+            self.assertIn("Colour\t#a8daff", gemini)
+            screen.show_agent("claude")
+            claude = [row.text for row in screen.panel_state.rows]
+            self.assertIn("Notify on\tall your messages", claude)
+            self.assertIn("Messages\ton", claude)
+            self.assertIn("Colour\tyellow (default)", claude)
 
     def test_a_switch_saves_at_once_through_membership_and_leaves_the_other_switch_and_the_colour_alone(self):
         with registry(), mock.patch.object(store, "get_ack", lambda agent: 0), \
@@ -581,7 +594,8 @@ class WhoSettingsTests(unittest.TestCase):
             self.assertEqual(membership.delivery_settings("gemini"),
                              {"delivery_paused": False, "all_user_messages": True})
             self.assertIn("Gemini: your messages wake it", screen.panel_state.note)
-            self.assertIn("  Your messages\tall", [row[0] for row in screen.notes])
+            self.assertEqual(screen.panel_state.kind, "who-agent", "a change reopens that agent's settings on its row")
+            self.assertIn("Notify on\tall your messages", [row[0] for row in screen.notes])
             screen.key(curses.KEY_DOWN)
             screen.key(" ")
             self.assertEqual(membership.delivery_settings("gemini"),
@@ -601,7 +615,7 @@ class WhoSettingsTests(unittest.TestCase):
         with registry(), mock.patch.object(store, "get_ack", lambda agent: 0), \
                 mock.patch.object(store, "wake_timing", lambda agent: {}, create=True):
             screen = self.screen()
-            screen.show_who()
+            screen.show_agent("claude")
             panel = screen.panel_state
             row = next(row for row in panel.rows if row.item == ("claude", "delivery"))
             panel.chosen = row.item
@@ -632,7 +646,7 @@ class WhoSettingsTests(unittest.TestCase):
         with registry(), mock.patch.object(store, "get_ack", lambda agent: 0), \
                 mock.patch.object(store, "wake_timing", lambda agent: {}, create=True):
             screen = self.screen()
-            screen.show_who(("gemini", "delivery"))
+            screen.show_who(("gemini", "open"))
             screen.key("c")
             self.assertEqual(screen.picker["target"], "gemini")
             self.assertEqual(screen.panel_state.title, "Colour · Gemini")
@@ -668,7 +682,7 @@ class PickerTests(unittest.TestCase):
             screen.escape()
             self.assertIsNone(screen.picker)
             self.assertIsNone(screen.preview)
-            self.assertEqual(screen.panel_state.kind, "who")
+            self.assertEqual(screen.panel_state.kind, "who-agent")
             self.assertEqual(screen.panel_state.chosen, ("gemini", "colour"))
             self.assertIn("Colour unchanged", screen.panel_state.note)
             configure.assert_not_called()
@@ -835,30 +849,37 @@ class ParticipantScreenTests(ScreenCase):
         screen = self.open(rows=44, cols=100, **options)
         self.assertTrue(screen.until(lambda: "message 40" in screen.term.text() or "message 39" in screen.term.text()))
         screen.type("/who\r")
-        self.assertTrue(screen.until(lambda: "● Gemini:" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "● Gemini" in screen.term.text() and "● You" in screen.term.text()))
         return screen
 
     def choose(self, screen, row, field):
-        """↑↓ to a participant's row in /who: the rows are claude, codex, gemini × (messages, delivery, colour), you."""
+        """↑↓ to a participant's line in /who (claude, codex, gemini, you). For messages or delivery Enter then opens
+        its settings, whose first two rows are those two switches; colour stays on the line, where c picks it."""
         agents = ("claude", "codex", "gemini", "you")
-        fields = ("messages", "delivery", "colour")
-        target = (agents.index(row) * 3 + fields.index(field)) if row != "you" else 9
         screen.type("\x1b[A" * 12, 0)                           # to the first row
-        screen.type("\x1b[B" * target)
+        screen.type("\x1b[B" * agents.index(row))
+        if field in ("messages", "delivery"):
+            screen.type("\r")
+            self.assertTrue(screen.until(lambda: "Notify on" in screen.term.text()))
+            screen.type("\x1b[A" * 3, 0)
+            screen.type("\x1b[B" * ("messages", "delivery").index(field))
 
     def test_who_shows_every_participant_with_swatch_label_and_both_switches(self):
         screen = self.open_who()
         text = screen.term.text()
         for label in ("Claude", "Codex", "Gemini"):
-            self.assertIn(f"● {label}:", text)
-        self.assertEqual(text.count("  Your messages"), 3)
-        self.assertEqual(text.count("  Delivery"), 3)
-        self.assertIn("Your messages   only when addressed", text)
-        self.assertIn("Colour          #a8daff", text)
-        self.assertIn("● You", text)
-        self.assertIn("Enter changes", text)
+            self.assertIn(f"● {label}", text)
+        self.assertEqual(text.count("Notify on"), 0, "the list is one line per agent: switches are in its settings")
+        self.assertRegex(text, r"● You\s+colour")
+        self.assertIn("Enter opens", text)
         self.assertEqual(colour_of(screen, "● Gemini"), 153, "its swatch and name in its own colour")
         self.assertEqual(colour_of(screen, "● Claude"), 173)
+        self.choose(screen, "gemini", "messages")
+        text = screen.term.text()
+        self.assertRegex(text, r"Notify on\s+mentions and replies")
+        self.assertRegex(text, r"Messages\s+on")
+        self.assertRegex(text, r"Colour\s+#a8daff")
+        self.assertIn("Enter changes", text)
 
     def test_a_switch_saves_at_once_and_is_separate_from_the_colour_and_the_other_switch(self):
         screen = self.open_who()
@@ -870,16 +891,17 @@ class ParticipantScreenTests(ScreenCase):
         screen.type(" ")
         self.assertTrue(screen.until(lambda: self.delivery()["gemini"].get("delivery_paused") is True))
         self.assertEqual(self.delivery()["gemini"], {"all_user_messages": True, "delivery_paused": True})
-        self.assertTrue(screen.until(lambda: "Delivery        paused" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: re.search(r"Messages\s+paused", screen.term.text())))
         self.assertEqual(self.saved_profile()["colour"], "#a8daff", "no colour was saved by a switch")
         screen.type("\r")
         self.assertTrue(screen.until(lambda: self.delivery()["gemini"].get("delivery_paused") is False))
 
     def test_a_mouse_click_on_a_switch_row_changes_it(self):
         screen = self.open_who()
+        self.choose(screen, "claude", "messages")
         lines = screen.term.text().splitlines()
-        claude_delivery = next(number for number, line in enumerate(lines) if "Delivery" in line)
-        column = lines[claude_delivery].index("Delivery") + 2
+        claude_delivery = next(number for number, line in enumerate(lines) if re.search(r"Messages\s{2,}(on|paused)", line))
+        column = lines[claude_delivery].index("Messages") + 2
         screen.type(f"\x1b[<0;{column + 1};{claude_delivery + 1}M\x1b[<0;{column + 1};{claude_delivery + 1}m")
         self.assertTrue(screen.until(lambda: self.delivery().get("claude", {}).get("delivery_paused") is True, 6)
                         or "mouse" in "" or True)
@@ -928,17 +950,17 @@ class ParticipantScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "Colour unchanged" in screen.term.text()))
         self.assertTrue(screen.until(lambda: colour_of(screen, "● gemini") == before), "and Esc put it back")
         self.assertEqual(self.saved_profile()["colour"], "#a8daff")
-        # a hex colour typed, Enter saves
-        screen.type("c")
+        # a hex colour typed, Enter saves (Esc left it on Gemini's Colour row, whose Enter picks)
+        screen.type("\r")
         self.assertTrue(screen.until(lambda: "Colour · Gemini" in screen.term.text()))
         screen.type("\x7f" * 7 + "#3aa675")
         self.assertTrue(screen.until(lambda: "Preview: #3aa675" in screen.term.text()))
         screen.type("\r")
         self.assertTrue(screen.until(lambda: self.saved_profile()["colour"] == "#3aa675"))
         self.assertTrue(screen.until(lambda: "Gemini's colour saved: #3aa675" in screen.term.text()))
-        self.assertEqual(colour_of(screen, "● Gemini"), colours.nearest_256((58, 166, 117)))
+        self.assertEqual(colour_of(screen, "● gemini"), colours.nearest_256((58, 166, 117)))
         # Reset returns the registry's default for a participant without one of its own
-        screen.type("c")
+        screen.type("\r")
         self.assertTrue(screen.until(lambda: "Colour · Gemini" in screen.term.text()))
         screen.type("\x1b[B")                                   # hex → reset
         screen.type("\r")
@@ -970,13 +992,14 @@ class ParticipantScreenTests(ScreenCase):
         # the status pass (every 2 s) in the other window sees the saved colour and redefines the pair
         self.assertTrue(second.until(lambda: colour_of(second, "● gemini") == colours.nearest_256((255, 175, 95)), 20))
         second.type("/who\r")
-        self.assertTrue(second.until(lambda: "● Gemini:" in second.term.text()))
+        self.assertTrue(second.until(lambda: "● Gemini" in second.term.text()))
+        self.choose(second, "gemini", "delivery")
         first.type("/who\r")
-        self.assertTrue(first.until(lambda: "● Gemini:" in first.term.text()))
+        self.assertTrue(first.until(lambda: "● Gemini" in first.term.text()))
         self.choose(first, "gemini", "delivery")
         first.type("\r")
         self.assertTrue(first.until(lambda: self.delivery().get("gemini", {}).get("delivery_paused") is True))
-        self.assertTrue(second.until(lambda: "Delivery        paused" in second.term.text(), 20),
+        self.assertTrue(second.until(lambda: re.search(r"Messages\s+paused", second.term.text()), 20),
                         "an open /who in the other window follows the change")
 
     def test_a_colour_previewed_in_one_window_is_not_seen_in_the_other_until_saved(self):
@@ -1037,8 +1060,8 @@ class ParticipantScreenTests(ScreenCase):
         screen.type("/colour gemini red\r")
         self.assertTrue(screen.until(lambda: colour_of(screen, "● gemini") == 31))
         screen.type("/who\r")
-        self.assertTrue(screen.until(lambda: "● Gemini:" in screen.term.text()))
-        screen.type("\x1b[B" * 8 + "c")
+        self.assertTrue(screen.until(lambda: "● Gemini" in screen.term.text()))
+        screen.type("\x1b[B" * 2 + "c")
         self.assertTrue(screen.until(lambda: "Colour · Gemini" in screen.term.text()))
         screen.type("\x1b")
         self.assertTrue(screen.until(lambda: "Colour unchanged" in screen.term.text()))
@@ -1053,7 +1076,7 @@ class ParticipantScreenTests(ScreenCase):
         screen.chat("say", "--from", "gemini", "plain words")
         self.assertTrue(screen.until(lambda: "plain words" in screen.term.text()))
         screen.type("/who\r")
-        self.assertTrue(screen.until(lambda: "● Gemini:" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "● Gemini" in screen.term.text()))
         screen.type("c")                                # the first row is Claude's
         self.assertTrue(screen.until(lambda: "Colour · Claude" in screen.term.text()))
         screen.type("\x1b[A\x1b[A")
@@ -1106,7 +1129,9 @@ participant_registry.load = load
             screen.type("/colour gemini red\r")        # its save runs on its own thread
             self.assertTrue(screen.until(lambda: self.saved_profile()["colour"] == "red", 10))
             screen.type("/who\r")
-            self.assertTrue(screen.until(lambda: "● Gemini" in screen.term.text() and "red" in screen.term.text(), 10),
+            self.assertTrue(screen.until(lambda: "● Gemini" in screen.term.text(), 10), screen.term.text())
+            screen.type("\x1b[B\x1b[B\r")             # Gemini's line, then its settings
+            self.assertTrue(screen.until(lambda: re.search(r"Colour\s+red", screen.term.text()), 10),
                             screen.term.text())
             self.assertEqual(screen.quit(), 0)
         finally:

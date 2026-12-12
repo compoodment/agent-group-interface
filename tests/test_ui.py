@@ -421,7 +421,7 @@ class MentionAndActivityTests(unittest.TestCase):
         screen.presence["codex"]["note"] = "reviewing\nthe batch"
         self.assertIn("reviewing the batch", screen.activity(80)[1][0])
         screen.presence["claude"] = {"state": "unknown", "reachable": True}
-        self.assertEqual(screen.activity(80)[0][0], "○ claude waiting · #12")   # held task: waiting (#23547)
+        self.assertEqual(screen.activity(80)[0][0], "○ claude listening · #12")   # held task: waiting (#23547)
 
     def test_a_third_participant_draws_in_the_shared_participant_style(self):
         # #22619: a configured participant beyond claude and codex (Gemini) indexed the styles and failed the draw
@@ -485,7 +485,7 @@ class MentionAndActivityTests(unittest.TestCase):
         screen.claims = {}
         screen.attr = {"claude": 0, "codex": 0, "dim": 0}
         row = screen.activity(80)[0][0]
-        self.assertTrue(row.startswith("○ claude idle · 40"), row)
+        self.assertTrue(row.startswith("○ claude listening · 40"), row)
         self.assertNotIn("connected", row)
 
 
@@ -1301,62 +1301,115 @@ class DraftEditingTests(unittest.TestCase):
 class WhoTests(unittest.TestCase):
     """/who: a row per agent with how fast it was woken for and handled messages."""
 
-    def rows(self, timings, mode=None, state="idle", todos=None, everything=False):
-        from unittest import mock
-        from agi import store
+    def screen(self, timings, mode=None, state="idle", todos=None):
         screen = ChipTests.screen(self)
         screen.presence, screen.messages, screen.claims = {"claude": {"state": state}}, [], {}
         screen.guard = {"mode": mode, "blocked": mode in ("paused", "wait")}
         screen.todo_list = todos
-        with mock.patch.object(store, "get_ack", lambda agent: 0), \
-                mock.patch.object(store, "wake_timing", lambda agent: timings.get(agent, {}), create=True):
+        return screen
+
+    def patched(self, timings):
+        from unittest import mock
+        from agi import store
+        return (mock.patch.object(store, "get_ack", lambda agent: 0),
+                mock.patch.object(store, "wake_timing", lambda agent: timings.get(agent, {}), create=True))
+
+    def rows(self, timings, mode=None, state="idle", todos=None, everything=False):
+        """/who's list: one line per agent (T22848, 1a in #24262)."""
+        from agi import store
+        screen = self.screen(timings, mode, state, todos)
+        first, second = self.patched(timings)
+        with first, second:
             rows = screen.who()
         if everything:
             return rows
-        return {agent: next(row for row in rows if row[0].startswith(f"● {agent.capitalize()}:")) for agent in store.AGENTS}
+        return {agent: next(row for row in rows if row[0].startswith(f"● {agent.capitalize()}\t")) for agent in store.AGENTS}
+
+    def drawer(self, agent, timings=None, mode=None, state="idle", todos=None):
+        """One agent's settings, opened from its line."""
+        screen = self.screen(timings or {}, mode, state, todos)
+        first, second = self.patched(timings or {})
+        with first, second:
+            return [(row.text, row.kind) for row in screen.agent_rows(agent)]
 
     @staticmethod
     def todo(number, owner, title, is_next):
         return {"id": number, "owner": owner, "title": title, "is_next": is_next, "result": None}
 
+    def test_one_line_per_agent_in_the_settled_words(self):
+        # the user's 1a (#24262) with the glossary (#24292): state, then the model where AGI knows it (a client
+        # chooses its own, said in its settings, so the line fits beside the side panel)
+        rows = self.rows({})
+        self.assertEqual(rows["claude"], ("● Claude\tlistening", "dim"))
+        self.assertEqual(rows["codex"], ("● Codex\tnot joined", "dim"))   # never seen, no contact
+        everything = self.rows({}, everything=True)
+        self.assertEqual(len(everything), 3)                                  # two agents and you, nothing else
+        self.assertTrue(everything[-1][0].startswith("● You\tcolour "))
+
     def test_each_agent_shows_its_explicit_next_or_that_none_is_set(self):
-        # T9036 (#9101-#9102): the idle nudge wakes an agent only for its explicit Next; /who shows which, or none
+        # T9036 (#9101-#9102): the idle nudge wakes an agent only for its explicit Next; its settings show which
         todos = [self.todo(41, "claude", "Older one", False), self.todo(42, "claude", "Build the\n  thing", True),
                  self.todo(43, "codex", "Codex's own, not picked", False)]
-        rows = self.rows({}, todos=todos, everything=True)
-        self.assertEqual(rows[rows.index(self.rows({}, todos=todos)["claude"]) + 1],
-                         ("  next: T42 Build the thing", "dim"))
-        self.assertEqual(rows[rows.index(self.rows({}, todos=todos)["codex"]) + 1], ("  no next set", "dim"))
+        self.assertIn(("next: T42 Build the thing", "dim"), self.drawer("claude", todos=todos))
+        self.assertIn(("no next set", "dim"), self.drawer("codex", todos=todos))
 
     def test_someone_elses_next_is_not_an_agents_own(self):
-        rows = self.rows({}, todos=[self.todo(7, "codex", "Codex's pick", True)], everything=True)
-        self.assertEqual([text for text, _ in rows if text.startswith(("  next: ", "  no next set"))],
-                         ["  no next set", "  next: T7 Codex's pick"])           # claude first, then codex
+        todos = [self.todo(7, "codex", "Codex's pick", True)]
+        self.assertIn(("no next set", "dim"), self.drawer("claude", todos=todos))
+        self.assertIn(("next: T7 Codex's pick", "dim"), self.drawer("codex", todos=todos))
 
     def test_no_next_row_before_the_to_dos_have_loaded(self):
-        rows = self.rows({}, todos=None, everything=True)
+        rows = self.drawer("claude", todos=None)
         self.assertFalse([text for text, _ in rows if "next" in text], rows)      # unknown is not "none set"
 
-    def test_each_agent_gets_a_row_with_its_last_and_slowest_times(self):
-        rows = self.rows({"claude": {"last": {"id": 1604, "wake_s": 2, "ack_s": 40},
-                                     "recent": [{"id": 1600, "wake_s": 1, "ack_s": 180}, {"id": 1604, "ack_s": 40}]}})
-        self.assertEqual(rows["claude"], ("● Claude: idle · 0 unread · spoke not yet · #1604 queued 2s, handled 40s"
-                                          " · slowest of 2 3m", "dim"))
-        self.assertEqual(rows["codex"], ("● Codex: away · 0 unread · spoke not yet", "dim"))   # nothing recorded yet
+    def test_each_agent_gets_its_last_and_slowest_times_in_its_settings(self):
+        timings = {"claude": {"last": {"id": 1604, "wake_s": 2, "ack_s": 40},
+                              "recent": [{"id": 1600, "wake_s": 1, "ack_s": 180}, {"id": 1604, "ack_s": 40}]}}
+        self.assertEqual(self.drawer("claude", timings)[:2],
+                         [("listening · 0 unread · spoke not yet", "dim"),
+                          ("#1604 queued 2s, handled 40s · slowest of 2 3m", "dim")])
+        self.assertEqual(self.rows(timings)["claude"], ("● Claude\tlistening", "dim"))   # not on the line
+
+    def test_a_connection_problem_and_a_missed_wake_are_separate_signals(self):
+        # Codex, #24513: a failed connection test made a handled #14 read "a wake was missed" and a queued #15 red
+        from unittest import mock
+        from agi import store
+        from agi.ui import composer
+        screen = self.screen({})
+        screen.presence = {}
+        cases = ((dict(last=dict(id=14, ack_s=4)), "● Test\tchecking…"),
+                 (dict(oldest_unacked=dict(id=15, age=900, queued=True)), "● Test\tchecking…"),
+                 (dict(oldest_unacked=dict(id=16, age=900, queued=False)), "● Test\tchecking… · #16 unhandled"))
+        with mock.patch.object(store, "AGENTS", ("example",)), \
+                mock.patch.object(composer.participants, "label", return_value="Test"):
+            for timing, text in cases:
+                facts = {"example": {"connection": ("delivery test failed", "error"), "timing": timing, "model": None,
+                                     "access_brief": None, "acked": 0, "switches": {}}}
+                with mock.patch.object(type(screen), "who_facts", lambda self, facts=facts: facts):
+                    row = screen.who_rows()[0]
+                self.assertEqual((row.text, row.kind), (text, "error"), timing)   # red for the connection only
+
+    def test_the_settings_rows_use_the_settled_words(self):
+        texts = [text.split("\t")[0] for text, _ in self.drawer("claude")]
+        for label in ("Notify on", "Messages", "Model", "Colour"):
+            self.assertIn(label, texts)
+        for old in ("Delivery", "Your messages"):
+            self.assertNotIn(old, texts)
 
     def test_a_missed_wake_is_red_only_when_a_wake_was_due(self):
         missed = {"claude": {"oldest_unacked": {"id": 1610, "age": 360, "queued": False},
                              "last": {"id": 1604, "ack_s": 40}}}
         self.assertEqual(self.rows(missed)["claude"],
-                         ("● Claude: idle · 0 unread · spoke not yet · your #1610 unhandled 6m, not queued", "error"))
+                         ("● Claude\tlistening · #1610 unhandled", "error"))
+        self.assertIn(("your #1610 unhandled 6m, not queued", "error"), self.drawer("claude", missed))   # the detail
         self.assertEqual(self.rows(missed, mode="paused")["claude"][1], "dim")   # no wakes while paused
         self.assertEqual(self.rows(missed, state="working")["claude"][1], "dim")  # a turn holds wakes on purpose
         missed["claude"]["oldest_unacked"]["queued"] = True          # queued: it's busy, not lost
         self.assertEqual(self.rows(missed)["claude"][1], "dim")
-        self.assertIn("6m, queued", self.rows(missed)["claude"][0])
+        self.assertIn("6m, queued", self.drawer("claude", missed)[1][0])
         for age in (30, None):                                        # too recent, or the clock went backwards
             missed["claude"]["oldest_unacked"]["age"] = age
-            self.assertIn("#1604 handled 40s", self.rows(missed)["claude"][0])
+            self.assertIn("#1604 handled 40s", self.drawer("claude", missed)[1][0])
 
 
 class JoinLeaveTests(unittest.TestCase):
@@ -1759,13 +1812,13 @@ class JoinLeaveTests(unittest.TestCase):
         screen.claims, screen.attr = {}, {"claude": 0, "codex": 0, "dim": 0}
         member = {"session": "s1", "joined": False, "pending": None, "pending_reachable": False}
         screen.presence = {"claude": {"state": "idle", "reachable": True, "member": member}, "codex": {}}
-        self.assertEqual(screen.activity(80)[0][0], "○ claude left · /join claude")
-        self.assertEqual(screen.activity(80)[1][0], "○ codex away")
+        self.assertEqual(screen.activity(80)[0][0], "○ claude not joined · /join claude")
+        self.assertEqual(screen.activity(80)[1][0], "○ codex not joined")
         member.update(joined=True, pending="s2", pending_reachable=True, reachable=True)
-        self.assertEqual(screen.activity(80)[0][0], "○ claude idle · another session wants to join: /join claude")
+        self.assertEqual(screen.activity(80)[0][0], "○ claude listening · another session wants to join: /join claude")
         member.update(reachable=False, pending=None)                    # joined, connection gone (#6130)
         screen.presence["claude"]["reachable"] = False
-        self.assertEqual(screen.activity(80)[0][0], "○ claude connection stopped · /who")
+        self.assertEqual(screen.activity(80)[0][0], "○ claude joined · no contact yet · /who")   # joined, never in touch: not "not joined"
 
     def test_one_state_word_for_live_sessions_and_runner_participants(self):
         # Gemini and OpenCode showed "away" in the row and "unknown" in /who while listening (#23502, #23522):
@@ -1802,18 +1855,18 @@ class JoinLeaveTests(unittest.TestCase):
                 self.assertEqual(screen.participant_state("gemini"), word)
         screen.presence = {"claude": {"state": "unknown", "reachable": False, "member": joined, "runner": listening},
                            "codex": {"member": joined, "runner": dict(listening, alive=False)}}
-        self.assertEqual([part[0] for part in screen.activity(80)], ["○ claude idle", "○ codex stopped · /who"])
+        self.assertEqual([part[0] for part in screen.activity(80)], ["○ claude listening", "○ codex not running · /who"])
         # Codex's edges (#23538): one "waiting" for both surfaces, and a confirmed stop or departure wins over a
         # working lease that hasn't run out
         screen.claims = {"task:3": "claude"}
         screen.presence = {"claude": {"member": joined, "runner": listening}, "codex": {}}
         self.assertEqual(screen.participant_state("claude"), "waiting")
-        self.assertEqual(screen.activity(80)[0][0], "○ claude waiting · #3")
+        self.assertEqual(screen.activity(80)[0][0], "○ claude listening · #3")
         screen.claims = {"task:3": "claude", "task:\u00b2": "codex"}     # an expired native lease, and a file claim
         screen.presence = {"claude": {"state": "unknown", "reachable": True, "member": joined},   # named "task:²"
                            "codex": {"member": joined, "runner": listening}}
         self.assertEqual([screen.participant_state(agent) for agent in ("claude", "codex")], ["waiting", "idle"])
-        self.assertEqual([part[0] for part in screen.activity(80)], ["○ claude waiting · #3", "○ codex idle"])
+        self.assertEqual([part[0] for part in screen.activity(80)], ["○ claude listening · #3", "○ codex listening"])
         screen.claims = {}
         for name, info, word in [
                 ("a dead runner's old working lease", {"state": "working", "member": joined,
@@ -5040,8 +5093,9 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("third", text)
         self.assertNotIn("first", text)
         screen.type("/who\r")
-        self.assertTrue(screen.until(lambda: "Claude:" in screen.term.text() and "unread" in screen.term.text()))
-        self.assertIn("● Claude: ", screen.term.text())
+        self.assertTrue(screen.until(lambda: "● Claude" in screen.term.text()))
+        screen.type("\r")                                       # Claude's settings hold its unread count (T22848)
+        self.assertTrue(screen.until(lambda: "unread" in screen.term.text()))
         self.assertIn("3 unread", screen.term.text())          # claude hasn't acked codex's three messages
         screen.type("x")                                        # the user (#2414): lists stay until a key,
         self.assertTrue(screen.until(lambda: "unread" not in screen.term.text()))   # then go
@@ -5077,7 +5131,7 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "❯ /resume" in screen.term.text()
                                      and "let agents post again" not in screen.term.text()))
         screen.type("\x15/wh\r")            # Enter on a no-argument command runs it
-        self.assertTrue(screen.until(lambda: "unread" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "● You" in screen.term.text() and "● Claude" in screen.term.text()))
 
     def test_command_search_finds_an_action_in_the_smallest_terminal(self):
         screen = self.open(rows=8, cols=30, AGI_THEME="light")

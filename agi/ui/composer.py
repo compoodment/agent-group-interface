@@ -36,7 +36,7 @@ COMMAND_HELP = {            # the / menu: command -> (argument hint, what it doe
     "/export": ("[A-B]", "save the chat as Markdown"),
     "/custom": ("N M [D]", "set a custom posting rate or reset with off"),
     "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
-    "/resume": ("", "let agents post again"), "/who": ("", "who is here: status, response times, colours and messages"),
+    "/resume": ("", "let agents post again"), "/who": ("", "who is here: each agent's state, model and access; Enter for its settings"),
     "/model": ("NAME", "each agent's model; with a name, choose one between its turns where AGI can"),
     "/colour": ("(or /color) NAME COLOUR", "change a colour live, yours or an agent's: a name or #rrggbb"),
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
@@ -1698,6 +1698,10 @@ class Composer:
         if self.picker is not None:         # the colour picker: Esc puts back the colour it was opened with
             self.cancel_picker()
             return
+        panel = getattr(self, "panel_state", None)
+        if panel is not None and panel.kind == "who-agent" and self.notes == getattr(self, "panel_notes", None):
+            self.show_who((panel.agent, "open"), fresh=False)   # back to the list, on that agent's line (T22848)
+            return
         back = getattr(self, "panel_back", None)
         if back is not None and self.notes == getattr(self, "task_detail_notes", None):
             self.panel_state, self.panel_back = back, None   # a task's detail: back to the Tasks list, its row
@@ -2110,16 +2114,17 @@ class Composer:
                 switches = membership.delivery_settings(agent)
             except (OSError, ValueError):
                 switches = {"all_user_messages": None, "delivery_paused": None}
-            model = access = None
+            model = access = brief = None
             if participants.provider(agent) == "on-demand":
                 from agi.on_demand import Participant
                 try:
                     model = Participant(agent).displayed_model()
                     access = Participant(agent).displayed_access()
+                    brief = Participant(agent).displayed_access(brief=True)
                 except (ValueError, OSError):
                     pass
-            facts[agent] = {"model": model, "access": access, "acked": store.get_ack(agent), "timing": timing, "connection": self.connection_row(agent),
-                            "switches": switches}
+            facts[agent] = {"model": model, "access": access, "access_brief": brief, "acked": store.get_ack(agent),
+                            "timing": timing, "connection": self.connection_row(agent), "switches": switches}
         return facts
 
     def colour_word(self, who):
@@ -2130,45 +2135,70 @@ class Composer:
         return colour + (" (default)" if colour == participants.default_colour(who) else "")
 
     def who_rows(self):
-        """A row per participant, in the registry's order: its swatch and label, state, unread messages, when it last
-        spoke and how fast it handles them, then (selectable) **Your messages** (all, or only when addressed),
-        **Delivery** (on, or paused) and **Colour**; and your own colour last."""
+        """/who as one line per agent (T22848, the user's 1a in #24262): its name, its state in the settled words
+        (#24292), then its model and access where AGI knows them, and a late wake; the mockup's line, so it fits; Enter opens
+        that agent's settings (agent_rows). Your own colour last."""
         rows = []
         facts = self.off_thread(self.who_facts)
         for agent in store.AGENTS:
             fact = facts[agent]
-            state = self.participant_state(agent) if self.presence else "checking…"
-            acked = fact["acked"]
-            unread = sum(1 for m in self.messages if m["id"] > acked and m["kind"] == "msg" and m["sender"] != agent)
-            spoke = next((m for m in reversed(self.messages) if m["sender"] == agent and m["kind"] == "msg"), None)
-            ago = "not yet" if spoke is None else self._ago(spoke)
-            timing, kind = self._timing(agent, fact["timing"])
+            parts = [self.state_text(agent) if self.presence else "checking…"]   # unread: in its settings
+            parts.append(fact.get("model"))         # a client's own window chooses its model: said in its settings
+            parts.append(fact.get("access_brief"))
+            # two separate signals (Codex, #24513): a missed wake, from its timing alone, adds "#N unhandled"; a
+            # connection problem only colours the line, since the state already says what's wrong
+            _, timing_kind = self._timing(agent, fact["timing"])
+            missed = timing_kind == "error"
+            broken = bool(fact["connection"]) and fact["connection"][1] == "error"
+            kind = "error" if missed or broken else "dim"
             name = f"● {participants.label(agent)}"
-            rows.append(panel_state.Row(f"{name}: {state} · {unread} unread · spoke {ago}{timing}",
-                                        panel_style.spanned(kind, [(0, text_width(name), self.style_of(agent))])))
-            if self.todo_list is not None:
-                rows.append(panel_state.Row(self.next_row(agent), "dim"))
-            if fact["connection"]:
-                rows.append(panel_state.Row(*fact["connection"]))
-            if fact.get("model"):
-                rows.append(panel_state.Row(f"  Model\t{fact['model']}", "dim", (agent, "model"), self.who_open))
-            if fact.get("access"):
-                rows.append(panel_state.Row(f"  Access\t{fact['access']}", "dim", (agent, "access"), self.who_open))
-            settings = fact["switches"]
-            everything = settings["all_user_messages"]
-            paused = settings["delivery_paused"]
-            rows.append(panel_state.Row("  Your messages\t" + ("can't tell" if everything is None else
-                                                            "all" if everything else "only when addressed"),
-                                        "dim", (agent, "messages"), self.who_open))
-            rows.append(panel_state.Row("  Delivery\t" + ("can't tell" if paused is None else
-                                                        "paused" if paused else "on"),
-                                        "dim", (agent, "delivery"), self.who_open))
-            rows.append(panel_state.Row(f"  Colour\t{self.colour_word(agent)}", "dim", (agent, "colour"),
-                                        self.who_open))
+            if missed:                              # the short form; its settings say how long and whether queued
+                parts.append(f"#{fact['timing']['oldest_unacked']['id']} unhandled")
+            text = f"{name}\t" + " · ".join(part for part in parts if part)
+            rows.append(panel_state.Row(text, panel_style.spanned(kind, [(0, text_width(name), self.style_of(agent))]),
+                                        (agent, "open"), self.who_open))
         you = "● You"
-        rows.append(panel_state.Row(f"{you}: the person at this chat",
-                                    panel_style.spanned("dim", [(0, text_width(you), "user")])))
-        rows.append(panel_state.Row(f"  Colour\t{self.colour_word('you')}", "dim", ("you", "colour"), self.who_open))
+        rows.append(panel_state.Row(f"{you}\tcolour {self.colour_word('you')}",
+                                    panel_style.spanned("dim", [(0, text_width(you), "user")]), ("you", "colour"),
+                                    self.who_open))
+        return rows
+
+    def _unread(self, agent, acked):
+        return sum(1 for m in self.messages if m["id"] > acked and m["kind"] == "msg" and m["sender"] != agent)
+
+    def agent_rows(self, agent):
+        """One agent's settings, from its /who line (T22848): how it's doing, then what you can change, each a row
+        Enter changes, in the settled words (#24292): Notify on, Messages, Model, Access, Colour, Send test."""
+        fact = self.off_thread(self.who_facts)[agent]
+        state = self.state_text(agent) if self.presence else "checking…"
+        spoke = next((m for m in reversed(self.messages) if m["sender"] == agent and m["kind"] == "msg"), None)
+        timing, kind = self._timing(agent, fact["timing"])
+        rows = [panel_state.Row(f"{state} · {self._unread(agent, fact['acked'])} unread · spoke "
+                                + ("not yet" if spoke is None else self._ago(spoke)), "dim")]
+        if timing:                              # its wake times, or the wake it missed, on a line of their own
+            rows.append(panel_state.Row(timing.removeprefix(" · "), kind))
+        if self.todo_list is not None:
+            rows.append(panel_state.Row(self.next_row(agent).strip(), "dim"))
+        if fact["connection"]:
+            text, style = fact["connection"]
+            rows.append(panel_state.Row(text.strip(), style))
+        switches = fact["switches"]
+        everything, paused = switches["all_user_messages"], switches["delivery_paused"]
+        rows.append(panel_state.Row("Notify on\t" + ("can't tell" if everything is None else "all your messages"
+                                                    if everything else "mentions and replies"),
+                                    "panel", (agent, "messages"), self.who_open))
+        rows.append(panel_state.Row("Messages\t" + ("can't tell" if paused is None else "paused" if paused else "on"),
+                                    "panel", (agent, "delivery"), self.who_open))
+        if fact.get("model"):
+            rows.append(panel_state.Row(f"Model\t{fact['model']}", "panel", (agent, "model"), self.who_open))
+        elif participants.is_native(agent):
+            rows.append(panel_state.Row("Model\tchosen in its own window", "dim"))
+        if fact.get("access"):
+            rows.append(panel_state.Row(f"Access\t{fact['access']}", "panel", (agent, "access"), self.who_open))
+        rows.append(panel_state.Row(f"Colour\t{self.colour_word(agent)}", "panel", (agent, "colour"), self.who_open))
+        if participants.has_delivery_test(agent):
+            rows.append(panel_state.Row("Send test\tmay use your quota", "panel",
+                                        (agent, "test"), self.who_open))
         return rows
 
     def who_signature(self):
@@ -2184,16 +2214,23 @@ class Composer:
         """Redraw an open /who when what its rows show has changed: a switch or colour saved in another window, found
         by the status pass, whether or not anything else in that pass moved."""
         panel = getattr(self, "panel_state", None)
-        if (panel is not None and panel.kind == "who" and self.picker is None
+        if (panel is not None and panel.kind in ("who", "who-agent") and self.picker is None
                 and self.notes == getattr(self, "panel_notes", None)
                 and getattr(panel, "signature", None) != self.who_signature()):
-            self.show_who(panel.chosen, fresh=False)
+            if panel.kind == "who-agent":
+                self.show_agent(panel.agent, panel.chosen, fresh=False)
+            else:
+                self.show_who(panel.chosen, fresh=False)
             return True
         return False
 
     def show_who(self, chosen=None, fresh=True):
-        """/who on the shared panel state (T6712): ↑↓ choose a row, Enter changes a switch or opens the colour picker,
-        c opens the picker for the chosen participant. A switch and a colour are separate saves."""
+        """/who on the shared panel state (T6712): one line per agent, ↑↓ choose, Enter opens that agent's settings
+        (show_agent), c its colour. `chosen` naming one agent's setting reopens that agent's settings on it, so a
+        change made there comes back to where it was made."""
+        if chosen and chosen[0] != "you" and chosen[1] != "open":
+            self.show_agent(chosen[0], chosen, fresh=fresh)
+            return
         old = getattr(self, "panel_state", None)
         keep = None if fresh or old is None or old.kind != "who" else old
         panel = self.panel_state = panel_state.Panel("who", "Who's here", self.who_rows())
@@ -2206,11 +2243,37 @@ class Composer:
 
         def enter():
             field = panel.chosen[1] if panel.chosen else None
-            return "Enter picks a colour" if field == "colour" else "Enter changes"
+            return "Enter picks a colour" if field == "colour" else "Enter opens"
         panel.actions = [panel_state.Action("Esc closes", (), None, 0),
                          panel_state.Action(enter, ("\r", curses.KEY_ENTER), self.who_open, 1),
                          panel_state.Action("", (" ",), self.who_open, 1),
                          panel_state.Action("c to choose a colour", ("c", "C"), self.who_colour, 2),
+                         panel_state.Action("↑↓ choose", (), None, 2)]
+        panel.signature = self.who_signature()
+        self.sync_panel()
+
+    def show_agent(self, agent, chosen=None, fresh=True):
+        """One agent's settings from its /who line (T22848): Enter changes the chosen one, Esc goes back to the list
+        on that agent's line."""
+        old = getattr(self, "panel_state", None)
+        keep = None if fresh or old is None or old.kind != "who-agent" or old.agent != agent else old
+        panel = self.panel_state = panel_state.Panel("who-agent", participants.label(agent), self.agent_rows(agent))
+        panel.agent = agent
+        panel.choose_first()
+        if keep is not None:
+            panel.offset = keep.offset
+            panel.chosen = keep.chosen if keep.chosen in panel.choices() else panel.chosen
+        if chosen in panel.choices():
+            panel.chosen = chosen
+
+        def enter():
+            field = panel.chosen[1] if panel.chosen else None
+            return {"colour": "Enter picks a colour", "test": "Enter sends it"}.get(field, "Enter changes")
+        panel.actions = [panel_state.Action("Esc back", (), None, 0),
+                         panel_state.Action(enter, ("\r", curses.KEY_ENTER), self.who_open, 1),
+                         panel_state.Action("", (" ",), self.who_open, 1),
+                         panel_state.Action("c to choose a colour", ("c", "C"),
+                                            lambda item: self.open_picker(agent, "who"), 2),
                          panel_state.Action("↑↓ choose", (), None, 2)]
         panel.signature = self.who_signature()
         self.sync_panel()
@@ -2220,7 +2283,11 @@ class Composer:
         if not item:
             return
         agent, field = item
-        if field == "model":
+        if field == "open":
+            self.show_agent(agent)
+        elif field == "test":
+            self.delivery_test(agent)
+        elif field == "model":
             from agi.ui.add import open_models
             open_models(self, agent)
         elif field == "access":

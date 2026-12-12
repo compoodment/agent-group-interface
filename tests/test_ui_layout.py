@@ -902,7 +902,7 @@ class ActivityTests(unittest.TestCase):
                          "docs/backlog.md": "claude"}
         claude, codex = (text for text, _ in screen.activity(80))
         self.assertTrue(claude.startswith("✻ claude working · #1139 +2"), claude)   # it said "#715" (#1139)
-        self.assertEqual(codex, "○ codex waiting · #1090")          # holds a task, no turn running (#1500)
+        self.assertEqual(codex, "○ codex listening · #1090")          # holds a task, no turn running (#1500)
 
     def test_each_status_word_says_what_is_true(self):
         from agi import ui
@@ -912,8 +912,8 @@ class ActivityTests(unittest.TestCase):
         screen.presence = {"claude": {"state": "idle", "reachable": True},
                            "codex": {"state": "unknown", "reachable": False}}
         claude, codex = (text for text, _ in screen.activity(80))
-        self.assertEqual(claude, "○ claude idle")                    # reachable, nothing held
-        self.assertEqual(codex, "○ codex away · #7")                 # not reachable; its task stays visible
+        self.assertEqual(claude, "○ claude listening")                    # reachable, nothing held
+        self.assertEqual(codex, "○ codex not joined · #7")                 # not reachable; its task stays visible
 
 
 class RailTests(unittest.TestCase):

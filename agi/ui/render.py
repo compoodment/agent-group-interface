@@ -1260,6 +1260,24 @@ class Renderer:
         word = self._presence_word(agent)
         return "waiting" if word == "idle" and self.held_tasks(agent) else word
 
+    def state_text(self, agent):
+        """The settled word for where an agent is (#24292): working only during its own turn, listening between
+        turns, paused, error, not running (its runner is off), last seen … ago (joined, no live contact), not joined.
+        participant_state's words stay the internal ones."""
+        word = self.participant_state(agent)
+        if word in ("idle", "waiting"):
+            return "listening"
+        if word == "left":
+            return "not joined"
+        if word == "stopped":
+            return "not running"
+        if word in ("away", "connection stopped"):
+            contact = ((self.presence.get(agent) or {}).get("member") or {}).get("last_contact")
+            if contact:
+                return f"last seen {duration(time.time() - contact)} ago"
+            return "joined · no contact yet" if word == "connection stopped" else "not joined"
+        return word
+
     def held_tasks(self, agent):
         """The task numbers an agent holds, oldest first; a file claim that only looks like one ("task:²") isn't."""
         return sorted(int(path[5:]) for path, who in self.claims.items()
@@ -1317,22 +1335,22 @@ class Renderer:
             elif word == "idle" and state == "unknown" and info.get("reachable") and "runner" not in info:
                 # reachable, but its last report's lease ran out: it went quiet, so it's idle, for as long as it's been
                 # quiet (Claude's promise, #11324: "connected" was the wrong word for a real state, #11321)
-                text = f"○ {agent} idle" + on_task + (f" · {duration(now - since)}" if since else "")
+                text = f"○ {agent} listening" + on_task + (f" · {duration(now - since)}" if since else "")
                 attr = self.attr["dim"]
             elif word == "waiting":
-                text, attr = f"○ {agent} waiting · {task}", self.sender_attr(agent)
+                text, attr = f"○ {agent} listening · {task}", self.sender_attr(agent)   # holding a task
             elif word == "idle":
-                text, attr = f"○ {agent} idle", self.attr["dim"]
-            elif word == "left":            # left by choice: not the same as away (#6020)
-                text, attr = f"○ {agent} left" + on_task + f" · /join {agent}", self.attr["dim"]
+                text, attr = f"○ {agent} listening", self.attr["dim"]
+            elif word == "left":            # left by choice: not the same as unreachable (#6020)
+                text, attr = f"○ {agent} not joined" + on_task + f" · /join {agent}", self.attr["dim"]
             elif word in ("connection stopped", "stopped", "error"):
                 # joined, but nothing is listening for it: say so, and where the fix is (the audit, #6130)
-                text, attr = (f"○ {agent} {word}" + on_task + " · /who",
+                text, attr = (f"○ {agent} {self.state_text(agent)}" + on_task + " · /who",
                               self.attr["error"] if "error" in self.attr else self.attr["dim"])
             elif word == "paused":
                 text, attr = f"○ {agent} paused" + on_task, self.attr["dim"]
             else:
-                text, attr = f"○ {agent} away" + on_task, self.attr["dim"]
+                text, attr = f"○ {agent} {self.state_text(agent)}" + on_task, self.attr["dim"]
             if member.get("pending") and member.get("pending_reachable"):
                 text += f" · another session wants to join: /join {agent}"
             if info.get("note"):            # one row: a note's line breaks become spaces (UI bug hunt)

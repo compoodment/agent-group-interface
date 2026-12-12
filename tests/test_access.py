@@ -38,9 +38,10 @@ class PresetTests(unittest.TestCase):
         self.assertIn("not enforced", access.describe("full", "command-v1", "/x/reviewer.py"))
         # requested, never claimed as enforced until a check confirmed it (Codex, #24046)
         self.assertEqual(access.describe("full", "antigravity"),
-                         "full requested (files: all · terminal: on) · not checked yet")
-        self.assertTrue(access.describe("full", "antigravity", verified="full").endswith("· checked"))
-        self.assertTrue(access.describe("full", "antigravity", verified="read-only").endswith("not checked yet"))
+                         "full (files: all · terminal: on) · not confirmed yet")
+        self.assertEqual(access.describe("full", "antigravity", verified="full"), "full (files: all · terminal: on)")
+        self.assertNotIn("not confirmed", access.describe("full", "antigravity", verified="full"))
+        self.assertTrue(access.describe("full", "antigravity", verified="read-only").endswith("not confirmed yet"))
 
     def test_antigravity_turn_command_follows_the_preset(self):
         commands = []
@@ -128,7 +129,7 @@ class RunnerAccessTests(unittest.TestCase):
         self.assertEqual((result["access"], result["enforced"]), ("full", True))
         self.assertEqual(self.participant._state()["access"], "full")
         self.assertEqual(self.participant.displayed_access(),
-                         "full requested (files: all · terminal: on) · not checked yet")
+                         "full (files: all · terminal: on) · not confirmed yet")
         self.save(status="working", access="read-only")
         with self.assertRaisesRegex(ValueError, "current turn"):
             self.participant.set_access("full")

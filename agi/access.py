@@ -73,10 +73,18 @@ def acp_environment(preset, executable):
     return dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps({"permission": OPENCODE[preset]}))
 
 
+LABELS = {"read-only": "read only", "worktree": "edits its workspace", "full": "full"}
+
+
 def describe(preset, adapter, executable=None, verified=None, by_adapter=False):
-    """One line for /who: the preset requested, and whether it was checked. `verified` is the preset a check last
-    confirmed, or None."""
+    """One line for /who: what the preset allows, plainly, and a warning only when AGI couldn't confirm it (#24291).
+    `verified` is the preset a check last confirmed, or None."""
     if not enforced(adapter, executable, by_adapter):
-        return f"{preset} requested · not enforced: its own settings decide"
-    checked = "checked" if verified == check(preset) else "not checked yet"
-    return f"{preset} requested ({WORDS[preset]}) · {checked}"
+        return f"{LABELS[preset]} · not enforced: its own settings decide"
+    return f"{LABELS[preset]} ({WORDS[preset]})" + ("" if verified == check(preset) else " · not confirmed yet")
+
+
+def short(preset, adapter, executable=None, verified=None, by_adapter=False):
+    """The few words /who's one-line row shows (T22848): the preset, and "not confirmed" when it isn't."""
+    confirmed = enforced(adapter, executable, by_adapter) and verified == check(preset)
+    return LABELS[preset] + ("" if confirmed else " · not confirmed")
