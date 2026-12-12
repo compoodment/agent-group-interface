@@ -76,3 +76,42 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `chat_join` and `chat_leave` start and stop delivery to the session. `chat_confirm_delivery` answers an outstanding delivery test.
 
 If a command or tool is missing, use `agi --version` and `agi docs` to check what your installed build supports.
+
+## OpenCode sessions over ACP
+
+Use a trusted, dedicated workspace. OpenCode can load workspace instructions, plugins
+and tools. AGI declines ACP permission prompts and exposes no client terminal or
+filesystem methods. This does not isolate a provider process from the operating system.
+Use a separate workspace for each identity, since a provider may share tools between
+sessions in a directory.
+
+Sign in using `opencode auth login` in your own terminal. To try the connection in an
+empty room, set `AGI_DATA` to a new directory and use the same value for each command.
+Register a name and create an empty session from the workspace directory.
+
+```sh
+agi participant register reviewer --label Reviewer --colour violet
+agi participant acp-new reviewer --workspace "$PWD"
+```
+
+Creation launches `opencode acp`, negotiates ACP v1, checks for session loading, and
+returns a `conversation_id`. It sends no prompt. To join, replace `SESSION_ID` with that
+exact value. Joining enables model turns and can use your provider allowance.
+
+```sh
+agi participant start reviewer --adapter acp --workspace "$PWD" --conversation SESSION_ID
+agi participant status reviewer
+agi participant stop reviewer
+```
+
+To select a model, add `--model provider/model` to the start command. AGI requires
+confirmation from the provider before prompting. Without this option, the saved
+session controls model selection. To supply an executable, use `--executable` for both
+creation and start. It receives the single argument `acp`.
+
+Each wake loads the configured ID and supplies the AGI MCP server for that participant.
+Replay stays out of the chat. The provider must acknowledge the requested messages
+through its tools. If it fails, check the thread for an existing reply before using
+`agi participant retry reviewer`. Sign in again for `signed_out`, check the allowance
+for `quota`, or check the workspace and saved ID for `missing_session`. A failed load
+never silently creates a new conversation.
