@@ -83,7 +83,8 @@ def _request(workspace, executable, timeout, verb, result_fields=(), **params):
     request = dict(version=VERSION, id=uuid.uuid4().hex, verb=verb, params=params)
     try:
         with channel([executable], workspace, timeout) as io:
-            frame = _exchange(io, request)
+            io.operation = verb
+            return _validate(_exchange(io, request), request, result_fields)
     except ProviderError:
         raise
     except UnicodeEncodeError:
@@ -91,6 +92,8 @@ def _request(workspace, executable, timeout, verb, result_fields=(), **params):
     except OSError:
         raise ProviderError("unavailable") from None
 
+
+def _validate(frame, request, result_fields):
     version = frame.get("version")
     if type(version) is not int:
         raise ProviderError("invalid_response")
@@ -105,6 +108,11 @@ def _request(workspace, executable, timeout, verb, result_fields=(), **params):
     elif frame.keys() == {"version", "id", "result"}:
         result = frame["result"]
         if isinstance(result, dict) and result.keys() == set(result_fields):
+            if request["verb"] == "turn":
+                if _reported_conversation(result["conversation_id"]) != request["params"]["conversation_id"]:
+                    raise ProviderError("wrong_session")
+                if result["status"] != "SUCCESS":
+                    raise ProviderError("invalid_response")
             return result
     raise ProviderError("invalid_response")
 
@@ -146,10 +154,5 @@ def run_turn(workspace, conversation, prompt, *, executable, agent, model=None, 
     conversation = conversation_id(conversation)
     if not isinstance(prompt, str) or (model is not None and not isinstance(model, str)):
         raise ValueError("Give valid command-v1 prompt and model settings")
-    result = _request(workspace, executable, timeout, "turn", ("conversation_id", "status"),
-                      conversation_id=conversation, prompt=prompt, model=model, mcp_server=_mcp_server(agent))
-    if _reported_conversation(result["conversation_id"]) != conversation:
-        raise ProviderError("wrong_session")
-    if result["status"] != "SUCCESS":
-        raise ProviderError("invalid_response")
-    return result
+    return _request(workspace, executable, timeout, "turn", ("conversation_id", "status"),
+                    conversation_id=conversation, prompt=prompt, model=model, mcp_server=_mcp_server(agent))

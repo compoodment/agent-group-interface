@@ -17,6 +17,8 @@ class ProviderError(OSError):
 
     def __init__(self, kind):
         self.kind = kind
+        self.operation = "launch"
+        self.exit_status = None
         super().__init__(f"Participant provider: {kind}")
 
 
@@ -24,6 +26,7 @@ class Channel:
     def __init__(self, process, deadline):
         self.process = process
         self.deadline = deadline
+        self.operation = "transport"
         self.buffer = bytearray()
         for pipe in (process.stdin, process.stdout):
             os.set_blocking(pipe.fileno(), False)
@@ -71,13 +74,30 @@ def channel(argv, workspace, timeout, *, env=None):
     if type(timeout) is not int or not 1 <= timeout <= 3600:
         raise ValueError("Participant timeout must be between 1 and 3600 seconds")
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(argv, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, start_new_session=True, bufsize=0) as process:
+    try:
+        process = subprocess.Popen(argv, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, start_new_session=True, bufsize=0)
+    except OSError:
+        raise ProviderError("unavailable") from None
+    with process:
+        failure = None
         try:
-            yield Channel(process, deadline)
+            io = Channel(process, deadline)
+            try:
+                yield io
+            except ProviderError:
+                raise
+            except OSError:
+                raise ProviderError("disconnected") from None
+        except ProviderError as error:
+            failure = error
+            failure.operation = io.operation
+            raise
         finally:
             process.stdin.close()
             with suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=max(0, min(1, deadline - time.monotonic())))
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
+            if failure is not None:
+                failure.exit_status = process.wait()

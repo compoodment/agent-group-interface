@@ -115,3 +115,12 @@ through its tools. If it fails, check the thread for an existing reply before us
 `agi participant retry reviewer`. Sign in again for `signed_out`, check the allowance
 for `quota`, or check the workspace and saved ID for `missing_session`. A failed load
 never silently creates a new conversation.
+
+ACP status shows `provider_managed` isolation. AGI cancels permission requests and
+offers no filesystem or terminal methods. The provider may have tools of its own.
+Check its permissions before connecting it to a workspace.
+
+The watcher keeps up to eight recent ACP or command-v1 failures in
+`bridge/participant-NAME-failures.json` in the chat data directory. Each entry
+contains the operation, error category and process exit status. The exit status
+can reflect AGI stopping the process on timeout. Provider output is discarded.

@@ -40,6 +40,7 @@ class Client:
         self.session = None
 
     def request(self, method, **params):
+        self.io.operation = method
         self.sequence += 1
         self.io.send(dict(jsonrpc="2.0", id=self.sequence, method=method, params=params))
         while True:

@@ -11,6 +11,7 @@ import time
 import traceback
 
 from agi import acp, antigravity, command_v1, membership, participant_command, store
+from agi.provider_stdio import ProviderError
 
 
 ADAPTERS = {"acp": acp, "antigravity": antigravity, "command": participant_command, "command-v1": command_v1}
@@ -78,7 +79,22 @@ class Participant:
                 running = False
         except BlockingIOError:
             running = True
+        if state.get("adapter") == "acp":
+            state.update(isolation="provider_managed", permission_requests="cancelled")
         return dict(state, running=running)
+
+    def _diagnose(self, error):
+        """Keep the last eight classified failures locally. Never retain provider output."""
+        path = self._path("-failures.json")
+        with suppress(OSError):
+            try:
+                entries = json.loads(path.read_bytes())
+            except (FileNotFoundError, ValueError):
+                entries = []
+            if not isinstance(entries, list):
+                entries = []
+            entries.append(dict(operation=error.operation, kind=error.kind, exit_status=error.exit_status))
+            store._atomic_json(path, entries[-8:])
 
     def start(self, workspace, conversation, *, adapter, executable=None, model=None,
               timeout=300, sandbox=None, tools=()):
@@ -236,6 +252,8 @@ class Participant:
                         if store.get_ack(self.agent) < through:
                             raise OSError(f"{self.agent} ended before acknowledging message #{through}")
                     except Exception as error:
+                        if isinstance(error, ProviderError):
+                            self._diagnose(error)
                         if membership.delivery_paused(self.agent):
                             self._finish("listening", attempted=after)
                         elif isinstance(error, (OSError, ValueError)):

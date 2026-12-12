@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agi import acp, on_demand, store
+from agi import acp, membership, on_demand, store
 from agi.provider_stdio import ProviderError
 
 
@@ -142,6 +142,39 @@ class ACPTests(unittest.TestCase):
                 self.assertNotIn("secret", str(caught.exception))
         self.assertNotIn("session/new", (self.work / "calls").read_text())
         self.assertEqual(store.last_id(), 0)
+
+    def test_paused_retry_preserves_session_and_only_classified_diagnostics(self):
+        runner = on_demand.Participant("reviewer")
+        runner._save(dict(enabled=True, conversation="saved session", workspace=str(self.work), model="demo",
+                          adapter="acp", executable=str(self.command), timeout=10, sandbox=None, tools=[],
+                          floor=0, attempted=0, status="listening", error=""))
+        request = store.append_message("user", "@reviewer Please check")
+        def watch_once():
+            with patch.object(store, "wait_for_change", side_effect=lambda *a, **k: membership.leave("reviewer")):
+                runner.watch()
+        with patch.dict(os.environ, TEST_MODE="quota"):
+            watch_once()
+        status = runner.status()
+        self.assertEqual((status["isolation"], status["permission_requests"]), ("provider_managed", "cancelled"))
+        self.assertEqual(status["status"], "error")
+        self.assertEqual(store.get_ack("reviewer"), 0)
+        self.assertNotIn("secret", store.read_messages(request["id"])[-1]["text"])
+        log = runner._path("-failures.json")
+        self.assertEqual(json.loads(log.read_bytes()), [dict(operation="session/load", kind="quota", exit_status=0)])
+        for _ in range(10):
+            runner._diagnose(ProviderError("timeout"))
+        self.assertEqual(len(json.loads(log.read_bytes())), 8)
+        membership.set_delivery_paused("reviewer", True)
+        runner.retry()
+        watch_once()
+        self.assertEqual((self.work / "calls").read_text().splitlines(), ["initialize", "session/load"])
+        membership.set_delivery_paused("reviewer", False)
+        with patch.object(on_demand, "turn_prompt", return_value="read as codex"):
+            watch_once()
+        self.assertEqual(store.get_ack("reviewer"), request["id"])
+        self.assertEqual(runner.status()["conversation"], "saved session")
+        self.assertEqual(runner.status()["status"], "listening")
+        self.assertNotIn("session/new", (self.work / "calls").read_text())
 
     def test_refuse_unbound_agent_or_inapplicable_settings_before_launch(self):
         with patch.dict(os.environ, AGI_PARTICIPANT="codex"), self.assertRaises(ValueError):
