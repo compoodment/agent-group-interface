@@ -317,8 +317,8 @@ class OnboardingTests(unittest.TestCase):
         plan = onboarding.preview("opencode", workspace=self.workspace)
         onboarding.apply(plan)
         self.assertEqual(on_demand.Participant(plan.agent).models().choices, ("one", "vendor/two"))
-        # the scope adds nothing; --standalone is OpenCode's own server, which its access preset needs (T23777)
-        self.assertEqual((self.workspace / "scopes").read_text().splitlines(), [f"{program} --standalone acp"] * 2)
+        # the scope adds nothing; `opencode acp` refuses --standalone (Codex, #24145)
+        self.assertEqual((self.workspace / "scopes").read_text().splitlines(), [f"{program} acp"] * 2)
 
     def test_select_session_model_and_reject_stale_picker_without_a_turn(self):
         from agi import on_demand

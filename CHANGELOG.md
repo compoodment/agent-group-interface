@@ -71,6 +71,7 @@
 
 ### Fixed
 
+- Start OpenCode's ACP connection again: it refused the `--standalone` option added with access presets.
 - Keep a saved secret's name off the keyring helper's command line, where other programs could read it.
 - Read and scroll the full recovery steps when agent setup fails, even after resizing the terminal.
 - Ignore keys other than Ctrl+C while the window is too small to draw the chat.

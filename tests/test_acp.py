@@ -18,7 +18,7 @@ from agi.provider_stdio import ProviderError
 FAKE = r"""
 import json, os, subprocess, sys
 from pathlib import Path
-assert sys.argv[1:] in (["acp"], ["--standalone", "acp"])   # OpenCode gets its own server (T23777)
+assert sys.argv[1:] == ["acp"]               # what OpenCode's acp command accepts: no --standalone (#24145)
 mode = os.environ.get("TEST_MODE", "")
 session = "saved session"
 

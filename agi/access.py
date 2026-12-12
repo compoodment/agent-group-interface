@@ -10,9 +10,9 @@ Each adapter enforces them its own way, and a screen says plainly where AGI can'
 
     antigravity   --sandbox (terminal restrictions) for read-only and worktree, edits accepted for worktree; full runs
                   without the sandbox and approves its own tool requests
-    acp/opencode  OpenCode's permissions, passed inline (OPENCODE_CONFIG_CONTENT) to its own private server
-                  (--standalone: the shared background service ignores them): edit, shell, web fetch and directories
-                  outside the workspace each allowed or denied. Any request it still sends is cancelled.
+    acp/opencode  OpenCode's permissions, passed inline (OPENCODE_CONFIG_CONTENT) to `opencode acp`, which serves
+                  in its own process: edit, shell, web fetch and directories outside the workspace each allowed or
+                  denied. Any request it still sends is cancelled. Only the access check shows they hold.
     other ACP     the agent's own settings: AGI can't enforce a preset
     command-v1    passed only after its adapter's transport check names the preset; each turn's receipt must name the
                   preset it applied (T23777.2)

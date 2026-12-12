@@ -65,7 +65,8 @@ class PresetTests(unittest.TestCase):
 
         def channel(argv, cwd, timeout, *, env=None):
             seen.append(env)
-            self.assertIn("--standalone", argv)                   # its own server, which honours the preset
+            self.assertEqual(argv[-1:], ["acp"])                 # OpenCode refuses `--standalone acp` (#24145)
+            self.assertNotIn("--standalone", argv)
             raise Stop
         with patch.object(acp, "channel", channel), patch.object(acp, "resolve_executable", lambda e: "/b/opencode"), \
                 patch.object(store, "agent_profiles", lambda: {"reviewer": {"provider": "on-demand"}}), \

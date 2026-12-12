@@ -174,7 +174,7 @@ def trial(workspace, executable, timeout, prompt, *, access=None, model=None):
     """One turn in a new session with no chat tools at all, for the access check: returns the provider's own tool
     events. Nothing is loaded or saved in any conversation of the room."""
     resolved = resolve_executable(executable)
-    argv = provider_command([resolved, "--standalone", "acp"] if access_module.is_opencode(resolved) else [resolved, "acp"])
+    argv = provider_command([resolved, "acp"])     # `opencode acp` refuses --standalone: it serves in-process
     env = access_module.acp_environment(access or access_module.DEFAULT, resolved)
     with channel(argv, str(Path(workspace).resolve(strict=True)), timeout, env=env) as io:
         client = Client(io)
@@ -202,9 +202,10 @@ def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=Non
     server = dict(name="agi", command=str(connect.stable_root() / "bin" / "agi-mcp"),
                   args=["--as", agent], env=[dict(name="AGI_DATA", value=str(store.DATA_DIR.absolute()))])
     resolved = resolve_executable(executable)
-    # OpenCode commands use a shared background service unless --standalone, and that service ignores the inline
+    # `opencode acp` runs its own server in this process, so its inline permissions apply directly; it refuses
+    # --standalone, which only the commands that would use the shared background service take (Codex, #24145)
     # permissions a preset sets (T23777): its own private server, inside the memory scope, honours them
-    argv = provider_command([resolved, "--standalone", "acp"] if access_module.is_opencode(resolved) else [resolved, "acp"])
+    argv = provider_command([resolved, "acp"])     # `opencode acp` refuses --standalone: it serves in-process
     env = access_module.acp_environment(access or access_module.DEFAULT, resolved)   # T23777: OpenCode's permissions
     with _session_lock(conversation, query=prompt is None), channel(argv, cwd, timeout, env=env) as io:
         client = Client(io)
