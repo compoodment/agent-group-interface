@@ -1127,7 +1127,7 @@ class Renderer:
             inner = (width - 2) if compact else (box_width - 4)   # its keys, so its key row goes first (#10977)
             rows = [(line, kind) for text, kind in rows
                     for line in (textwrap.wrap(text, max(10, inner)) if kind == "user" else [text]) or [""]]
-        elif reading and panel.kind == "setup-error":
+        elif reading and panel.kind in ("setup-error", "removal"):
             inner = max(2, width - 2 if compact else box_width - 4)
             rows = [("".join(part for part, _ in line), kind) for text, kind in rows
                     for line in wrap([], "", [(text, 0)], inner)]

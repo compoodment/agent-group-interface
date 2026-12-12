@@ -1522,11 +1522,18 @@ class Composer:
             else:
                 self.note(f"#{number} not removed: {error}", "error")
             return
-        self.notes = [(f"Removed #{number}: its words and any pictures only it used are gone from the chat files; "
-                       "the next backup won't have it · checking older backups…", "dim", UNTIL_KEY)]
+        self.show_read("removal", "Message removed", [
+            (f"Removed #{number} from this chat. Checking older backups…", "dim"),
+            ("Copies may remain in participant logs or with a provider.", "dim")])
         self.request_status()
-        # a separate question from whether it was removed (Codex, #10630), and off the keyboard: it opens archives
-        self.in_background(lambda: self.older_copies(number), lambda notes: self.copies_found(number, notes))
+        pending = self.panel_state
+
+        def finished(notes):
+            # A slow archive must not replace a later command or reopen a dismissed notice.
+            if self.panel_state is pending and self.notes == self.panel_notes and not self.confirming:
+                self.copies_found(number, notes)
+
+        self.in_background(lambda: self.older_copies(number), finished)
 
     @staticmethod
     def older_copies(number):
@@ -1547,11 +1554,11 @@ class Composer:
     def copies_found(self, number, notes):
         if isinstance(notes, Exception):
             notes = [(f"Couldn't check older backups: {notes}", "error", UNTIL_KEY)]
-        head = [(f"Removed #{number}: its words and any pictures only it used are gone from the chat files; the "
-                 "next backup won't have it", "dim", UNTIL_KEY)]
-        tail = [("Not reachable from here: the participants' own logs (ask them to scrub theirs) and anything "
-                 "already sent to a provider", "dim", UNTIL_KEY)]
-        self.notes = head + notes + tail
+        self.show_read("removal", "Message removed", [
+            (f"Removed #{number} and any pictures used only there from this chat. "
+             "The next backup will exclude them.", "dim"),
+            *((text, style) for text, style, _ in notes),
+            ("Copies may remain in participant logs or with a provider. AGI cannot remove those copies.", "dim")])
 
     SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 

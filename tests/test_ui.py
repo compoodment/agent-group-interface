@@ -1482,6 +1482,21 @@ class JoinLeaveTests(unittest.TestCase):
         self.assertEqual(released, [])
         self.assertIn("changed while you were asked", screen.notes[0][0])
 
+    def test_late_copy_check_does_not_replace_a_new_panel_or_reopen_a_closed_one(self):
+        from unittest import mock
+        from agi import store
+        screen = self.screen()
+        with mock.patch.object(store, "remove_message"), mock.patch.object(screen, "in_background") as job:
+            screen.remove_now(10)
+            screen.notes = []
+            job.call_args.args[1]([])
+            self.assertEqual(screen.notes, [])
+            screen.remove_now(11)
+            screen.show_read("other", "Other command", [("Keep reading", "dim")])
+            job.call_args.args[1]([])
+            self.assertEqual(screen.panel_state.kind, "other")
+            self.assertEqual(screen.notes[1][0], "Keep reading")
+
     def test_remove_asks_with_the_message_then_removes_it_and_says_what_it_covered(self):
         # the user's 27c (#10606), T6551: removal for good, asked first; older backups named, never changed
         from unittest import mock
@@ -1500,14 +1515,15 @@ class JoinLeaveTests(unittest.TestCase):
             screen.key("\t")
             screen.key("\r")
             self.assertEqual(removed, [900])
-            self.assertIn("checking older backups…", screen.notes[0][0])
+            self.assertIn("Checking older backups…", screen.notes[1][0])
             import time
             for _ in range(100):                                     # the archive check runs off the keyboard
                 if screen.take_background():
                     break
                 time.sleep(0.01)
             rows = [note[0] for note in screen.notes]
-            self.assertTrue(rows[0].startswith("Removed #900"))
+            self.assertTrue(rows[1].startswith("Removed #900"))
+            self.assertIn("participant logs", rows[-1])
             self.assertIn("Still in older backups: agi-backup-2026-11-25.zip · left as they are", rows)
             self.run_command(screen, "/remove #901")
             self.assertIn("#901 isn't a message", screen.notes[0][0])
