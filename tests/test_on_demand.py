@@ -113,6 +113,35 @@ class ParticipantTests(unittest.TestCase):
             )
         self.assertEqual(result["conversation_id"], "saved:test")
 
+    def test_command_adapter_rejects_antigravity_settings_before_launch(self):
+        workspace = Path(self.directory.name)
+        provider = on_demand.ADAPTERS["command"]
+        for settings in (dict(sandbox=True), dict(sandbox=False), dict(tools=["example"])):
+            with self.subTest(settings=settings):
+                with self.assertRaisesRegex(ValueError, "manages its own sandbox and tools"):
+                    self.participant.start(workspace, "saved:test", adapter="command", **settings)
+                with self.assertRaisesRegex(ValueError, "manages its own sandbox and tools"):
+                    provider.run_turn(workspace, "saved:test", "Read inbox", executable="missing", **settings)
+        self.assertFalse(self.participant.status()["enabled"])
+
+    def test_invalid_adapter_settings_report_a_failed_wake(self):
+        workspace = Path(self.directory.name)
+        self.participant._save(dict(
+            enabled=True, conversation=CONVERSATION, workspace=str(workspace), model=None,
+            adapter="command", executable="missing", timeout=1, sandbox=None, tools=["example"],
+            floor=0, attempted=0, status="stopped", error="",
+        ))
+        request = store.append_message("user", "@reviewer Please check the fixture")
+        with patch.object(store, "wait_for_change", side_effect=lambda *args, **kwargs: membership.leave("reviewer")):
+            self.participant.watch()
+        state = self.participant.status()
+        self.assertEqual((state["status"], state["attempted"]), ("error", request["id"]))
+        self.assertIn("manages its own sandbox and tools", state["error"])
+        self.assertEqual(store.get_ack("reviewer"), 0)
+        self.assertEqual(store.get_presence()["reviewer"]["state"], "unknown")
+        self.assertEqual(len([m for m in store.read_messages(request["id"])
+                              if "could not complete its wake" in m["text"]]), 1)
+
     def test_timeout_is_visible_once_and_recovery_is_visible(self):
         workspace = Path(self.directory.name)
         executable = workspace / "adapter"

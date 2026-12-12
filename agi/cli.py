@@ -357,8 +357,10 @@ def _parser():
     start.add_argument("--executable")
     start.add_argument("--model")
     start.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
-    start.add_argument("--sandbox", action=argparse.BooleanOptionalAction, default=True)
-    start.add_argument("--allow-tool", action="append", default=[], metavar="RULE")
+    start.add_argument("--sandbox", action=argparse.BooleanOptionalAction,
+                       help="Antigravity sandbox, enabled by default")
+    start.add_argument("--allow-tool", action="append", default=[], metavar="RULE",
+                       help="Allow a tool in the Antigravity adapter")
     for action in ("status", "stop", "retry"):
         actions.add_parser(action).add_argument("agent", choices=store.AGENTS)
     return parser
