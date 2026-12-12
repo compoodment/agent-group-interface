@@ -108,6 +108,22 @@ class WatchTests(unittest.TestCase):
         again = watch.since_last("codex")
         self.assertEqual((again["new"], again["still"]), ([], 1))
 
+    def test_a_scheduled_watcher_confirms_only_by_answering_its_watch(self):
+        # OpenCode, #24662: for an agent with scheduled turns, an unrelated post mustn't confirm a finding
+        source = store.append_message("user", "Please fix the thing")
+        overdue = store.add_todo("claude", source["id"], "AGI", "Overdue", "claude", "do it", next_actor="claude",
+                                 due_at=time.time() - 60)
+        key = f"todo:{overdue['id']}:overdue"
+        with store._locked(exclusive=True):
+            turn = store._write_record("system", "@codex Watch: look", "msg", store._records(),
+                                       schedule_turn={"schedule": "Watch", "owner": "codex", "start": 0})
+        self.assertEqual([p["key"] for p in watch.since_last("codex")["new"]], [key])
+        store.append_message("codex", "Something else entirely")               # busy, but not the Watch's answer
+        self.assertEqual([p["key"] for p in watch.since_last("codex")["new"]], [key])
+        store.append_message("codex", "Watch: T overdue", reply_to=turn["id"])   # the answer to its Watch
+        again = watch.since_last("codex")
+        self.assertEqual((again["new"], again["still"]), ([], 1))
+
     def test_only_whats_new_since_the_callers_own_last_look(self):
         source = store.append_message("user", "Please fix the thing")
         overdue = store.add_todo("claude", source["id"], "AGI", "Overdue", "claude", "do it",

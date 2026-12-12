@@ -90,12 +90,17 @@ def problems(now=None):
 
 
 def _posted_since(agent, when):
-    """Whether the agent posted a message after `when` (wall-clock seconds)."""
-    for message in reversed(store.read_messages(max(0, store.last_id() - RECENT))):
+    """Whether the agent reported after `when` (wall-clock seconds). An agent with scheduled turns reports by
+    replying to one of them, so an unrelated post can't confirm a finding it never listed (OpenCode, #24662);
+    a caller with no scheduled turns, such as a person running `agi watch`, by any message."""
+    recent = store.read_messages(max(0, store.last_id() - RECENT))
+    turns = {message["id"] for message in recent if (message.get("schedule_turn") or {}).get("owner") == agent}
+    for message in reversed(recent):
         stamp = _seconds(message.get("ts"))
         if stamp is not None and stamp <= when:
             return False
-        if message.get("sender") == agent and message.get("kind") == "msg":
+        if message.get("sender") == agent and message.get("kind") == "msg" and (
+                not turns or message.get("reply_to") in turns):
             return True
     return False
 
