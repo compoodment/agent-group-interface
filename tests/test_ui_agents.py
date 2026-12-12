@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the scratch chat helper, beside these tests
 
 from agi import membership, agent_registry, store, ui_state  # noqa: E402
-from agi.ui import colours, composer, agents, render  # noqa: E402
+from agi.ui import colours, composer, agents, render, who_panel  # noqa: E402
 from agi.ui import screen as screen_module  # noqa: E402
 from scratch_chat import setUpModule, tearDownModule  # noqa: E402,F401  (no test touches the live chat)
 from tests.test_ui import ChatScreen, ScreenCase  # noqa: E402
@@ -133,7 +133,7 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
             self.assertIn("/who test remote", [c.draft for c in plain_screen()._argument_menu("/who", "")])
 
     def test_delivery_needs_confirmation_and_is_bound_to_the_selected_session(self):
-        with registry(), mock.patch.object(composer.delivery_probe, "request") as request, \
+        with registry(), mock.patch.object(who_panel.delivery_probe, "request") as request, \
                 mock.patch.object(membership, "status", return_value=dict(joined=True, delivery_paused=False,
                                                                          revision="a"*32)):
             for agent in CODEX_FIRST:

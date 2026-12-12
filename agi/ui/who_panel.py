@@ -2,10 +2,11 @@
 agent's model. A mixin of the chat screen, moved out of composer.py unchanged (T23838 point 1, #24670, #24675), with
 its commands' help beside it."""
 import curses
+import time
 
-from agi import membership, store
+from agi import delivery_probe, membership, store
 from agi.ui import agents, panel_state, panel_style
-from agi.ui.text import reason, text_width
+from agi.ui.text import clean, duration, reason, text_width
 
 HELP = {
     "/who": ("", "who is here: each agent's state, model and access; Enter for its settings"),
@@ -352,3 +353,72 @@ class WhoPanel:
         self.panel_state.note = said
         self.sync_panel()
         self.request_status()
+
+    def next_row(self, agent):
+        """Under an agent's /who row: its explicit Next (`agi todo next`), the one to-do the idle nudge would wake it
+        for, or that there is none, so nobody gets woken (T9036; conversation 5 point 6, #9101-#9102)."""
+        chosen = next((todo for todo in self.todo_list if todo["owner"] == agent and todo.get("is_next")), None)
+        if chosen is None:
+            return "  no next set"
+        return f"  next: T{chosen['id']} {' '.join(clean(chosen.get('name') or chosen['title']).split())}"   # its name (T6712)
+
+    def connection_row(self, agent):
+        """Under an agent's /who row (#6020, #6107): left by choice, a connection that stopped (when it was last in
+        touch and the one fix), or whether a delivery test has proven messages reach it."""
+        if agents.has_bridge(agent):
+            return self.bridge_row(agent)
+        member = self.presence.get(agent, {}).get("member") or {}
+        if member.get("session") and not member.get("joined"):
+            return (f"  left the chat · /join {agent} brings it back", "dim")
+        if member.get("joined") and not member.get("reachable"):
+            contact = member.get("last_contact")
+            since = f" · last contact {duration(time.time() - contact)} ago" if contact else ""
+            fix = agents.fix_line(agent)
+            try:
+                command = membership.resume_command(agent)
+            except (OSError, ValueError):
+                command = None
+            return (f"  connection stopped{since} · {fix}" + (f" · if its window is closed: {command}" if command
+                                                               else ""), "error")
+        remote = agents.provider(agent) == "ssh"     # no bound session: its registration is checked instead
+        if not agents.has_delivery_test(agent) or not (member.get("joined") or remote):
+            return None
+        try:
+            test = delivery_probe.status(agent)
+        except (OSError, ValueError):
+            return None
+        state = test.get("state")
+        if state == "confirmed" and (remote or test.get("session") == member.get("session")):
+            return (f"  messages arrive · tested {duration(time.time() - test['confirmed_at'])} ago", "dim")
+        if state in ("queued", "sent"):
+            return (f"  test sent · waiting for {agents.label(agent)} to answer it", "dim")
+        if state in ("expired", "failed"):
+            return (f"  test {state} · {agents.fix_line(agent)}", "error")
+        return (f"  not tested yet · /who test {agent} checks that messages arrive", "dim")
+
+    def delivery_test(self, agent):
+        """Show the cost before asking the selected session to answer a test."""
+        try:
+            member = self.off_thread(membership.status, agent)
+        except (OSError, ValueError) as error:
+            self.note(f"Not tested · {reason(error)}", "error")
+            return False
+        remote = agents.provider(agent) == "ssh"     # its own connection is its binding (T23531.8)
+        if (not member["joined"] and not remote) or member["delivery_paused"]:
+            self.note(f"Join {agent} and turn its messages on in /who before testing.", "error")
+            return False
+
+        def send():
+            try:
+                self.off_thread(delivery_probe.request, agent, expected=member["revision"])
+            except (OSError, ValueError) as error:
+                self.note(f"Not tested · {reason(error)}", "error")
+                return
+            self.note(f"Test sent to {agents.label(agent)} · /who shows the result")
+
+        detail = "" if agents.is_native(agent) else " A test message will appear in this chat."
+        if remote:
+            detail += " It counts once that computer acknowledges it, within 10 minutes."
+        self.ask(f"Send a test to {agents.label(agent)}? It asks the agent to respond and may use your quota.{detail}",
+                 send, action="Send test", danger=True)
+        return True
