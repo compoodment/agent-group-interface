@@ -2225,7 +2225,7 @@ class ConnectionRowTests(unittest.TestCase):
         cases = {"left": "/join codex brings it back", "stopped": "/join codex restarts it",
                  "failed": "the wake for #812 failed", "queued": "woken for #812", "ready": None}
         for state, expected in cases.items():
-            with self.subTest(state), mock.patch.object(bridge, "delivery_health",
+            with self.subTest(state), mock.patch.object(bridge.Watcher, "delivery_health",
                                                         lambda: {"state": state, "last_contact": None, "through": 812}):
                 row = screen.connection_row("codex")
                 self.assertIsNone(row) if expected is None else self.assertIn(expected, row[0])

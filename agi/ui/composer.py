@@ -2446,7 +2446,7 @@ class Composer:
         from agi import bridge
         name = participants.label(agent)
         try:
-            health = bridge.delivery_health()
+            health = bridge.Watcher(agent).delivery_health()
         except (OSError, ValueError):
             return None
         state, through = health["state"], health.get("through")

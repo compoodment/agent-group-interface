@@ -64,10 +64,9 @@ def _validate(data, profiles):
 def resolve_agent(provider, session):
     """Resolve one native provider session to its saved participant identity.
 
-    A lone default Claude identity keeps the existing join flow: an unselected
-    second session can ask to join, but membership still prevents it receiving
-    delivery before the person confirms the move. Once Claude aliases exist,
-    every process must match a selected or pending saved binding.
+    With a single default identity, a second session can ask to join, but
+    delivery still needs confirmation. With multiple names for a provider,
+    each process must match a selected or pending saved binding.
     """
     session = _session(session)
     profiles = store.agent_profiles()
@@ -81,8 +80,8 @@ def resolve_agent(provider, session):
         return matches[0]
     if len(matches) > 1:
         raise ValueError(f"This {provider} session is bound to more than one participant.")
-    if provider == "claude" and candidates == ["claude"]:
-        return "claude"
+    if provider in ("claude", "codex") and candidates == [provider]:
+        return provider
     raise ValueError(f"There is no saved {provider} session binding for this session.")
 
 
@@ -247,7 +246,12 @@ def resume_arguments(agent, *, session):
         return None
     if provider == "claude":
         return [command, "--resume", session, "--dangerously-load-development-channels", "server:agi"]
-    return [command, "resume", session]
+    args = [command, "resume", session]
+    if sum(p["provider"] == "codex" for p in store.agent_profiles().values()) > 1:
+        # A separate invocation override leaves the shared client registration untouched.
+        options = json.dumps(["--as", agent, "--session", session])
+        args.extend(["-c", "mcp_servers.agi.args=" + options])
+    return args
 
 
 def observe(agent, session, *, ttl=90):
@@ -282,11 +286,12 @@ def _request_join(agent, session, *, workspace=None):
     with store._locked(exclusive=True):
         agents = _read()
         profiles = store.agent_profiles()
-        if profiles[agent]["provider"] == "claude" and sum(
-                profile["provider"] == "claude" for profile in profiles.values()) > 1:
-            resolved = resolve_agent("claude", session)
+        provider = profiles[agent]["provider"]
+        if provider in ("codex", "claude"):
+            # A binding may have changed since the process checked its endpoint.
+            resolved = resolve_agent(provider, session)
             if resolved != agent:
-                raise ValueError(f"This Claude session is already bound to {resolved}, not {agent}.")
+                raise ValueError(f"This {provider} session is already bound to {resolved}, not {agent}.")
         entry = agents.get(agent, EMPTY)
         previous = _status(agent, entry)
         if not _reachable(agent, session):
@@ -302,18 +307,22 @@ def _request_join(agent, session, *, workspace=None):
 
 
 def bind(agent, session, *, workspace=None):
-    """Save an explicit Claude session-to-participant binding without joining it."""
+    """Save an explicit native session-to-participant binding without joining it."""
     store._agent(agent)
     session = _session(session, agent=agent)
     with store._locked(exclusive=True):
         profiles = store.agent_profiles()
-        if profiles[agent]["provider"] != "claude":
-            raise ValueError("Only Claude sessions can be bound by this command.")
+        provider = profiles[agent]["provider"]
+        if provider == "codex":
+            from agi.codex_client import session_id
+            session_id(session)
+        elif provider != "claude":
+            raise ValueError("Only native sessions can be bound by this command.")
         agents = _read()
         for other, entry in agents.items():
-            if (other != agent and profiles[other]["provider"] == "claude"
+            if (other != agent and profiles[other]["provider"] == provider
                     and session in (entry["session"], entry["pending"])):
-                raise ValueError(f"This Claude session is already bound to {other}.")
+                raise ValueError(f"This {provider} session is already bound to {other}.")
         entry = agents.get(agent, EMPTY)
         if workspace is not None:
             directory = _workspace_path(workspace)

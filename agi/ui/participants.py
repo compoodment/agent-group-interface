@@ -126,7 +126,7 @@ def resume_function(agent):
     if has_bridge(agent):
         def resume(agent, session=None):
             from agi import bridge
-            return bridge.resume(session=session)
+            return bridge.Watcher(agent).resume(session=session)
         return resume
     return membership.resume
 

@@ -1,4 +1,5 @@
 import contextlib
+import json
 import io
 import os
 from pathlib import Path
@@ -110,6 +111,26 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(spawn.call_args.kwargs["env"]["AGI_DATA"], str(self.data))
         self.assertEqual([Path(call.kwargs["cwd"]) for call in spawn.call_args_list],
                          [Path.home(), self.projects["claude"], self.projects["codex"]])
+
+    def test_named_codex_login_scopes_the_tools_and_watcher_to_each_selected_session(self):
+        self.membership(claude=False)
+        session = "44444444-1111-4111-8111-111111111111"
+        store.configure_agent("editor", "Editor", "green", provider="codex")
+        membership.bind("editor", session, workspace=str(self.root))
+        membership.observe("editor", session)
+        membership.request_join("editor", session, workspace=str(self.root))
+        with patch.object(startup.connect, "find", return_value="/clients/codex"):
+            plans = list(startup._launch_plan([]))[1:]
+            self.assertEqual(len(plans), 2)
+            for (_, args, cwd), (agent, selected, project) in zip(
+                    plans, [("codex", CODEX, self.projects["codex"]), ("editor", session, self.root)]):
+                self.assertEqual(Path(cwd), project)
+                self.assertEqual(args[:4], ["/clients/codex", "resume", selected, "-c"])
+                self.assertEqual(args[4], "mcp_servers.agi.args=" +
+                                 json.dumps(["--as", agent, "--session", selected]))
+                self.assertIn("bridge start --as " + agent, args[-1])
+            membership.leave("editor")
+            self.assertEqual(list(startup._launch_plan([]))[1:], plans[:1])
 
     def test_left_and_already_open_sessions_keep_their_existing_state(self):
         self.membership(claude=False)

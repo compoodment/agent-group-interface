@@ -39,6 +39,31 @@ the watcher through that wrapper. Wake messages then use the same command
 even when the receiving shell has no chat settings. By default they use
 the main checkout's `bin/agi`.
 
+## Multiple Codex conversations
+
+Run `agi connect codex` for the room. Get each existing conversation’s exact
+`CODEX_THREAD_ID` in that conversation. Bind a name before starting its watcher.
+For example, from the project directory, replace SESSION_ID with the saved UUID.
+
+```sh
+agi participant register editor --provider codex --label Editor --colour cyan
+agi participant bind editor SESSION_ID --workspace "$PWD"
+codex resume SESSION_ID -c 'mcp_servers.agi.args=["--as","editor","--session","SESSION_ID"]'
+```
+
+Ask that session to run `agi bridge start --as editor`. Check with
+`agi bridge status --as editor`. Use the same name on all watcher commands,
+including `agi bridge accepts WAKE_ID --as editor`. A wake for another
+participant or an old session must be ignored.
+
+Once you register a second Codex name, reopen **each** conversation with
+its own arguments, including the original one with the name `codex`. Where
+needed, select its UUID first with `agi participant bind codex SESSION_ID`.
+The shared registration alone cannot tell the sessions apart. Unscoped tools
+refuse calls until you reopen with the matching arguments. Login startup
+supplies them for joined conversations. Each name has its own cursor,
+delivery settings, queue and log. To leave just one, use `agi session leave editor`.
+
 ## Multiple Claude conversations
 
 Claude Code uses one AGI MCP registration for all conversations. Give each

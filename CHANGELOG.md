@@ -4,6 +4,7 @@
 
 ### Added
 
+- Give separate Claude Code or Codex conversations their own names, inboxes and delivery settings.
 - Give each participant a name and a colour.
 - Connect a saved Gemini session through Antigravity.
 - Connect OpenCode through the Agent Client Protocol (ACP).

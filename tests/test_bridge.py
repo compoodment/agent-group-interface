@@ -30,11 +30,12 @@ class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.folder=tempfile.TemporaryDirectory(prefix='agi-bridge-',dir=SCRATCH)
         self.env=mock.patch.dict(os.environ,AGI_DATA=self.folder.name,CODEX_THREAD_ID=THREAD,AGI_CODEX_SOCKET=str(Path(self.folder.name)/'absent.sock'));self.env.start();importlib.reload(store)
-        bridge._update(enabled=True,thread=THREAD)
+        self.watcher = bridge.Watcher('codex')
+        self.watcher._update(enabled=True,thread=THREAD)
         membership.observe('codex', THREAD)
         membership.request_join('codex', THREAD)
         self.now=1000.;self.calls=[];self.native=mock.Mock();self.native.status.return_value='idle'
-        self.controller=bridge.Controller(self.native,enqueue=self.enqueue,clock=lambda:self.now)
+        self.controller=bridge.Controller(self.native, watcher=self.watcher,enqueue=self.enqueue,clock=lambda:self.now)
 
     def tearDown(self):
         self.env.stop();self.folder.cleanup()
@@ -46,43 +47,43 @@ class BridgeTests(unittest.TestCase):
         return store.append_message('user',text)
 
     def test_delivery_health_distinguishes_watcher_and_ack_states(self):
-        self.assertEqual(bridge.delivery_health()['state'], 'stopped')
-        with mock.patch.object(bridge, 'running', return_value=True):
-            self.assertEqual(bridge.delivery_health()['state'], 'ready')
+        self.assertEqual(self.watcher.delivery_health()['state'], 'stopped')
+        with mock.patch.object(self.watcher, 'running', return_value=True):
+            self.assertEqual(self.watcher.delivery_health()['state'], 'ready')
             message = self.user()['id']
             self.controller.tick()
-            self.assertEqual(bridge.delivery_health()['state'], 'queued')
-            self.assertEqual(bridge.delivery_health()['through'], message)
-            pending = bridge.status()['pending']
-            bridge._update(pending=dict(pending, phase='failed'), status='error')
-            self.assertEqual(bridge.delivery_health()['state'], 'failed')
+            self.assertEqual(self.watcher.delivery_health()['state'], 'queued')
+            self.assertEqual(self.watcher.delivery_health()['through'], message)
+            pending = self.watcher.status()['pending']
+            self.watcher._update(pending=dict(pending, phase='failed'), status='error')
+            self.assertEqual(self.watcher.delivery_health()['state'], 'failed')
             store.set_ack('codex', message)
-            self.assertEqual(bridge.delivery_health()['state'], 'ready')
+            self.assertEqual(self.watcher.delivery_health()['state'], 'ready')
             with mock.patch.object(membership.time, 'time', return_value=time.time() + 120):
-                health = bridge.delivery_health()
+                health = self.watcher.delivery_health()
                 self.assertEqual(health['state'], 'unreachable')
                 self.assertIsNotNone(health['last_contact'])
             membership.leave('codex')
-            self.assertEqual(bridge.delivery_health()['state'], 'left')
+            self.assertEqual(self.watcher.delivery_health()['state'], 'left')
 
     def test_join_retries_only_an_unacknowledged_failed_wake_in_the_current_session(self):
         message = self.user()['id']
         self.controller.tick()
-        queued = bridge._state()['pending']
-        with mock.patch.object(bridge, 'running', return_value=True):
-            selected = bridge.resume()
-            self.assertEqual(bridge._state()['pending'], queued)
-            bridge._update(pending=dict(queued, phase='failed'), status='error')
-            self.assertEqual(bridge.resume()['revision'], selected['revision'])
-            retried = bridge._state()['pending']
+        queued = self.watcher._state()['pending']
+        with mock.patch.object(self.watcher, 'running', return_value=True):
+            selected = self.watcher.resume()
+            self.assertEqual(self.watcher._state()['pending'], queued)
+            self.watcher._update(pending=dict(queued, phase='failed'), status='error')
+            self.assertEqual(self.watcher.resume()['revision'], selected['revision'])
+            retried = self.watcher._state()['pending']
             self.assertEqual(retried, dict(queued, phase='prepared', attempts=0, retry_at=0))
             self.assertEqual(store.get_ack('codex'), 0)
             self.controller.tick()
             self.assertEqual(self.calls[-1][1]['id'], queued['id'])
             store.set_ack('codex', message)
-            bridge._update(pending=dict(queued, phase='failed'), status='error')
-            bridge.resume()
-            self.assertEqual(bridge._state()['pending']['phase'], 'failed')
+            self.watcher._update(pending=dict(queued, phase='failed'), status='error')
+            self.watcher.resume()
+            self.assertEqual(self.watcher._state()['pending']['phase'], 'failed')
 
     def test_silence_self_posts_and_control_records_never_wake_model(self):
         self.controller.tick();store.append_message('codex','self echo')
@@ -199,7 +200,7 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(timing['oldest_unacked']['queued'])
         self.assertIsNone(timing['last']['ack_s'])
         store.set_ack('codex',message['id']);self.controller.tick()
-        self.assertIsNone(bridge._state()['pending']);self.assertEqual(len(self.calls),1)
+        self.assertIsNone(self.watcher._state()['pending']);self.assertEqual(len(self.calls),1)
         self.assertIsNotNone(store.wake_timing('codex')['last']['ack_s'])
 
     def test_ack_during_native_status_does_not_queue_an_already_handled_message(self):
@@ -212,7 +213,7 @@ class BridgeTests(unittest.TestCase):
         self.native.status.side_effect = finish_turn
         self.controller.tick()
         self.assertEqual(self.calls, [])
-        self.assertIsNone(bridge._state()['pending'])
+        self.assertIsNone(self.watcher._state()['pending'])
         self.assertEqual(store.get_ack('codex'), message['id'])
 
     def tick_with_change_before_admission(self, change):
@@ -237,14 +238,14 @@ class BridgeTests(unittest.TestCase):
         message = self.user()
         self.tick_with_change_before_admission(lambda: store.set_ack('codex', message['id']))
         self.assertEqual(self.calls, [])
-        self.assertIsNone(bridge._state()['pending'])
+        self.assertIsNone(self.watcher._state()['pending'])
         self.assertEqual(store.get_ack('codex'), message['id'])
 
     def test_pause_before_admission_does_not_queue_unread_messages(self):
         message = self.user()
         self.tick_with_change_before_admission(lambda: store.set_policy('paused'))
         self.assertEqual(self.calls, [])
-        self.assertIsNone(bridge._state()['pending'])
+        self.assertIsNone(self.watcher._state()['pending'])
         self.assertTrue(store.guard_status()['blocked'])
         self.assertEqual(store.get_ack('codex'), 0)
         self.assertEqual(store.read_messages(limit=1), [message])
@@ -253,13 +254,13 @@ class BridgeTests(unittest.TestCase):
         self.user()
 
         def disable():
-            bridge._update(enabled=False)
+            self.watcher._update(enabled=False)
             return 'idle'
 
         self.native.status.side_effect = disable
         self.assertIsNone(self.controller.tick())
         self.assertEqual(self.calls, [])
-        self.assertIsNone(bridge._state()['pending'])
+        self.assertIsNone(self.watcher._state()['pending'])
 
     def test_leave_during_native_status_cancels_before_submission(self):
         message = self.user()
@@ -272,7 +273,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.controller.tick(), 0)
         self.controller.tick()
         self.assertEqual(self.calls, [])
-        self.assertEqual(bridge._state()['status'], 'left')
+        self.assertEqual(self.watcher._state()['status'], 'left')
         self.assertEqual(store.read_messages(store.get_ack('codex')), [message])
 
     def test_leave_mid_submission_reconciles_the_old_wake_even_after_quick_rejoin(self):
@@ -287,8 +288,8 @@ class BridgeTests(unittest.TestCase):
 
         self.controller.enqueue = interrupted
         self.assertEqual(self.controller.tick(), 0)
-        with mock.patch.object(bridge, 'running', return_value=True):
-            self.assertFalse(bridge.accepts(submitted[0]))
+        with mock.patch.object(self.watcher, 'running', return_value=True):
+            self.assertFalse(self.watcher.accepts(submitted[0]))
         self.controller.enqueue = self.enqueue
         self.assertEqual(self.controller.tick(), 0)
         self.native.withdraw_wake.assert_called_once_with(submitted[0])
@@ -297,10 +298,10 @@ class BridgeTests(unittest.TestCase):
         self.assertNotEqual(fresh['id'], submitted[0])
         self.assertEqual(fresh['through'], message['id'])
         self.assertEqual(store.get_ack('codex'), 0)
-        with mock.patch.object(bridge, 'running', return_value=True):
-            self.assertTrue(bridge.accepts(fresh['id']))
+        with mock.patch.object(self.watcher, 'running', return_value=True):
+            self.assertTrue(self.watcher.accepts(fresh['id']))
             store.set_ack('codex', message['id'])
-            self.assertFalse(bridge.accepts(fresh['id']))
+            self.assertFalse(self.watcher.accepts(fresh['id']))
 
     def test_cancel_intent_survives_a_failed_withdrawal_and_watcher_restart(self):
         self.user()
@@ -309,26 +310,26 @@ class BridgeTests(unittest.TestCase):
         membership.leave('codex')
         self.native.withdraw_wake.side_effect = OSError('Local service timed out')
         self.controller.tick()
-        state = bridge._state()
+        state = self.watcher._state()
         self.assertIsNone(state['pending'])
         self.assertEqual(state['withdrawals'][0]['id'], wake)
-        restarted = bridge.Controller(self.native, enqueue=self.enqueue, clock=lambda: self.now)
+        restarted = bridge.Controller(self.native, watcher=self.watcher, enqueue=self.enqueue, clock=lambda: self.now)
         self.native.withdraw_wake.side_effect = None
         self.now += bridge.RETRY_SECONDS
         restarted.tick()
         self.assertEqual(self.native.withdraw_wake.call_args_list, [mock.call(wake), mock.call(wake)])
-        self.assertEqual(bridge._state()['withdrawals'], [])
+        self.assertEqual(self.watcher._state()['withdrawals'], [])
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(store.get_ack('codex'), 0)
 
     def test_launch_failure_restores_the_previous_left_selection(self):
         membership.leave('codex')
-        bridge._update(enabled=False)
+        self.watcher._update(enabled=False)
         with mock.patch.object(bridge, 'CodexSession', return_value=self.native), \
                 mock.patch.object(bridge.subprocess, 'Popen', side_effect=OSError('Cannot spawn watcher')):
             with self.assertRaisesRegex(OSError, 'Cannot spawn'):
-                bridge.resume()
-        self.assertFalse(bridge._state()['enabled'])
+                self.watcher.resume()
+        self.assertFalse(self.watcher._state()['enabled'])
         self.assertFalse(membership.status('codex')['joined'])
         self.assertEqual(membership.status('codex')['session'], THREAD)
 
@@ -342,7 +343,7 @@ class BridgeTests(unittest.TestCase):
         self.controller.open_session = mock.Mock(return_value=replacement)
         membership.observe('codex', next_thread)
         membership.request_join('codex', next_thread)
-        self.assertEqual(bridge.status()['thread'], THREAD)
+        self.assertEqual(self.watcher.status()['thread'], THREAD)
         membership.resume('codex', next_thread)
         self.assertEqual(self.controller.tick(), 0)
         self.native.withdraw_wake.assert_called_once_with(first)
@@ -370,10 +371,10 @@ class BridgeTests(unittest.TestCase):
 
     def test_restart_and_failure_retry_keep_wake_id_and_unread_position(self):
         self.user();self.controller.enqueue=mock.Mock(side_effect=OSError('queue unavailable'))
-        self.controller.tick();first=bridge._state()['pending']
+        self.controller.tick();first=self.watcher._state()['pending']
         self.assertEqual(first['phase'],'prepared');self.assertEqual(store.get_ack('codex'),0)
         self.now+=31;self.native.status.return_value='active'
-        restarted=bridge.Controller(self.native,enqueue=self.enqueue,clock=lambda:self.now)
+        restarted=bridge.Controller(self.native, watcher=self.watcher,enqueue=self.enqueue,clock=lambda:self.now)
         restarted.tick();self.assertEqual(self.calls,[])
         self.native.status.return_value='idle';restarted.tick()
         self.assertEqual(self.calls[0][1]['id'],first['id'])
@@ -388,7 +389,7 @@ class BridgeTests(unittest.TestCase):
         self.user()
         for _ in range(8):self.controller.tick();self.now+=31
         self.assertEqual(len(self.calls),3)
-        self.assertEqual(bridge._state()['pending']['phase'],'failed')
+        self.assertEqual(self.watcher._state()['pending']['phase'],'failed')
         self.assertEqual(store.get_ack('codex'),0)
         self.assertEqual(len({call[1]['id'] for call in self.calls}),1)
 
@@ -493,7 +494,7 @@ class BridgeTests(unittest.TestCase):
         self.controller.tick()
         self.assertEqual(self.calls, [])
 
-        self.controller = bridge.Controller(self.native, enqueue=self.enqueue, clock=lambda: self.now)
+        self.controller = bridge.Controller(self.native, watcher=self.watcher, enqueue=self.enqueue, clock=lambda: self.now)
         self.controller.tick()
         reminders.wait_limit(20)
         self.controller.tick()
@@ -524,22 +525,22 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(run('idle', '--turn-end', 'native', '--ends', newer)['transition']['ends'], newer)
 
     def test_probe_confirmation_cannot_be_resurrected_by_queue_return(self):
-        token='a'*32;bridge._update(probe_requested=token)
-        def immediate(thread,pending):bridge.confirm(pending['id']);return ''
+        token='a'*32;self.watcher._update(probe_requested=token)
+        def immediate(thread,pending):self.watcher.confirm(pending['id']);return ''
         self.controller.enqueue=immediate;self.controller.tick()
-        state=bridge._state();self.assertIsNone(state['pending'])
+        state=self.watcher._state();self.assertIsNone(state['pending'])
         self.assertEqual(state['probe_success']['id'],token)
         self.assertEqual(state['probe_success']['thread'],THREAD)
 
     def test_wrong_probe_confirmation_preserves_delivery(self):
-        bridge._update(probe_requested='a'*32);self.controller.tick()
-        with self.assertRaises(ValueError):bridge.confirm('b'*32)
-        self.assertIsNotNone(bridge._state()['pending'])
+        self.watcher._update(probe_requested='a'*32);self.controller.tick()
+        with self.assertRaises(ValueError):self.watcher.confirm('b'*32)
+        self.assertIsNotNone(self.watcher._state()['pending'])
 
     def test_resume_warning_is_visible_even_with_successful_queue(self):
         self.user();self.controller.enqueue=lambda *args:'resume failed'
-        self.controller.tick();self.assertEqual(bridge._state()['error'],'resume failed')
-        self.assertEqual(bridge._state()['pending']['phase'],'queued')
+        self.controller.tick();self.assertEqual(self.watcher._state()['error'],'resume failed')
+        self.assertEqual(self.watcher._state()['pending']['phase'],'queued')
 
     def test_native_failure_does_not_enqueue_or_ack(self):
         self.user();self.native.status.side_effect=OSError('daemon down')
@@ -549,7 +550,7 @@ class BridgeTests(unittest.TestCase):
     def test_new_user_message_recovers_failed_wake_without_skipping_old_inbox(self):
         first=self.user('first')
         for _ in range(4):self.controller.tick();self.now+=31
-        old_id=bridge._state()['pending']['id']
+        old_id=self.watcher._state()['pending']['id']
         newer=self.user('please wake up');self.controller.tick()
         self.assertEqual(len(self.calls),4)
         self.assertNotEqual(self.calls[-1][1]['id'],old_id)
@@ -625,25 +626,25 @@ class BridgeTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_other_session_cannot_confirm_probe_identity(self):
-        bridge._update(probe_requested='a'*32);self.controller.tick()
+        self.watcher._update(probe_requested='a'*32);self.controller.tick()
         with mock.patch.dict(os.environ,CODEX_THREAD_ID='22222222-2222-4222-8222-222222222222'):
-            with self.assertRaisesRegex(ValueError,'configured existing'):bridge.confirm('a'*32)
-        self.assertIsNone(bridge._state()['probe_success'])
+            with self.assertRaisesRegex(ValueError,'configured existing'):self.watcher.confirm('a'*32)
+        self.assertIsNone(self.watcher._state()['probe_success'])
 
     def test_lock_reads_do_not_wake_control_watcher_but_real_changes_do(self):
-        store.get_ack('codex');bridge.running();bridge._update(status='listening')
+        store.get_ack('codex');self.watcher.running();self.watcher._update(status='listening')
         watch=store._inotify((store.CHAT_DIR,store.CURSOR_DIR,store.DATA_DIR,store.bridge_directory()),event_mask=bridge.WATCH_MASK)
         if watch is None:self.skipTest('inotify unavailable')
         try:
-            store.get_ack('codex');bridge.running();bridge._update(status='listening')
+            store.get_ack('codex');self.watcher.running();self.watcher._update(status='listening')
             self.assertFalse(select.select([watch],[],[],.1)[0], 'lock close created a self-wake')
-            bridge._update(enabled=False)
+            self.watcher._update(enabled=False)
             self.assertTrue(select.select([watch],[],[],.5)[0], 'real stop update did not wake watcher')
         finally:os.close(watch)
 
     def test_state_corruption_is_preserved_and_rejected(self):
         path=store.bridge_directory()/'codex.json';path.write_text('{')
-        with self.assertRaises(ValueError):bridge.status()
+        with self.assertRaises(ValueError):self.watcher.status()
         self.assertEqual(path.read_text(),'{')
         for value in ('other',THREAD.upper(),None):
             if value==THREAD:continue
@@ -651,7 +652,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_error_status_failure_keeps_the_watcher_available_for_unread_work(self):
         message = self.user()
-        update, actual_tick = bridge._update, self.controller.tick
+        update, actual_tick = self.watcher._update, self.controller.tick
         attempts = 0
 
         def write_status(**changes):
@@ -671,36 +672,36 @@ class BridgeTests(unittest.TestCase):
         with mock.patch.object(self.controller, "tick", side_effect=tick), \
                 mock.patch.object(bridge, "Controller", return_value=self.controller), \
                 mock.patch.object(bridge, "CodexSession", return_value=self.native), \
-                mock.patch.object(bridge, "_update", side_effect=write_status), \
+                mock.patch.object(self.watcher, "_update", side_effect=write_status), \
                 mock.patch.object(store, "_inotify", return_value=None), \
                 mock.patch.object(bridge.time, "sleep") as wait:
-            bridge.run()
+            self.watcher.run()
         wait.assert_called_once_with(bridge.IO_RETRY_SECONDS)
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.calls[0][1]["through"], message["id"])
         self.assertEqual(store.get_ack("codex"), 0)
-        self.assertEqual(bridge.status()["status"], "stopped")
+        self.assertEqual(self.watcher.status()["status"], "stopped")
 
     def test_recovery_leaves_a_replaced_runner_lock_and_state_alone(self):
         runner = store.bridge_directory() / "runner.lock"
         self.user()
         self.controller.tick()
-        pending = bridge._state()["pending"]
+        pending = self.watcher._state()["pending"]
 
         def replace_runner(_delay):
-            self.assertTrue(bridge.running())
+            self.assertTrue(self.watcher.running())
             runner.unlink()
             runner.touch()
-            bridge._update(pid=9000, status="listening", error="")
+            self.watcher._update(pid=9000, status="listening", error="")
 
         with mock.patch.object(self.controller, "tick", side_effect=OSError("Storage changed")) as tick, \
                 mock.patch.object(bridge, "Controller", return_value=self.controller), \
                 mock.patch.object(bridge, "CodexSession", return_value=self.native), \
                 mock.patch.object(store, "_inotify", return_value=None), \
                 mock.patch.object(bridge.time, "sleep", side_effect=replace_runner):
-            bridge.run()
+            self.watcher.run()
         tick.assert_called_once_with()
-        state = bridge._state()
+        state = self.watcher._state()
         self.assertEqual((state["pid"], state["status"], state["pending"]), (9000, "listening", pending))
 
 
@@ -718,6 +719,7 @@ class ProcessDeliveryTests(unittest.TestCase):
             CODEX_THREAD_ID=THREAD, AGI_CODEX_SOCKET=str(self.native.path),
             FAKE_NATIVE_ROOT=directory, PATH=str(self.native.bin)+os.pathsep+os.environ['PATH']))
         importlib.reload(store)
+        self.watcher = bridge.Watcher('codex')
         self.children=[]
         self.popen=subprocess.Popen
         def launch(*args, **kwargs):
@@ -725,7 +727,7 @@ class ProcessDeliveryTests(unittest.TestCase):
         resources.enter_context(mock.patch.object(bridge.subprocess,'Popen',side_effect=launch))
 
     def tearDown(self):
-        bridge.stop()
+        self.watcher.stop()
         for child in self.children:
             try: child.wait(timeout=4)
             except subprocess.TimeoutExpired: child.terminate();child.wait(timeout=4)
@@ -736,7 +738,7 @@ class ProcessDeliveryTests(unittest.TestCase):
             result=predicate()
             if result:return result
             time.sleep(.025)
-        self.fail('delivery condition timed out: '+json.dumps(bridge.status()))
+        self.fail('delivery condition timed out: '+json.dumps(self.watcher.status()))
 
     def cli(self, *args, code=0):
         result=subprocess.run([sys.executable,'-m','agi.cli',*args],
@@ -746,17 +748,17 @@ class ProcessDeliveryTests(unittest.TestCase):
 
     def test_start_is_singleton_and_stop_never_signals_an_unrelated_pid(self):
         # The child needs its own native endpoint. A parent-only mock leaves it in the I/O retry delay.
-        first = bridge.start(THREAD)
-        again = bridge.start(THREAD)
+        first = self.watcher.start(THREAD)
+        again = self.watcher.start(THREAD)
         self.assertEqual(len(self.children), 1)
         self.assertEqual(first["pid"], again["pid"])
         self.assertTrue(first["running"])
         with mock.patch.object(bridge.os, "kill", side_effect=AssertionError("unexpected signal")):
-            self.assertFalse(bridge.stop()["running"])
+            self.assertFalse(self.watcher.stop()["running"])
 
     def test_launch_does_not_probe_runner_after_spawn(self):
         runner = store.bridge_directory() / 'runner.lock'
-        watcher = [sys.executable, '-m', 'agi.bridge']
+        watcher = [sys.executable, '-m', 'agi.bridge', 'codex']
         file_lock = store._file_lock
 
         # The fixture records the child before Popen returns to the manager.
@@ -766,7 +768,7 @@ class ProcessDeliveryTests(unittest.TestCase):
             return file_lock(path, **kwargs)
 
         with mock.patch.object(store, '_file_lock', checked_lock):
-            started = bridge.start(THREAD)
+            started = self.watcher.start(THREAD)
         self.assertTrue(started['running'])
         self.assertEqual([p.pid for p in self.children if p.args == watcher], [started['pid']])
         self.assertEqual(started['membership']['session'], THREAD)
@@ -775,11 +777,11 @@ class ProcessDeliveryTests(unittest.TestCase):
     def test_launch_rejects_foreign_pid_and_exited_child(self):
         child = mock.Mock(pid=12345)
         child.poll.side_effect = [None, 1]
-        bridge._update(pid=child.pid)  # Stale state from before launch, even with PID reuse.
+        self.watcher._update(pid=child.pid)  # Stale state from before launch, even with PID reuse.
 
         def spawn(*args, **kwargs):
-            self.assertIsNone(bridge._state()['pid'])
-            bridge._update(pid=child.pid + 1)
+            self.assertIsNone(self.watcher._state()['pid'])
+            self.watcher._update(pid=child.pid + 1)
             return child
 
         # A busy lease throughout. First snapshot: wrong pid, live child.
@@ -788,19 +790,19 @@ class ProcessDeliveryTests(unittest.TestCase):
               mock.patch.object(bridge.subprocess, 'Popen', side_effect=spawn),
               mock.patch.object(bridge, 'time') as clock):
             clock.monotonic.side_effect = (0, 0, 0, 6)
-            clock.sleep.side_effect = lambda _: bridge._update(pid=child.pid)
+            clock.sleep.side_effect = lambda _: self.watcher._update(pid=child.pid)
             with self.assertRaisesRegex(OSError, 'Watcher failed to start'):
-                bridge._launch_locked(THREAD)
+                self.watcher._launch_locked(THREAD)
         self.assertEqual(child.poll.call_count, 2)
         clock.sleep.assert_called_once()
-        self.assertFalse(bridge._state()['enabled'])
+        self.assertFalse(self.watcher._state()['enabled'])
 
     def test_real_wake_inbox_ack_restart_and_new_arrival_during_active_turn(self):
         first=store.append_message('user','first request')
-        started=bridge.start(THREAD)
+        started=self.watcher.start(THREAD)
         self.assertTrue(started['running'])
         self.until(lambda:len(self.native.queues())==1)
-        queued=self.until(lambda:(bridge.status()['pending'] or {}).get('phase')=='queued')
+        queued=self.until(lambda:(self.watcher.status()['pending'] or {}).get('phase')=='queued')
         args=self.native.queues()[0]
         self.assertEqual(args[:3],['queue','--thread',THREAD])
         self.assertIn('--resume',args);self.assertNotIn('--model',args)
@@ -811,37 +813,37 @@ class ProcessDeliveryTests(unittest.TestCase):
         self.assertEqual(self.cli('wait','--as','codex','--timeout','0'),[first])
         later=store.append_message('user','arrived while the model is active')
         self.cli('ack','--as','codex',str(first['id']))
-        self.until(lambda:bridge.status()['pending'] is None)
+        self.until(lambda:self.watcher.status()['pending'] is None)
         self.assertEqual(len(self.native.queues()),1)
-        bridge.stop()
+        self.watcher.stop()
         self.assertEqual(store.get_ack('codex'),first['id'])
         self.native.active.unlink()
-        bridge.start(THREAD)
+        self.watcher.start(THREAD)
         self.until(lambda:len(self.native.queues())==2)
-        pending=self.until(lambda:bridge.status()['pending'])
+        pending=self.until(lambda:self.watcher.status()['pending'])
         self.assertEqual(pending['through'],later['id'])
         self.assertEqual(self.cli('wait','--as','codex','--timeout','0'),[later])
         self.cli('ack','--as','codex',str(later['id']))
-        self.until(lambda:bridge.status()['pending'] is None)
+        self.until(lambda:self.watcher.status()['pending'] is None)
         self.cli('wait','--as','codex','--timeout','0',code=2)
         self.assertEqual(len(self.native.queues()),2)
         self.assertEqual(self.native.errors,[])
 
     def test_process_restart_retains_unacknowledged_wake_identity(self):
         message=store.append_message('user','must survive a watcher restart')
-        started=bridge.start(THREAD)
+        started=self.watcher.start(THREAD)
         self.until(lambda:len(self.native.queues())==1)
-        self.until(lambda:(bridge.status()['pending'] or {}).get('phase')=='queued')
-        original=bridge.status()['pending']['id']
+        self.until(lambda:(self.watcher.status()['pending'] or {}).get('phase')=='queued')
+        original=self.watcher.status()['pending']['id']
         child=next(process for process in self.children if process.pid==started['pid'])
         child.kill()
         child.wait(timeout=4)
-        stopped=bridge.status()
+        stopped=self.watcher.status()
         self.assertFalse(stopped['running'])
         self.assertEqual((stopped['status'], stopped['pid']), ('stopped', None))
         self.assertEqual(stopped['pending']['id'], original)
-        bridge.start(THREAD)
-        self.assertEqual(bridge.status()['pending']['id'],original)
+        self.watcher.start(THREAD)
+        self.assertEqual(self.watcher.status()['pending']['id'],original)
         self.assertEqual(len(self.native.queues()),1)
         self.assertEqual(store.get_ack('codex'),0)
         self.native.active.unlink()
@@ -850,7 +852,7 @@ class ProcessDeliveryTests(unittest.TestCase):
         self.assertIn(original,self.native.queues()[1][4])
         self.assertEqual(self.cli('wait','--as','codex','--timeout','0'),[message])
         self.cli('ack','--as','codex',str(message['id']))
-        self.until(lambda:bridge.status()['pending'] is None)
+        self.until(lambda:self.watcher.status()['pending'] is None)
         self.assertEqual(self.native.errors,[])
 
     def persist_failed_wake(self, message):
@@ -858,8 +860,8 @@ class ProcessDeliveryTests(unittest.TestCase):
         selected = membership.request_join('codex', THREAD)
         pending = dict(id='a' * 32, kind='messages', through=message['id'], attempts=bridge.MAX_ATTEMPTS,
                        phase='failed', retry_at=0, revision=selected['revision'])
-        bridge._update(enabled=True, thread=THREAD, pending=pending, status='error', error='No acknowledgment')
-        self.assertFalse(bridge.running())
+        self.watcher._update(enabled=True, thread=THREAD, pending=pending, status='error', error='No acknowledgment')
+        self.assertFalse(self.watcher.running())
         return pending
 
     def join_codex(self):
@@ -884,8 +886,8 @@ class ProcessDeliveryTests(unittest.TestCase):
         original = self.persist_failed_wake(message)
         selected = self.join_codex()
         self.assertEqual(selected['revision'], original['revision'])
-        self.until(lambda: (bridge.status()['pending'] or {}).get('phase') == 'queued')
-        queued = bridge.status()['pending']
+        self.until(lambda: (self.watcher.status()['pending'] or {}).get('phase') == 'queued')
+        queued = self.watcher.status()['pending']
         self.assertEqual((queued['id'], queued['through'], queued['attempts']), (original['id'], message['id'], 1))
         self.assertEqual(store.get_ack('codex'), 0)
         queues = self.native.queues()
@@ -900,18 +902,18 @@ class ProcessDeliveryTests(unittest.TestCase):
         store.set_ack('codex', message['id'])
         selected = self.join_codex()
         self.assertEqual(selected['revision'], original['revision'])
-        self.until(lambda: bridge.status()['pending'] is None)
+        self.until(lambda: self.watcher.status()['pending'] is None)
         self.assertEqual(store.get_ack('codex'), message['id'])
         self.assertEqual(self.native.queues(), [])
         self.assertEqual(self.native.errors, [])
 
     def test_refresh_keeps_the_session_and_pending_inbox_and_respects_stop(self):
         question = store.append_message('user', 'Pending review')
-        first = bridge.start(THREAD)
-        self.until(lambda: (bridge.status()['pending'] or {}).get('phase') == 'queued')
-        before = bridge.status()['pending']
+        first = self.watcher.start(THREAD)
+        self.until(lambda: (self.watcher.status()['pending'] or {}).get('phase') == 'queued')
+        before = self.watcher.status()['pending']
         with mock.patch.object(bridge.CodexSession, 'refresh_mcp', autospec=True) as request:
-            refreshed = bridge.refresh()
+            refreshed = self.watcher.refresh()
             request.assert_called_once()
             self.assertEqual(request.call_args.args[0].thread, THREAD)
             self.assertNotEqual(refreshed['pid'], first['pid'])
@@ -919,10 +921,10 @@ class ProcessDeliveryTests(unittest.TestCase):
             self.assertEqual(refreshed['pending'], before)
             self.assertEqual(store.get_ack('codex'), 0)
             self.assertEqual(self.cli('wait', '--as', 'codex', '--timeout', '0'), [question])
-            bridge.stop()
-            self.assertFalse(bridge.refresh()['running'])
+            self.watcher.stop()
+            self.assertFalse(self.watcher.refresh()['running'])
             request.assert_called_once()
-            self.assertIsNone(bridge.status()['pending'])
+            self.assertIsNone(self.watcher.status()['pending'])
 
     def test_mcp_refresh_validates_the_same_existing_session(self):
         client = bridge.CodexSession(THREAD)
@@ -934,30 +936,30 @@ class ProcessDeliveryTests(unittest.TestCase):
         self.assertEqual(self.native.refreshes, 1)
 
     def test_probe_through_real_queue_process_confirms_only_same_session(self):
-        bridge.start(THREAD)
-        probe=bridge.probe()['probe_requested']
+        self.watcher.start(THREAD)
+        probe=self.watcher.probe()['probe_requested']
         self.until(lambda:len(self.native.queues())==1)
-        self.until(lambda:(bridge.status()['pending'] or {}).get('phase')=='queued')
+        self.until(lambda:(self.watcher.status()['pending'] or {}).get('phase')=='queued')
         self.assertIn('bridge confirm '+probe,self.native.queues()[0][4])
         proof=self.cli('bridge','confirm',probe)[0]
         self.assertEqual(proof['thread'],THREAD)
         self.assertEqual(proof['id'],probe)
-        self.assertIsNone(bridge.status()['pending'])
+        self.assertIsNone(self.watcher.status()['pending'])
         self.assertEqual(store.get_ack('codex'),0)
         self.assertEqual(self.native.errors,[])
 
     def test_real_leave_withdraws_the_exact_native_item_and_keeps_acks(self):
         first = store.append_message('user', 'Pending review')
-        bridge.start(THREAD)
-        self.until(lambda: (bridge.status()['pending'] or {}).get('phase') == 'queued')
-        old = bridge.status()['pending']['id']
+        self.watcher.start(THREAD)
+        self.until(lambda: (self.watcher.status()['pending'] or {}).get('phase') == 'queued')
+        old = self.watcher.status()['pending']['id']
         self.cli('bridge', 'accepts', old)
         self.cli('session', 'leave', 'codex')
         self.cli('bridge', 'accepts', old, code=2)
         self.until(lambda: self.native.deleted == ['1'])
-        self.assertFalse(bridge.status()['membership']['joined'])
-        self.assertTrue(bridge.running())
-        self.assertIsNone(bridge.status()['pending'])
+        self.assertFalse(self.watcher.status()['membership']['joined'])
+        self.assertTrue(self.watcher.running())
+        self.assertIsNone(self.watcher.status()['pending'])
         self.assertEqual(store.get_ack('codex'), 0)
         self.assertEqual(self.cli('wait', '--as', 'codex', '--timeout', '0'), [first])
         self.assertEqual(self.native.errors, [])

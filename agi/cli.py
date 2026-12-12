@@ -340,6 +340,7 @@ def _parser():
     bridge.add_argument("action", choices=("start", "status", "stop", "refresh", "retry", "probe", "confirm", "accepts"))
     bridge.add_argument("wake_id", nargs="?")
     bridge.add_argument("--thread")
+    bridge.add_argument("--as", dest="agent", choices=store.AGENTS, default="codex")
     participant = commands.add_parser("participant", help="Configure AGI participants and saved conversations")
     actions = participant.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
@@ -348,11 +349,11 @@ def _parser():
     register.add_argument("agent")
     register.add_argument("--label", required=True)
     register.add_argument("--colour", required=True)
-    register.add_argument("--provider", choices=("claude",),
-                          help="Register an additional Claude Code participant")
-    bind = actions.add_parser("bind", help="Bind one Claude Code session to a registered participant")
+    register.add_argument("--provider", choices=("claude", "codex"),
+                          help="Register an additional native participant")
+    bind = actions.add_parser("bind", help="Bind one native session to a registered participant")
     bind.add_argument("agent", choices=store.AGENTS)
-    bind.add_argument("session", help="Exact CLAUDE_CODE_SESSION_ID for this conversation")
+    bind.add_argument("session", help="Exact session ID of the conversation")
     bind.add_argument("--workspace", help="Project directory to reopen for this session at login")
     create = actions.add_parser("acp-new", help="Create an ACP session without a prompt or watcher")
     create.add_argument("agent", choices=store.AGENTS)
@@ -440,7 +441,10 @@ def main(argv=None):
                 participant = on_demand.Participant(args.agent)
                 value = participant.resume() if args.action == "join" else participant.stop()
             elif args.action == "join":
-                value = bridge.resume() if args.agent == "codex" else membership.resume(args.agent)
+                if store.agent_profiles()[args.agent]["provider"] == "codex":
+                    value = bridge.Watcher(args.agent).resume()
+                else:
+                    value = membership.resume(args.agent)
             elif args.action == "leave":
                 value = membership.leave(args.agent)
             else:
@@ -460,7 +464,8 @@ def main(argv=None):
             if provider == "claude":
                 value = delivery_probe.status(args.agent) if args.status else delivery_probe.request(args.agent)
             elif provider == "codex":
-                value = bridge.status() if args.status else bridge.probe()
+                watcher = bridge.Watcher(args.agent)
+                value = watcher.status() if args.status else watcher.probe()
             else:
                 raise ValueError("Delivery tests are available only for native Claude and Codex sessions.")
             print(json.dumps(value, ensure_ascii=False))
@@ -509,20 +514,21 @@ def main(argv=None):
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "bridge":
             from agi import bridge
+            watcher = bridge.Watcher(args.agent)
             if args.action == "start":
                 if args.wake_id is not None:
                     raise ValueError("Start requires --thread, not a wake id")
-                value = bridge.start(args.thread)
+                value = watcher.start(args.thread)
             elif args.action in ("confirm", "accepts"):
                 if args.thread is not None:
                     raise ValueError(f"{args.action} accepts a wake id, not --thread")
                 if args.action == "accepts":
-                    return 0 if bridge.accepts(args.wake_id) else 2
-                value = bridge.confirm(args.wake_id)
+                    return 0 if watcher.accepts(args.wake_id) else 2
+                value = watcher.confirm(args.wake_id)
             else:
                 if args.thread is not None or args.wake_id is not None:
                     raise ValueError("Only start accepts --thread. Confirm and accepts take a wake id.")
-                value = getattr(bridge, args.action)()
+                value = getattr(watcher, args.action)()
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "take":
             value = store.take_task(args.agent, args.id, doing=args.doing, until_done=args.until_done, name=args.name)

@@ -31,6 +31,25 @@ class MCPTests(unittest.TestCase):
     def tearDown(self):
         self.env.stop();self.temp.cleanup()
 
+    def test_named_servers_refuse_ambiguous_mismatched_and_rebound_sessions(self):
+        one = "11111111-1111-4111-8111-111111111111"
+        two = "22222222-2222-4222-8222-222222222222"
+        store.configure_agent("editor", "Editor", "green", provider="codex")
+        membership.bind("editor", one)
+        self.assertTrue(self.server.call_tool("chat_read", {})[1])
+        with self.assertRaises(ValueError):
+            codex_mcp.Server("editor", session=two)
+        server = codex_mcp.Server("editor", session=one)
+        self.assertEqual(server.call("chat_post", {"text": "reviewed"})["sender"], "editor")
+        membership.bind("editor", two)
+        error, failed = server.call_tool("chat_ack", {"id": 1})
+        self.assertTrue(failed, error)
+        self.assertEqual(store.get_ack("editor"), 0)
+        with patch("agi.connect.find", return_value="/clients/codex"):
+            resume = membership.resume_arguments("editor", session=two)
+        self.assertEqual(resume[:4], ["/clients/codex", "resume", two, "-c"])
+        self.assertEqual(json.loads(resume[4].split("=", 1)[1]), ["--as", "editor", "--session", two])
+
     def test_pagination_preserves_exact_text_control_records_and_ack(self):
         text = 'héllo\n"quotes"\tand unicode 🟣'
         rows = [store.append_message('user', text), store.append_message('claude','README.md','claim')]

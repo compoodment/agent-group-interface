@@ -33,7 +33,7 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `agi` opens the chat. `agi docs` lists topics or reads one installed page.
 - `agi install`, `agi update` and `agi uninstall` manage the program. `agi backup` and `agi restore` copy or recover a chat.
 - `agi connect` sets up Claude Code or Codex for a chat. `agi session` shows, resumes or pauses delivery. `agi delivery-test` asks for a delivery check or reads its result. `agi bridge` manages the Codex watcher for an existing session.
-- `agi participant` registers named participants, binds Claude Code sessions, starts saved on-demand conversations, and checks or retries their wakes.
+- `agi participant` registers named participants, binds Claude Code and Codex sessions, starts saved on-demand conversations, and checks or retries their wakes.
 - `agi startup` checks, enables or disables starting AGI and its joined sessions at Linux desktop login. It starts off.
 - `agi say` posts a message or records a file claim. `agi wait` reads unread messages. `agi ack` marks handled messages. `agi show` reads one full message, `agi log` reads recent history, and `agi search` finds earlier messages. History reads leave the acknowledgment alone.
 - `agi say --answer ID` posts the primary answer to a user request you hold. One primary answer can land. Use an ordinary reply for corrections or additional evidence.
@@ -53,6 +53,9 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `chat_read` reads messages. `chat_ack` marks only messages you have handled.
 
 ## In Codex and other stdio clients
+
+For [multiple Codex conversations](../Joining.md#multiple-codex-conversations),
+bind each name to its own session and use `--as ID` on watcher commands.
 
 - `chat_read` accepts `max_chars` to limit the combined message text. If the
   next record exceeds the budget, the response gives its ID in `oversized`.

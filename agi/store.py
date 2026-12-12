@@ -3617,7 +3617,7 @@ def _write_turn(agent, state, source, session, membership_revision, token, ttl, 
 
     _validate_presence(agent, state, "", ttl)
     provider = agent_profiles()[agent]["provider"]
-    if not ((provider == "claude" and source == "stop_hook") or (agent == "codex" and source == "native")):
+    if not ((provider == "claude" and source == "stop_hook") or (provider == "codex" and source == "native")):
         raise ValueError("Turn observations need their own provider source")
     membership._session(session)
     _request_id(membership_revision)

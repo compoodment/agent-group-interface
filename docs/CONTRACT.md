@@ -430,12 +430,12 @@ state off its input/render thread, since those are full integrity scans.
   This keeps its pending intent through cursor moves. The next save or send persists the new form.
 
 ## Codex same-session watcher (bridge.py and codex_client.py)
-- `agi bridge start [--thread UUID]`, `status`, `stop`, `retry`: one local process targeting the
-  existing Codex session. Start defaults to CODEX_THREAD_ID; no new session is ever created.
+- `agi bridge start [--thread UUID] [--as ID]`, `status`, `stop`, `retry` manage one watcher
+  per registered Codex participant. All bridge actions accept `--as ID`, defaulting to `codex`. Start defaults to CODEX_THREAD_ID; no new session is ever created.
 - The watcher reads native thread status through the existing local Unix WebSocket, with metadata
   only. It queues through `codex queue --thread UUID --message ... --resume` only when not active.
-- Silence, self-echoes and general system records cause no model request. User messages always qualify;
-  peer messages qualify for @codex/@all or replies to a Codex message. Other peer messages remain
+- Silence, self-echoes and general system records cause no model request. Delivery settings select ordinary user messages.
+  Direct mentions, group mentions and replies target the matching participant. Other peer messages remain
   available on the next read. Relevant unread messages
   are retained until acknowledged. All records remain in the shared history; ack never moves itself.
 - A user release of Codex's task claim wakes Codex with the release record.
@@ -446,7 +446,8 @@ state off its input/render thread, since those are full integrity scans.
   failure is visible in status/presence. A newer user message reopens delivery without skipping the
   older inbox; manual retry is also available. Native active turns are never requeued.
 - Posting policy is checked before waking. Pause/wait and rate delays are handled by the local process.
-- Durable state, private log and singleton locks live in data/bridge/. Stop wakes the local process
+- Durable state, private log and singleton locks live in data/bridge/ for the default
+  identity and in data/bridge/codex-ID/ for each additional one. Stop wakes the local process
   through inotify and never sends a signal to a PID from metadata. No network listener is opened.
 - On an I/O failure, a running watcher closes its connections and backs off for ten seconds.
   It can resume unread delivery even when the error status could not be written. Before reopening
@@ -464,18 +465,20 @@ to receive new messages. AGI saves that selection under the log lock and
 tracks reachability with expiring per-session leases.
 
 - Each participant has one selected session and may have one pending session.
-  Every Claude Code session is bound to at most one Claude participant;
-  selected and pending bindings both reserve that session ID.
+  Each native session belongs to at most one participant per provider.
+  Selected and pending bindings both reserve that session ID.
   Claude Code may use several participant IDs through its one shared MCP
   registration. The channel resolves the exact `CLAUDE_CODE_SESSION_ID` to
   its saved binding before exposing participant tools. Unknown Claude sessions
-  fail closed once named Claude participants are configured. Codex retains its
-  single built-in participant.
-- Register a Claude identity with
-  `agi participant register ID --provider claude --label LABEL --colour COLOUR`,
+  fail closed once named Claude participants are configured. With multiple Codex
+  identities, the stdio server requires a matching `--as ID --session UUID`
+  on each invocation. Rebinding invalidates the old server’s tool access.
+- Register a native identity with
+  `agi participant register ID --provider PROVIDER --label LABEL --colour COLOUR`
+  (provider `claude` or `codex`),
   then bind it with `agi participant bind ID SESSION_ID [--workspace PATH]`. Binding records a
-  selected conversation without joining it. `chat_join` from that exact
-  conversation enables delivery; `/who`, cursors, held messages and delivery
+  selected conversation without joining it. Use `chat_join` in Claude Code or
+  `agi bridge start --as ID` in Codex to enable delivery. In either case, `/who`, cursors, held messages and delivery
   settings remain scoped to its participant ID.
 - Leaving invalidates pending delivery for the previous revision. Codex
   withdraws matching items still queued where the native service supports

@@ -171,9 +171,9 @@ def _matches_agent(args, environment, agent, session):
 
 
 def _login_agents():
-    """The selected session for each Claude alias and the existing Codex participant."""
+    """The selected session for each native participant."""
     return [(agent, profile["provider"]) for agent, profile in store.agent_profiles().items()
-            if profile["provider"] == "claude" or agent == "codex"]
+            if profile["provider"] in ("claude", "codex")]
 
 
 def _capture_workspaces(processes):
@@ -225,7 +225,7 @@ def _launch_plan(processes):
             print(f"AGI could not reopen the saved {agent} session. Check that its client is installed.", file=sys.stderr)
             continue
         if provider == "codex":
-            start = shlex.join([sys.executable, "-P", "-m", "agi.cli", "bridge", "start"])
+            start = shlex.join([sys.executable, "-P", "-m", "agi.cli", "bridge", "start", "--as", agent])
             command.extend(["-C", workspace,
                             "Resume participation in the existing AGI conversation. Start the same-session watcher "
                             f"with {start}, then read and handle unread messages with the AGI tools. "

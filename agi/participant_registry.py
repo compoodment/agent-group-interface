@@ -10,7 +10,7 @@ NATIVE = {
 }
 AGENT_ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 COLOUR = re.compile(r"(?:[a-z]{3,16}|#[0-9a-f]{6})")
-CUSTOM_PROVIDERS = {"claude", "on-demand"}
+CUSTOM_PROVIDERS = {*NATIVE, "on-demand"}
 RESERVED = {"user", "system", "admin", "all", "you"}
 _cached = None
 
