@@ -34,6 +34,26 @@ class SecretRunTests(unittest.TestCase):
         self.keyring = self.enterContext(patch.object(secrets, "for_consumer", return_value="dummy-canary"))
         self.runner = self.join("worker")
         self.argv = ["token", "--", "/usr/bin/true", "--fixed"]
+        # A user namespace may report unmapped owners for system files. Control the owner in
+        # the fixture only. Keep real modes, links, contents, descriptor and execution.
+        self.consumer = Path(self.argv[2])
+        self.owners = dict.fromkeys((self.consumer, *self.consumer.parents), 0)
+        lstat = Path.lstat
+
+        def metadata(path):
+            info = lstat(path)
+            if path not in self.owners:
+                return info
+            return os.stat_result((*info[:4], self.owners[path], *info[5:]))
+
+        self.enterContext(patch.object(Path, "lstat", metadata))
+
+    def test_unmapped_program_or_parent_owner_is_refused_before_lookup(self):
+        for path in self.owners:
+            with self.subTest(path=path), patch.dict(self.owners, {path: 65534}):
+                message = self.call("plan", "worker", *self.argv, status=1)
+                self.assertIn("system-owned", message)
+        self.keyring.assert_not_called()
 
     def join(self, agent):
         store.configure_agent(agent, agent.title(), "violet")
