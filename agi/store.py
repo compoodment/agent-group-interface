@@ -3394,7 +3394,7 @@ def read_messages(after_id=None, limit=None):
         _integer(limit, "limit")
         if limit == 0:
             return []
-    if after_id and _record_signature is None:
+    if after_id and _record_signature is None and not Store(DATA_DIR).path.exists():
         # A fresh UI/CLI can answer a recent cursor from bounded tails. If the
         # cursor is older than that range, preserve the full unread contract.
         tail_limit = max(1000, limit or 0)
@@ -3456,6 +3456,9 @@ def search_messages(query, limit=50, before_id=None, *, kind=None):
         return []
     needle = query.casefold()
     with _locked():
+        indexed = _indexed(lambda rows: rows.search(needle, kind, before_id, limit))
+        if indexed is not _UNAVAILABLE:
+            return indexed
         matches = []
         for message in reversed(_records()):
             if (before_id is not None and message["id"] >= before_id) or (kind is not None and message["kind"] != kind):

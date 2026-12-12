@@ -150,3 +150,22 @@ class IndexedJournalTests(unittest.TestCase):
         self.assertEqual(store.append_message("user", "Safe")["id"], 1)
         self.assertEqual(store.last_id(), 1)
         self.assertEqual((other / "journal.sqlite").read_bytes(), b"untouched")
+
+    def test_first_board_replays_day_files_in_id_order_after_clock_rollback(self):
+        store._prepare()
+        stamp = "2026-01-02T10:00:00+00:00"
+        for day, entries in (("02", [(1, "user", "msg", "Request"), (2, "codex", "claim", "task:1")]),
+                             ("01", [(3, "codex", "release", "task:1")])):
+            path = store.CHAT_DIR / f"2026-01-{day}.jsonl"
+            path.write_text("".join(json.dumps(dict(id=n, sender=sender, kind=kind, text=text, ts=stamp)) + "\n"
+                                    for n, sender, kind, text in entries))
+        with patch.object(store, "_INDEX_BYTES", sys.maxsize):
+            replay = store.window_status()
+            catch_up = history_view.catch_up(0)
+        with patch.object(store, "_records", side_effect=AssertionError("unexpected full replay")):
+            indexed = store.window_status()
+            self.assertEqual(indexed[:3], replay[:3])
+            self.assertEqual(indexed[3].tasks, replay[3].tasks)
+            self.assertEqual(history_view.catch_up(0), catch_up)
+            self.assertEqual([m["id"] for m in store.search_messages("TASK:")], [2, 3])
+            self.assertEqual([m["id"] for m in store.search_messages("TASK:", kind="claim")], [2])

@@ -181,7 +181,7 @@ class Participant:
                     or not membership.can_deliver(self.agent, current["conversation"])
                     or membership.delivery_settings(self.agent) != delivery
                     or through <= current["attempted"] or max(current["floor"], store._ack(self.agent)) != after
-                    or store._guard_state(store._records())[0]["blocked"]):
+                    or store._projection(store._guard_state)[0]["blocked"]):
                 return None
             self._save(dict(current, attempted=through, status="working", error=""))
         return current, after, through, incoming[0]["id"]

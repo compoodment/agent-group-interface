@@ -302,7 +302,7 @@ class Controller:
                     or not membership.can_deliver('codex', state['thread'], revision=revision)
                     or membership.delivery_settings('codex') != {key: selected[key] for key in
                                                                  ('delivery_paused', 'all_user_messages')}
-                    or store._ack('codex') != ack or store._guard_state(store._records())[0]['blocked']):
+                    or store._ack('codex') != ack or store._projection(store._guard_state)[0]['blocked']):
                 self.session.close()
                 return 0
             if pending is None:

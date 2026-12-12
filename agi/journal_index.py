@@ -48,7 +48,7 @@ class Store:
     @contextmanager
     def indexed(self):
         """Caller holds the journal lock. Serialize WAL writers, readers and checkpoints."""
-        from agi.store import _file_lock, _parse_record
+        from agi.store import _file_lock, _fold_summary, _parse_record
         self.cache.mkdir(mode=0o700, exist_ok=True)
         self._check_paths()
         with _file_lock(self.cache / "lock") as lock:
@@ -70,7 +70,7 @@ class Store:
                         db.execute("PRAGMA synchronous=NORMAL")
                         rows = Journal(db, self.chat, _parse_record, stack)
                         with db:
-                            rows.refresh()
+                            rows.refresh(_fold_summary)
                     except (sqlite3.DatabaseError, InvalidIndex):
                         if attempt:
                             raise
@@ -97,7 +97,7 @@ class Journal:
         self.latest = 0
         self._board = None
 
-    def refresh(self):
+    def refresh(self, fold):
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         if version != VERSION:
             if version:
@@ -141,6 +141,9 @@ class Journal:
             count = 0
         self.files = stamps
         self.revision = (self.chat, generation, tuple(stamps.items()))
+        # On an initial build, feed the same verified rows to the board in bounded
+        # chunks. If day order differs from ID order, replay via the sorted table.
+        batch = [] if previous is None else None
         dirty = previous is None
         for day, stamp in stamps.items():
             old = prior.get(day)
@@ -157,6 +160,13 @@ class Journal:
                     row = self.parse(line, f"{day}:{lines}")
                     if previous and row["id"] <= previous[1]:
                         raise InvalidIndex()
+                    if batch is not None:
+                        if row["id"] <= self.latest:
+                            batch = self._board = None
+                        else:
+                            batch.append(row)
+                            if len(batch) == 1024:
+                                batch = self._fold_batch(fold, batch)
                     self.latest = max(self.latest, row["id"])
                     try:
                         self.db.execute("INSERT INTO record VALUES (?,?,?,?,?,?,?,?)", (
@@ -171,6 +181,19 @@ class Journal:
         if dirty:
             self.db.execute("DELETE FROM meta")
             self.db.execute("INSERT INTO meta VALUES (?,?,?)", (generation, self.latest, count))
+
+        if batch is not None and self._fold_batch(fold, batch) is not None:
+            self._save_board(self._board)
+
+    def _fold_batch(self, fold, batch):
+        try:
+            self._board = fold(self._board, batch)
+        except (KeyError, ValueError):
+            # A cause in a later day file can precede its effect in ID order.
+            # Only a replay in that order can diagnose a malformed board.
+            self._board = None
+            return None
+        return []
 
     def _row(self, entry):
         if entry is None:
@@ -224,6 +247,13 @@ class Journal:
     def has_sender(self, sender):
         return self.db.execute("SELECT 1 FROM record WHERE sender=? LIMIT 1", (sender,)).fetchone() is not None
 
+    def search(self, needle, kind, before, limit):
+        last = self.latest if before is None else min(self.latest, before - 1)
+        rows = self.db.execute("""SELECT id,day,offset FROM record
+            WHERE id<=? AND (? IS NULL OR kind=?) AND instr(folded,?)>0 ORDER BY id DESC LIMIT ?""",
+            (last, kind, kind, needle.encode(), min(MAX_ID, limit)))
+        return [self._row(entry) for entry in rows][::-1]
+
     def find(self, query, sender, before, limit):
         last = self.latest if before is None else min(self.latest, before - 1)
         rows = self.db.execute("""SELECT id,day,offset FROM record
@@ -255,11 +285,14 @@ class Journal:
         result = fold(old, self.after(last))
         # Amortize the checkpoint over multiple sends. The log is always authoritative.
         if old is None or self.latest - last >= 128:
-            payload = _encode(result)
             with self.db:
-                self.db.execute("DELETE FROM board")
-                self.db.execute("INSERT INTO board VALUES (?,?,?)", (self.latest, payload, _digest(self.latest, payload)))
+                self._save_board(result)
         return result
+
+    def _save_board(self, result):
+        payload = _encode(result)
+        self.db.execute("DELETE FROM board")
+        self.db.execute("INSERT INTO board VALUES (?,?,?)", (self.latest, payload, _digest(self.latest, payload)))
 
 
 def _digest(number, payload):

@@ -55,11 +55,14 @@ def find(query, *, before=None, limit=30):
 def catch_up(after):
     """Show items that can be established from records without moving a receipt."""
     store._integer(after, "read position")
-    with store._locked():
-        rows = store._records()
+
+    def project(rows):
         summary = store._summary(rows)
-        start = bisect_right(rows, after, key=lambda row: row["id"])
-        unread = rows[start:]
+        if isinstance(rows, store.Journal):
+            unread = rows.after(after)
+        else:
+            start = bisect_right(rows, after, key=lambda row: row["id"])
+            unread = rows[start:]
         waiting, finished, active = [], [], []
         represented = set()
 
@@ -79,11 +82,6 @@ def catch_up(after):
             if item["result"] is None and item["next_actor"] == store.USER:
                 add(waiting, "todo", item["id"], item["next_action"], record_id=item["revision"])
 
-        for row in unread:
-            if row["id"] not in represented and store.addressed_to(
-                    row, store.USER, lookup=lambda ident: store._record_at(rows, ident)):
-                add(waiting, "message", row["id"], row["text"], record_id=row["id"])
-
         for key, event in summary["tasks"].items():
             number = int(key[5:])
             if event.get("done") and event["id"] > after:
@@ -97,7 +95,18 @@ def catch_up(after):
                 if scope is not None:
                     add(active, "task", number, f"{owner} · {action or scope['text']}", record_id=event["id"])
 
+        other = 0
+        for row in unread:
+            if row["id"] not in represented and store.addressed_to(
+                    row, store.USER, lookup=lambda ident: store._record_at(rows, ident)):
+                add(waiting, "message", row["id"], row["text"], record_id=row["id"])
+            elif row["id"] not in represented:
+                other += 1
+
         for group in (waiting, finished, active):
             group.sort(key=lambda item: item["id"], reverse=True)
         return {"waiting": waiting, "finished": finished, "active": active,
-                "other_unread": sum(row["id"] not in represented for row in unread)}
+                "other_unread": other}
+
+    with store._locked():
+        return store._projection(project)
