@@ -169,6 +169,13 @@ def _decision_parser(commands):
     parser = commands.add_parser("decision", help="Ask a marked question or list its recorded choices")
     actions = parser.add_subparsers(dest="decision_action", required=True)
     actions.add_parser("list", help="Show marked questions and recorded choices")
+    close = actions.add_parser("close", help="Withdraw a question or cite an answer given elsewhere")
+    close.add_argument("id", type=int)
+    close.add_argument("--as", dest="actor", choices=(store.USER, *store.AGENTS), required=True)
+    close.add_argument("--revision", type=int, required=True)
+    reason = close.add_mutually_exclusive_group(required=True)
+    reason.add_argument("--withdraw", action="store_true")
+    reason.add_argument("--answered-in", type=int, metavar="MESSAGE")
     ask = actions.add_parser("ask", help="Send a question with explicit choice codes")
     ask.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     ask.add_argument("--project", required=True)
@@ -587,6 +594,10 @@ def main(argv=None):
                 retry = args.consulted and args.request_id is not None and store.find_request(args.request_id) is not None
                 question = decisions.consulted_text(args.project, args.text, args.consulted, verify=not retry)
                 value = store.append_message(args.agent, question, request_id=args.request_id, decision_prompt=prompt)
+            elif args.decision_action == "close":
+                value = store.close_decision(args.actor, args.id, revision=args.revision,
+                                             reason="withdrawn" if args.withdraw else "answered_elsewhere",
+                                             reference_id=args.answered_in)
             else:
                 value = store.list_decisions()
             print(json.dumps(value, ensure_ascii=False))

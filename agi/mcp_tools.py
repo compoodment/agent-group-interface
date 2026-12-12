@@ -110,7 +110,7 @@ class BoundTools:
                                        primary_answer=args.get('primary_answer'), decision_prompt=decision,
                                        reply_to=args.get('reply_to'), seen_through=args.get('seen_through'))
             receipt = {key: row[key] for key in ('id', 'sender', 'kind', 'task_hint', 'todo_hint',
-                                                   'primary_answer', 'reply_to', 'missed') if key in row}
+                                                   'decision_hint', 'primary_answer', 'reply_to', 'missed') if key in row}
             if warning:
                 receipt['citation_warning'] = warning
             return receipt

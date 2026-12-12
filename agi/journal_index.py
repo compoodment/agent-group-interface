@@ -402,7 +402,8 @@ def _prefix_digest(stream, length):
 
 
 def _digest(number, payload):
-    h = hashlib.sha256(str(number).encode())
+    # A new board projection only invalidates derived checkpoints, not the message index.
+    h = hashlib.sha256(b"board-v2:" + str(number).encode())
     h.update(payload)
     return h.digest()
 

@@ -71,6 +71,22 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(resume[:4], ["/clients/codex", "resume", two, "-c"])
         self.assertEqual(json.loads(resume[4].split("=", 1)[1]), ["--as", "editor", "--session", two])
 
+    def test_unmarked_choice_hint_is_private_and_skips_recaps_and_code(self):
+        store.set_policy("custom", limit=20, window_s=60)
+        body = "Which mode?\n- **1a ✱:** Default\n- **1b:** Custom"
+        args = dict(text=body, request_id="3" * 32)
+        posted = self.server.call("chat_post", args)
+        self.assertEqual(posted["decision_hint"]["choices"], ["1a", "1b"])
+        self.assertEqual(posted, self.server.call("chat_post", args))
+        self.assertNotIn("decision_hint", store.read_messages()[0])
+        self.assertEqual(store.list_decisions(), [])
+        marked = self.server.call("chat_post", dict(text=body, choices=["1a", "1b"], project="demo"))
+        self.assertNotIn("decision_hint", marked)
+        for text in ("> 1a first\n> 1b second", "Example:\n1a alpha\n1b beta", "1a chosen, 1b declined",
+                     "Recap:\n1a chosen\n1b declined", "```\n" + body + "\n```", "We agreed on 1a and 1b."):
+            with self.subTest(text=text):
+                self.assertNotIn("decision_hint", self.server.call("chat_post", dict(text=text)))
+
     def test_pagination_preserves_exact_text_control_records_and_ack(self):
         text = 'héllo\n"quotes"\tand unicode 🟣'
         rows = [store.append_message('user', text), store.append_message('claude','README.md','claim')]

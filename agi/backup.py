@@ -18,7 +18,7 @@ from agi import __version__, membership, on_demand, participant_registry, store,
 
 
 DIRECTORIES = ("admin-mentions", "attachments", "chat", "cursors", "recovery", "skills", "ui", "updates")
-FILES = ("autonomy.json", "delivery-settings.json", "membership.json", "participants.json",
+FILES = ("autonomy.json", "decision-start.json", "delivery-settings.json", "membership.json", "participants.json",
          "policy.json", "seq", "session-workspaces.json")
 TRANSIENT = {Path("ui/sounds.log")}
 

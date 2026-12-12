@@ -1540,6 +1540,100 @@ class DecisionTests(StoreFixture):
         return store.append_message('codex', 'Choose the review, timing and record format.',
                                     decision_prompt=prompt, request_id=request_id)
 
+    def test_question_tracking_has_a_fixed_first_day_and_survives_reopen(self):
+        clock = self.policy_clock()
+        self.ask()
+        # A room with history but no activation marker yet.
+        (store.DATA_DIR / "decision-start.json").unlink(missing_ok=True)
+        clock.return_value += 86400 * 2
+        second = self.ask()
+        self.assertEqual([row["tracked"] for row in store.list_decisions()], [False, True])
+        clock.return_value += 86400 * 3
+        importlib.reload(store)
+        old, current = store.list_decisions()
+        self.assertFalse(old["tracked"])
+        self.assertTrue(current["tracked"])
+        self.assertEqual((current["revision"], current["asker"], current["closure"]),
+                         (second["id"], "codex", None))
+
+    def test_close_rechecks_actor_revision_and_user_evidence(self):
+        from agi import history_view
+        q = self.ask()["id"]
+        partial = self.user(f"↪ #{q} 1a")["id"]
+        review = self.user(f"↪ #{q} still thinking")["id"]
+        evidence = self.user("We decided the other parts separately.")["id"]
+
+        def close(actor, revision, reference):
+            return store.close_decision(actor, q, revision=revision, reason="answered_elsewhere",
+                                        reference_id=reference)
+
+        for args in [("claude", review, evidence), ("codex", partial, evidence),
+                     ("codex", review, None), ("codex", review, 999), ("user", review, q),
+                     ("user", review, True)]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                close(*args)
+        result = close("codex", review, evidence)
+        self.assertEqual(result, dict(id=store.last_id(), actor="codex", reason="answered_elsewhere",
+                                      reference_id=evidence))
+        result["actor"] = "bad"
+        importlib.reload(store)
+        row, = store.list_decisions()
+        self.assertEqual(row["closure"]["actor"], "codex")
+        self.assertEqual(row["selections"]["1"]["answer_id"], partial)
+        self.assertEqual(row["review_answer_id"], review)
+        self.assertEqual(row["revision"], row["closure"]["id"])
+        self.assertFalse(any(item["kind"] == "decision" for item in history_view.catch_up(0)["waiting"]))
+        with self.assertRaises(ValueError):
+            close("user", row["revision"], evidence)
+        store.remove_message(q)
+        self.assertEqual(store.list_decisions(), [])
+
+    def test_racing_user_reply_is_retained_and_closure_never_guesses_an_answer(self):
+        q = self.ask()["id"]
+        barrier = threading.Barrier(2)
+        def withdraw():
+            barrier.wait(timeout=5)
+            try:
+                return store.close_decision("codex", q, revision=q, reason="withdrawn")
+            except ValueError:
+                return None
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            result = pool.submit(withdraw)
+            barrier.wait(timeout=5)
+            reply = self.user(f"↪ #{q} 2b")["id"]
+        row, = store.list_decisions()
+        self.assertEqual(row["closure"], result.result())
+        self.assertEqual(row["revision"], reply)
+        self.assertEqual(set(row["selections"]), {"2"})
+        self.assertEqual(row["selections"]["2"]["answer_id"], reply)
+
+    def test_cli_withdrawal_and_failed_commit(self):
+        q = self.ask()["id"]
+        with mock.patch.object(store, "_commit_record", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                store.close_decision("codex", q, revision=q, reason="withdrawn")
+        self.assertIsNone(store.list_decisions()[0]["closure"])
+        launcher = Path(store.__file__).resolve().parents[1] / "bin/agi"
+        receipt = json.loads(subprocess.check_output([str(launcher), "decision", "close", str(q),
+                                                      "--as", "codex", "--revision", str(q), "--withdraw"]))
+        self.assertEqual(receipt["reason"], "withdrawn")
+        self.assertEqual(store.list_decisions()[0]["closure"], receipt)
+
+    def test_concurrent_closures_commit_once(self):
+        q = self.ask()["id"]
+        barrier = threading.Barrier(2)
+        def attempt(actor):
+            barrier.wait(timeout=5)
+            try:
+                return store.close_decision(actor, q, revision=q, reason="withdrawn")
+            except ValueError:
+                return None
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(attempt, ("user", "codex")))
+        winner, = [result for result in outcomes if result is not None]
+        self.assertEqual(store.list_decisions()[0]["closure"], winner)
+        self.assertEqual(store.last_id(), q + 1)
+
     def test_direct_reply_records_selections_and_retains_original_qualification(self):
         question = self.ask()
         body = '1. a yes when the same task is shared.\n2. a\n3. a'

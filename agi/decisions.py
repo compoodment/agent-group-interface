@@ -119,6 +119,7 @@ def parse_choices(body, allowed):
 
 
 def apply_reply(row, body, reply_id):
+    row = dict(row, revision=reply_id)
     choices = parse_choices(body, row["choices"])
     if choices is None:
         return dict(row, review_answer_id=reply_id)
@@ -126,3 +127,38 @@ def apply_reply(row, body, reply_id):
     for code, qualified in choices:
         selected[code[:-1]] = {"choice": code, "answer_id": reply_id, "qualified": qualified}
     return dict(row, selections=selected, review_answer_id=None)
+
+
+def validate_closure(event, number):
+    from agi import participant_registry
+
+    if (not isinstance(event, dict) or event.keys() != {"question_id", "actor", "reason", "reference_id"}
+            or type(event["question_id"]) is not int or not 0 < event["question_id"] < number
+            or (event["actor"] != "user" and not participant_registry.valid_id(event["actor"]))):
+        raise ValueError("Invalid decision closure")
+    reference = event["reference_id"]
+    if event["reason"] == "withdrawn" and reference is None:
+        return
+    if event["reason"] == "answered_elsewhere" and type(reference) is int and 0 < reference < number:
+        return
+    raise ValueError("Withdraw without a reference or cite the message that answered the question")
+
+
+_OPTION = re.compile(rf"^(?:[-+*] +)?(?:[*_]{{1,2}})?({_CODE})\b(?:[*_:.)✱ -]+)\S", re.ASCII)
+_RECAP = re.compile(r"^(?:examples?|for example|recap|decided|you (?:picked|chose)|previous choices)\b", re.I)
+
+
+def unmarked_choices(lines):
+    """A private reminder for lists of alternatives. Never infer a decision from prose."""
+    choices = []
+    example = False
+    for line in lines:
+        line = line.strip()
+        if not line:
+            example = False
+        elif _RECAP.match(line.lstrip("*_# ")):
+            example = True
+        elif not example and (match := _OPTION.match(line)):
+            choices.append(match[1])
+    counts = Counter(code[:-1] for code in set(choices))
+    return [code for code in dict.fromkeys(choices) if counts[code[:-1]] >= 2][:30]

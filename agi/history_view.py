@@ -72,6 +72,8 @@ def catch_up(after):
                 represented.add(record_id)
 
         for decision in summary["decisions"].values():
+            if decision["closure"] or decision["question_id"] < start_tracking:
+                continue
             missing = {choice[:-1] for choice in decision["choices"]} - decision["selections"].keys()
             if missing or decision["review_answer_id"] is not None:
                 number = decision["question_id"]
@@ -109,4 +111,5 @@ def catch_up(after):
                 "other_unread": other}
 
     with store._locked():
+        start_tracking = store._ensure_decision_start()
         return store._projection(project)

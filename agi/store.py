@@ -312,6 +312,8 @@ def _copy_message(message):
         copied["todo_next"] = dict(message["todo_next"])
     if "deferred_todos" in copied:
         copied["deferred_todos"] = list(message["deferred_todos"])
+    if "decision_closure" in copied:
+        copied["decision_closure"] = dict(copied["decision_closure"])
     if "decision_prompt" in copied:
         prompt = copied["decision_prompt"]
         copied["decision_prompt"] = dict(prompt, choices=list(prompt["choices"]))
@@ -758,6 +760,11 @@ def _parse_record(line, location):
             if item_id is not None and (event["action"] == "leave" or type(item_id) is not int
                                         or not 0 < item_id < message["id"]):
                 raise ValueError("Invalid helper to-do ID")
+        if "decision_closure" in message:
+            if (message.keys() != _CORE_FIELDS | {"decision_closure"} or message["kind"] != "system"
+                    or message["sender"] != "system"):
+                raise ValueError("Closing a question requires a system record")
+            decisions.validate_closure(message["decision_closure"], message["id"])
         if "decision_prompt" in message:
             if message["kind"] != "msg" or not participant_registry.valid_id(message["sender"]):
                 raise ValueError("A decision question must be an agent message")
@@ -966,7 +973,18 @@ def _fold_summary(old, tail):
                 helpers.pop(role, None)
         if "decision_prompt" in message:
             result["decisions"][message["id"]] = dict(message["decision_prompt"], question_id=message["id"],
-                                                      selections={}, review_answer_id=None)
+                                                      selections={}, review_answer_id=None, asker=sender,
+                                                      revision=message["id"], closure=None)
+        if "decision_closure" in message:
+            event = message["decision_closure"]
+            number = event["question_id"]
+            question = result["decisions"].get(number)
+            if question is not None:  # removing the question also removes its projection
+                if event["actor"] not in (USER, question["asker"]) or question["closure"] is not None:
+                    raise ValueError("Invalid decision closure")
+                closure = dict(id=message["id"], actor=event["actor"], reason=event["reason"],
+                               reference_id=event["reference_id"])
+                result["decisions"][number] = dict(question, revision=message["id"], closure=closure)
         if kind == "msg" and sender == USER:
             result["streak"], result["noticed"] = 0, False
             question_id = message.get("reply_to") or _reply_id(text)
@@ -1346,7 +1364,7 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
                   check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, idle_triage=None,
-                  review_shift=None, until_done=None,
+                  review_shift=None, decision_closure=None, until_done=None,
                   primary_answer=None, removal_of=None, task_name=None, todo_name=None, todo_pause=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
@@ -1422,6 +1440,8 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
         message["idle_triage"] = idle_triage
     if review_shift is not None:
         message["review_shift"] = review_shift
+    if decision_closure is not None:
+        message["decision_closure"] = decision_closure
     if decision_prompt is not None:
         message["decision_prompt"] = decision_prompt
     if removal_of is not None:
@@ -1821,6 +1841,11 @@ def _with_receipt_hints(message, messages, seen_through=None):
         receipt["missed"] = {"ids": ids[:25], "more": len(ids) > 25}
     if hint := _task_hint(message, messages):
         receipt["task_hint"] = hint
+    if "decision_prompt" not in message:
+        body = _REPLY_PREFIX.sub("", message["text"], count=1)
+        if choices := decisions.unmarked_choices(_prose_lines(body)):
+            receipt["decision_hint"] = dict(source_id=message["id"], choices=choices,
+                advice="If this asks for a decision, mark the question with choices and project so it stays visible.")
     if hint := _todo_hint(message):
         receipt["todo_hint"] = hint
     return receipt
@@ -2012,6 +2037,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             raise ValueError(f"Unknown sender: {sender}")
         _repair_tails()
         record, receipt, refusal = _projection(prepare)
+        if record and "decision_prompt" in record:
+            _ensure_decision_start()
         if record is not None:
             _commit_record(record)
         elif refusal is None:
@@ -2715,12 +2742,66 @@ def item_history(kind, item_id, *, limit=20, before_id=None):
         return history
 
 
+def _decision_start(messages):
+    """The first question from activation day, or the next message in an older, inactive room."""
+    today = datetime.now().astimezone().date()
+    first = _latest(messages) + 1
+    for number in reversed(_summary(messages)["decisions"]):
+        question = _record_at(messages, number)
+        if datetime.fromisoformat(question["ts"]).astimezone().date() < today:
+            break
+        first = number
+    return first
+
+
+def _ensure_decision_start():
+    """Called under the journal lock. Serialize first activation even between shared readers."""
+    path = DATA_DIR / "decision-start.json"
+    if not path.exists():
+        with _file_lock(DATA_DIR / "decision-start.lock"):
+            if not path.exists():
+                _atomic_json(path, _projection(_decision_start))
+    start = json.loads(path.read_text(encoding="utf-8"))
+    todo.positive_id(start, "First tracked question")
+    return start
+
+
 def list_decisions():
-    """Return marked questions with the latest explicit answer to each choice."""
+    """Return marked questions, including the original selections after explicit closure."""
     with _locked():
+        start = _ensure_decision_start()
         rows = _current_summary()["decisions"].values()
-        return [dict(row, choices=list(row["choices"]),
+        return [dict(row, choices=list(row["choices"]), tracked=row["question_id"] >= start,
+                     closure=dict(row["closure"]) if row["closure"] else None,
                      selections={number: dict(pick) for number, pick in row["selections"].items()}) for row in rows]
+
+
+def close_decision(actor, question_id, *, revision, reason, reference_id=None):
+    """Record an explicit resolution without inventing a selection or changing the user's reply."""
+    todo.positive_id(question_id, "Question")
+    todo.positive_id(revision, "Question revision")
+    event = dict(question_id=question_id, actor=actor, reason=reason, reference_id=reference_id)
+
+    def check(messages):
+        row = _summary(messages)["decisions"].get(question_id)
+        if not row or row["revision"] != revision or row["closure"] is not None:
+            raise ValueError("Question missing, changed or closed. Reload the decision list.")
+        if actor not in (USER, row["asker"]):
+            raise ValueError("Only the user or the person who asked can close this question")
+        decisions.validate_closure(event, _latest(messages) + 1)
+        if reference_id is not None:
+            answer = _record_at(messages, reference_id)
+            if not answer or answer["kind"] != "msg" or answer["sender"] != USER or answer.get("removed"):
+                raise ValueError("Choose an existing user reply as evidence")
+        label = f"answered in #{reference_id}" if reference_id is not None else "withdrawn"
+        return _prepare_record("system", f"Question #{question_id} {label} by {actor}.", "system", messages,
+                               decision_closure=event)
+
+    with _locked(exclusive=True):
+        _repair_tails()
+        record = _projection(check)
+        _commit_record(record)
+        return dict(id=record["id"], actor=actor, reason=reason, reference_id=reference_id)
 
 
 def _reminder_time(value):

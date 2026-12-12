@@ -34,6 +34,15 @@ class BackupTests(unittest.TestCase):
         return mock.patch.multiple(store, DATA_DIR=directory, CHAT_DIR=directory / "chat",
                                    CURSOR_DIR=directory / "cursors")
 
+    def test_restore_keeps_the_room_tracking_boundary_and_closed_question(self):
+        question = store.append_message("claude", "Pick one",
+                                        decision_prompt=dict(project="test", choices=["1a", "1b"]))
+        store.close_decision("user", question["id"], revision=question["id"], reason="withdrawn")
+        expected = store.list_decisions()
+        restored = backup.restore(backup.create(), self.root / "restored")
+        with self.use_conversation(restored), mock.patch.object(store, "_decision_start", side_effect=AssertionError):
+            self.assertEqual(store.list_decisions(), expected)
+
     def test_removal_snapshot_restore_and_read_only_inventory(self):
         png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==")
         image = store.attach(png)
