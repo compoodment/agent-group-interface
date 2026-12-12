@@ -228,7 +228,8 @@ def _parser():
     session.add_argument("value", nargs="?", choices=("on", "off"))
     startup = commands.add_parser("startup", help="Manage optional AGI startup at Linux desktop login")
     startup.add_argument("action", choices=("status", "enable", "disable", "launch"))
-    test_delivery = commands.add_parser("delivery-test", help="Run one agent delivery test or check its result")
+    test_delivery = commands.add_parser("delivery-test", help="Test delivery (uses one model turn) or read status for free",
+                                        description="Testing uses one model turn. --status sends nothing.")
     test_delivery.add_argument("agent", choices=store.AGENTS)
     test_delivery.add_argument("--status", action="store_true", help="Read the result of the requested test")
     evidence = commands.add_parser("task-evidence", help="Suggest evidence for a task you hold")
@@ -486,15 +487,8 @@ def main(argv=None):
                 action = {"status": startup.status, "enable": startup.enable, "disable": startup.disable}
                 print(json.dumps(action[args.action](), ensure_ascii=False))
         elif args.command == "delivery-test":
-            from agi import bridge, delivery_probe
-            provider = store.agent_profiles()[args.agent]["provider"]
-            if provider == "claude":
-                value = delivery_probe.status(args.agent) if args.status else delivery_probe.request(args.agent)
-            elif provider == "codex":
-                watcher = bridge.Watcher(args.agent)
-                value = watcher.status() if args.status else watcher.probe()
-            else:
-                raise ValueError("Delivery tests are available only for native Claude and Codex sessions.")
+            from agi import delivery_probe
+            value = delivery_probe.status(args.agent) if args.status else delivery_probe.request(args.agent)
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "task-evidence":
             from agi import evidence

@@ -585,10 +585,14 @@ selection of `command-v1` with a saved session ID.
 - `membership.status(agent)` supplies the selected session, reachability,
   revision and last recorded contact. `resume_command(agent)` returns
   the provider's command for a known session ID. It has no side effects.
-- `agi delivery-test CLAUDE_OR_CODEX` requests one test.
-  `--status` reads its result. The Claude channel reserves one ping and
-  confirms the matching ID and membership revision. This test writes
-  diagnostic state and leaves the conversation acknowledgment intact.
+- `agi delivery-test AGENT` explicitly requests one model turn.
+  `--status` only reads the result. The Claude channel reserves a ping
+  and confirms its ID. Codex confirms a watcher probe on the selected
+  thread. Neither test advances the conversation acknowledgment.
+  An on-demand runner receives a marked system message in its inbox.
+  The runner must finish the turn successfully and the participant must
+  acknowledge through the marker. Only the selected membership revision
+  can confirm the result. A failed test needs a fresh request.
 - `agi task-evidence --as AGENT ID` and Codex's `chat_task_evidence`
   suggest the actual skill receipts for the agent's active claim.
   An explicitly selected integrated gate or report can supply suggested

@@ -246,12 +246,15 @@ class OnboardingTests(unittest.TestCase):
         self.assertIn("codex", store.agent_profiles())
         self.assertFalse((self.workspace / "AGENTS.md").exists())
 
-    def test_on_demand_delivery_error_explains_support_in_a_custom_room(self):
-        from contextlib import redirect_stderr
+    def test_delivery_status_is_free_even_before_joining_in_a_custom_room(self):
+        from contextlib import redirect_stderr, redirect_stdout
         store.configure_agent("reviewer", "Reviewer", "cyan")
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(["delivery-test", "reviewer", "--status"]), 0)
+        self.assertIn('"state": "idle"', output.getvalue())
         with redirect_stderr(io.StringIO()) as error:
-            self.assertEqual(cli.main(["delivery-test", "reviewer", "--status"]), 1)
-        self.assertIn("only for native", error.getvalue())
+            self.assertEqual(cli.main(["delivery-test", "reviewer"]), 1)
+        self.assertIn("Join reviewer", error.getvalue())
 
     def test_invalid_scope_never_runs_the_provider(self):
         from agi.participant_command import provider_command

@@ -98,7 +98,7 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
                                  [f"{command} {agent}" for agent in CODEX_FIRST])
             self.assertIn("claude | codex | gemini", composer.command_text(composer.COMMAND_HELP["/join"][0]))
             self.assertEqual([c.draft for c in screen._argument_menu("/who", "")],
-                             ["/who test claude"], "only a participant with a delivery test offers one")
+                             [f"/who test {agent}" for agent in CODEX_FIRST])
             self.assertEqual([c.draft for c in screen._argument_menu("/connect", "")],
                              ["/connect claude", "/connect codex"], "clients, not participants")
             self.assertTrue(all("@" in line or True for line in (render.HELP[4],)))
@@ -124,7 +124,23 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
             self.assertEqual(participants.start_line("gemini"), 'start Gemini and say "join the chat"')
             self.assertEqual(participants.fix_line("gemini"), "reopen Gemini")
             self.assertTrue(participants.has_delivery_test("claude"))
-            self.assertFalse(participants.has_delivery_test("gemini"))
+            self.assertTrue(participants.has_delivery_test("gemini"))
+
+    def test_delivery_needs_confirmation_and_is_bound_to_the_selected_session(self):
+        with registry(), mock.patch.object(composer.delivery_probe, "request") as request, \
+                mock.patch.object(membership, "status", return_value=dict(joined=True, delivery_paused=False,
+                                                                         revision="a"*32)):
+            for agent in CODEX_FIRST:
+                screen = plain_screen()
+                screen.submit(f"/who test {agent}")
+                self.assertEqual(screen.confirm_focus, 0)
+                self.assertIn("uses one model turn", screen.notes[0][0])
+                screen.answer(False)
+                request.assert_not_called()
+                screen.submit(f"/who test {agent}")
+                screen.answer(True)
+                request.assert_called_once_with(agent, expected="a"*32)
+                request.reset_mock()
 
     def test_the_setup_list_and_the_join_command_use_the_clients_and_profiles(self):
         screen = plain_screen()
@@ -347,7 +363,7 @@ class DrawReadsNoDiskTests(unittest.TestCase):
             screen.draft = "/join "
             self.assertEqual([choice.draft for choice in screen.menu()], ["/join claude", "/join codex", "/join gemini"])
             screen.draft = "/who "
-            self.assertEqual([choice.draft for choice in screen.menu()], ["/who test claude"])
+            self.assertEqual([choice.draft for choice in screen.menu()], [f"/who test {agent}" for agent in CODEX_FIRST])
             screen.draft = "/colour gemini "
             self.assertTrue(screen.menu())
             screen.draft = "/"

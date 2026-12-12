@@ -192,7 +192,11 @@ class Watcher:
                         state = 'queued'
                     if pending['kind'] == 'messages' and state in ('queued', 'failed'):
                         through = pending['through']
-        return dict(state=state, last_contact=selected['last_contact'], through=through)
+        success = bridge.get('probe_success') or {}
+        confirmed = (success.get('at') if success.get('thread') == selected['session']
+                     and success.get('revision') == selected['revision'] else None)
+        return dict(state=state, last_contact=selected['last_contact'], through=through,
+                    confirmed_at=confirmed, testing=bool(bridge.get('probe_requested')))
 
     def _retire_wake(self, state, **changes):
         pending = state['pending']
@@ -433,19 +437,22 @@ class Watcher:
         self._retry_pending()
         return self.status()
 
-    def probe(self):
+    def probe(self, *, expected=None):
         if not self.running():
             raise ValueError('Start the watcher before requesting a probe')
-        with store._file_lock(self.directory() / 'state.lock'):
+        with store._locked(exclusive=True), store._file_lock(self.directory() / 'state.lock'):
             state = self._state()
-            if not state['enabled'] or not membership.can_deliver(self.agent, state['thread']):
-                raise ValueError('Join the Codex session before requesting a probe')
+            selected = membership.status(self.agent)
+            if (not state['enabled'] or not selected['joined'] or selected['session'] != state['thread']
+                    or (expected is not None and selected['revision'] != expected)):
+                raise ValueError('Check the selected Codex session in /who before requesting a probe')
             if membership.delivery_paused(self.agent):
                 raise ValueError('Resume Codex delivery before requesting a probe')
             if state['pending']:
                 raise ValueError('Finish the outstanding wake before probing')
             if not state.get('probe_requested'):
-                state.update(probe_requested=uuid.uuid4().hex, probe_success=None)
+                state.update(probe_requested=uuid.uuid4().hex, probe_success=None,
+                             probe_revision=selected['revision'])
                 store._atomic_json(self.directory() / 'codex.json', state)
             return state
 
@@ -472,7 +479,7 @@ class Watcher:
                 raise ValueError('Probe confirmation must come from the configured existing Codex session')
             if not self._accepts(state, wake_id, caller) or pending['kind'] != 'probe':
                 raise ValueError('No matching enabled same-session probe')
-            state.update(pending=None, probe_success=dict(id=wake_id, thread=caller, at=time.time()), error='')
+            state.update(pending=None, probe_success=dict(id=wake_id, thread=caller, revision=pending['revision'], at=time.time()), error='')
             store._atomic_json(self.directory() / 'codex.json', state)
             return state['probe_success']
 
@@ -531,6 +538,9 @@ class Controller:
         ack = store.get_ack(self.watcher.agent)
         pending = state['pending']
         revision = selected['revision']
+        if state.get('probe_requested') and state.get('probe_revision') != revision:
+            self._discard_wake(state, 'listening')
+            return 0
         if pending and pending.get('revision') != revision:
             self._discard_wake(state, 'listening')
             return 0

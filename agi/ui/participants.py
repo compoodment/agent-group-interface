@@ -9,14 +9,14 @@ import curses
 
 from agi import connect, membership, participant_registry, store, ui_state
 
-# Per provider: the launch line, where the fix for a stopped connection is, whether a delivery test exists, and the
+# Per provider: the launch line, where the fix for a stopped connection is, and the
 # 256-colour numbers (dark, light background) the name and an @mention are drawn in while the profile keeps the
 # provider's default colour. A profile with any other colour is drawn in that colour instead.
 PROVIDERS = {
     "claude": {"start": "start {label} with `" + connect.START_CLAUDE + "` and say \"join the chat\"",
-               "fix": "in {label}: /mcp → agi → Reconnect", "delivery_test": True, "needs_reachable": True,
+               "fix": "in {label}: /mcp → agi → Reconnect", "needs_reachable": True,
                "name": (173, 166), "mention": (180, 137), "basic": curses.COLOR_YELLOW},
-    "codex": {"start": "start {label} and say \"join the chat\"", "fix": "reopen {label}", "delivery_test": False,
+    "codex": {"start": "start {label} and say \"join the chat\"", "fix": "reopen {label}",
               "needs_reachable": False, "bridge": True,
               "name": (69, 26), "mention": (69, 26), "basic": curses.COLOR_BLUE},
 }
@@ -132,7 +132,7 @@ def resume_function(agent):
 
 
 def has_delivery_test(agent):
-    return bool(PROVIDERS.get(provider(agent), {}).get("delivery_test"))
+    return agent in agents()
 
 
 def needs_reachable(agent):

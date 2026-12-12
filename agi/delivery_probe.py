@@ -1,4 +1,4 @@
-"""An explicit one-shot test of Claude's selected channel and its reply path."""
+"""Explicit one-shot delivery tests for the selected participant session."""
 
 import json
 import time
@@ -50,6 +50,13 @@ def _state(record, now, agent="claude"):
 
 
 def status(agent="claude"):
+    provider = store.agent_profiles()[agent]["provider"]
+    if provider == "on-demand":
+        from agi.on_demand import Participant
+        return Participant(agent).delivery_status()
+    if provider == "codex":
+        from agi.bridge import Watcher
+        return Watcher(agent).status()
     return _state(_read(agent), time.time(), agent)
 
 
@@ -58,13 +65,22 @@ def pending_for(session, agent="claude"):
     return current["state"] == "queued" and current["session"] == session
 
 
-def request(agent="claude"):
+def request(agent="claude", *, expected=None):
     """Queue a ping only when a person asks to test the selected live session."""
     store._agent(agent)
+    provider = store.agent_profiles()[agent]["provider"]
+    if provider == "on-demand":
+        from agi.on_demand import Participant
+        return Participant(agent).request_test(expected)
+    if provider == "codex":
+        from agi.bridge import Watcher
+        return Watcher(agent).probe(expected=expected)
     with store._locked(exclusive=True):
         if store.agent_profiles()[agent]["provider"] != "claude":
             raise ValueError("A Claude delivery test needs a Claude participant.")
         current = membership.status(agent)
+        if expected is not None and current["revision"] != expected:
+            raise ValueError("The selected session changed. Check /who again.")
         if not current["joined"] or not current["reachable"]:
             raise ValueError(f"Join the {store.agent_profiles()[agent]['label']} session before testing its delivery.")
         if status(agent)["state"] in ("queued", "sent"):

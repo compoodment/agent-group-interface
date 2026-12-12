@@ -83,7 +83,7 @@ def argument_choices(command):
     if command == "/connect":
         return tuple(participants.clients().items())
     if command == "/who":
-        return tuple((f"test {agent}", f"check that messages reach {participants.label(agent)}'s session")
+        return tuple((f"test {agent}", f"test {participants.label(agent)} · uses one model turn")
                      for agent in participants.agents() if participants.has_delivery_test(agent))
     if command in ("/join", "/leave"):
         return tuple((agent, f"{participants.label(agent)}'s session") for agent in participants.agents())
@@ -2486,7 +2486,7 @@ class Composer:
 
     def connection_row(self, agent):
         """Under an agent's /who row (#6020, #6107): left by choice, a connection that stopped (when it was last in
-        touch and the one fix), or, for Claude, whether a delivery test has proven messages reach it."""
+        touch and the one fix), or whether a delivery test has proven messages reach it."""
         if participants.has_bridge(agent):
             return self.bridge_row(agent)
         member = self.presence.get(agent, {}).get("member") or {}
@@ -2513,9 +2513,8 @@ class Composer:
             return (f"  delivery confirmed {duration(time.time() - test['confirmed_at'])} ago", "dim")
         if state in ("queued", "sent"):
             return (f"  delivery test sent · waiting for {participants.label(agent)} to answer it", "dim")
-        if state == "expired":
-            return (f"  delivery test expired: messages may not reach {participants.label(agent)} · "
-                    "is it started with the channel flag?", "error")
+        if state in ("expired", "failed"):
+            return (f"  delivery test {state} · {participants.fix_line(agent)}", "error")
         return (f"  delivery unverified · /who test {agent} checks it", "dim")
 
     # --- the empty chat (#6027): who's set up, read before anything is written; one command each to connect -------
@@ -2667,16 +2666,34 @@ class Composer:
             return (f"  the wake{f' for #{through}' if through else ''} failed · /join {agent} tries again", "error")
         if state == "queued":
             return (f"  woken{f' for #{through}' if through else ''} · waiting for its session to handle it", "dim")
+        if health.get("testing"):
+            return ("  delivery test requested · waiting for the watcher", "dim")
+        if health.get("confirmed_at"):
+            return (f"  delivery confirmed {duration(time.time() - health['confirmed_at'])} ago", "dim")
         return None
 
     def delivery_test(self, agent):
-        """/who test NAME: one test to the joined session; /who shows how it went."""
+        """Show the cost before asking the selected session to answer a test."""
         try:
-            delivery_probe.request(agent)
+            member = self.off_thread(membership.status, agent)
         except (OSError, ValueError) as error:
             self.note(f"Not tested: {error}", "error")
             return False
-        self.note(f"Delivery test sent to {participants.label(agent)}'s session · /who shows when it answers")
+        if not member["joined"] or member["delivery_paused"]:
+            self.note(f"Join {agent} and resume delivery in /who before testing.", "error")
+            return False
+
+        def send():
+            try:
+                self.off_thread(delivery_probe.request, agent, expected=member["revision"])
+            except (OSError, ValueError) as error:
+                self.note(f"Not tested: {error}", "error")
+                return
+            self.note(f"Delivery test requested for {participants.label(agent)} · /who shows the result")
+
+        detail = "" if participants.is_native(agent) else " A test message will appear in this room."
+        self.ask(f"Test delivery to {participants.label(agent)}? This uses one model turn.{detail}",
+                 send, action="Test delivery", danger=True)
         return True
 
     def show_board(self, kind="tasks", fresh=True):

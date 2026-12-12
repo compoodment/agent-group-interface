@@ -297,6 +297,49 @@ class Participant:
             membership.leave(self.agent)
         return self.status()
 
+    def _test_state(self, state):
+        test = state.get("delivery_test")
+        if not test:
+            return {"state": "idle"}
+        if (not state["enabled"] or state["conversation"] != test["session"]
+                or not membership.can_deliver(self.agent, test["session"], revision=test["revision"])):
+            return dict(test, state="cancelled")
+        if test["state"] in ("queued", "sent") and time.time() >= test["expires_at"]:
+            return dict(test, state="expired")
+        return test
+
+    def delivery_status(self):
+        try:
+            path = store.DATA_DIR / "bridge" / f"participant-{self.agent}.json"
+            return self._test_state(json.loads(path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return {"state": "idle"}
+
+    def request_test(self, expected=None):
+        """One neutral marker. Only this runner's exact selection and marker can schedule the test."""
+        with store._locked(exclusive=True), store._file_lock(self._path("-state.lock")):
+            current = membership.status(self.agent)
+            state = self._state()
+            if expected is not None and current["revision"] != expected:
+                raise ValueError("The selected session changed. Check /who again.")
+            if (not current["joined"] or not current["reachable"] or not state["enabled"]
+                    or current["session"] != state["conversation"]):
+                raise ValueError(f"Join {self.agent} before testing delivery.")
+            if current["delivery_paused"] or store._projection(store._guard_state)[0]["blocked"]:
+                raise ValueError("Delivery is paused or posting is blocked. Try again after it resumes.")
+            if not state.get("can_test_delivery"):
+                raise ValueError(f"Restart {self.agent}'s runner to enable delivery tests.")
+            if self._test_state(state)["state"] in ("queued", "sent"):
+                raise ValueError("A delivery test is already pending.")
+            if state["status"] != "listening":
+                raise ValueError(f"Wait for {self.agent} to be listening before testing delivery.")
+            marker = store._write_record("system", f"Delivery test for {self.agent}. Acknowledge when handled. "
+                                         "No reply needed.", "msg", store._records())
+            test = dict(state="queued", through=marker["id"], session=current["session"],
+                        revision=current["revision"], expires_at=time.time() + 60)
+            self._save(dict(state, delivery_test=test))
+            return test
+
     def _claim_wake(self):
         """Record the wake before launching a model. A failed wake needs new input or an explicit retry."""
         state = self._state()
@@ -304,8 +347,10 @@ class Participant:
         if not state["enabled"] or delivery["delivery_paused"]:
             return None
         after = max(state["floor"], store.get_ack(self.agent))
+        test = self._test_state(state)
+        target = test["through"] if test["state"] == "queued" else None
         incoming = [message for message in store.read_messages(after)
-                    if wakes(self.agent, message, all_user_messages=delivery["all_user_messages"])]
+                    if message["id"] == target or wakes(self.agent, message, all_user_messages=delivery["all_user_messages"])]
         if not incoming:
             return None
         through = incoming[-1]["id"]
@@ -317,6 +362,12 @@ class Participant:
                     or through <= current["attempted"] or max(current["floor"], store._ack(self.agent)) != after
                     or store._projection(store._guard_state)[0]["blocked"]):
                 return None
+            # A request can arrive between reading the runner and reading the inbox.
+            # Recompute the batch before advancing past its marker.
+            if self._test_state(current) != test:
+                return None
+            if target is not None and after < target <= through:
+                current["delivery_test"] = dict(test, state="sent", expires_at=time.time() + current["timeout"] + 35)
             self._save(dict(current, attempted=through, status="working", error=""))
         return current, after, through, incoming[0]["id"]
 
@@ -325,6 +376,12 @@ class Participant:
             state = self._state()
             if not state["enabled"]:
                 return
+            test = self._test_state(state)
+            if test["state"] == "sent":
+                if recovered and store._ack(self.agent) >= test["through"]:
+                    state["delivery_test"] = dict(test, state="confirmed", confirmed_at=time.time())
+                elif status_ in ("error", "listening"):
+                    state["delivery_test"] = dict(test, state="failed")
             previously_reported = state.get("reported_error", False)
             if status_ == "error" and not previously_reported:
                 # The underlying provider output stays private. Publish only one transition while it is failing.
@@ -358,7 +415,7 @@ class Participant:
             selected = membership.request_join(self.agent, conversation, workspace=state["workspace"])
             if selected["pending"] == conversation:
                 membership.resume(self.agent, conversation)
-            self._finish("error" if state["error"] else "listening", state["error"])
+            self._finish("error" if state["error"] else "listening", state["error"], can_test_delivery=True)
             try:
                 while (state := self._state())["enabled"] and membership.can_deliver(self.agent, conversation):
                     membership.observe(self.agent, conversation, ttl=state["timeout"] + 50)

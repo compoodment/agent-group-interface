@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import antigravity, bridge, membership, on_demand, store
+from agi import antigravity, bridge, delivery_probe, membership, on_demand, store
 
 
 CONVERSATION = "b7250fa1-5674-4d9d-b23a-3297d6a86fcd"
@@ -30,6 +30,89 @@ class ParticipantTests(unittest.TestCase):
         importlib.reload(store)
         store.configure_agent("reviewer", "Reviewer", "violet")
         self.participant = on_demand.Participant("reviewer")
+
+    def _listener(self):
+        membership.observe("reviewer", CONVERSATION)
+        membership.request_join("reviewer", CONVERSATION)
+        self.participant._save(dict(
+            enabled=True, conversation=CONVERSATION, workspace=self.directory.name, model=None,
+            adapter="command", executable="fixture", timeout=10, tools=[],
+            floor=0, attempted=0, status="listening", error="", can_test_delivery=True,
+        ))
+
+    def test_delivery_test_needs_a_matching_turn_receipt_and_ack(self):
+        self._listener()
+        earlier = store.append_message("claude", "Unrelated")
+        probe = delivery_probe.request("reviewer")
+        self.assertEqual(store.get_ack("reviewer"), 0)
+        marker, = store.read_messages(earlier["id"])
+        self.assertEqual(marker["sender"], "system")
+        self.assertEqual(marker["id"], probe["through"])
+        self.assertFalse(store.requests_wake(marker, "codex", all_user_messages=True))
+        self.assertEqual(delivery_probe.status("reviewer")["state"], "queued")
+        with self.assertRaisesRegex(ValueError, "pending"):
+            delivery_probe.request("reviewer")
+
+        def turn(workspace, conversation, prompt, **kwargs):
+            self.assertEqual(conversation, CONVERSATION)
+            self.assertIn(f'at least #{marker["id"]}', prompt)
+            self.assertEqual(delivery_probe.status("reviewer")["state"], "sent")
+            store.set_ack("reviewer", marker["id"])
+            self.assertNotEqual(delivery_probe.status("reviewer")["state"], "confirmed")
+
+        with patch.object(on_demand.participant_command, "run_turn", side_effect=turn) as run, \
+                patch.object(store, "wait_for_change", side_effect=StopIteration), self.assertRaises(StopIteration):
+            self.participant.watch()
+        run.assert_called_once()
+        self.assertEqual(delivery_probe.status("reviewer")["state"], "confirmed")
+        self.assertEqual(store.last_id(), marker["id"])
+        membership.leave("reviewer")
+        self.assertEqual(delivery_probe.status("reviewer")["state"], "cancelled")
+
+    def test_delivery_test_rejects_pauses_and_never_follows_a_rejoin(self):
+        self._listener()
+        membership.set_delivery_paused("reviewer", True)
+        with self.assertRaisesRegex(ValueError, "paused"):
+            delivery_probe.request("reviewer")
+        membership.set_delivery_paused("reviewer", False)
+        delivery_probe.request("reviewer")
+        membership.leave("reviewer")
+        membership.request_join("reviewer", CONVERSATION)
+        self.assertIsNone(self.participant._claim_wake())
+        self.assertEqual(delivery_probe.status("reviewer")["state"], "cancelled")
+
+    def test_marker_arriving_during_a_scan_is_not_skipped(self):
+        self._listener()
+        read = store.read_messages
+
+        def concurrent(after):
+            delivery_probe.request("reviewer")
+            store.append_message("claude", "@reviewer New work")
+            return read(after)
+
+        with patch.object(store, "read_messages", side_effect=concurrent):
+            self.assertIsNone(self.participant._claim_wake())
+        marker, work = read(0)
+        self.assertEqual(self.participant._claim_wake()[1:], (0, work["id"], marker["id"]))
+        self.assertEqual(delivery_probe.status("reviewer")["state"], "sent")
+
+    def test_expired_delivery_test_cannot_wake_a_runner(self):
+        self._listener()
+        request = delivery_probe.request("reviewer")
+        with patch.object(on_demand.time, "time", return_value=request["expires_at"] + 1):
+            self.assertIsNone(self.participant._claim_wake())
+            self.assertEqual(delivery_probe.status("reviewer")["state"], "expired")
+
+    def test_delivery_test_missing_ack_fails_once(self):
+        self._listener()
+        delivery_probe.request("reviewer")
+        with patch.object(on_demand.participant_command, "run_turn") as run, \
+                patch.object(store, "wait_for_change", side_effect=StopIteration), self.assertRaises(StopIteration):
+            self.participant.watch()
+        run.assert_called_once()
+        self.assertEqual(delivery_probe.status("reviewer")["state"], "failed")
+        self.participant.retry()
+        self.assertIsNone(self.participant._claim_wake())
 
     def test_normal_peer_wakes_and_optional_ordinary_user_wakes(self):
         own = store.append_message("reviewer", "@all I handled that.")

@@ -527,15 +527,34 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(run('idle', '--turn-end', 'native', '--ends', newer)['transition']['ends'], newer)
 
     def test_probe_confirmation_cannot_be_resurrected_by_queue_return(self):
-        token='a'*32;self.watcher._update(probe_requested=token)
+        token='a'*32;self.watcher._update(probe_requested=token, probe_revision=membership.status('codex')['revision'])
         def immediate(thread,pending):self.watcher.confirm(pending['id']);return ''
         self.controller.enqueue=immediate;self.controller.tick()
         state=self.watcher._state();self.assertIsNone(state['pending'])
         self.assertEqual(state['probe_success']['id'],token)
         self.assertEqual(state['probe_success']['thread'],THREAD)
 
+        with mock.patch.object(self.watcher, 'running', return_value=True):
+            self.assertEqual(self.watcher.delivery_health()['confirmed_at'], state['probe_success']['at'])
+            membership.leave('codex')
+            membership.request_join('codex', THREAD)
+            self.assertIsNone(self.watcher.delivery_health()['confirmed_at'])
+
+    def test_test_request_cannot_follow_a_rejoin(self):
+        from agi import delivery_probe
+        with mock.patch.object(bridge.Watcher, 'running', return_value=True):
+            revision = membership.status('codex')['revision']
+            delivery_probe.request('codex', expected=revision)
+            membership.leave('codex')
+            membership.request_join('codex', THREAD)
+            self.controller.tick()
+            self.assertFalse(self.calls)
+            self.assertIsNone(self.watcher._state()['probe_requested'])
+            with self.assertRaises(ValueError):
+                delivery_probe.request('codex', expected=revision)
+
     def test_wrong_probe_confirmation_preserves_delivery(self):
-        self.watcher._update(probe_requested='a'*32);self.controller.tick()
+        self.watcher._update(probe_requested='a'*32, probe_revision=membership.status('codex')['revision']);self.controller.tick()
         with self.assertRaises(ValueError):self.watcher.confirm('b'*32)
         self.assertIsNotNone(self.watcher._state()['pending'])
 
@@ -628,7 +647,7 @@ class BridgeTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_other_session_cannot_confirm_probe_identity(self):
-        self.watcher._update(probe_requested='a'*32);self.controller.tick()
+        self.watcher._update(probe_requested='a'*32, probe_revision=membership.status('codex')['revision']);self.controller.tick()
         with mock.patch.dict(os.environ,CODEX_THREAD_ID='22222222-2222-4222-8222-222222222222'):
             with self.assertRaisesRegex(ValueError,'configured existing'):self.watcher.confirm('a'*32)
         self.assertIsNone(self.watcher._state()['probe_success'])
