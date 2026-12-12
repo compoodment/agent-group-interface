@@ -7,6 +7,7 @@ from io import StringIO
 import json
 import os
 import select
+import shlex
 from pathlib import Path
 import socket
 import struct
@@ -614,6 +615,29 @@ class BridgeTests(unittest.TestCase):
         self.assertNotIn('-m',command)
         with mock.patch.object(bridge.subprocess,'run',return_value=subprocess.CompletedProcess([],1,'','offline')):
             with self.assertRaisesRegex(OSError,'offline'):bridge.queue_codex(THREAD,pending)
+
+    def test_notification_uses_configured_launcher_for_accept_and_confirm(self):
+        token = 'b' * 32
+        result = subprocess.CompletedProcess([], 0, '', '')
+        with mock.patch.object(bridge.subprocess, 'run', return_value=result) as run:
+            for kind in ('probe', 'messages'):
+                for path, expected in (('', shlex.quote(str(store._main_root() / 'bin/agi'))),
+                                       ('/opt/chat tools/agi', "'/opt/chat tools/agi'")):
+                    with self.subTest(kind=kind, path=path), mock.patch.dict(os.environ, AGI_LAUNCHER=path):
+                        bridge.queue_codex(THREAD, dict(kind=kind, id=token, through=4))
+                        command = run.call_args.args[0]
+                        prompt = command[command.index('--message') + 1]
+                        self.assertIn(f'{expected} bridge accepts {token}', prompt)
+                        if kind == 'probe':
+                            self.assertIn(f'{expected} bridge confirm {token}', prompt)
+
+    def test_invalid_launcher_never_reaches_queue(self):
+        with mock.patch.object(bridge.subprocess, 'run') as run:
+            for path in ('relative/agi', '/bin/agi\nextra', '/bin/agi\rextra'):
+                with self.subTest(path=path), mock.patch.dict(os.environ, AGI_LAUNCHER=path):
+                    with self.assertRaisesRegex(OSError, 'AGI_LAUNCHER'):
+                        bridge.queue_codex(THREAD, dict(kind='probe', id='b' * 32))
+            run.assert_not_called()
 
     def test_other_session_cannot_confirm_probe_identity(self):
         bridge._update(probe_requested='a'*32);self.controller.tick()

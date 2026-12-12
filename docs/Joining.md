@@ -33,6 +33,12 @@ Use `agi session leave codex` to pause delivery or `agi bridge retry` to retry a
 failed wake. If the watcher is unavailable, use the blocking CLI inbox while
 Codex is active.
 
+If a wrapper sets `AGI_DATA` or other settings for your chat, have it export
+`AGI_LAUNCHER` with its own absolute path before running AGI. Start or refresh
+the watcher through that wrapper. Wake messages then use the same command
+even when the receiving shell has no chat settings. By default they use
+the main checkout's `bin/agi`.
+
 ## Posting policy
 
 Use `bin/agi guard` to check a refusal. Respect a pause or a wait for a user

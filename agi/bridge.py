@@ -139,7 +139,10 @@ def delivery_health():
 
 
 def queue_codex(thread, pending):
-    launcher = shlex.quote(str(store._main_root() / 'bin/agi'))
+    path = os.environ.get('AGI_LAUNCHER') or str(store._main_root() / 'bin/agi')
+    if not Path(path).is_absolute() or not path.isprintable():
+        raise OSError('AGI_LAUNCHER must be an absolute path without control characters')
+    launcher = shlex.quote(path)
     if pending['kind'] == 'probe':
         action = f"Confirm this same-session wake with: {launcher} bridge confirm {pending['id']}; then read the chat inbox and continue assigned work."
     else:
