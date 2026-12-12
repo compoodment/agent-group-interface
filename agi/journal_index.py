@@ -11,6 +11,7 @@ import sqlite3
 
 # Only disposable tables live here. A full rebuild also discards board checkpoints.
 VERSION = 4
+_BOARD_FORMAT = "board-v2"
 MAX_ID = (1 << 63) - 1
 INVALID_COUNT = -1
 GUARD_SQL = (
@@ -182,7 +183,6 @@ class Journal:
                 CREATE INDEX by_sender ON record(sender);
                 CREATE UNIQUE INDEX receipt ON record(request) WHERE request IS NOT NULL;
                 CREATE TABLE meta(generation BLOB, last_id INTEGER, count INTEGER);
-                CREATE TABLE board(last_id INTEGER, payload BLOB, digest BLOB);
             """)
             for statement in GUARD_SQL:
                 self.db.execute(statement)
@@ -192,6 +192,10 @@ class Journal:
             # Databases built before these transaction-local guards cannot reveal an edit
             # made while the old stat stamp stayed the same. Rebuild once to install them.
             raise InvalidIndex()
+        # Open clients may reload at different times. Scope each board snapshot to its
+        # projection format so one reader cannot evict another's checkpoint every tick.
+        self.db.execute("CREATE TABLE IF NOT EXISTS boards(format TEXT PRIMARY KEY, "
+                        "last_id INTEGER, payload BLOB, digest BLOB)")
         try:
             generation = (self.chat / ".message-removal-generation").read_bytes()
         except FileNotFoundError:
@@ -366,7 +370,8 @@ class Journal:
         return self._board
 
     def _load_board(self, fold):
-        saved = self.db.execute("SELECT last_id,payload,digest FROM board").fetchone()
+        saved = self.db.execute("SELECT last_id,payload,digest FROM boards WHERE format=?",
+                                (_BOARD_FORMAT,)).fetchone()
         old, last = None, 0
         if saved:
             number, payload, digest = saved
@@ -384,8 +389,8 @@ class Journal:
 
     def _save_board(self, result):
         payload = _encode(result)
-        self.db.execute("DELETE FROM board")
-        self.db.execute("INSERT INTO board VALUES (?,?,?)", (self.latest, payload, _digest(self.latest, payload)))
+        self.db.execute("INSERT OR REPLACE INTO boards VALUES (?,?,?,?)",
+                        (_BOARD_FORMAT, self.latest, payload, _digest(self.latest, payload)))
 
 
 def _prefix_digest(stream, length):
@@ -403,7 +408,7 @@ def _prefix_digest(stream, length):
 
 def _digest(number, payload):
     # A new board projection only invalidates derived checkpoints, not the message index.
-    h = hashlib.sha256(b"board-v2:" + str(number).encode())
+    h = hashlib.sha256(f"{_BOARD_FORMAT}:{number}".encode())
     h.update(payload)
     return h.digest()
 

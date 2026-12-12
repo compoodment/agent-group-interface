@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import history_view, store
+from agi import history_view, journal_index, store
 from agi.journal_index import Store
 
 
@@ -26,6 +26,34 @@ class IndexedJournalTests(unittest.TestCase):
         importlib.reload(store)
         self.enterContext(patch.object(store, "_INDEX_BYTES", 0))
         self.index = Store(directory)
+
+    def test_another_board_format_cannot_evict_the_current_checkpoint(self):
+        with patch.object(store, "_INDEX_BYTES", 1 << 20):
+            store.append_message("user", "First")
+        with self.index.read() as rows:
+            expected = rows.summary(store._fold_summary)
+        for _ in range(2):
+            # Another open reader checkpoints its own projection under the same index lock.
+            with self.index.read() as rows, rows.db:
+                rows.db.execute("CREATE TABLE IF NOT EXISTS board(last_id INTEGER, payload BLOB, digest BLOB)")
+                rows.db.execute("DELETE FROM board")
+                rows.db.execute("INSERT INTO board VALUES (1, ?, ?)", (b"{}", b"other format"))
+            with self.index.read() as rows:
+                self.assertEqual(rows.summary(lambda *_: self.fail("unexpected full journal replay")), expected)
+
+    def test_parallel_board_formats_reuse_their_own_snapshots(self):
+        with patch.object(store, "_INDEX_BYTES", 1 << 20):
+            store.append_message("user", "First")
+        with self.index.read() as rows:
+            expected = rows.summary(store._fold_summary)
+        for _ in range(2):
+            with patch.object(journal_index, "_BOARD_FORMAT", "another-format"):
+                with self.index.read() as rows, rows.db:
+                    rows._save_board(dict(expected, streak=7))
+            for version, streak in ((journal_index._BOARD_FORMAT, expected["streak"]), ("another-format", 7)):
+                with patch.object(journal_index, "_BOARD_FORMAT", version), self.index.read() as rows:
+                    loaded = rows.summary(lambda *_: self.fail("unexpected full journal replay"))
+                    self.assertEqual(loaded["streak"], streak)
 
     def test_isolated_concurrent_reads_with_overlapping_ids(self):
         def read(name):
@@ -103,7 +131,7 @@ class IndexedJournalTests(unittest.TestCase):
             expected = store.window_status()
             db = sqlite3.connect(self.index.path)
             with db:
-                db.execute("UPDATE board SET payload=x'00'")
+                db.execute("UPDATE boards SET payload=x'00'")
             db.close()
             self.assertEqual(store.window_status(), expected)
 
