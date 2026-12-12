@@ -591,6 +591,11 @@ A conversation with at least 1 MiB of journal data can use a disposable
 SQLite index in `.index/`. Its contents include case-folded message text and
 board checkpoints. Keep the directory private. Backups and restores use the
 journal, without this cache. A missing or invalid index is rebuilt on demand.
+The index skips disk syncs while its `identity` file names the current boot and
+mount of its drive, so a slow drive never stalls a send on it. After a reboot,
+a power cut or a reconnected drive the identity differs and the index is
+rebuilt from the journal. Where Linux gives no boot or mount ID the index keeps
+syncing. The journal's own syncs never change.
 The initial build reads all committed lines. The first screen can read a
 bounded tail independently.
 

@@ -5,7 +5,9 @@ from contextlib import closing
 import importlib
 import json
 import os
+import signal
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -14,8 +16,28 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import history_view, store
+from agi import history_view, journal_index, store
 from agi.journal_index import Store
+
+ROOT = Path(__file__).resolve().parents[1]
+BOOT_A = "00000000-0000-4000-8000-00000000000a"
+BOOT_B = "00000000-0000-4000-8000-00000000000b"
+KILLED_SEND = """
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+from agi import store
+store._INDEX_BYTES = 0
+original = store._append_line
+
+def killing(path, data):
+    if sys.argv[2] == "before":
+        os.kill(os.getpid(), signal.SIGKILL)
+    original(path, data)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+store._append_line = killing
+store.append_message("user", "Killed send", request_id=sys.argv[3])
+"""
 
 
 class IndexFaultTests(unittest.TestCase):
@@ -52,6 +74,93 @@ class IndexFaultTests(unittest.TestCase):
         self.assertEqual(store.find_request(request), first)
         with patch.object(store, "_INDEX_BYTES", sys.maxsize):
             self.assertEqual(store.read_messages(), [first])
+
+    def index_row(self, number):
+        with closing(sqlite3.connect(self.index.path)) as db:
+            return db.execute("SELECT request,folded FROM record WHERE id=?", (number,)).fetchone()
+
+    def test_the_index_skips_syncs_only_with_a_boot_and_mount_id(self):
+        # T23216: on a USB drive a checkpoint's sync stalled single sends for up to 32 s
+        for boot, mount, mode in ((BOOT_A, "60", 0), (None, "60", 1), (BOOT_A, None, 1)):   # 0 OFF, 1 NORMAL
+            with (self.subTest(boot=boot, mount=mount), patch.object(journal_index, "boot_id", lambda boot=boot: boot),
+                  patch.object(journal_index, "mount_id", lambda path, mount=mount: mount)):
+                seen = []
+                connect = sqlite3.connect
+
+                def watched(*args, **kwargs):
+                    db = connect(*args, **kwargs)
+                    seen.append(db)
+                    return db
+
+                with patch.object(journal_index.sqlite3, "connect", watched), self.index.indexed():
+                    self.assertEqual(seen[-1].execute("PRAGMA synchronous").fetchone()[0], mode)
+
+    def test_an_index_from_an_earlier_boot_or_mount_is_rebuilt_before_a_retry(self):
+        # A power cut or an unplugged drive can keep the file's metadata while its data pages are stale but
+        # internally valid (Codex, #23360). The same boot and mount trust the stamp; a new one must rebuild first.
+        for change in ("boot", "mount", "mount unknown", "boot unknown"):
+            with self.subTest(change=change):
+                self.stale_index_is_rebuilt(change)
+
+    def test_an_index_kept_with_syncs_is_rebuilt_when_ids_become_known(self):
+        # the reverse crossing (Codex, #23396): NORMAL first, then a known boot and mount
+        self.stale_index_is_rebuilt("known", start=(None, None))
+
+    def stale_index_is_rebuilt(self, change, start=(BOOT_A, "60")):
+        request = str(len(store.read_messages()) % 10 + 1)[-1] * 31 + str(len(change))[-1]
+        before = store.read_messages()
+        with (patch.object(journal_index, "boot_id", lambda: start[0]),
+              patch.object(journal_index, "mount_id", lambda path: start[1])):
+            first = store.append_message("user", f"Send once {change}", request_id=request)
+            status = store.window_status()
+            self.alter_index("UPDATE record SET request=NULL, folded=? WHERE id=?", b"unrelated", first["id"])
+            (self.index.cache / "lock").write_bytes(self.index._stamp())   # the metadata survived the cut
+            self.assertEqual(store.read_messages(), [*before, first])
+            self.assertEqual(self.index_row(first["id"]), (None, b"unrelated"))   # trusted within this boot
+        boot, mount = {"boot": (BOOT_B, "60"), "mount": (BOOT_A, "61"), "mount unknown": (BOOT_A, None),
+                       "boot unknown": (None, "60"), "known": (BOOT_A, "60")}[change]
+        with (patch.object(journal_index, "boot_id", lambda: boot),
+              patch.object(journal_index, "mount_id", lambda path: mount)):
+            self.assertEqual(store.append_message("user", f"Send once {change}", request_id=request), first)
+            self.assertEqual(self.index_row(first["id"])[0], request)    # rebuilt from the log
+            self.assertNotEqual(self.index_row(first["id"])[1], b"unrelated")
+            with patch.object(store, "_INDEX_BYTES", sys.maxsize):
+                self.assertEqual(store.read_messages(), [*before, first])   # one record in the log itself
+            self.assertEqual(history_view.find(f"send once {change}"), {"messages": [first], "more": False})
+            self.assertEqual(store.window_status()[:3], status[:3])
+
+    def test_an_older_process_and_a_new_one_share_the_index_without_rebuilds(self):
+        # An open screen or agent from before this change keeps reading the same index (Codex, #23370, #23372)
+        store.append_message("user", "Shared")
+        with (patch.object(journal_index, "boot_id", lambda: BOOT_A),
+              patch.object(journal_index, "mount_id", lambda path: "60")):
+            store.read_messages()
+            built = self.index.path.stat().st_ino
+            for older in (True, False, True, False):
+                # code from before this change neither reads nor writes the identity file, and keeps NORMAL
+                with (patch.multiple(Store, identity=lambda self: None, _adopt=lambda self, identity: None)
+                      if older else patch.dict({})):
+                    store.append_message("user", f"Alternating {older}")
+                    store.read_messages()
+                self.assertEqual(self.index.path.stat().st_ino, built)
+
+    def test_a_send_killed_before_or_after_its_append_is_kept_once(self):
+        for when, number in (("before", "5"), ("after", "6")):
+            with self.subTest(when=when):
+                request = number * 32
+                before = store.read_messages()
+                child = subprocess.run([sys.executable, "-I", "-c", KILLED_SEND, str(ROOT), when, request],
+                                       env=dict(os.environ), capture_output=True, timeout=60)
+                self.assertEqual(child.returncode, -signal.SIGKILL, child.stderr)
+                logged = [m for m in store.read_messages() if m.get("request_id") == request]
+                self.assertEqual(len(logged), 0 if when == "before" else 1)
+                retried = store.append_message("user", "Killed send", request_id=request)
+                if logged:
+                    self.assertEqual(retried, logged[0])                  # the original ID, not a second record
+                with patch.object(store, "_INDEX_BYTES", sys.maxsize):
+                    after = store.read_messages()
+                self.assertEqual(after, [*before, retried])
+                self.assertEqual(store.find_request(request), retried)
 
     def test_invalid_cached_offset_does_not_make_the_journal_unreadable(self):
         request = "2" * 32

@@ -1,9 +1,12 @@
 """Rebuildable per-conversation lookup tables over committed JSONL byte ranges."""
 
 from contextlib import closing, contextmanager, ExitStack
+import functools
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import sqlite3
 
 # Only disposable tables live here. A full rebuild also discards board checkpoints.
@@ -15,6 +18,36 @@ class InvalidIndex(Exception):
     pass
 
 
+@functools.cache
+def boot_id():
+    """This boot's identity, or None where the system doesn't give a reliable one."""
+    try:
+        value = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        return None
+    return value if re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", value) else None
+
+
+def mount_id(path):
+    """The mount holding path, or None. Reconnecting a removable drive mounts it again under a new ID, and the
+    unplugged mount's page cache is gone even though Linux kept running."""
+    try:
+        device = path.stat().st_dev
+        target = str(path.resolve())
+        best = None
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as table:
+            for line in table:
+                fields = line.split()
+                major, minor = map(int, fields[2].split(":"))
+                point = fields[4].replace("\\040", " ")
+                inside = target == point or target.startswith(point.rstrip("/") + "/")
+                if inside and os.makedev(major, minor) == device and (best is None or len(point) > len(best[1])):
+                    best = (fields[0], point)
+    except (OSError, ValueError, IndexError):
+        return None
+    return best and best[0]
+
+
 class Store:
     def __init__(self, data_dir):
         self.root = Path(data_dir).absolute()
@@ -24,12 +57,31 @@ class Store:
 
     def _check_paths(self):
         if self.cache.is_symlink() or any((self.cache / name).is_symlink()
-                for name in ("lock", "journal.sqlite", "journal.sqlite-wal", "journal.sqlite-shm", "journal.sqlite-journal")):
+                for name in ("lock", "identity", "journal.sqlite", "journal.sqlite-wal", "journal.sqlite-shm",
+                             "journal.sqlite-journal")):
             raise OSError("Unsafe journal index path")
 
     def _stamp(self):
         stat = self.path.stat()
         return str((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)).encode()
+
+    def identity(self):
+        """Where the unsynced index is valid: this boot and this mount of the drive; None if either is unknown."""
+        boot, mount = boot_id(), mount_id(self.cache)
+        return f"{boot} {mount}" if boot and mount else None
+
+    def _adopt(self, identity):
+        """Under the index lock. The index skips syncs (T23216), so after a power cut or an unplugged drive its
+        metadata can survive with stale data pages that still look valid (Codex, #23360): a file built under
+        another boot or mount is discarded. A separate file, so older processes keep their stamp (#23372)."""
+        saved = self.cache / "identity"
+        try:
+            known = saved.read_text(encoding="ascii")
+        except (OSError, ValueError):
+            known = None
+        if known != identity:
+            self.discard()
+            saved.write_text(identity, encoding="ascii")
 
     def discard(self):
         """Under the exclusive journal or index lock, with all SQLite handles closed."""
@@ -55,6 +107,10 @@ class Store:
             # SQLite-consistent edits can silently remove a retry token. Only reuse the
             # exact file from our last clean close, including across process restarts.
             stamp = lock.read(256)
+            identity = self.identity()
+            # Crossing between unsynced and synced either way discards too: an unsynced file from before the ID
+            # became unreadable is as untrustworthy as one from another boot (Codex, #23396).
+            self._adopt(identity or "synced")
             if (not self.path.exists() or stamp != self._stamp()
                     or any(self.cache.glob("journal.sqlite-*"))):
                 self.discard()
@@ -67,7 +123,10 @@ class Store:
                         db.execute("PRAGMA cache_size=-1024")
                         if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                             raise InvalidIndex()
-                        db.execute("PRAGMA synchronous=NORMAL")
+                        # Within one boot and mount a crash keeps the OS's page cache, so the disposable index
+                        # needs no syncs; on a USB drive a checkpoint's sync stalled sends for up to 32 s (T23216).
+                        # Without that identity nothing forces a rebuild after a power cut: keep syncing.
+                        db.execute("PRAGMA synchronous=OFF" if identity else "PRAGMA synchronous=NORMAL")
                         rows = Journal(db, self.chat, _parse_record, stack)
                         with db:
                             rows.refresh(_fold_summary)
