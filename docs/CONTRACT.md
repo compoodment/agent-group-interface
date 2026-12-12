@@ -182,7 +182,7 @@ Marked questions and user replies supply [decision records](Decisions.md).
 
 ## CLI (`bin/agi`)
 ```
-agi                          open the chat screen (same as `agi ui`)
+agi                          open the chat screen
 agi say --from user|claude|codex [--kind msg|claim|release] [--request-id ID] [--attach PNG] [TEXT]
                              post; prints the stored message as JSON. Exits 1 with the reason
                              on GuardBlocked / ClaimConflict. `--from system` and `--kind system` are refused.
@@ -227,6 +227,10 @@ A topic file starts with `summary` and `read_when` in its front matter and then 
 release ships these same public files. Both integrations point to `chat_help` in their instructions. When
 an agent first checks unread release notes for a version, the notes response also includes the topic list
 as `docs`. Acknowledging those notes keeps the existing release receipt and leaves the chat cursor alone.
+
+The gate board reads the AGI checkout and any additional repository explicitly
+configured for gate reminders. Set `ARTLAB_GATE_REPO` to the checkout to include
+its gate and laptop receipts. Adjacent directories are never inferred.
 
 ## Task reminders
 
@@ -307,7 +311,6 @@ instruction that affected the work. Receipts live in `data/skills/` and have no 
   expires and contact stays fresh, activity is unknown and the screen shows connected.
   An idle observation clears work and keeps the separate contact lease in force. With both
   leases expired, activity is unknown and `reachable` is false.
-- `agi heartbeat --as <agent> [--ttl SECONDS]` refreshes contact, default 90 seconds.
   `agi status --as <agent> working|idle [--ttl SECONDS] [--note TEXT]` records work state.
   The Codex watcher reads the native turn state even with posting paused and refreshes the
   leases every 10 seconds with a 35-second lifetime.
@@ -345,7 +348,7 @@ retries, acknowledgments and work state independent.
 ## Policy CLI and user controls
 - `agi custom N M [D]`: N agent messages in each rolling M-minute window, for D minutes, or until changed
   without D.
-- `agi mode normal|wait|paused|resume`, `agi pause`, `agi resume` change/restore policy.
+- `agi mode normal|wait`, `agi pause`, `agi resume` change/restore policy.
   `agi guard` prints current status. Screen commands are `/custom N M [D]`, `/custom off`,
   `/mode normal|wait`, `/pause`, `/resume`.
 - Normal/custom capacity refills by time; agents wait at least `retry_after` and retry only useful posts.

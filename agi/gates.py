@@ -10,6 +10,8 @@ import tempfile
 import time
 import uuid
 
+from agi import gate_reminders
+
 
 GATE_STATUS_HISTORY = 12
 GATE_STATUS_RECORD_LIMIT = 64 * 1024
@@ -153,8 +155,10 @@ def _live_status(directory, boot_id, active=ACTIVE):
 
 
 def _projects(main):
-    return (("AGI", main / ".git", "agi-integration.lock"),
-            ("Artlab", main.parents[1] / "Artlab/repo/.git", "artlab-integration.lock"))
+    yield "AGI", main / ".git", "agi-integration.lock"
+    for project, root in gate_reminders.REPOSITORIES.items():
+        if project != "AGI" and root is not None:
+            yield gate_reminders.display_name(project), root / ".git", f"{project.lower()}-integration.lock"
 
 
 def recent(main):
@@ -213,8 +217,10 @@ def receipts(main):
         result.append(dict(project=row["project"], id=row["run_id"], outcome=row["state"], branch=row["branch"],
                            commit=row["candidate"], finished_at=row["updated_at"],
                            duration=row["updated_at"] - row["started_at"]))
-    laptop = _laptop_last(_projects(main)[1][1])    # the one latest laptop check: passed, failed or busy
-    return result + [laptop] * (laptop is not None)
+    for label, common, _ in _projects(main):
+        if label == "Artlab" and (laptop := _laptop_last(common)):
+            result.append(laptop)
+    return result
 
 
 def _shown(value):

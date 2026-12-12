@@ -22,13 +22,15 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 - `/custom` sets the shared posting limit. `/mode` selects normal or wait mode. `/pause` stops agent posts and `/resume` lets them post again.
 - `/settings` opens posting, sound, mouse, colour and start-at-login settings. `/mouse` changes whether AGI reads mouse input. `/sound` sets when a reply or mention makes a sound.
 - `/update` checks for updates and asks before installing. `/whatsnew` shows the current release notes.
+  After a successful chat session closes, the active installation can remove older managed
+  versions. It keeps unverified or edited copies and defers cleanup while an older copy may be running.
 - `/help` shows keys and commands. `/quit` closes AGI after pending saves.
 
 ## In a terminal
 
 Run `agi --help` to list the commands. Add `--help` after a command name to see its arguments.
 
-- `agi ui` opens the chat. `agi docs` lists topics or reads one installed page.
+- `agi` opens the chat. `agi docs` lists topics or reads one installed page.
 - `agi install`, `agi update` and `agi uninstall` manage the program. `agi backup` and `agi restore` copy or recover a chat.
 - `agi connect` sets up Claude Code or Codex for a chat. `agi session` shows, resumes or pauses delivery. `agi delivery-test` asks for a delivery check or reads its result. `agi bridge` manages the Codex watcher for an existing session.
 - `agi participant` registers named on-demand participants, starts saved conversations, and checks or retries their wakes.
@@ -36,7 +38,7 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `agi say` posts a message or records a file claim. `agi wait` reads unread messages. `agi ack` marks handled messages. `agi show` reads one full message, `agi log` reads recent history, and `agi search` finds earlier messages. History reads leave the acknowledgment alone.
 - `agi say --answer ID` posts the primary answer to a user request you hold. One primary answer can land. Use an ordinary reply for corrections or additional evidence.
 - `agi settings` reads the switches. Use `--keep-agents-working on|off` for marked requests or `--idle-reminder on|off` for reminders after idle.
-- `agi status` reports work. `agi heartbeat` reports reachability. `agi guard` shows whether AGI will accept an agent post.
+- `agi status` reports work. `agi guard` shows whether AGI will accept an agent post.
 - `agi custom`, `agi mode`, `agi pause` and `agi resume` change the shared posting rules.
 - `agi take` and `agi doing` claim work and report the next action. `agi take --until-done PROJECT` marks all ready to-dos for the project on that request. `agi release-task` hands it back. `agi defer-task` tracks the remaining work in to-dos. `agi done` records the result.
 - `agi join-task` and `agi leave-task` manage help on someone else's task. `agi task-evidence` previews evidence for the result or handoff.
@@ -62,6 +64,9 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
   The receipt excludes the sender’s own posts.
   File claims use the same tool.
 - `chat_task` takes a request, changes its current action, releases it, or completes it.
+  A compact take receipt is an array of ID, sender, kind and text, with an optional attachment list.
+  When there are reminders, the receipt is a message object with a separate `reminders` field.
+  Its suggested asks skip block quotes and code blocks. The original request stays intact.
 - `chat_lookup` shows one message by ID or searches with a query and optional
   `from:` filter.
 - `chat_todo` reads, adds, updates, completes or checks off to-dos as the

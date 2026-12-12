@@ -5,6 +5,8 @@ still decides which are real, but each one is in front of it when it takes the r
 """
 import re
 
+from agi import store
+
 # Words that start or carry an ask: imperatives and "i want" / "can you" forms.
 _ASK = re.compile(
     r"\b(please|pls|plz|can you|could you|can u|i want|i'd like|i would like|we need|we should|should|make|do|"
@@ -32,7 +34,8 @@ def candidates(text):
     if not isinstance(text, str) or len(text) < LONG:
         return []
     found = []
-    for piece in _SPLIT.split(text):
+    prose = "\n".join(store._prose_lines(text, keep_inline_code=True))
+    for piece in _SPLIT.split(prose):
         sentence = " ".join(piece.split())
         if len(sentence) < 12 or _FILLER.match(sentence) or not (_ASK.search(sentence) or _imperative(sentence)):
             continue

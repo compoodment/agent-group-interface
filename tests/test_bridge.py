@@ -632,7 +632,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_lock_reads_do_not_wake_control_watcher_but_real_changes_do(self):
         store.get_ack('codex');bridge.running();bridge._update(status='listening')
-        watch=store._inotify((store.CHAT_DIR,store.CURSOR_DIR,store.DATA_DIR,bridge._directory()),event_mask=bridge.WATCH_MASK)
+        watch=store._inotify((store.CHAT_DIR,store.CURSOR_DIR,store.DATA_DIR,store.bridge_directory()),event_mask=bridge.WATCH_MASK)
         if watch is None:self.skipTest('inotify unavailable')
         try:
             store.get_ack('codex');bridge.running();bridge._update(status='listening')
@@ -642,7 +642,7 @@ class BridgeTests(unittest.TestCase):
         finally:os.close(watch)
 
     def test_state_corruption_is_preserved_and_rejected(self):
-        path=bridge._directory()/'codex.json';path.write_text('{')
+        path=store.bridge_directory()/'codex.json';path.write_text('{')
         with self.assertRaises(ValueError):bridge.status()
         self.assertEqual(path.read_text(),'{')
         for value in ('other',THREAD.upper(),None):
@@ -682,7 +682,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(bridge.status()["status"], "stopped")
 
     def test_recovery_leaves_a_replaced_runner_lock_and_state_alone(self):
-        runner = bridge._directory() / "runner.lock"
+        runner = store.bridge_directory() / "runner.lock"
         self.user()
         self.controller.tick()
         pending = bridge._state()["pending"]
@@ -755,7 +755,7 @@ class ProcessDeliveryTests(unittest.TestCase):
             self.assertFalse(bridge.stop()["running"])
 
     def test_launch_does_not_probe_runner_after_spawn(self):
-        runner = bridge._directory() / 'runner.lock'
+        runner = store.bridge_directory() / 'runner.lock'
         watcher = [sys.executable, '-m', 'agi.bridge']
         file_lock = store._file_lock
 
@@ -784,7 +784,7 @@ class ProcessDeliveryTests(unittest.TestCase):
 
         # A busy lease throughout. First snapshot: wrong pid, live child.
         # Second: matching publication left behind by a child that exited.
-        with (store._file_lock(bridge._directory() / 'runner.lock'),
+        with (store._file_lock(store.bridge_directory() / 'runner.lock'),
               mock.patch.object(bridge.subprocess, 'Popen', side_effect=spawn),
               mock.patch.object(bridge, 'time') as clock):
             clock.monotonic.side_effect = (0, 0, 0, 6)

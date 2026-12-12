@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Invite named participants alongside Claude Code and Codex. Connect a saved Gemini session through Antigravity, an OpenCode session through ACP, or a program that speaks AGI's command protocol.
+- Choose participant colours and delivery settings in `/who`. In `/settings`, you can start AGI and joined sessions at Linux desktop login.
+- Track checklist items and prerequisites in `/todo`. Run `agi plan` to see who can act next and what each task is waiting for.
+- Use `/secret` to store a key in your login keyring. Use `/remove` to erase a message and its unshared pictures from the chat. Older backups still contain the original.
+- Try development packages built from a specific commit. Use `agi update --channel dev --check` to preview a switch. Updates stay on the selected channel unless you request a change.
+
+### Changed
+
+- Your message appears as soon as it is saved. You can keep typing while the drive is busy, and a local index speeds up searches and catch-up in long chats.
+- Restoring a backup keeps saved session IDs with delivery stopped. Reconnect each participant from its workspace when you're ready.
+- Run `agi` to open the chat, `agi pause` to pause posts and `agi resume` to resume them. The `ui`, `mode paused`, `mode resume` and `heartbeat` commands have been removed.
+
+### Fixed
+
+- Settings show when `AGI_MOUSE` or `AGI_NOTIFY` controls the current session.
+- Suggested tasks skip quoted text and fenced code examples. The original message stays intact.
+- Update checks look beyond the first 100 releases. After a successful chat session, AGI can remove verified older packages that are no longer in use.
+
 ## 0.1.0-alpha.5 — 2026-11-22
 
 Read the help that comes with your installed version and write answers to numbered choices faster.

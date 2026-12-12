@@ -2894,10 +2894,21 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(len(screen.notes), 61)                    # every row reaches the box; it scrolls them
         for _ in range(9):
             panel.key(curses.KEY_NPAGE)
-        self.assertEqual(panel.viewport(5)[-1].text, "line 59")    # the end is reachable
+        # Exercise the actual renderer, including its scroll clamp.
+        screen.attr = {"key": 0, "rule": 0, "dim": 0}
+        screen.notes_first, screen.panel_lead = 0, 1
+        screen.panel = panel_style.shape([(text, kind) for text, kind, _ in screen.notes], command="/whatsnew")
+        drawn = []
+        screen._put = lambda y, x, text, attr: drawn.append(text.strip())
+        screen._draw_box(8, 80)
+        self.assertIn("line 59", drawn)
+        self.assertNotIn("line 0", drawn)
+        drawn.clear()
         for _ in range(9):
             panel.key(curses.KEY_PPAGE)
-        self.assertEqual(panel.viewport(5)[0].text, "line 0")      # and the top again
+        screen._draw_box(8, 80)
+        self.assertIn("line 0", drawn)
+        self.assertNotIn("line 59", drawn)
         self.assertIn("Enter saves", panel_style.key_row("Esc closes · Enter saves · ←→ change · ↑↓ choose", 26))
 
     def test_this_module_never_reaches_the_live_chat(self):
@@ -3362,13 +3373,13 @@ class ModeTests(unittest.TestCase):
         screen = self.screen()
         screen.set_guard({"mode": "normal", "used": 1, "message_limit": 5, "window_seconds": 60})
         self.assertEqual(screen.footer()[0], "normal · 1/5 per min")
-        screen.set_guard({"mode": "auto", "used": 3, "message_limit": 10, "window_seconds": 120,
+        screen.set_guard({"mode": "custom", "used": 3, "message_limit": 10, "window_seconds": 120,
                           "expires_at": 1794837600, "blocked": True, "retry_after": 30})
         self.assertTrue(screen.footer()[0].startswith("custom · 3/10 per 2 min until "))
         self.assertRegex(screen.footer()[0], r"full, agents wait (29|30)s")   # counting down from 30
         screen.set_guard({"mode": "custom", "used": 0, "message_limit": 4, "window_seconds": 60, "expires_at": None})
         self.assertEqual(screen.footer()[0], "custom · 0/4 per min")          # no end, so no "until"
-        screen.set_guard({"mode": "quiet"})
+        screen.set_guard({"mode": "paused"})
         self.assertEqual(screen.footer()[0], "paused · agents can't post · /resume")
 
 

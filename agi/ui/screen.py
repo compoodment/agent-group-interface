@@ -370,7 +370,7 @@ class Screen(Renderer, Composer):
     def _fetch(self, initial, after, first=None):
         """The store reads of a refresh: (new messages, the stored row of each removed one, first's result)."""
         early = first() if first else None
-        if initial and hasattr(store, "read_tail"):
+        if initial:
             new = store.read_tail(HISTORY)  # only the newest messages: fast first paint on long logs
         else:
             new = store.read_messages(after)
@@ -1123,7 +1123,7 @@ class Screen(Renderer, Composer):
         paused and wait have no retry time, so they never get one (that would refresh in a loop)."""
         self.guard = guard
         retry = guard.get("retry_after")
-        rate = guard.get("mode") in ("normal", "custom", "auto", "autonomous")
+        rate = guard.get("mode") in ("normal", "custom")
         timed = guard.get("blocked") and rate and isinstance(retry, (int, float)) and retry > 0
         self.retry_deadline = time.monotonic() + retry if timed else None
 

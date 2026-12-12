@@ -1,5 +1,7 @@
 """Install, update and remove managed AGI code for one user."""
 
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,7 @@ from agi import __version__, release_assets, store
 LAUNCHERS = ("agi", "agi-mcp")
 RECEIPT = ".agi-install.json"
 SOURCE = Path(__file__).resolve().parents[1]
+PROC = Path("/proc")
 
 
 def _default_prefix():
@@ -146,6 +149,21 @@ def _runtime_inventory(root):
     return sorted(paths)
 
 
+def _fingerprint(root, paths):
+    """Automatic cleanup needs stronger evidence than the uninstall path list."""
+    digest = hashlib.sha256()
+    for name in paths:
+        path = root / name
+        digest.update(os.fsencode(name) + b"\0")
+        if path.is_dir():
+            digest.update(b"d")
+        else:
+            digest.update(b"f")
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
 def _same_runtime(one, two):
     def files(root):
         return {path.relative_to(root) for path in root.rglob("*")
@@ -191,9 +209,10 @@ def _activate(source, prefix, bin_dir, version, expected=None):
                 if target.is_symlink() or _read_receipt(target) != bin_dir or not _same_runtime(staged, target):
                     raise ValueError(f"{target} already contains a different copy of AGI {version}.")
             else:
+                paths = _runtime_inventory(staged)
                 store._atomic_json(staged / RECEIPT, {
                     "format": 1, "version": version, "bin_dir": str(bin_dir),
-                    "paths": _runtime_inventory(staged),
+                    "paths": paths, "fingerprint": _fingerprint(staged, paths),
                 })
                 _sync_tree(staged)
                 staged.rename(target)
@@ -312,28 +331,92 @@ def _uninstall_paths(prefix, bin_dir):
     return versions
 
 
-def _require_stopped(prefix, bin_dir):
+def prune_after_session():
+    """Only a successful chat session in the active managed version may retire older code."""
+    if SOURCE.parent.name != "versions" or not (SOURCE / RECEIPT).is_file():
+        return
+    prefix = SOURCE.parent.parent
+    lock = prefix / "install.lock"
+    if lock.is_symlink() or not lock.is_file():
+        return
+    with store._file_lock(lock, nonblocking=True):
+        prefix, bin_dir = _managed_install("clean up")
+        _check_placement(prefix, bin_dir)
+        versions = SOURCE.parent
+        if versions.is_mount():
+            return
+        for old in versions.iterdir():
+            if (not release_assets.VERSION.fullmatch(old.name)
+                    or release_assets.version_key(old.name) >= release_assets.version_key(SOURCE.name)
+                    or old.is_symlink() or not old.is_dir() or old.is_mount()):
+                continue
+            receipt = _receipt(old)
+            if receipt["bin_dir"] != str(bin_dir) or not receipt.get("fingerprint"):
+                continue
+            fd = os.open(old, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if os.path.samestat(os.fstat(fd), old.stat()):
+                    _retire(prefix, bin_dir, old, receipt)
+            finally:
+                os.close(fd)
+
+
+def _retire(prefix, bin_dir, old, receipt):
+    _require_stopped(prefix, bin_dir, retiring=old)
+    paths = _runtime_inventory(old)
+    if paths != receipt.get("paths") or _fingerprint(old, paths) != receipt["fingerprint"]:
+        return
+    scratch = Path(tempfile.mkdtemp(prefix=".retire-", dir=prefix))
+    retired = scratch / old.name
+    old.rename(retired)
+    try:
+        _require_stopped(prefix, bin_dir, retiring=old)
+        _require_stopped(prefix, bin_dir, retiring=retired)
+        if (retired.is_symlink() or retired.is_mount() or _receipt(retired) != receipt
+                or _runtime_inventory(retired) != paths or _fingerprint(retired, paths) != receipt["fingerprint"]):
+            raise ValueError("The old version changed during cleanup.")
+    except BaseException:
+        # A failed restore must leave the tree intact for inspection.
+        retired.rename(old)
+        scratch.rmdir()
+        raise
+    shutil.rmtree(scratch)
+    store._sync_directory(old.parent)
+
+
+def _require_stopped(prefix, bin_dir, *, retiring=None):
     """Check for managed launchers, watchers and provider children on Linux."""
-    root = os.fsencode(prefix)
+    roots = (prefix,) if retiring is None else (retiring, prefix / "current")
+    roots = tuple(map(os.fsencode, roots))
     launchers = {os.fsencode(bin_dir / name) for name in LAUNCHERS}
-    for process in Path("/proc").iterdir():
+    for process in PROC.iterdir():
         if not process.name.isdecimal() or int(process.name) == os.getpid():
             continue
         try:
             if process.stat().st_uid != os.getuid():
                 continue
-        except (FileNotFoundError, ProcessLookupError, PermissionError):
+        except (FileNotFoundError, ProcessLookupError):
             continue
+        except PermissionError:
+            if retiring is not None:
+                raise
+            continue
+        vanished = (FileNotFoundError, ProcessLookupError)
+        ignored = vanished if retiring is not None else (*vanished, PermissionError)
         paths = []
-        with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+        with suppress(*ignored):
             paths.extend((process / "cmdline").read_bytes().split(b"\0"))
-        with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+        # Protected services can hide cwd and environment even from their
+        # owner. The exclusive directory lock excludes hidden AGI clients.
+        with suppress(*vanished, PermissionError):
             paths.append(os.fsencode(os.readlink(process / "cwd")))
-        with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+        with suppress(*vanished, PermissionError):
             for setting in (process / "environ").read_bytes().split(b"\0"):
                 if setting.startswith(b"PYTHONPATH="):
                     paths.extend(setting.removeprefix(b"PYTHONPATH=").split(b":"))
-        if any(path in launchers or path == root or path.startswith(root + b"/") for path in paths):
+        if any(path in launchers or any(path == root or path.startswith(root + b"/") for root in roots)
+               for path in paths):
             raise ValueError("Close AGI and its connected agent sessions before uninstalling. "
                              "Move any terminals out of the install folder.")
 

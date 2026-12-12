@@ -2843,7 +2843,7 @@ class StoreTests(StoreFixture):
         for args in [['show','999'],['show','0'],['log','--last','1001'],['log','--last','-1']]:
             result=subprocess.run([str(launcher),*args],capture_output=True,text=True)
             self.assertEqual(result.returncode,1)
-            self.assertTrue(result.stderr.startswith('chat: '))
+            self.assertTrue(result.stderr.startswith('agi: '))
 
     def test_prepare_retries_directory_replacement_race(self):
         original=Path.mkdir

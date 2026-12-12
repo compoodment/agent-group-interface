@@ -99,7 +99,7 @@ class StartupTests(unittest.TestCase):
               patch.object(startup.subprocess, "Popen") as spawn):
             startup.launch()
         commands = [call.args[0] for call in spawn.call_args_list]
-        self.assertEqual(commands[0], ["/fake/terminal", "--title", "AGI", "-e", sys.executable, "-P", "-m", "agi.cli", "ui"])
+        self.assertEqual(commands[0], ["/fake/terminal", "--title", "AGI", "-e", sys.executable, "-P", "-m", "agi.cli"])
         self.assertEqual(commands[1][4:], ["/clients/claude", "--resume", CLAUDE,
                                           "--dangerously-load-development-channels", "server:agi"])
         self.assertEqual(commands[2][4:7], ["/clients/codex", "resume", CODEX])

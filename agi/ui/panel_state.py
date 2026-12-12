@@ -100,14 +100,3 @@ class Panel:
         labels = [action.label() if callable(action.label) else action.label   # a label can depend on the
                   for action in sorted(self.actions, key=lambda action: action.rank)]   # chosen row (T11065)
         return " · ".join(label for label in labels if label)
-
-    def viewport(self, room):
-        """The rows that fit in `room`, scrolled so the chosen row shows."""
-        at = self.index()
-        if at is not None:
-            if at < self.offset:
-                self.offset = at
-            elif at >= self.offset + room:
-                self.offset = at - room + 1
-        self.offset = max(0, min(self.offset, max(0, len(self.rows) - room)))
-        return self.rows[self.offset:self.offset + room]

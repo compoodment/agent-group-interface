@@ -24,19 +24,9 @@ IO_RETRY_SECONDS = 10
 WATCH_MASK = 0x00000FC6
 
 
-def _directory():
-    store._prepare()
-    path = store.DATA_DIR / 'bridge'
-    created = not path.exists()
-    path.mkdir(mode=0o700, exist_ok=True)
-    if created:
-        store._sync_directory(store.DATA_DIR)
-    return path
-
-
 def _state():
     try:
-        value = json.loads((_directory() / 'codex.json').read_text())
+        value = json.loads((store.bridge_directory() / 'codex.json').read_text())
     except FileNotFoundError:
         return dict(version=1, enabled=False, thread=None, pid=None, pending=None,
                     status='stopped', error='', probe_requested=None, probe_success=None)
@@ -75,26 +65,26 @@ def _state():
 
 
 def _update(**changes):
-    with store._file_lock(_directory() / 'state.lock'):
+    with store._file_lock(store.bridge_directory() / 'state.lock'):
         value = _state()
         updated = dict(value, **changes)
         if updated != value:
-            store._atomic_json(_directory() / 'codex.json', updated)
+            store._atomic_json(store.bridge_directory() / 'codex.json', updated)
         return updated
 
 
 def _queued(pending, warning):
-    with store._file_lock(_directory() / 'state.lock'):
+    with store._file_lock(store.bridge_directory() / 'state.lock'):
         state = _state()
         current = state['pending']
         if current is not None and current['id'] == pending['id']:
             state.update(pending=dict(pending, phase='queued'), status='queued', error=warning)
-            store._atomic_json(_directory() / 'codex.json', state)
+            store._atomic_json(store.bridge_directory() / 'codex.json', state)
 
 
 def running():
     try:
-        with store._file_lock(_directory() / 'runner.lock', nonblocking=True):
+        with store._file_lock(store.bridge_directory() / 'runner.lock', nonblocking=True):
             return False
     except BlockingIOError:
         return True
@@ -167,10 +157,7 @@ def queue_codex(thread, pending):
 def relevant(message, *, all_user_messages=None):
     if all_user_messages is None:
         all_user_messages = membership.delivery_settings('codex')['all_user_messages']
-    return (message.get('task_revocation', {}).get('owner') == 'codex'
-            or (all_user_messages and message['kind'] == 'msg' and message['sender'] == store.USER)
-            or store.addressed_to(message, 'codex')
-            or store.handoff_ready(message, 'codex'))
+    return store.requests_wake(message, 'codex', all_user_messages=all_user_messages)
 
 
 def _retire_wake(state, **changes):
@@ -193,7 +180,7 @@ def _reconcile_withdrawal(state, now, open_session):
         warning = f"Could not withdraw the old Codex wake: {error}"[:500]
     finally:
         session.close()
-    with store._file_lock(_directory() / 'state.lock'):
+    with store._file_lock(store.bridge_directory() / 'state.lock'):
         state = _state()
         pending = state.get('withdrawals', [])
         if entry not in pending:
@@ -202,7 +189,7 @@ def _reconcile_withdrawal(state, now, open_session):
         if warning:
             pending.append(dict(entry, retry_at=now + RETRY_SECONDS))
         state.update(withdrawals=pending, withdrawal_error=warning)
-        store._atomic_json(_directory() / 'codex.json', state)
+        store._atomic_json(store.bridge_directory() / 'codex.json', state)
 
 
 class Controller:
@@ -292,7 +279,7 @@ class Controller:
             return 1
         # Acknowledgment, policy, and membership can change after the native
         # status read. Recheck them under the lock that admits the submission.
-        with store._locked(exclusive=True), store._file_lock(_directory() / 'state.lock'):
+        with store._locked(exclusive=True), store._file_lock(store.bridge_directory() / 'state.lock'):
             current = _state()
             if not current['enabled']:
                 self.session.close()
@@ -316,12 +303,12 @@ class Controller:
             if pending['attempts'] >= MAX_ATTEMPTS:
                 current.update(pending=dict(pending, phase='failed'), status='error',
                                error='Wake ended without acknowledgment; use bridge retry or rejoin')
-                store._atomic_json(_directory() / 'codex.json', current)
+                store._atomic_json(store.bridge_directory() / 'codex.json', current)
                 return ACTIVITY_REFRESH
             # Persist intent before the external side effect so a restart keeps the wake's ID.
             pending = dict(pending, attempts=pending['attempts']+1, phase='prepared', retry_at=now+RETRY_SECONDS)
             current.update(pending=pending, probe_requested=None)
-            store._atomic_json(_directory() / 'codex.json', current)
+            store._atomic_json(store.bridge_directory() / 'codex.json', current)
         try:
             warning = self.enqueue(state['thread'], pending)
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -393,7 +380,7 @@ def _current_runner(lease, path):
 
 
 def run():
-    runner = _directory() / 'runner.lock'
+    runner = store.bridge_directory() / 'runner.lock'
     with store._file_lock(runner, nonblocking=True) as lease:
         state = _state()
         if not state['enabled']:
@@ -406,7 +393,7 @@ def run():
                     if watch is None:
                         if not _current_runner(lease, runner):
                             break
-                        watch = store._inotify((store.CHAT_DIR, store.CURSOR_DIR, store.DATA_DIR, _directory()),
+                        watch = store._inotify((store.CHAT_DIR, store.CURSOR_DIR, store.DATA_DIR, store.bridge_directory()),
                                                event_mask=WATCH_MASK)
                     delay = controller.tick()
                     if delay is None:
@@ -458,7 +445,7 @@ def run():
 
 def start(thread=None):
     thread = session_id(thread or os.environ.get('CODEX_THREAD_ID'))
-    with store._file_lock(_directory() / 'manager.lock'):
+    with store._file_lock(store.bridge_directory() / 'manager.lock'):
         # Verify the existing endpoint before publishing readiness. No model call.
         session = CodexSession(thread)
         try:
@@ -486,7 +473,7 @@ def _launch_locked(thread, *, failed_revision=None):
     if previous['thread'] not in (None, thread):
         retired = _retire_wake(previous)
         _reconcile_withdrawal(retired, time.time(), CodexSession)
-    with store._locked(), store._file_lock(_directory() / 'state.lock'):
+    with store._locked(), store._file_lock(store.bridge_directory() / 'state.lock'):
         state = _state()
         state.update(enabled=True, thread=thread, pid=None)
         if failed_revision is not None:
@@ -494,9 +481,9 @@ def _launch_locked(thread, *, failed_revision=None):
             if pending is not None:
                 state['pending'] = pending
         state.update(status='starting', error='')
-        store._atomic_json(_directory() / 'codex.json', state)
+        store._atomic_json(store.bridge_directory() / 'codex.json', state)
     try:
-        fd = os.open(_directory() / 'codex.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+        fd = os.open(store.bridge_directory() / 'codex.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
         with os.fdopen(fd, 'ab') as log:
             child = subprocess.Popen([sys.executable, '-m', 'agi.bridge'],
                      cwd=store.CHECKOUT_ROOT, env=dict(os.environ, PYTHONPATH=str(store.CHECKOUT_ROOT)),
@@ -529,7 +516,7 @@ def _stop_locked():
 
 
 def stop():
-    with store._file_lock(_directory() / 'manager.lock'):
+    with store._file_lock(store.bridge_directory() / 'manager.lock'):
         membership.leave('codex')
         _stop_locked()
         retired = _retire_wake(_state(), error='')
@@ -539,7 +526,7 @@ def stop():
 
 def resume(session=None):
     """Honor a user-selected Codex session, starting its watcher if necessary."""
-    with store._file_lock(_directory() / 'manager.lock'):
+    with store._file_lock(store.bridge_directory() / 'manager.lock'):
         if running():
             selected = membership.resume('codex', session)
             _retry_pending(failed_revision=selected['revision'])
@@ -562,7 +549,7 @@ def resume(session=None):
 
 def refresh():
     """Refresh an enabled live bridge on its own thread, preserving any pending wake."""
-    with store._file_lock(_directory() / 'manager.lock'):
+    with store._file_lock(store.bridge_directory() / 'manager.lock'):
         previous = status()
         if not previous['enabled'] or not previous['running']:
             return previous
@@ -597,12 +584,12 @@ def _rearmed_wake(state, failed_revision):
 
 
 def _retry_pending(*, failed_revision=None):
-    with store._locked(), store._file_lock(_directory() / 'state.lock'):
+    with store._locked(), store._file_lock(store.bridge_directory() / 'state.lock'):
         state = _state()
         pending = _rearmed_wake(state, failed_revision)
         if pending is not None:
             state.update(pending=pending, error='')
-            store._atomic_json(_directory() / 'codex.json', state)
+            store._atomic_json(store.bridge_directory() / 'codex.json', state)
 
 
 def retry():
@@ -613,7 +600,7 @@ def retry():
 def probe():
     if not running():
         raise ValueError('Start the watcher before requesting a probe')
-    with store._file_lock(_directory() / 'state.lock'):
+    with store._file_lock(store.bridge_directory() / 'state.lock'):
         state = _state()
         if not state['enabled'] or not membership.can_deliver('codex', state['thread']):
             raise ValueError('Join the Codex session before requesting a probe')
@@ -623,7 +610,7 @@ def probe():
             raise ValueError('Finish the outstanding wake before probing')
         if not state.get('probe_requested'):
             state.update(probe_requested=uuid.uuid4().hex, probe_success=None)
-            store._atomic_json(_directory() / 'codex.json', state)
+            store._atomic_json(store.bridge_directory() / 'codex.json', state)
         return state
 
 
@@ -645,7 +632,7 @@ def accepts(wake_id):
 def confirm(wake_id):
     store._request_id(wake_id)
     caller = os.environ.get('CODEX_THREAD_ID')
-    with store._file_lock(_directory() / 'state.lock'):
+    with store._file_lock(store.bridge_directory() / 'state.lock'):
         state = _state()
         pending = state['pending']
         if caller != state['thread']:
@@ -653,7 +640,7 @@ def confirm(wake_id):
         if not _accepts(state, wake_id, caller) or pending['kind'] != 'probe':
             raise ValueError('No matching enabled same-session probe')
         state.update(pending=None, probe_success=dict(id=wake_id, thread=caller, at=time.time()), error='')
-        store._atomic_json(_directory() / 'codex.json', state)
+        store._atomic_json(store.bridge_directory() / 'codex.json', state)
         return state['probe_success']
 
 

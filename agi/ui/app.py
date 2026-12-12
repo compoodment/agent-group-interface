@@ -400,7 +400,7 @@ def detect_theme(timeout=0.25):
 
 def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        print("chat: the chat screen needs a terminal", file=sys.stderr)
+        print("agi: the chat screen needs a terminal", file=sys.stderr)
         return 1
     if "AGI_THEME" not in os.environ and "NO_COLOR" not in os.environ:
         os.environ["AGI_THEME"] = detect_theme() or "dark"

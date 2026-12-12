@@ -1159,7 +1159,7 @@ def _current_policy(now):
         expires = _autonomy_expiry(now)
         return dict(_policy('custom'), limit=RATE_LIMIT, window_s=RATE_WINDOW, expires_at=expires) if expires else _policy()
     except (ValueError, KeyError, TypeError):
-        return _policy('wait')  # damaged configuration must not silently resume quiet/auto work
+        return _policy('wait')  # damaged configuration must not silently resume posting
     if _custom_expired(value, now):
         return _policy()
     return value
@@ -1717,6 +1717,13 @@ def handoff_ready(message, agent, *, now=None):
     item = summary["todos"].get(message["id"] if created is None else created)   # a new to-do takes its record's id
     return (item is not None and item["revision"] == message["id"]
             and _todo_is_ready(item, agent, summary["next_todos"].get(agent), summary, now))
+
+
+def requests_wake(message, agent, *, all_user_messages):
+    """Routing shared by watchers. Provider-specific handoffs and batching stay at the caller."""
+    return ((message.get("task_revocation") or {}).get("owner") == agent
+            or (all_user_messages and message["kind"] == "msg" and message["sender"] == USER)
+            or addressed_to(message, agent) or handoff_ready(message, agent))
 
 
 def addressed_to(message, recipient, *, lookup=None):
@@ -3487,6 +3494,16 @@ def search_related(query, limit=50, before_id=None, *, anchor=None):
             records = records[:bisect_left(records, before_id, key=lambda row: row["id"])]
         matches = related_search.find(records, query, anchor or query, limit, _reply_id)
         return [_copy_message(row) for row in matches]
+
+
+def bridge_directory():
+    _prepare()
+    path = DATA_DIR / 'bridge'
+    created = not path.exists()
+    path.mkdir(mode=0o700, exist_ok=True)
+    if created:
+        _sync_directory(DATA_DIR)
+    return path
 
 
 def _presence_directory():

@@ -28,7 +28,9 @@ an issue first for a new feature or a change to existing behaviour so we can
 agree on the goal before you spend time building it. Keep one purpose per
 pull request. Say what you changed and what you tried. If you change a
 shortcut or command, update the [guide](docs/Using.md) or the
-[command reference](docs/CONTRACT.md) that describes it.
+[command reference](docs/CONTRACT.md) that describes it. For changes users
+will notice, add a short entry under [Unreleased](CHANGELOG.md#unreleased)
+in the same pull request.
 
 Contributions are accepted under the project's [MIT licence](LICENSE).
 Include applicable licence notices and credit when you adapt someone else's work.

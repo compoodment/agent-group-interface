@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import antigravity, membership, on_demand, store
+from agi import antigravity, bridge, membership, on_demand, store
 
 
 CONVERSATION = "b7250fa1-5674-4d9d-b23a-3297d6a86fcd"
@@ -44,6 +44,19 @@ class ParticipantTests(unittest.TestCase):
         self.assertTrue(on_demand.wakes("reviewer", all_agents, all_user_messages=False))
         self.assertTrue(on_demand.wakes("reviewer", reply, all_user_messages=False))
         self.assertFalse(on_demand.wakes("reviewer", quote, all_user_messages=False))
+
+    def test_watchers_share_addressing_but_only_on_demand_adds_direct_releases(self):
+        for row, expected in [
+            (dict(sender="claude", kind="msg", text="@codex check"), True),
+            (dict(sender="claude", kind="msg", text="`@codex`"), False),
+            (dict(sender="user", kind="msg", text="other"), False),
+            (dict(sender="system", kind="system", task_revocation=dict(owner="codex")), True),
+        ]:
+            self.assertEqual(bridge.relevant(row, all_user_messages=False), expected)
+            self.assertEqual(on_demand.wakes("codex", row, all_user_messages=False), expected)
+        handoff = dict(sender="claude", kind="release", handoff_to="codex")
+        self.assertTrue(on_demand.wakes("codex", handoff, all_user_messages=False))
+        self.assertFalse(bridge.relevant(handoff, all_user_messages=False))
 
     def test_wake_persists_before_call_and_waits_for_explicit_retry(self):
         earlier = store.append_message("user", "@reviewer Historical record")

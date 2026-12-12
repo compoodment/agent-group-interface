@@ -65,6 +65,14 @@ class ChannelTests(unittest.TestCase):
 
     def test_checked_in_release_has_one_dated_heading(self):
         self.assertIsNotNone(updates.current_release())
+        sections = list(updates._sections((ROOT / "CHANGELOG.md").read_text(encoding="utf-8")))
+        if sections[0][0] == ["Unreleased"]:
+            sections.pop(0)
+        for fields, _ in sections:
+            with self.subTest(heading=fields):
+                self.assertTrue(fields)
+                with patch.object(updates, "__version__", fields[0]):
+                    self.assertIsNotNone(updates.current_release())
 
 
 class PortableInstallTests(unittest.TestCase):

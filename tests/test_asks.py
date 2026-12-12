@@ -26,6 +26,12 @@ class AsksTest(unittest.TestCase):
         text = "please fix it. " * 40 + "yk. idk."
         self.assertEqual(asks.candidates(text), ["please fix it."])
 
+    def test_excludes_quoted_and_fenced_examples_without_losing_inline_code(self):
+        text = ("> please delete this file.\n" * 20 +
+                "~~~~sh\nplease run this command.\n~~~\nplease keep ignoring this.\n~~~~\n"
+                "```\nplease ignore me.\n```\nplease check `config.json`.")
+        self.assertEqual(asks.candidates(text), ["please check `config.json`."])
+
     def test_caps_the_list(self):
         text = " ".join(f"please fix thing number {n}." for n in range(60))
         self.assertEqual(len(asks.candidates(text)), asks.CAP)

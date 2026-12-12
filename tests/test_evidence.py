@@ -65,6 +65,14 @@ class TaskEvidenceTests(unittest.TestCase):
         with self.assertRaises(store.ClaimConflict):
             evidence.suggest("codex", self.task)
 
+    def test_gate_board_only_follows_configured_projects(self):
+        main = self.root / "source"
+        with mock.patch.dict(gate_reminders.REPOSITORIES, {"AGI": main, "ArtLab": None}, clear=True):
+            self.assertEqual(list(gates._projects(main)), [("AGI", main / ".git", "agi-integration.lock")])
+            self.assertEqual(gates.receipts(main), [])
+            gate_reminders.REPOSITORIES["ArtLab"] = self.root / "other"
+            self.assertIn(("Artlab", self.root / "other/.git", "artlab-integration.lock"), gates._projects(main))
+
     def test_only_the_explicit_exact_integrated_gate_is_suggested(self):
         self.claim()
         common = self.root / ".git"

@@ -21,13 +21,9 @@ def wakes(agent, message, *, all_user_messages):
     """Keep normal AGI addressing and let the owner choose the user-message quota policy."""
     if message["sender"] == agent:
         return False
-    if all_user_messages and message["sender"] == store.USER and message["kind"] == "msg":
-        return True
-    if message.get("task_revocation", {}).get("owner") == agent:
-        return True
     if message["kind"] == "release" and message.get("handoff_to") == agent and not message.get("done"):
         return True
-    return store.addressed_to(message, agent) or store.handoff_ready(message, agent)
+    return store.requests_wake(message, agent, all_user_messages=all_user_messages)
 
 
 def turn_prompt(agent, after, through):
@@ -41,16 +37,6 @@ def turn_prompt(agent, after, through):
     )
 
 
-def _directory():
-    store._prepare()
-    path = store.DATA_DIR / "bridge"
-    created = not path.exists()
-    path.mkdir(mode=0o700, exist_ok=True)
-    if created:
-        store._sync_directory(store.DATA_DIR)
-    return path
-
-
 class Participant:
     """One configured identity, its saved conversation, and its watcher."""
 
@@ -61,7 +47,7 @@ class Participant:
         self.agent = agent
 
     def _path(self, suffix):
-        return _directory() / f"participant-{self.agent}{suffix}"
+        return store.bridge_directory() / f"participant-{self.agent}{suffix}"
 
     def _state(self):
         try:

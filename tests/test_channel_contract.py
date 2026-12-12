@@ -222,10 +222,22 @@ class ContractTest(unittest.TestCase):
             self.run_python(directory.name, PAUSE.format("False"))
         self.assertFalse(self.same("chat_read", after=0)[0])
 
+    def test_take_uses_an_object_for_reminders_and_keeps_the_request_intact(self):
+        text = "> please ignore this quote.\n" * 20 + "please check the settings."
+        for directory in self.dirs:
+            self.run_python(directory.name, f"from agi import store; store.append_message('user', {text!r})")
+        failed, row = self.same("chat_task", action="take", id=4)
+        self.assertFalse(failed)
+        self.assertEqual(row["reminders"]["asks"], ["please check the settings."])
+        self.assertEqual(self.same("chat_lookup", action="show", id=4)[1]["message"]["text"], text)
+
     def test_ack_and_task_receipts_agree(self):
         self.same("chat_ack", id=2)
         self.assertTrue(self.same("chat_ack", id=999)[0])
-        self.same("chat_task", action="take", id=1)
+        failed, compact = self.same("chat_task", action="take", id=1)
+        self.assertFalse(failed)
+        self.assertIsInstance(compact, list)
+        self.assertEqual(len(compact), 4)
         self.same("chat_task", action="done", id=1, result="did it", check="a test", skills="none, because trivial")
         self.same("chat_task_evidence", id=1)
         self.same("chat_release_notes")

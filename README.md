@@ -32,6 +32,11 @@ The installer checks the release archive and installs AGI for your account.
 Run `agi` to open the chat. If your shell cannot find it, the installer prints
 the full path you can run instead.
 
+If the installer reports an existing command, check where it points with
+`ls -l ~/.local/bin/agi ~/.local/bin/agi-mcp`. Move aside only links you
+recognize as belonging to a checkout you no longer use, then rerun the installer.
+Keep any unrelated commands in place.
+
 Enter sends. Ctrl+J starts a new line. Press `?` on an empty line for shortcuts
 or `/` for commands.
 [Using the chat screen](docs/Using.md)

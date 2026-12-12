@@ -177,11 +177,6 @@ HISTORY_KEYS = {curses.KEY_SR: -1, curses.KEY_SF: 1,    # Shift+Up/Down as termi
                 b"kUP": -1, b"kDN": 1, b"kUP3": -1, b"kDN3": 1, b"kUP5": -1, b"kDN5": 1}   # and Shift/Alt/Ctrl, extended
 
 
-def onoff(value):
-    """A setting's state for /settings; None when the settings file can't be read."""
-    return "can't tell" if value is None else "on" if value else "off"
-
-
 @dataclass(frozen=True, slots=True)
 class MenuChoice:
     draft: str
@@ -1041,6 +1036,9 @@ class Composer:
         for name in ("sound", "notifications", "mouse", "colour", "posting", "keep_agents_working", "idle_reminder",
                      "startup"):
             word = self.setting_word(name, now.get(name))
+            override = ui_state.SETTING_ENV.get(name)
+            if override and override in os.environ:
+                word += f" ({override})"
             if name in pending:
                 word += f" → {self.setting_word(name, pending[name])}"
             rows.append(panel_state.Row(f"{labels[name]}\t{word}", "user" if name in pending else "dim", name,
@@ -1069,12 +1067,14 @@ class Composer:
                          panel_state.Action("↑↓ choose", (), None, 2)]
         self.sync_panel()
 
-    def settings_changed(self):
-        self.show_settings((getattr(self, "panel_state", None) or panel_state.Panel("", "", [])).chosen)
-
     def stage_setting(self, name, step):
         """←→ on a setting: its next or previous value, staged; back to where it is unstages it. Nothing is written."""
         if name is None:
+            return
+        override = ui_state.SETTING_ENV.get(name)
+        if override and override in os.environ:
+            self.panel_state.note = f"{override} controls this session. Unset it and reopen AGI to change this setting."
+            self.sync_panel()
             return
         if name == "colour":                # a colour is picked, not stepped through
             self.panel_state.note = "Enter opens the colour picker"
@@ -1179,15 +1179,6 @@ class Composer:
         else:
             self.panel_state.note = "Nothing to save · ←→ change a setting first"
         self.sync_panel()
-
-    def startup_row(self):
-        """Start at login (the user, #6605): the joined agents' saved sessions and the chat open when you log in;
-        off until you turn it on. The state is the login entry itself, read each time the list opens."""
-        try:
-            state = startup.status()
-        except (OSError, ValueError) as error:
-            return f"Start at login: can't tell ({error})"
-        return f"Start at login: {'on' if state['enabled'] else 'off'}"
 
     def off_thread(self, function, *args, **kwargs):
         """Run a store call off the input thread, wait for its result here and return it (or raise what it raised).
@@ -1940,9 +1931,6 @@ class Composer:
 
     def set_mode(self, command, argument):
         """/custom N M [D], /custom off, /mode normal|wait, /pause, /resume. False (with a note) if unusable."""
-        if not hasattr(store, "set_policy"):
-            self.note("Modes need the store update Codex is building", "error")
-            return False
         parts = argument.split()
         if command == "/custom" and parts == ["off"] or command == "/mode" and parts == ["normal"]:
             self.set_guard(self.off_thread(store.set_policy, "normal"))
@@ -2675,19 +2663,6 @@ class Composer:
 
     def todo_rows(self):
         return [(text, style) for text, style, _ in self.todo_entries()]
-
-    @staticmethod
-    def todo_when(todo, short=True):
-        """How old a to-do is, how long since it moved and any date: "3d, still 2d · due 28 Nov 09:00"."""
-        age, still = since_days(todo["created_at"]), since_days(todo["updated_at"])
-        moved = timestamp(todo["updated_at"]) > timestamp(todo["created_at"]) + 60
-        when = (f"{age}" if short else f"made {age} ago") + (f", still {still}" if moved else "")
-        if todo.get("due_at") is not None:
-            try:
-                when += f" · due {datetime.fromtimestamp(todo['due_at']).astimezone().strftime('%d %b %H:%M')}"
-            except (OverflowError, OSError, ValueError):
-                when += " · due date set"
-        return when
 
     def todo_detail(self, todo, width):
         """Open a to-do and display its details as labelled fields."""

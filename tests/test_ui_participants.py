@@ -712,6 +712,22 @@ class PickerTests(unittest.TestCase):
             self.assertIsNone(screen.picker)
             self.assertIsNone(screen.preview)
 
+    def test_settings_explain_process_overrides_and_never_stage_them(self):
+        with registry(), mock.patch.dict(os.environ, AGI_NOTIFY="0", AGI_MOUSE="1"), \
+                mock.patch("agi.startup.status", return_value={"enabled": False}), \
+                mock.patch("agi.ui.sound.mode", return_value="away"):
+            screen = self.screen()
+            screen.show_settings()
+            rows = {row.item: row.text for row in screen.panel_state.rows}
+            self.assertIn("off (AGI_NOTIFY)", rows["notifications"])
+            self.assertIn("on (AGI_MOUSE)", rows["mouse"])
+            for name in ("notifications", "mouse"):
+                screen.stage_setting(name, 1)
+                self.assertIn(ui_state.SETTING_ENV[name], screen.panel_state.note)
+                self.assertEqual(screen.settings_pending, {})
+            screen.stage_setting("sound", 1)
+            self.assertIn("sound", screen.settings_pending)
+
     def test_settings_lists_your_colour_and_enter_opens_the_picker_which_returns_to_settings(self):
         with registry(), mock.patch.object(ui_state, "user_colour", lambda: None):
             screen = self.screen()

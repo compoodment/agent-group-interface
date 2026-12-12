@@ -1289,24 +1289,17 @@ class Renderer:
         mode = guard.get("mode")
         if mode is None:
             return "checking mode…", self.attr["dim"]
-        if mode in ("normal", "auto", "custom"):    # rate modes: how much of the window the agents have used
-            label = "custom" if mode == "auto" else mode
+        if mode in ("normal", "custom"):    # rate modes: how much of the window the agents have used
             window = guard.get("window_seconds") or 60
             per = "min" if window == 60 else f"{window // 60} min" if window % 60 == 0 else f"{window} s"
-            left = f"{label} · {guard.get('used', 0)}/{guard.get('message_limit')} per {per}"
-            if label == "custom" and guard.get("expires_at"):
+            left = f"{mode} · {guard.get('used', 0)}/{guard.get('message_limit')} per {per}"
+            if mode == "custom" and guard.get("expires_at"):
                 left += f" until {datetime.fromtimestamp(guard['expires_at']).strftime('%H:%M')}"
             if guard.get("blocked") and self.retry_left() > 0:
                 return f"{left} · full, agents wait {duration(self.retry_left())}", self.attr["error"]
             return left, self.attr["dim"]
-        if mode in ("quiet", "paused"):
+        if mode == "paused":
             return "paused · agents can't post · /resume", self.attr["error"]
-        if mode == "autonomous":                # the older store's timed mode
-            left = f"auto until {datetime.fromtimestamp(guard['expires_at']).strftime('%H:%M')}"
-            if guard.get("blocked") and self.retry_left() > 0:
-                left += f" · agents rate-limited for {duration(self.retry_left())}"
-                return left, self.attr["error"]
-            return left, self.attr["dim"]
         if guard.get("blocked"):
             if self.refused:
                 return "agents paused · your turn", self.attr["error"]

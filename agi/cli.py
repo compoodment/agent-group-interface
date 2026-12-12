@@ -184,7 +184,6 @@ def _parser():
     from agi.release_assets import version_display
     parser.add_argument("--version", action="version", version=version_display(store.CHECKOUT_ROOT, __version__))
     commands = parser.add_subparsers(dest="command")
-    commands.add_parser("ui", help="Open the user's chat screen")
     settings = commands.add_parser("settings", help="Read or change AGI settings")
     settings.add_argument("--keep-agents-working", choices=("on", "off"),
                           help="Control continuation of a marked request")
@@ -257,16 +256,13 @@ def _parser():
     status.add_argument("--membership-revision", help="Membership revision captured for the turn")
     status.add_argument("--token", help="Refresh this working observation instead of starting another")
     status.add_argument("--ends", help="Working observation closed by this verified turn end")
-    heartbeat = commands.add_parser("heartbeat", help="Refresh reachability without changing work status")
-    heartbeat.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
-    heartbeat.add_argument("--ttl", type=float, default=90)
     custom = commands.add_parser("custom", help="Set a custom message budget")
     custom.add_argument("limit", type=int)
     custom.add_argument("window_minutes", type=float)
     custom.add_argument("duration_minutes", type=float, nargs="?",
                         help="Optional duration in minutes. Omit to keep the budget until changed.")
     mode = commands.add_parser("mode", help="Choose a posting policy")
-    mode.add_argument("mode", choices=("normal", "wait", "paused", "resume"))
+    mode.add_argument("mode", choices=("normal", "wait"))
     commands.add_parser("pause", help="Pause agent posts")
     commands.add_parser("resume", help="Resume the previous posting policy")
     commands.add_parser("guard", help="Show guard mode and any retry delay")
@@ -382,9 +378,15 @@ def main(argv=None):
                 argument.partition("=")[0] in identity_options for argument in arguments[1:])):
             store._refresh_participants()
         args = _parser().parse_args(arguments)
-        if args.command in (None, "ui"):
-            from agi import ui
-            return ui.main()
+        if args.command is None:
+            from agi import installation, ui
+            status = ui.main()
+            if status == 0:
+                try:
+                    installation.prune_after_session()
+                except (OSError, ValueError):
+                    pass  # A busy, changed or unverifiable installation keeps its old versions.
+            return status
         if args.command == "settings":
             from agi import ui_state
 
@@ -596,8 +598,6 @@ def main(argv=None):
                     raise ValueError("Turn arguments require --turn-working or --turn-end")
                 value = store.set_presence(args.agent, args.state, args.note, ttl=args.ttl)
             print(json.dumps(value, ensure_ascii=False))
-        elif args.command == "heartbeat":
-            print(json.dumps(store.set_reachable(args.agent, ttl=args.ttl)))
         elif args.command == "custom":
             duration = args.duration_minutes
             print(json.dumps(store.set_policy("custom", limit=args.limit,
@@ -672,7 +672,7 @@ def main(argv=None):
     except BrokenPipeError:
         return 1
     except (store.GuardBlocked, store.ClaimConflict, ValueError, OSError, KeyError) as error:
-        print(f"chat: {error}", file=sys.stderr)
+        print(f"agi: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

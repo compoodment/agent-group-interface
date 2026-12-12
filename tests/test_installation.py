@@ -1,6 +1,7 @@
 """Exercise managed installs, updates and removal in disposable directories."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import fcntl
 import hashlib
 import io
 import json
@@ -214,6 +215,83 @@ class InstallationTests(unittest.TestCase):
         records = [{"tag_name": f"v{version}", "draft": False, "prerelease": True,
                     "published_at": "2026-11-22T12:00:00Z", "assets": [asset], "body": "New release."}]
         return payload, records
+
+    def test_launch_during_retirement_gives_a_short_retry_message(self):
+        self.install()
+        fd = os.open(self.installed_root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = subprocess.run([self.installed, "--version"], env=self.env, text=True,
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr.strip(), "The AGI version changed. Start AGI again.")
+        finally:
+            os.close(fd)
+        self.assertIn(__version__, self.run_agi(self.installed, "--version"))
+
+    def test_old_code_waits_for_a_successful_launch_and_for_processes_to_exit(self):
+        self.install()
+        newer = "999.0.0-alpha.1"
+        self.remote(newer)
+        installation._activate(self.root / "source", self.prefix, self.commands, newer)
+        current = (self.prefix / "current").resolve()
+        self.assertTrue(self.installed_root.exists())
+        with (mock.patch.object(installation, "SOURCE", current),
+              mock.patch.object(installation, "PROC") as proc,
+              mock.patch("agi.ui.main", return_value=1) as launch):
+            self.assertEqual(cli.main([]), 1)
+            self.assertTrue(self.installed_root.exists())
+            launch.return_value = 0
+            # Restricted hosts may hide unrelated processes. Control the inventory
+            # while retaining the real child process and its startup environment.
+            proc.iterdir.side_effect = PermissionError("unreadable")
+            self.assertEqual(cli.main([]), 0)
+            self.assertTrue(self.installed_root.exists())
+            proc.iterdir.side_effect = None
+            script = "import sys; print('ready', flush=True); sys.stdin.read()"
+            with subprocess.Popen([sys.executable, "-BP", "-c", script], cwd=self.root,
+                                  env=dict(self.env, PYTHONPATH=str(self.installed_root)),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                try:
+                    self.assertEqual(child.stdout.readline(), b"ready\n")
+                    proc.iterdir.return_value = [Path("/proc") / str(child.pid)]
+                    with mock.patch.object(installation, "_fingerprint") as fingerprint:
+                        self.assertEqual(cli.main([]), 0)
+                        fingerprint.assert_not_called()
+                    self.assertTrue(self.installed_root.exists())
+                finally:
+                    child.communicate(timeout=10)
+            # A managed client must protect its own code even if the host hides
+            # that process entirely or it imported from a nonstandard path.
+            proc.iterdir.return_value = []
+            with subprocess.Popen([sys.executable, "-BP", "-c", "import agi; " + script],
+                                  cwd=self.root, env=dict(self.env, PYTHONPATH=str(self.installed_root)),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+                try:
+                    self.assertEqual(client.stdout.readline(), b"ready\n")
+                    self.assertEqual(cli.main([]), 0)
+                    self.assertTrue(self.installed_root.exists())
+                finally:
+                    client.communicate(timeout=10)
+            extra = self.installed_root / "notes"
+            extra.write_text("keep")
+            self.assertEqual(cli.main([]), 0)
+            self.assertEqual(extra.read_text(), "keep")
+            extra.unlink()
+            readme = self.installed_root / "README.md"
+            saved = readme.read_bytes()
+            readme.write_text("local edits")
+            self.assertEqual(cli.main([]), 0)
+            self.assertEqual(readme.read_text(), "local edits")
+            readme.write_bytes(saved)
+            with mock.patch.object(installation, "_require_stopped", side_effect=[None, ValueError("late")]):
+                self.assertEqual(cli.main([]), 0)
+                self.assertTrue(self.installed_root.exists())
+            with mock.patch.object(installation, "PROC", Path("/proc")):
+                self.assertEqual(cli.main([]), 0)
+            self.assertFalse(self.installed_root.exists())
+            self.assertEqual((self.prefix / "current").resolve(), current)
+            self.assertTrue(self.installed.is_file())
 
     def test_verified_update_preserves_data_and_previous_version(self):
         self.install()

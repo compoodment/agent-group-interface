@@ -147,8 +147,7 @@ def _processes():
                 raw = (process / "cmdline").read_bytes().split(b"\0")
                 args = [os.fsdecode(arg) for arg in raw if arg]
                 environment = {}
-                if (args[-3:] == ["-m", "agi.cli", "ui"]
-                        or args[-2:] in (["-m", "agi.cli"], ["-m", "agi.claude_channel"])):
+                if args[-2:] in (["-m", "agi.cli"], ["-m", "agi.claude_channel"]):
                     for setting in (process / "environ").read_bytes().split(b"\0"):
                         key, _, value = os.fsdecode(setting).partition("=")
                         if key in ("PYTHONPATH", "AGI_DATA", "CLAUDE_CODE_SESSION_ID"):
@@ -190,9 +189,10 @@ def _chat_running(processes, launcher):
     root = Path(launcher).parent.parent.resolve()
     data = store.DATA_DIR.absolute()
     for args, environment, _ in processes:
-        if any(arg == launcher and next_arg == "ui" for arg, next_arg in zip(args, args[1:])):
+        if args == [launcher] or (len(args) == 2 and args[1] == launcher
+                                  and Path(args[0]).name in ("sh", "dash", "bash")):
             return True
-        if args[-3:] == ["-m", "agi.cli", "ui"] or args[-2:] == ["-m", "agi.cli"]:
+        if args[-2:] == ["-m", "agi.cli"]:
             source = environment.get("PYTHONPATH", "").split(os.pathsep)[0]
             other_data = environment.get("AGI_DATA")
             if source and Path(source).resolve() == root and (not other_data or Path(other_data) == data):
@@ -203,7 +203,7 @@ def _chat_running(processes, launcher):
 def _launch_plan(processes):
     launcher = str(_launcher())
     if not _chat_running(processes, launcher):
-        yield "AGI", [sys.executable, "-P", "-m", "agi.cli", "ui"], Path.home()
+        yield "AGI", [sys.executable, "-P", "-m", "agi.cli"], Path.home()
     for agent in connect.CLIENTS:
         state = membership.status(agent)
         session = state["session"]
