@@ -53,6 +53,55 @@ class StoreFixture(unittest.TestCase):
 
 
 class BoardDataTests(StoreFixture):
+    def test_removed_registration_does_not_change_history_or_authorize_new_writes(self):
+        from agi import history_view
+
+        store.configure_agent("reviewer", "Reviewer", "violet")
+        request = self.user("Please check the fixture")
+        store.take_task("reviewer", request["id"], doing="Reading the fixture")
+        answer = store.append_message("reviewer", "The fixture passed.", primary_answer=request["id"])
+        item = store.add_todo("reviewer", request["id"], "AGI", "Review", "reviewer", "Record the results",
+                              next_actor="reviewer", due_at=time.time() - 1)
+        store.set_next_todo("reviewer", item["id"])
+        self.assertTrue(store.dispatch_due_reminders())
+        store.woke("reviewer", request["id"])
+        store.set_ack("reviewer", request["id"])
+        guard, claims, latest, board = store.window_status()
+        history = store.read_messages(0)
+        cursor = store.wake_ranges("reviewer")
+        self.assertGreater(guard["used"], 0)
+
+        # Model a detached registry, then reopen with no process-local identity or board cache.
+        with store._locked(exclusive=True):
+            store._atomic_json(store.DATA_DIR / "participants.json", {})
+        importlib.reload(store)
+
+        self.assertEqual(store.read_messages(0), history)
+        self.assertEqual(store.wake_ranges("reviewer"), cursor)
+        after_guard, after_claims, after_latest, after_board = store.window_status()
+        self.assertEqual((after_guard["used"], after_claims, after_latest, after_board.todos, after_board.tasks),
+                         (guard["used"], claims, latest, board.todos, board.tasks))
+        self.assertEqual(history_view.find("from:reviewer")["messages"], [answer])
+        with self.assertRaisesRegex(ValueError, "Unknown sender"):
+            store.append_message("reviewer", "The detached agent cannot post.")
+        with self.assertRaisesRegex(ValueError, "To-do actor"):
+            store.update_todo("reviewer", item["id"], item["revision"], title="Detached edit")
+        with self.assertRaisesRegex(ValueError, "Unknown agent"):
+            store.set_ack("reviewer", answer["id"])
+        self.assertEqual(store.last_id(), latest)
+
+    def test_completed_task_drops_historical_helpers(self):
+        store.configure_agent("reviewer", "Reviewer", "violet")
+        task = self.user("Check the fixture")["id"]
+        store.take_task("codex", task)
+        store.join_task("reviewer", task)
+        store.release_task("codex", task, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        with store._locked(exclusive=True):
+            store._atomic_json(store.DATA_DIR / "participants.json", {})
+        importlib.reload(store)
+        row, = store.list_tasks()
+        self.assertEqual(row["helpers"], [])
+
     def test_window_reuses_unchanged_board_but_rereads_policy(self):
         source = self.user("A project request")
         store.take_task("codex", source["id"])

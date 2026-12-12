@@ -14,11 +14,16 @@ RESERVED = {"user", "system", "admin", "all", "you"}
 _cached = None
 
 
+def valid_id(agent):
+    """Recognize an agent's identifier without checking current registration."""
+    return isinstance(agent, str) and AGENT_ID.fullmatch(agent) is not None and agent not in RESERVED
+
+
 def validate(value):
     if not isinstance(value, dict):
         raise ValueError("Participant configuration must map IDs to profiles")
     for agent, profile in value.items():
-        if not isinstance(agent, str) or not AGENT_ID.fullmatch(agent) or agent in RESERVED:
+        if not valid_id(agent):
             raise ValueError("Invalid AGI participant ID")
         if not isinstance(profile, dict) or set(profile) != {"label", "colour", "provider"}:
             raise ValueError(f"Participant {agent} needs a label, colour and provider")
