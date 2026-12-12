@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from agi.on_demand import ModelChoices
 
 from agi import connect, membership, participant_registry, store
+from agi.provider_stdio import ProviderError
 
 
 @dataclass(frozen=True)
@@ -182,7 +183,7 @@ class Plan:
 def preview(provider, *, workspace=".", executable=None, agent=None, session=None):
     choice = locate(provider, executable)
     if choice.path is None:
-        raise ValueError(f"{choice.describe()} · choose an executable file with --executable FILE")
+        raise ValueError(f"{PROVIDERS[provider].label} · {choice.state} · choose an executable file with --executable FILE")
     spec = PROVIDERS[provider]
     workspace = Path(workspace).expanduser().resolve(strict=True)
     if not workspace.is_dir() or not str(workspace).isprintable():
@@ -418,10 +419,33 @@ def _configure(plan):
             action += (" Claude Code warns about development channels. AGI is a local development channel. "
                        "Review that warning before continuing.")
     else:
-        action, models = _on_demand_setup(plan)
+        try:
+            action, models = _on_demand_setup(plan)
+        except ProviderError as error:
+            raise ValueError(_setup_failure(plan, error.kind)) from None
     if plan.create_rules:
         bootstrap(plan.workspace)
     return Setup(f"Config saved · Transport ready for {plan.agent}.\n{action}", models)
+
+
+def _setup_failure(plan, kind):
+    """Explain how to recover without echoing any provider output or retrying session creation."""
+    reasons = {
+        "signed_out": "Sign in with the provider before trying again.",
+        "quota": "The provider reported a usage limit. Check your remaining usage.",
+        "missing_session": "Open the saved conversation in the provider and check its session ID.",
+        "wrong_session": "The provider returned a different session. Check the saved session ID.",
+        "unsupported": "Check that the installed program supports this connection.",
+        "timeout": "The program took too long to respond. Check its connection.",
+        "invalid_response": "Check the selected program. AGI could not read its response.",
+        "exit": "The program closed early. Open it separately to check its setup.",
+        "disconnected": "The program disconnected. Check its connection.",
+    }
+    reason = reasons.get(kind, "Open the program separately and check its configuration.")
+    saved = f" The participant name {plan.agent} is saved." if plan.agent in store.agent_profiles() else ""
+    retry = ("Retry with the same session ID." if plan.session else
+             "Check for a new conversation in the provider before retrying. Use --session ID to reuse it.")
+    return f"{PROVIDERS[plan.provider].label} setup stopped.{saved} {reason} {retry}"
 
 
 def _on_demand_setup(plan):

@@ -131,6 +131,27 @@ class OnboardingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "identity"):
                 onboarding.handshake(plan)
 
+    def test_provider_failure_explains_safe_retry_without_repeating_creation(self):
+        from agi import command_v1, on_demand
+        from agi.provider_stdio import ProviderError
+        program = self.executable(self.bin / "helper")
+        for session, kind, expected in ((None, "disconnected", "Use --session ID"),
+                                        ("stored", "signed_out", "Sign in with the provider"),
+                                        ("stored", "invalid_response", "could not read its response")):
+            plan = onboarding.preview("command-v1", workspace=self.workspace, executable=str(program),
+                                      agent="helper", session=session)
+            error = ProviderError(kind)
+            error.args = ("private provider stderr",)
+            with patch.object(onboarding, "handshake"), patch.object(command_v1, "transport_check"), \
+                    patch.object(command_v1, "new_session", side_effect=error) as create, \
+                    patch.object(command_v1, "list_sessions", side_effect=error), \
+                    self.assertRaisesRegex(ValueError, expected) as caught:
+                onboarding.apply(plan)
+            self.assertIn("name helper is saved", str(caught.exception))
+            self.assertNotIn("private provider", str(caught.exception))
+            self.assertEqual(create.call_count, int(session is None))
+            self.assertFalse(on_demand.Participant("helper").status()["enabled"])
+
     def test_acp_setup_checks_the_saved_id_and_does_not_prompt_or_start(self):
         from agi import on_demand
         from test_acp import FAKE
