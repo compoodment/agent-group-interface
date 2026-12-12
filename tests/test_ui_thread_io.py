@@ -44,6 +44,19 @@ class MainThreadIOTests(ScreenCase):
         lines = log.read_text().splitlines()
         return lines[lines.index("armed") + 1:]
 
+    def test_arrows_move_through_who_in_a_real_terminal(self):
+        # the user, #23910: ↑↓ closed /who when a participant was shown as away (a red row)
+        seed(self.data, 30)
+        screen = self.open()
+        self.loaded(screen)
+        screen.type("/who\r", 0)
+        self.assertTrue(screen.until(lambda: "Who's here" in screen.term.text(), 5))
+        for key in ("\x1b[B", "\x1bOB", "\x1b[A", "\x1bOA"):         # both encodings terminals send
+            screen.type(key, 0.3)
+            self.assertIn("Who's here", screen.term.text(), repr(key))
+        screen.type("\x1b", 0.3)
+        self.assertTrue(screen.until(lambda: "Who's here" not in screen.term.text(), 3))
+
     def test_redraw_resize_scroll_and_typing_stay_off_the_drive(self):
         seed(self.data, 60)
         screen, log = self.open_probed()

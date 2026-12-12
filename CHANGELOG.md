@@ -62,6 +62,7 @@
 
 ### Fixed
 
+- Keep /who open while ↑ and ↓ move through it when someone is away.
 - Between turns, the activity row and `/who` both show Gemini and OpenCode as idle.
 - Tasks in the sidebar use their owner’s colour. A separate warning marks claims held for over a day.
 - If a reply gives conflicting answers to the same question, the earlier choice stands.

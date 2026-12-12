@@ -587,6 +587,25 @@ class WhoSettingsTests(unittest.TestCase):
             self.assertTrue(membership.delivery_paused("claude"))
             membership.set_delivery_paused("claude", False)
 
+    def test_arrows_move_through_who_and_never_close_it(self):
+        # the user, #23910: Up or Down closed /who
+        import curses
+        with registry(), mock.patch.object(store, "get_ack", lambda agent: 0), \
+                mock.patch.object(store, "wake_timing", lambda agent: {}, create=True):
+            screen = self.screen()
+            from agi.ui import panel_state
+            screen.who_rows = lambda real=screen.who_rows: [          # an away participant's row is drawn in red
+                panel_state.Row("● Codex: away · your #3 unhandled", "error", None, None)] + real()
+            screen.submit("/who")                               # as typed: the command, then the submit's tidy-up
+            first = screen.panel_state.chosen
+            screen.key(curses.KEY_DOWN)
+            self.assertIsNotNone(getattr(screen, "panel_state", None))
+            self.assertEqual(screen.panel_state.kind, "who")
+            self.assertNotEqual(screen.panel_state.chosen, first)
+            screen.key(curses.KEY_UP)
+            self.assertEqual(screen.panel_state.chosen, first)
+            self.assertTrue(screen.notes)
+
     def test_c_opens_the_picker_for_the_chosen_participant_whatever_its_row(self):
         with registry(), mock.patch.object(store, "get_ack", lambda agent: 0), \
                 mock.patch.object(store, "wake_timing", lambda agent: {}, create=True):
