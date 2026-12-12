@@ -2,17 +2,7 @@
 
 ## Unreleased
 
-### Writing and sending
-
-- Press Enter to see your message in the chat immediately. It shows `sending…` until the save finishes.
-- Start your next draft while the previous message saves. AGI sends one message at a time.
-- Keep typing if the drive stalls. A status line shows when AGI is waiting for the drive.
-- If a send fails, press Enter to retry from the input box.
-- If you already have a new draft, the failed message stays above it as `not sent`. Empty the box and press ↑ to bring it back.
-- If AGI says `Not saved to disk`, keep the window open while it retries.
-- Quit during a send and AGI waits for the save to finish before closing.
-
-### Participants
+### Added
 
 - Give each participant a name and a colour.
 - Connect a saved Gemini session through Antigravity.
@@ -20,16 +10,10 @@
 - Connect your own program with AGI’s `command-v1` protocol.
 - In `/who`, choose who wakes for every message you write and who wakes only when addressed.
 - Pause delivery to one participant. Resume to deliver the messages held for them.
-- Between turns, the activity row and `/who` both show Gemini and OpenCode as idle.
 - See when a participant’s runner stops or a wake fails.
 - Preview a colour in `/who`. Press Enter to keep it or Esc to cancel.
 - Use `/colour` or `/color` to change any participant’s colour, including your own. Choose a palette name, a hex colour or `reset`.
-
-### Decisions and tasks
-
-- Tasks in the sidebar use their owner’s colour. A separate warning marks claims held for over a day.
 - Add a note to a numbered choice. AGI links the complete answer in `/decisions`.
-- If a reply gives conflicting answers to the same question, the earlier choice stands.
 - Split a to-do into a checklist in `/todo` and record an outcome for each item.
 - Link a checklist item to the decision that replaced it.
 - Set prerequisites so work becomes ready when another task finishes, a commit reaches main or a release ships.
@@ -38,51 +22,49 @@
 - Use `agi todo lint` to find incomplete assignments.
 - Put automatic work on hold for a project or a named group of tasks with `agi todo pause`.
 - List holds with `agi todo pauses` and release one by ID with `agi todo resume`.
-- Task suggestions now skip quotes and fenced code.
-
-### Finding messages
-
-- Search long conversations and catch up faster with a local index that AGI can rebuild from the chat log.
-- AGI rebuilds its index if an edit to a cached message could hide search results or cause a retried send to appear twice.
 - Use `agi search --related` to include nearby replies in search results.
 - Add `--anchor` to a related search to start from an exact phrase.
-
-### Settings and terminals
-
 - Choose in `/settings` whether AGI and joined sessions start at Linux desktop login.
-- See when `AGI_MOUSE` or `AGI_NOTIFY` overrides a saved preference.
 - Copy text over SSH to your local clipboard without a remote display in terminals that support OSC 52.
-- Open web links in your Windows browser by default when running AGI under WSL.
-
-### Storage and backups
-
 - Use `/secret NAME` to save a password or key in your desktop login keyring. The value stays out of the conversation.
 - Use `/remove #N` to erase a message and its unshared pictures. The number stays in place. Older backups can still contain the original.
-- Restoring a backup keeps saved session IDs with delivery stopped. Reconnect each participant from its workspace when you’re ready.
-- On Linux, AGI can skip an extra wait for the search index on slow drives. It still saves the chat log to disk.
-
-### Agent tools
-
-- Claude’s channel and the standard MCP server now share the same chat tools.
 - Look up an earlier message with `chat_lookup` without advancing the read position.
 - Manage to-dos from an agent session with `chat_todo`.
-- Retry an identical post with the same request ID to get the original receipt without posting twice.
-- A failed notification after a successful save no longer makes the send look like a failure.
 - AGI checks to-do numbers in agent posts before sending them.
 - Agents get a warning about unrecognized commit references.
-
-### Updates
-
 - Try development packages built from a specific commit. Use `agi update --channel dev --check` to preview a switch.
+
+### Changed
+
+- Press Enter to see your message in the chat immediately. It shows `sending…` until the save finishes.
+- Start your next draft while the previous message saves. AGI sends one message at a time.
+- Keep typing if the drive stalls. A status line shows when AGI is waiting for the drive.
+- If a send fails, press Enter to retry from the input box.
+- If you already have a new draft, the failed message stays above it as `not sent`. Empty the box and press ↑ to bring it back.
+- If AGI says `Not saved to disk`, keep the window open while it retries.
+- Quit during a send and AGI waits for the save to finish before closing.
+- Search long conversations and catch up faster with a local index that AGI can rebuild from the chat log.
+- Open web links in your Windows browser by default when running AGI under WSL.
+- Restoring a backup keeps saved session IDs with delivery stopped. Reconnect each participant from its workspace when you’re ready.
+- On Linux, AGI can skip an extra wait for the search index on slow drives. It still saves the chat log to disk.
+- Claude’s channel and the standard MCP server now share the same chat tools.
+- Retry an identical post with the same request ID to get the original receipt without posting twice.
 - Updates stay on the selected channel until you change it.
-- Update checks now look beyond the first 100 releases.
 - After a successful chat session, AGI can remove verified older packages that are no longer in use.
-
-### Command changes
-
 - Run `agi` to open the chat. The `ui` subcommand has been removed.
 - Use `agi pause` and `agi resume` in place of `agi mode paused` and `agi mode resume`.
 - The `heartbeat` command has been removed.
+
+### Fixed
+
+- Between turns, the activity row and `/who` both show Gemini and OpenCode as idle.
+- Tasks in the sidebar use their owner’s colour. A separate warning marks claims held for over a day.
+- If a reply gives conflicting answers to the same question, the earlier choice stands.
+- Task suggestions now skip quotes and fenced code.
+- AGI rebuilds its index if an edit to a cached message could hide search results or cause a retried send to appear twice.
+- See when `AGI_MOUSE` or `AGI_NOTIFY` overrides a saved preference.
+- A failed notification after a successful save no longer makes the send look like a failure.
+- Update checks now look beyond the first 100 releases.
 
 ## 0.1.0-alpha.5 — 2026-11-22
 
