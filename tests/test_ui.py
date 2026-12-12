@@ -3840,6 +3840,25 @@ class CtrlDeleteTests(unittest.TestCase):
         self.assertEqual(decode("[3~"), ("key", curses.KEY_DC))           # plain Delete is still one character
 
 
+class SecretHelperTests(unittest.TestCase):
+    def test_the_name_and_value_never_go_on_the_helper_s_command_line(self):
+        # OpenCode's review (#24008): argv is readable by every process of the same user
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from agi.ui import secrets
+        seen = []
+
+        def run(argv, input=None, **kw):
+            seen.append((argv, input))
+            return mock.Mock(returncode=0, stdout=b"", stderr=b"")
+        with mock.patch.object(secrets.subprocess, "run", run):
+            secrets.store("prod-token-personal", "hunter2")
+            secrets.forget("prod-token-personal")
+        for argv, given in seen:
+            self.assertFalse(any("prod-token" in part or "hunter2" in part for part in argv), argv)
+            self.assertIn(b"prod-token-personal", given)
+
+
 class ModifiedKeyTests(unittest.TestCase):
     """Modified-key reports (kitty CSI u, xterm modifyOtherKeys) decode to the keys the chat already knows."""
 

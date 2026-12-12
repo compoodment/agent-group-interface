@@ -67,6 +67,7 @@
 
 ### Fixed
 
+- Keep a saved secret's name off the keyring helper's command line, where other programs could read it.
 - Ignore keys other than Ctrl+C while the window is too small to draw the chat.
 - Refuse a /todo add time that has already passed, and show a current example date.
 - Keep the warning that a restored draft may already have been sent.

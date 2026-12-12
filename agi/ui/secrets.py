@@ -7,7 +7,8 @@ draft or the input history. No model sees it. Owner: Claude.
     forget(name)         removes one
 
 The keyring is reached through GObject's Secret library in a short helper process, as pixbuf.py does with GTK, so
-the chat screen never loads it. The value travels to the helper on its stdin, never on its command line.
+the chat screen never loads it. The name and value travel to the helper on its stdin, never on its command line,
+where any program of the same user can read them (`ps`; OpenCode's review, #24008).
 """
 import json
 import os
@@ -20,7 +21,8 @@ TIMEOUT_S = 20                               # the keyring may ask to unlock fir
 
 def _helper(action, name="", value=""):
     try:
-        done = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), action, name], input=value.encode(),
+        done = subprocess.run([sys.executable, "-I", os.path.abspath(__file__), action],
+                              input=json.dumps({"name": name, "value": value}).encode(),
                               capture_output=True, timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
         raise ValueError("the keyring didn't answer; is it locked?") from None
@@ -43,7 +45,12 @@ def forget(name):
     _helper("forget", name)
 
 
-def _main(action, name):
+def _main(action):
+    try:
+        given = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
+        name, value = str(given.get("name", "")), str(given.get("value", ""))
+    except ValueError:
+        sys.exit("the keyring helper got no request")
     try:
         import gi
         gi.require_version("Secret", "1")
@@ -54,7 +61,6 @@ def _main(action, name):
                                {"service": Secret.SchemaAttributeType.STRING,
                                 "account": Secret.SchemaAttributeType.STRING})
     if action == "store":
-        value = sys.stdin.buffer.read().decode("utf-8")
         if not Secret.password_store_sync(schema, {"service": SERVICE, "account": name}, Secret.COLLECTION_DEFAULT,
                                           f"AGI secret: {name}", value, None):
             sys.exit("the keyring didn't keep it")    # nothing to say Saved about (Codex, #10642)
@@ -67,4 +73,4 @@ def _main(action, name):
 
 
 if __name__ == "__main__":
-    _main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")
+    _main(sys.argv[1])
