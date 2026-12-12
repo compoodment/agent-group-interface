@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 from agi import antigravity, membership, participant_command, store
 
@@ -229,11 +230,14 @@ class Participant:
                         )
                         if store.get_ack(self.agent) < through:
                             raise OSError(f"{self.agent} ended before acknowledging message #{through}")
-                    except (OSError, ValueError) as error:
+                    except Exception as error:
                         if membership.delivery_paused(self.agent):
                             self._finish("listening", attempted=after)
-                        else:
+                        elif isinstance(error, (OSError, ValueError)):
                             self._finish("error", str(error))
+                        else:
+                            traceback.print_exc()
+                            self._finish("error", f"Participant wake raised {type(error).__name__}. See the watcher log.")
                     else:
                         self._finish("listening", recovered=True)
                     finally:
