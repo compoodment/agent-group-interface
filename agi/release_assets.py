@@ -102,9 +102,9 @@ def _published(requested):
     raise ValueError("Too many releases to check. Select a specific version.")
 
 
-def find(installed, requested=None):
+def find(installed, requested=None, *, target_channel=None):
     current = version_key(installed)
-    selected = channel(installed)
+    selected = target_channel or channel(installed)
     if requested is not None and channel(requested) != selected:
         raise ValueError(f"Choose a newer version on the {selected} channel.")
     best = None

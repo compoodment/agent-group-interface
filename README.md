@@ -100,7 +100,10 @@ agi update
 
 `agi update --check` shows the release notes. `agi update` asks before
 installing. Development packages follow the dev channel. Alpha updates stay
-on the alpha channel. If a chat window was already open when you updated from a
+on the alpha channel. In builds that support development updates, run
+`agi update --channel dev --check` to preview a switch. Omit `--check`
+to confirm it. Use `--channel alpha` to return when a newer alpha is
+available. Downgrades are unsupported. If a chat window was already open when you updated from a
 terminal, close it and run `agi` again to use the new version.
 
 ## Back up your chat

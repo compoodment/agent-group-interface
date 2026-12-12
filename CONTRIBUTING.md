@@ -71,12 +71,13 @@ and filename. Uncommitted edits stay out of the archive.
 
 ```sh
 mkdir -p packages
-python3 -I tools/build_dev.py "$(git rev-parse HEAD)" 42 --output packages
+python3 -I tools/build_dev.py "$(git rev-parse HEAD)" --output packages
 ```
 
-Replace `42` with a positive build number. With `0.1.0-alpha.5` in `VERSION`,
-this example produces `agent-group-interface-0.1.0-alpha.5.dev.42.tar.gz`.
-Choose increasing numbers within each alpha. A build refuses to overwrite
+Use a full clone. The build number counts first-parent commits through
+the selected revision. For example, a count of 42 and `0.1.0-alpha.5` in
+`VERSION` produce `agent-group-interface-0.1.0-alpha.5.dev.42.tar.gz`.
+Only build distributable packages from main. Two branches can share a count. A build refuses to overwrite
 an existing archive. The command creates a local file only.
 
 To try the package without changing your normal installation, run the

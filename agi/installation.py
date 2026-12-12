@@ -242,20 +242,20 @@ def _managed_install(command, checkout_hint=""):
     return prefix, bin_dir
 
 
-def check_update(requested=None):
+def check_update(requested=None, *, target_channel=None):
     """Find the update to present for confirmation without changing the installation."""
     _managed_install("update", " From a checkout, update the checkout.")
-    return release_assets.find(__version__, requested)
+    return release_assets.find(__version__, requested, target_channel=target_channel)
 
 
 def update_notes(release):
     return "".join(char for char in release.notes[:4000] if char.isprintable() or char in "\n\t")
 
 
-def apply_update(release):
+def apply_update(release, *, target_channel=None):
     """Install the exact offer the user reviewed and return the stable launcher."""
     prefix, bin_dir = _managed_install("update")
-    if release_assets.channel(release.version) != release_assets.channel(__version__):
+    if release_assets.channel(release.version) != (target_channel or release_assets.channel(__version__)):
         raise ValueError("The update belongs to a different release channel.")
     if release_assets.version_key(release.version) <= release_assets.version_key(__version__):
         raise ValueError("The selected release is already installed or older.")
@@ -267,11 +267,17 @@ def apply_update(release):
         return _activate(source, prefix, bin_dir, release.version, expected=SOURCE)
 
 
-def update(*, check=False, yes=False, requested=None):
-    release = check_update(requested)
+def update(*, check=False, yes=False, requested=None, target_channel=None):
+    current = release_assets.channel(__version__)
+    switch = bool(target_channel and target_channel != current)
+    release = check_update(requested, target_channel=target_channel)
     if release is None:
+        if switch:
+            raise ValueError(f"No newer {target_channel} release. AGI stays on {current}. Downgrades are unsupported.")
         print(f"AGI {__version__} is up to date on this release channel.")
         return
+    if switch:
+        print(f"Switch release channel from {current} to {target_channel}.")
     print(f"AGI {__version__} → {release.version}")
     if notes := update_notes(release):
         print(notes)
@@ -281,10 +287,11 @@ def update(*, check=False, yes=False, requested=None):
         if not sys.stdin.isatty():
             raise ValueError("Run agi update in a terminal or pass --yes to apply the update.")
         with suppress(EOFError):
-            yes = input("Install this update? [y/N] ").strip().lower() in ("y", "yes")
+            action = f"Switch from {current} to {target_channel} and install" if switch else "Install this update"
+            yes = input(f"{action}? [y/N] ").strip().lower() in ("y", "yes")
         if not yes:
             return
-    apply_update(release)
+    apply_update(release, target_channel=target_channel)
     print(f"Installed AGI {release.version}. Reopen the chat screen when convenient to use it.")
 
 

@@ -9,9 +9,15 @@ import subprocess
 import tarfile
 
 
-def build(repo, commit, number, output):
-    if not re.fullmatch(r"[a-f0-9]{40}", commit) or number < 1:
-        raise ValueError("Supply the full commit ID and a positive development build number.")
+def build(repo, commit, output):
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("Supply the full commit ID and a complete repository history.")
+    def git(*args):
+        return subprocess.check_output(["git", "-C", repo, *args], text=True, timeout=60).strip()
+
+    if git("rev-parse", "--is-shallow-repository") != "false":
+        raise ValueError("A development build needs a complete Git history.")
+    number = int(git("rev-list", "--count", "--first-parent", commit))
     raw = subprocess.check_output(["git", "-C", repo, "archive", "--format=tar", commit, "--",
                                    "agi", "docs", "VERSION", "CHANGELOG.md", "README.md", "LICENSE",
                                    "bin/agi", "bin/agi-mcp"], timeout=60)
@@ -47,8 +53,7 @@ def build(repo, commit, number, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("commit")
-    parser.add_argument("number", type=int)
     parser.add_argument("--output", type=Path, default=Path.cwd())
     args = parser.parse_args()
-    path = build(Path(__file__).resolve().parents[1], args.commit, args.number, args.output)
+    path = build(Path(__file__).resolve().parents[1], args.commit, args.output)
     print(hashlib.sha256(path.read_bytes()).hexdigest(), path.name)

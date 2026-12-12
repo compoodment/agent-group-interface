@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from agi import release_assets as assets, updates
+from agi import installation, release_assets as assets, updates
 from tools.build_dev import build
 
 
@@ -40,6 +40,22 @@ class ChannelTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "channel"):
                 assets.find("1.0.0-alpha.1", "1.0.0-alpha.1.dev.2")
             records.assert_not_called()
+
+    def test_switch_needs_a_newer_release_and_confirmation(self):
+        alpha, dev = "1.0.0-alpha.5", "1.0.0-alpha.5.dev.42"
+        with patch.object(assets, "_records", return_value=[release(dev), release(alpha)]):
+            offer = assets.find(alpha, target_channel="dev")
+            self.assertEqual(offer.version, dev)
+            self.assertIsNone(assets.find(dev, target_channel="alpha"))
+            with patch.object(installation, "__version__", alpha), patch.object(installation, "_managed_install"), \
+                    patch.object(installation, "apply_update") as apply, patch("sys.stdin.isatty", return_value=True), \
+                    patch("builtins.input", return_value="no") as prompt, patch("builtins.print"):
+                installation.update(target_channel="dev")
+                self.assertIn("from alpha to dev", prompt.call_args.args[0])
+                apply.assert_not_called()
+                prompt.return_value = "y"
+                installation.update(target_channel="dev")
+                apply.assert_called_once_with(offer, target_channel="dev")
 
     def test_second_page_can_contain_the_latest_alpha(self):
         first = [release(f"1.0.0-alpha.2.dev.{i}") for i in range(100)]
@@ -96,10 +112,10 @@ class PortableInstallTests(unittest.TestCase):
         git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture")
         revision = git("rev-parse", "HEAD")
         (source / "VERSION").write_text("wrong")
-        package = build(source, revision, 42, self.home)
-        other = build(source, revision, 42, source)
+        package = build(source, revision, self.home)
+        other = build(source, revision, source)
         self.assertEqual(package.read_bytes(), other.read_bytes())
-        version = (ROOT / "VERSION").read_text().strip() + ".dev.42"
+        version = (ROOT / "VERSION").read_text().strip() + ".dev.1"
         release = assets.Release(version, package.name, "", "", package.stat().st_size, "")
         unpacked = assets.unpack(release, package, self.home)
         self.assertEqual(self.exercise(unpacked), f"AGI {version} ({revision})")

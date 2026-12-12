@@ -196,6 +196,7 @@ def _parser():
     install.add_argument("--prefix", metavar="PATH", help="Directory for installed versions")
     install.add_argument("--bin-dir", metavar="PATH", help="Directory for the agi and agi-mcp commands")
     update = commands.add_parser("update", help="Check for and install an AGI release")
+    update.add_argument("--channel", choices=("alpha", "dev"), help="Switch to a newer release on this channel")
     update.add_argument("--version", metavar="VERSION", help="Select a specific newer release")
     confirmation = update.add_mutually_exclusive_group()
     confirmation.add_argument("--check", action="store_true", help="Show what's available without installing")
@@ -399,7 +400,7 @@ def main(argv=None):
             installation.install(args.prefix, args.bin_dir)
         elif args.command == "update":
             from agi import installation
-            installation.update(check=args.check, yes=args.yes, requested=args.version)
+            installation.update(check=args.check, yes=args.yes, requested=args.version, target_channel=args.channel)
         elif args.command == "uninstall":
             from agi import installation
             installation.uninstall(check=args.check, yes=args.yes)
