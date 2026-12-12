@@ -89,7 +89,7 @@ def confirm_sign_in(screen, login):
             screen.setup_problem(str(result))
         else:
             screen.show_read("add", "Provider sign-in", [(f"{result} · sign-in found", "panel"),
-                             ("No model request sent. No participant added.", "dim")])
+                             ("No model request sent. No agent added.", "dim")])
 
     def start():
         screen.note(f"Finish signing in to {login.label} in its window.", sticky=True)
@@ -98,7 +98,7 @@ def confirm_sign_in(screen, login):
     screen.panel_state, screen.pick = None, None
     screen.ask(f"Open {login.label} sign-in in a separate window?\n{login.path}\n"
                "Enter credentials only in the provider window. AGI will check for a saved sign-in. "
-               "No model turn or room change.", start, action="Sign in", danger=True)
+               "No model request or change to this chat.", start, action="Sign in", danger=True)
 
 
 def confirm(screen, plan):
@@ -217,7 +217,7 @@ def _taken(name):
     if profile is None:
         return None
     if profile["provider"] != "ssh":
-        return f"{name} is already a {profile['provider']} participant. Choose a new name."
+        return f"{name} is already a {profile['provider']} agent. Choose a new name."
     if name in ssh_participants._read():
         return (f"{name} already has a key. To give it a new one, run agi participant ssh-remove {name}, "
                 f"then /add ssh {name} again.")

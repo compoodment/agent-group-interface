@@ -136,13 +136,13 @@ def register(agent, key, *, scope="relay", label=None, colour="cyan", new_only=F
     kind, blob, fingerprint = parse_key(key)
     profiles = store.agent_profiles()
     if agent in profiles and profiles[agent]["provider"] != "ssh":
-        raise ValueError(f"{agent} is already a {profiles[agent]['provider']} participant. Choose another name.")
+        raise ValueError(f"{agent} is already a {profiles[agent]['provider']} agent. Choose another name.")
     entry = dict(registration=secrets.token_hex(16), scope=scope, fingerprint=fingerprint, key=f"{kind} {blob}",
                  state="pending")
     with _lock():                           # the key's uniqueness decided and published under one lock (#24007)
         participants = _read()
         if new_only and agent in participants:  # /add never replaces a registration (Codex, #24119)
-            raise ValueError(f"{agent} is already a participant on another computer. Choose a new name, or "
+            raise ValueError(f"{agent} is already an agent on another computer. Choose a new name, or "
                              f"remove it first with agi participant ssh-remove {agent}.")
         taken = {name for name, saved in participants.items() if saved["key"].split()[1] == blob and name != agent}
         if taken:

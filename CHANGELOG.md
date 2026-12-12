@@ -53,6 +53,7 @@
 
 ### Changed
 
+- Clarify agent setup, sign-in and command-line help, including how to recover from a failed connection.
 - Press Enter to see your message in the chat immediately. It shows `sending…` until the save finishes.
 - Start your next draft while the previous message saves. AGI sends one message at a time.
 - Keep typing if the drive stalls. A status line shows when AGI is waiting for the drive.

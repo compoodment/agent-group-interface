@@ -54,7 +54,7 @@ class SshParticipantTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already remote's"):
             self.register("second")                                 # one key, one participant
         store.configure_agent("claude", "Claude", "yellow", provider="claude")     # rooms name natives explicitly
-        with self.assertRaisesRegex(ValueError, "already a claude participant"):
+        with self.assertRaisesRegex(ValueError, "already a claude agent"):
             ssh_participants.register("claude", OTHER_KEY)
         for bad in ("", "not a key", "ssh-ed25519 !!!", "ssh-rsa " + KEY.split()[1]):
             with self.subTest(bad), self.assertRaises(ValueError):
@@ -62,7 +62,7 @@ class SshParticipantTests(unittest.TestCase):
 
     def test_new_only_refuses_an_existing_registration(self):
         self.register()
-        with self.assertRaisesRegex(ValueError, "already a participant on another computer"):
+        with self.assertRaisesRegex(ValueError, "already an agent on another computer"):
             ssh_participants.register("remote", KEY, new_only=True)
 
     def test_an_unsafe_install_path_prints_no_line(self):

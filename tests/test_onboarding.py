@@ -63,10 +63,21 @@ class OnboardingTests(unittest.TestCase):
             self.assertEqual(choices["antigravity"].state, "missing")
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(cli.main(["add", "codex", "--workspace", str(self.workspace)]), 0)
-            for detail in ("config.toml", "AGI_DATA", "AGENTS.md", "codex login", "Terminal", "File edits"):
+            for detail in ("config.toml", "AGI_DATA", "AGENTS.md", "codex login", "Terminal", "File edits",
+                           "Agent · codex", "previous chat", "connection check sends no model request"):
                 self.assertIn(detail, out.getvalue())
         self.assertFalse(store.DATA_DIR.exists())
         self.assertFalse(list(self.workspace.iterdir()))
+
+    def test_attachment_error_preserves_command_and_output_channels(self):
+        from contextlib import redirect_stderr
+        store.configure_agent("writer", "Writer", "cyan")
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as error:
+            code = cli.main(["say", "--from", "writer", "--kind", "claim", "--attach", "unused.png", "sample"])
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(error.getvalue(), "agi: To attach images, use --kind msg.\n")
+        self.assertEqual(store.last_id(), 0)
 
     def test_path_choice_pinned_and_changed_file_fails_before_writes(self):
         path = self.executable(self.home / "chosen cli")
@@ -113,7 +124,7 @@ class OnboardingTests(unittest.TestCase):
                 self.executable(self.bin / provider).write_text(FAKE)
                 plan = onboarding.preview(provider, workspace=self.workspace)
                 result = onboarding.apply(plan)
-                self.assertIn("Transport ready", result.message)
+                self.assertIn(f"Settings saved for {plan.agent}. Connection check passed.", result.message)
                 self.assertFalse(membership.status(provider)["joined"])
                 self.assertIsNone(membership.status(provider)["session"])
                 self.assertTrue((self.workspace / "AGENTS.md").exists())
@@ -136,8 +147,8 @@ class OnboardingTests(unittest.TestCase):
         from agi.provider_stdio import ProviderError
         program = self.executable(self.bin / "helper")
         for session, kind, expected in ((None, "disconnected", "Use --session ID"),
-                                        ("stored", "signed_out", "Sign in with the provider"),
-                                        ("stored", "invalid_response", "could not read its response")):
+                                        ("stored", "signed_out", "Sign in to the app"),
+                                        ("stored", "invalid_response", "AGI could not read the response. Check the selected program.")):
             plan = onboarding.preview("command-v1", workspace=self.workspace, executable=str(program),
                                       agent="helper", session=session)
             error = ProviderError(kind)
@@ -159,7 +170,7 @@ class OnboardingTests(unittest.TestCase):
         self.executable(self.bin / "opencode").write_text(f"#!{sys.executable}\n" + FAKE)
         plan = onboarding.preview("opencode", workspace=self.workspace, session="saved session")
         result = onboarding.apply(plan)
-        self.assertIn("Transport ready", result.message)
+        self.assertIn(f"Settings saved for {plan.agent}. Connection check passed.", result.message)
         state = on_demand.Participant("opencode").status()
         self.assertFalse(state["running"] or state["enabled"])
         self.assertEqual(state["conversation"], "saved session")
@@ -329,7 +340,7 @@ class OnboardingTests(unittest.TestCase):
         self.executable(self.bin / "opencode").write_text(f"#!{sys.executable}\n" + FAKE)
         plan = onboarding.preview("opencode", workspace=self.workspace)
         result = onboarding.apply(plan)
-        self.assertIn("Transport ready", result.message)
+        self.assertIn(f"Settings saved for {plan.agent}. Connection check passed.", result.message)
         options = result.models
         self.assertEqual(options.choices, ("one", "vendor/two"))
         participant = on_demand.Participant(plan.agent)

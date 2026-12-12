@@ -12,7 +12,7 @@ from agi import citations, gate_reminders, reminders, store, todo, __version__
 
 
 def _todo_parser(commands):
-    parser = commands.add_parser("todo", help="Record and review deferred commitments")
+    parser = commands.add_parser("todo", help="Add and review to-dos")
     actions = parser.add_subparsers(dest="todo_action", required=True)
     listing = actions.add_parser("list", help="List open commitments")
     listing.add_argument("--all", action="store_true", help="Include completed commitments")
@@ -211,13 +211,13 @@ def _parser():
     removal = uninstall.add_mutually_exclusive_group()
     removal.add_argument("--check", action="store_true", help="Show what would be removed")
     removal.add_argument("--yes", action="store_true", help="Remove this installation without a prompt")
-    backup = commands.add_parser("backup", help="Export a verified ZIP of the conversation")
+    backup = commands.add_parser("backup", help="Save your chat as a verified ZIP")
     backup.add_argument("--output", metavar="PATH", help="Write a new backup to this file")
-    restore = commands.add_parser("restore", help="Recover a backup into a new conversation directory")
+    restore = commands.add_parser("restore", help="Restore a backup to a new chat folder")
     restore.add_argument("backup", metavar="BACKUP")
-    restore.add_argument("--into", required=True, metavar="PATH", help="New conversation directory")
+    restore.add_argument("--into", required=True, metavar="PATH", help="New chat folder")
     from agi import onboarding
-    onboarding.arguments(commands.add_parser("add", help="Find providers and review a participant setup"))
+    onboarding.arguments(commands.add_parser("add", help="Find programs and review agent setup"))
     connect = commands.add_parser("connect", help="Register AGI with an installed agent")
     connect.add_argument("provider", choices=("claude", "codex"))
     connect.add_argument("--dry-run", action="store_true", help="Show the registration command")
@@ -228,8 +228,8 @@ def _parser():
     session.add_argument("value", nargs="?", choices=("on", "off"))
     startup = commands.add_parser("startup", help="Manage optional AGI startup at Linux desktop login")
     startup.add_argument("action", choices=("status", "enable", "disable", "launch"))
-    test_delivery = commands.add_parser("delivery-test", help="Test delivery (uses one model turn) or read status for free",
-                                        description="Testing uses one model turn. --status sends nothing.")
+    test_delivery = commands.add_parser("delivery-test", help="Send a test or read the result. Sending may use your quota",
+                                        description="A test asks the agent to respond and may use your quota. --status sends nothing.")
     test_delivery.add_argument("agent", choices=store.AGENTS)
     test_delivery.add_argument("--status", action="store_true", help="Read the result of the requested test")
     evidence = commands.add_parser("task-evidence", help="Suggest evidence for a task you hold")
@@ -237,7 +237,7 @@ def _parser():
     evidence.add_argument("id", type=int)
     evidence.add_argument("--project", default="AGI")
     check = evidence.add_mutually_exclusive_group()
-    check.add_argument("--gate", metavar="COMMIT", help="Use the integrated receipt for this exact commit")
+    check.add_argument("--gate", metavar="COMMIT", help="Check that this exact commit reached main")
     check.add_argument("--report", metavar="PATH", help="Refer to this existing local report")
     say = commands.add_parser("say", help="Append a message")
     say.add_argument("--from", dest="sender", choices=(store.USER,) + store.AGENTS, required=True)
@@ -247,14 +247,14 @@ def _parser():
                      help="Post the sole primary answer for a request you currently hold")
     say.add_argument("--attach", metavar="PNG", action="append", default=[], help="Attach a local PNG file")
     say.add_argument("text", nargs="*", metavar="TEXT")
-    wait = commands.add_parser("wait", help="Wait for messages after an agent's last ack")
+    wait = commands.add_parser("wait", help="Wait for messages the agent has yet to acknowledge")
     wait.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     wait.add_argument("--timeout", type=float, default=25)
     wait.add_argument("--compact", action="store_true", help="Print compact JSON arrays with optional attachments")
     ack = commands.add_parser("ack", help="Acknowledge messages after handling them")
     ack.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     ack.add_argument("id", type=int)
-    status = commands.add_parser("status", help="Report actual work or idle status")
+    status = commands.add_parser("status", help="Show whether an agent is working or idle")
     status.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     status.add_argument("state", choices=("working", "idle"))
     status.add_argument("--note", default="")
@@ -288,7 +288,7 @@ def _parser():
     search.add_argument("--before", type=int, dest="before_id", metavar="ID")
     search.add_argument("--related", action="store_true", help="Rank words and messages within two reply links")
     search.add_argument("--anchor", help="Exact phrase to seed related search")
-    for command, help_text in [("take", "Atomically claim a user request before starting work"),
+    for command, help_text in [("take", "Claim a request so only one agent leads it"),
                                ("doing", "Update the action on your active task"),
                                ("release-task", "Release ownership of a request"),
                                ("defer-task", "Move a request's remaining work to its open to-dos"),
@@ -323,7 +323,7 @@ def _parser():
     trigger = remind.add_mutually_exclusive_group(required=True)
     trigger.add_argument("--in", dest="after_seconds", type=float, metavar="SECONDS", help="Seconds from now")
     trigger.add_argument("--after-gate", nargs=2, metavar=("PROJECT", "SHA"),
-                         help="When the exact AGI or Artlab commit reaches main")
+                         help="When that exact commit reaches main")
     remind.add_argument("--note", help="Optional reminder detail")
     remind.add_argument("--request-id", help="Stable reminder id (32 lowercase hexadecimal characters)")
     cancel_reminder = commands.add_parser("cancel-reminder", help="Cancel a task reminder")
@@ -331,7 +331,7 @@ def _parser():
     cancel_reminder.add_argument("id", type=int, help="User task message id")
     cancel_reminder.add_argument("--request-id", help="Cancel this reminder id instead of the task's active reminder")
     _todo_parser(commands)
-    skill = commands.add_parser("skill", help="Read a skill and keep its local receipt")
+    skill = commands.add_parser("skill", help="Read a skill and record its version locally")
     skill_actions = skill.add_subparsers(dest="skill_action", required=True)
     for action in ("read", "record", "list", "status"):
         command = skill_actions.add_parser(action)
@@ -349,43 +349,43 @@ def _parser():
     bridge.add_argument("wake_id", nargs="?")
     bridge.add_argument("--thread")
     bridge.add_argument("--as", dest="agent", choices=store.AGENTS, default="codex")
-    participant = commands.add_parser("participant", help="Configure AGI participants and saved conversations")
+    participant = commands.add_parser("participant", help="Set up agents and saved sessions")
     actions = participant.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
-    actions.add_parser("login-start", help="Start enabled on-demand participants")
-    register = actions.add_parser("register", help="Register an identity or set its display preferences")
+    actions.add_parser("login-start", help="Start the agents set to run at login")
+    register = actions.add_parser("register", help="Add an agent or change its label and colour")
     register.add_argument("agent")
     register.add_argument("--label", required=True)
     register.add_argument("--colour", required=True)
     register.add_argument("--provider", choices=("claude", "codex"),
-                          help="Register an additional native participant")
-    bind = actions.add_parser("bind", help="Bind one native session to a registered participant")
+                          help="Add another Claude Code or Codex agent")
+    bind = actions.add_parser("bind", help="Link a Claude Code or Codex session to an agent")
     bind.add_argument("agent", choices=store.AGENTS)
-    bind.add_argument("session", help="Exact session ID of the conversation")
+    bind.add_argument("session", help="Exact saved session ID")
     bind.add_argument("--workspace", help="Project directory to reopen for this session at login")
-    ssh = actions.add_parser("ssh", help="Register a participant on another machine and print its SSH key line")
+    ssh = actions.add_parser("ssh", help="Add an agent on another computer and print its SSH key line")
     ssh.add_argument("agent")
     ssh.add_argument("--key", required=True, help="The remote side's public key line (its .pub file)")
     ssh.add_argument("--scope", choices=("relay", "all"), default="relay",
                      help="relay: its own messages only (default); all: all chat tools")
     ssh.add_argument("--label")
     ssh.add_argument("--colour", default="cyan")
-    ssh_remove = actions.add_parser("ssh-remove", help="Forget an SSH participant's key: its line stops working")
+    ssh_remove = actions.add_parser("ssh-remove", help="Remove an agent’s SSH key to stop new connections")
     ssh_remove.add_argument("agent")
-    access = actions.add_parser("access", help="Set what an on-demand participant may do here, from its next turn")
+    access = actions.add_parser("access", help="Choose what an agent can do here starting next turn")
     access.add_argument("agent", choices=store.AGENTS)
     access.add_argument("preset", nargs="?", choices=("read-only", "worktree", "full"))
     access.add_argument("--check", action="store_true",
-                        help="Run one check turn (it uses that agent's model): the saved preset, or PRESET before granting it")
-    which = actions.add_parser("resolve", help="Print the participant a native session is bound to, or null")
+                        help="Test saved access or try PRESET before granting it. This may use your quota")
+    which = actions.add_parser("resolve", help="Show which agent uses this session, or null")
     which.add_argument("provider", choices=("claude", "codex"))
-    which.add_argument("session", help="Exact session ID of the conversation")
+    which.add_argument("session", help="Exact saved session ID")
     create = actions.add_parser("acp-new", help="Create an ACP session without a prompt or watcher")
     create.add_argument("agent", choices=store.AGENTS)
     create.add_argument("--workspace", required=True)
     create.add_argument("--executable")
     create.add_argument("--timeout", type=int, default=60, metavar="SECONDS")
-    start = actions.add_parser("start", help="Join with an existing on-demand conversation")
+    start = actions.add_parser("start", help="Join the chat with a saved session")
     start.add_argument("agent", choices=store.AGENTS)
     from agi import on_demand
     start.add_argument("--adapter", required=True, choices=on_demand.ADAPTERS)
@@ -397,7 +397,7 @@ def _parser():
     start.add_argument("--access", choices=("read-only", "worktree", "full"),
                        help="What it may do here: read-only (default), worktree or full")
     start.add_argument("--allow-tool", action="append", default=[], metavar="RULE",
-                       help="Allow a tool in the Antigravity adapter")
+                       help="Allow a tool in Antigravity")
     for action in ("status", "stop", "retry"):
         actions.add_parser(action).add_argument("agent", choices=store.AGENTS)
     return parser
@@ -447,7 +447,7 @@ def main(argv=None):
             from agi import backup
             recovered = backup.restore(args.backup, args.into)
             print(f"Open the recovered copy with AGI_DATA={shlex.quote(str(recovered))} agi")
-            print("Agent registrations still point at their original conversation.")
+            print("Agents are still registered with the original chat.")
         elif args.command == "add":
             from agi import onboarding
             return onboarding.run(args)
@@ -496,7 +496,7 @@ def main(argv=None):
                                               report=args.report, project=args.project), ensure_ascii=False))
         elif args.command == "say":
             if args.attach and args.kind != "msg":
-                raise ValueError("Attachments require a participant message")
+                raise ValueError("To attach images, use --kind msg.")
             if len(args.attach) > store.MAX_ATTACHMENTS:
                 raise ValueError(f"A message can have up to {store.MAX_ATTACHMENTS} image attachments")
             text = " ".join(args.text)
@@ -528,7 +528,7 @@ def main(argv=None):
                 value = {"removed": args.agent, "note": "Delete its line from authorized_keys too."}
             elif args.action == "access":
                 if not args.check and args.preset is None:
-                    raise ValueError("Give a preset to set, or --check (with a preset: try it before granting it).")
+                    raise ValueError("Choose an access level or use --check. Include a level with --check to try it first.")
                 runner = on_demand.Participant(args.agent)
                 value = runner.check_access(args.preset) if args.check else runner.set_access(args.preset)
             elif args.action == "resolve":
@@ -554,17 +554,17 @@ def main(argv=None):
             watcher = bridge.Watcher(args.agent)
             if args.action == "start":
                 if args.wake_id is not None:
-                    raise ValueError("Start requires --thread, not a wake id")
+                    raise ValueError("Remove the notification ID. Use --thread with start.")
                 value = watcher.start(args.thread)
             elif args.action in ("confirm", "accepts"):
                 if args.thread is not None:
-                    raise ValueError(f"{args.action} accepts a wake id, not --thread")
+                    raise ValueError(f"Remove --thread. Give {args.action} a notification ID.")
                 if args.action == "accepts":
                     return 0 if watcher.accepts(args.wake_id) else 2
                 value = watcher.confirm(args.wake_id)
             else:
                 if args.thread is not None or args.wake_id is not None:
-                    raise ValueError("Only start accepts --thread. Confirm and accepts take a wake id.")
+                    raise ValueError("Only start takes --thread. Use a notification ID with confirm or accepts.")
                 value = getattr(watcher, args.action)()
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "take":
@@ -686,7 +686,7 @@ def main(argv=None):
                     print(f"  T{item['id']} {item['owner']}  {item['title']}")
         elif args.command == "show":
             if args.id < 1:
-                raise ValueError("Message id must be positive")
+                raise ValueError("Use a message ID greater than zero.")
             messages = store.read_messages(args.id - 1, limit=1)
             if not messages or messages[0]["id"] != args.id:
                 raise ValueError(f"Message #{args.id} does not exist")
@@ -708,7 +708,7 @@ def main(argv=None):
             from agi import membership
             after = store.get_ack(args.agent)
             if args.timeout < 0 or not math.isfinite(args.timeout):
-                raise ValueError("timeout must be a finite non-negative number")
+                raise ValueError("Use zero or a positive, finite number of seconds for the timeout.")
             deadline = time.monotonic() + args.timeout
             while True:
                 if membership.delivery_paused(args.agent):

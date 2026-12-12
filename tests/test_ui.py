@@ -2735,7 +2735,7 @@ class SetupTests(unittest.TestCase):
             self.assertFalse(screen.confirming)
             self.assertIn("ssh-remove far, then /add ssh far again", " ".join(note[0] for note in screen.notes))
             add.open_ssh(screen, "ssh codex --key ssh-ed25519 AAAA")
-            self.assertIn("already a codex participant", " ".join(note[0] for note in screen.notes))
+            self.assertIn("already a codex agent", " ".join(note[0] for note in screen.notes))
         register.assert_not_called()
         # Codex, #24133: after ssh-remove the profile stays, and /add can give it a new key
         with patch.object(store, "agent_profiles", lambda: {"far": {"provider": "ssh"}}), \
