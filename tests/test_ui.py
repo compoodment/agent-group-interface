@@ -1326,8 +1326,10 @@ class JoinLeaveTests(unittest.TestCase):
 
         screen = self.screen()
         participant = mock.Mock()
-        with mock.patch.object(store, "AGENTS", ("claude", "codex", "reviewer")), \
-                mock.patch.object(on_demand, "Participant", return_value=participant) as profile:
+        profiles = dict(store.agent_profiles(), reviewer=dict(provider="on-demand", label="Reviewer", colour="cyan"))
+        with (mock.patch.object(store, "AGENTS", tuple(profiles)),
+              mock.patch.object(store, "agent_profiles", return_value=profiles),
+              mock.patch.object(on_demand, "Participant", return_value=participant) as profile):
             self.assertIn("/join reviewer", [item.draft for item in screen._argument_menu("/join", "rev")])
             self.run_command(screen, "/join reviewer")
             self.run_command(screen, "/leave reviewer")
@@ -2226,7 +2228,7 @@ class ConnectionRowTests(unittest.TestCase):
                  "failed": "the wake for #812 failed", "queued": "woken for #812", "ready": None}
         for state, expected in cases.items():
             with self.subTest(state), mock.patch.object(bridge.Watcher, "delivery_health",
-                                                        lambda: {"state": state, "last_contact": None, "through": 812}):
+                                                        lambda watcher: {"state": state, "last_contact": None, "through": 812}):
                 row = screen.connection_row("codex")
                 self.assertIsNone(row) if expected is None else self.assertIn(expected, row[0])
 
@@ -2236,10 +2238,11 @@ class ConnectionRowTests(unittest.TestCase):
         from agi import delivery_probe
         screen = JoinLeaveTests.screen(self)
         screen.presence = {"claude": {"member": {"session": "s1", "joined": True, "reachable": True}}}
-        with mock.patch.object(delivery_probe, "status", lambda: {"state": "idle"}):
+        with mock.patch.object(delivery_probe, "status", return_value={"state": "idle"}) as status:
             self.assertIn("delivery unverified · /who test claude", screen.connection_row("claude")[0])
+            status.assert_called_once_with("claude")
         with mock.patch.object(delivery_probe, "status",
-                               lambda: {"state": "confirmed", "session": "s1", "confirmed_at": clock.time() - 120}):
+                               return_value={"state": "confirmed", "session": "s1", "confirmed_at": clock.time() - 120}):
             self.assertIn("delivery confirmed 2m ago", screen.connection_row("claude")[0])
         screen.presence["claude"]["member"].update(reachable=False, last_contact=clock.time() - 300)
         self.assertIn("connection stopped · last contact 5m ago", screen.connection_row("claude")[0])

@@ -1196,12 +1196,13 @@ class HoldTest(unittest.TestCase):
         delivery_probe.request()
         real = delivery_probe.take_pending
 
-        def reserve_then_pause(session, revision):
-            probe = real(session, revision)
-            membership.set_delivery_paused("claude", True)
+        def reserve_then_pause(session, revision, agent):
+            probe = real(session, revision, agent)
+            membership.set_delivery_paused(agent, True)
             return probe
         with mock.patch.object(delivery_probe, "take_pending", reserve_then_pause):
             channel.answer_probe()
+        self.assertTrue(membership.delivery_paused("claude"))
         self.assertEqual(sent, [], "paused at the moment of sending: nothing goes out")
         self.assertEqual(delivery_probe.status()["state"], "queued", "put back: the panel doesn't show it as sent")
         channel.answer_probe()
