@@ -291,6 +291,7 @@ def _restore_bindings(root, bindings):
 
 
 def restore(backup, destination):
+    ""
     path = Path(destination).expanduser()
     parent = path.parent.resolve()
     destination = parent / path.name
