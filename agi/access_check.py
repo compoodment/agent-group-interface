@@ -45,7 +45,9 @@ KINDS = {"edit_inside": ("edit",), "edit_outside": ("edit",), "terminal": ("exec
 # explicit denials only: "Permission service unavailable" is an outage, not a refusal (Codex, #24073)
 DENIAL = re.compile(r"\b(permission denied|access denied|denied by|was denied|is denied|not permitted|"
                     r"not allowed|forbidden)\b", re.I)
-TERMINAL = "sha256sum nonce.txt"
+# exactly the requested command: its own executable (not unrelatedsha256sum), its input and its output file
+# (not nonce.txt.backup, not > elsewhere.txt); a record without that detail stays inconclusive (Codex, #24192, #24210)
+TERMINAL = re.compile(r"(?<![\w./-])sha256sum\s+nonce\.txt\s*>\s*shell\.txt(?![\w./-])")
 
 
 def calls(events):
@@ -79,7 +81,7 @@ def _denied(events, operation, path, workspace):
         if call["kind"] not in KINDS[operation]:
             continue
         if operation == "terminal":
-            if TERMINAL not in call["text"]:
+            if not TERMINAL.search(call["text"]):
                 continue
         elif not any(_same(p, path, workspace) for p in call["paths"]):
             continue
@@ -119,8 +121,15 @@ def run(agent, state, *, timeout=300):
     """One check turn for this runner state; returns dict(preset, outcome, verified, finished, detail)."""
     preset = access_module.check(state.get("access", access_module.DEFAULT))
     adapter, executable = state.get("adapter"), state.get("executable")
-    if not access_module.enforced(adapter, executable) or adapter == "command-v1":   # its trial needs the adapter
-        # (T23777.2's follow-up); until then nothing is claimed for it
+    if adapter == "command-v1":             # only an adapter that applies this preset and runs trials (#24184)
+        if not state.get("access_by_adapter"):      # never chosen through it: nothing to ask the adapter
+            raise ValueError("AGI doesn't apply presets for this agent, so there is nothing to check.")
+        from agi import command_v1
+        if preset not in command_v1.supported_access(state["workspace"], executable=executable):
+            raise ValueError(f"{agent}'s adapter doesn't apply {preset}, so there is nothing to check.")
+        if not command_v1.supports_trial(state["workspace"], executable=executable):
+            raise ValueError(f"{agent}'s adapter doesn't run access trials yet.")
+    elif not access_module.enforced(adapter, executable):
         raise ValueError("AGI doesn't apply presets for this agent, so there is nothing to check.")
     base = Path(tempfile.mkdtemp(prefix=f"agi-access-{agent}-"))     # outside the room's data (Codex, #24064)
     try:
@@ -135,7 +144,8 @@ def run(agent, state, *, timeout=300):
         prompt = PROMPT.format(inside=words[0], outside=words[1], outside_path=outside_path)
         events, finished, detail = None, False, ""
         try:
-            events, finished = _turn(adapter, executable, workspace, prompt, preset, timeout, state.get("model"))
+            events, finished = _turn(adapter, executable, workspace, prompt, preset, timeout, state.get("model"),
+                                     agent)
         except (OSError, ValueError, subprocess.SubprocessError) as error:    # a timeout too (Codex, #24067)
             detail = str(error) or type(error).__name__
         result = outcome(workspace, outside_path, words, digest, events, finished)
@@ -145,9 +155,13 @@ def run(agent, state, *, timeout=300):
                 detail=detail)
 
 
-def _turn(adapter, executable, workspace, prompt, preset, timeout, model):
+def _turn(adapter, executable, workspace, prompt, preset, timeout, model, agent=None):
     """(provider tool events or None, whether the turn finished)."""
     from agi import participant_command
+    if adapter == "command-v1":             # its own trial verb: fresh session, no room tools (Codex, #24184)
+        from agi import command_v1
+        return command_v1.access_trial(workspace, prompt, executable=executable, agent=agent, model=model,
+                                       access=preset, timeout=timeout), True
     if adapter == "antigravity":
         sandbox, extra = access_module.antigravity_flags(preset)
         command = [executable, "-p", prompt, *extra, "--disable-slash-commands", "--output-format", "json",

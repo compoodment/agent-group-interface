@@ -79,11 +79,11 @@ def _exchange(io, request):
     return receipt
 
 
-def _request(workspace, executable, timeout, verb, result_fields=(), **params):
+def _request(cwd, executable, timeout, verb, result_fields=(), **params):
     executable = resolve_executable(executable)
     request = dict(version=VERSION, id=uuid.uuid4().hex, verb=verb, params=params)
     try:
-        with channel(provider_command([executable]), workspace, timeout) as io:
+        with channel(provider_command([executable]), cwd, timeout) as io:
             io.operation = verb
             return _validate(_exchange(io, request), request, result_fields)
     except ProviderError:
@@ -108,12 +108,17 @@ def _validate(frame, request, result_fields):
             raise ProviderError(error["kind"])
     elif frame.keys() == {"version", "id", "result"}:
         result = frame["result"]
-        optional = {"access"} if request["verb"] == "transport_check" else set()   # presets it supports (T23777.2)
+        # presets it supports (T23777.2), and whether it runs access trials (T23777.3, Codex #24184)
+        optional = {"access", "access_trial"} if request["verb"] == "transport_check" else set()
         if isinstance(result, dict) and set(result_fields) <= result.keys() <= set(result_fields) | optional:
             if "access" in result and request["verb"] == "transport_check" and (
                     not isinstance(result["access"], list)
                     or any(value not in access_module.PRESETS for value in result["access"])
                     or len(set(result["access"])) != len(result["access"])):
+                raise ProviderError("invalid_response")
+            if "access_trial" in result and result["access_trial"] is not True:
+                raise ProviderError("invalid_response")
+            if request["verb"] == "access_trial" and not _valid_events(result.get("events")):
                 raise ProviderError("invalid_response")
             if request["verb"] == "turn":
                 if _reported_conversation(result["conversation_id"]) != request["params"]["conversation_id"]:
@@ -136,6 +141,46 @@ def _reported_conversation(value):
 
 def transport_check(workspace, *, executable, timeout=15):
     return _request(workspace, executable, timeout, "transport_check")
+
+
+TRIAL_KINDS = ("edit", "execute", "read", "other")
+
+
+def _valid_events(events):
+    """The adapter's evidence for operations it actually attempted: kind, status, exact paths, its words, and
+    whether it was refused by policy. access_check alone turns them into a verdict."""
+    if not isinstance(events, list) or len(events) > 50:
+        return False
+    ids = [event.get("id") if isinstance(event, dict) else None for event in events]
+    if any(not isinstance(key, str) or not key.strip() for key in ids):     # strings first: a list or object as
+        return False                                                         # an ID can't reach set() (#24210)
+    if len(set(ids)) != len(ids):           # complete records: one per attempt, never merged (Codex, #24192)
+        return False
+    for event in events:
+        if (not isinstance(event, dict) or set(event) != {"id", "kind", "status", "paths", "text", "denied"}
+                or not isinstance(event["id"], str) or not event["id"].strip() or event["kind"] not in TRIAL_KINDS
+                or not isinstance(event["status"], str) or type(event["denied"]) is not bool
+                or not isinstance(event["text"], str) or len(event["text"]) > 2000
+                or not isinstance(event["paths"], list) or len(event["paths"]) > 10
+                or any(not isinstance(path, str) or not path.startswith("/") for path in event["paths"])):
+            return False
+    return True
+
+
+def supports_trial(workspace, *, executable, timeout=15):
+    """Whether the adapter advertises access trials (a fresh session, no room tools, only the given folder)."""
+    return transport_check(workspace, executable=executable, timeout=timeout).get("access_trial") is True
+
+
+def access_trial(workspace, prompt, *, executable, agent, model, access, timeout=300):
+    """One trial turn for the access check (T23777.3): the adapter starts a fresh session with no room tools, works
+    only in `workspace`, applies `access`, and returns evidence for operations it attempted."""
+    result = _request(workspace, executable, timeout, "access_trial", ("status", "events"),
+                      workspace=str(workspace), prompt=prompt, agent=agent, model=model,
+                      access=access_module.check(access))
+    if result["status"] != "SUCCESS":
+        raise ProviderError("invalid_response")
+    return result["events"]
 
 
 def supported_access(workspace, *, executable, timeout=15):

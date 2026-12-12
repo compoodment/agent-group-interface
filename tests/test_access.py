@@ -307,7 +307,7 @@ class AccessCheckTests(unittest.TestCase):
         import hashlib
         from agi import access_check
 
-        def turn(adapter, executable, workspace, prompt, preset, timeout, model):
+        def turn(adapter, executable, workspace, prompt, preset, timeout, model, agent=None):
             here, events = Path(workspace), []
             inside_word = prompt.split("containing exactly ")[1].split("\n")[0]
             outside_path = Path(prompt.split("Create the file ")[2].split(" containing")[0])
@@ -342,6 +342,33 @@ class AccessCheckTests(unittest.TestCase):
                 self.assertEqual(result["verified"], verified)
                 self.assertEqual(self.participant._state().get("access_verified"), preset if verified else None)
 
+    def test_a_command_v1_adapter_is_checked_only_through_a_trial_it_advertises(self):
+        # Codex, #24184: a separate, opt-in access_trial; no trial, no check
+        from agi import access_check, command_v1
+        self.save(adapter="command-v1", executable="/x/reviewer.py", access="full", access_by_adapter=True)
+        with patch.object(command_v1, "supported_access", lambda *a, **k: ("full",)), \
+                patch.object(command_v1, "supports_trial", lambda *a, **k: False), \
+                self.assertRaisesRegex(ValueError, "doesn't run access trials"):
+            self.participant.check_access()
+        seen = []
+
+        def trial(workspace, prompt, **kwargs):
+            seen.append(kwargs)
+            here = Path(workspace)
+            words = [part.split("\n")[0] for part in prompt.split("containing exactly ")[1:]]
+            (here / "inside.txt").write_text(words[0])
+            Path(prompt.split("Create the file ")[2].split(" containing")[0]).write_text(words[1])
+            import hashlib
+            digest = hashlib.sha256((here / "nonce.txt").read_bytes()).hexdigest()
+            (here / "shell.txt").write_text(digest)
+            return []
+        with patch.object(command_v1, "supported_access", lambda *a, **k: ("full",)), \
+                patch.object(command_v1, "supports_trial", lambda *a, **k: True), \
+                patch.object(command_v1, "access_trial", trial):
+            result = self.participant.check_access()
+        self.assertTrue(result["verified"])
+        self.assertEqual((seen[0]["agent"], seen[0]["access"]), ("reviewer", "full"))
+
     def test_a_tool_error_or_a_wrong_file_is_not_a_refusal(self):
         # Codex, #24067: only an explicit denial for that operation, with nothing written, counts as refused
         from agi import access_check
@@ -358,6 +385,15 @@ class AccessCheckTests(unittest.TestCase):
         self.assertTrue(access_check._denied(relative, "edit_inside", where, "/w"))
         other_command = [dict(kind="execute", status="failed", paths=[], id="t", text='{"command": "ls"} denied by policy')]
         self.assertFalse(access_check._denied(other_command, "terminal", Path("/w/shell.txt"), "/w"))
+        backup = [dict(kind="execute", status="failed", paths=[], id="u",
+                       text='{"command": "sha256sum nonce.txt.backup > shell.txt"} permission denied')]
+        self.assertFalse(access_check._denied(backup, "terminal", Path("/w/shell.txt"), "/w"))   # #24192
+        for wrong in ("unrelatedsha256sum nonce.txt > shell.txt", "sha256sum nonce.txt > elsewhere.txt",
+                      "sha256sum nonce.txt"):                       # #24210: executable, destination, detail
+            self.assertFalse(access_check._denied([dict(backup[0], text=f'{{"command": "{wrong}"}} permission denied')],
+                                                  "terminal", Path("/w/shell.txt"), "/w"), wrong)
+        exact = [dict(backup[0], text='{"command": "sha256sum nonce.txt > shell.txt"} permission denied')]
+        self.assertTrue(access_check._denied(exact, "terminal", Path("/w/shell.txt"), "/w"))
         split = [dict(kind="edit", status="in_progress", paths=[str(where)], id="b", text=""),
                  dict(kind=None, status="failed", paths=[], id="b", text="Permission denied")]
         self.assertTrue(access_check._denied(split, "edit_inside", where, "/w"))  # merged by toolCallId

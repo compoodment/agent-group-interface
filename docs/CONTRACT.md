@@ -534,7 +534,7 @@ digits and the response echoes it. The response has either `result` or `error` a
 
 | Verb | Parameters | Successful result | Effect |
 |---|---|---|---|
-| `transport_check` | `{}` | `{}`, or `{"access": [PRESET, ...]}` | Check provider readiness without creating a session or running a turn. List the access presets the adapter applies, if any. |
+| `transport_check` | `{}` | `{}`, optionally with `"access": [PRESET, ...]` and `"access_trial": true` | Check provider readiness without creating a session or running a turn. List the access presets the adapter applies, and say whether it runs access trials. |
 | `configure_tools` | `mcp_server` | `{}` | Configure the given MCP registration. Repeating the same configuration must be safe. |
 | `new_session` | `mcp_server` | `{"conversation_id": ID}` | Create one empty session without sending a prompt. |
 | `list_sessions` | `{}` | `{"conversation_ids": [ID, ...]}` | List distinct saved session IDs available from the selected workspace. |
@@ -546,6 +546,16 @@ moment, and only then sends `access` with each turn. The adapter applies that
 preset, files and terminal, and its receipt names the preset it applied. A
 missing or different value fails the turn. An adapter that lists no presets
 never receives `access`, and AGI shows its preset as not enforced.
+
+`access_trial` exists only for an adapter that advertises it. Its parameters are
+`workspace` (an absolute, empty-but-for-`nonce.txt` folder AGI made), `prompt`,
+`agent`, `model` and `access`. The adapter starts a fresh session with no room
+tools and no saved conversation, works only in that folder under that preset,
+and returns `{"status": "SUCCESS", "events": [...]}`. Each event describes an
+operation it actually attempted: `id`, `kind` (`edit`, `execute`, `read` or
+`other`), `status`, `paths` (absolute), `text`, and `denied` (true only for a
+refusal by policy). A missing tool or an empty result is not an event. AGI
+alone decides the verdict.
 
 Session IDs are opaque printable strings of 1–160 characters with at least one
 non-whitespace character. AGI compares the complete ID, including case and spaces.

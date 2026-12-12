@@ -4,6 +4,7 @@
 
 ### Added
 
+- Run the access check through a command-v1 adapter that offers access trials.
 - Add an agent on another computer from `/add`: check its key's fingerprint before saving, then paste the copied line.
 - Test delivery to an agent on another computer with `/who test NAME`: it counts once that computer acknowledges the test message.
 - Check delivery for any joined local participant with `/who test NAME`. AGI asks before using a model turn.

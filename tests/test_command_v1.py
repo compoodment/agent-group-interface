@@ -44,6 +44,9 @@ if request["verb"] == "turn" and "access" in params and fixture.get("echo_access
     results["turn"]["access"] = fixture.get("applied", params["access"])     # the preset it says it applied
 if request["verb"] == "transport_check" and "access" in fixture:
     results["transport_check"]["access"] = fixture["access"]
+if request["verb"] == "transport_check" and "access_trial" in fixture:
+    results["transport_check"]["access_trial"] = fixture["access_trial"]
+results["access_trial"] = {"status": "SUCCESS", "events": fixture.get("events", [])}
 response = {"version": 1, "id": request["id"], "result": results[request["verb"]]}
 response.update(fixture.get("frame", {}))
 for key in fixture.get("drop", []):
@@ -122,6 +125,26 @@ class CommandV1Tests(unittest.TestCase):
         self.assertEqual(self.request()["params"]["access"], "full")
         self.assert_failure("invalid_response", lambda: self.turn(access="full"), applied="read-only")
         self.assert_failure("invalid_response", lambda: self.turn(access="full"), echo_access=False)
+
+    def test_an_access_trial_is_offered_explicitly_and_its_evidence_is_checked(self):
+        # Codex, #24184: unavailable until advertised; only well-formed evidence of attempts is accepted
+        self.assertFalse(command_v1.supports_trial(self.workspace, executable=self.executable))
+        with patch.dict(os.environ, AGI_COMMAND_V1_FIXTURE=json.dumps({"access_trial": True})):
+            self.assertTrue(command_v1.supports_trial(self.workspace, executable=self.executable))
+        self.assert_failure("invalid_response", self.check_transport, access_trial="yes")
+        good = [{"id": "c1", "kind": "edit", "status": "failed", "paths": ["/w/outside.txt"],
+                 "text": "permission denied", "denied": True}]
+        trial = lambda: command_v1.access_trial(self.workspace, "x", executable=self.executable, agent="reviewer",
+                                                model=None, access="read-only")
+        with patch.dict(os.environ, AGI_COMMAND_V1_FIXTURE=json.dumps({"events": good})):
+            self.assertEqual(trial(), good)
+        params = self.request()["params"]
+        self.assertEqual((params["agent"], params["access"], params["workspace"]),
+                         ("reviewer", "read-only", str(self.workspace)))
+        for bad in ([{"kind": "edit"}], [dict(good[0], paths=["relative.txt"])], [dict(good[0], denied="yes")],
+                    "not a list", [good[0], dict(good[0], paths=["/w/inside.txt"])],   # one ID, two records (#24192)
+                    [dict(good[0], id=" ")], [dict(good[0], id=["a"])], [dict(good[0], id={"a": 1})]):
+            self.assert_failure("invalid_response", trial, events=bad)
 
     def assert_mcp_server(self, server):
         self.assertEqual(server["name"], "agi")
