@@ -349,6 +349,16 @@ def _parser():
     bridge.add_argument("wake_id", nargs="?")
     bridge.add_argument("--thread")
     bridge.add_argument("--as", dest="agent", choices=store.AGENTS, default="codex")
+    secret = commands.add_parser("secret", help="Plan or run an approved local use of a saved secret")
+    operations = secret.add_subparsers(dest="action", required=True)
+    for action in ("plan", "run"):
+        use = operations.add_parser(action, usage="agi secret " + action +
+                                    (" AGENT" if action == "plan" else "") + " NAME -- /absolute/program [args...]")
+        if action == "plan":
+            use.add_argument("agent")
+        use.add_argument("name")
+        use.add_argument("tail", nargs=argparse.REMAINDER)
+
     participant = commands.add_parser("participant", help="Set up agents and saved sessions")
     actions = participant.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
@@ -408,7 +418,7 @@ def main(argv=None):
     try:
         # Only arguments that accept a participant ID need the registry before parsing.
         identity_options = {"--as", "--from", "--owner", "--next-actor", "--to"}
-        if (not arguments or arguments[0] in ("session", "participant", "delivery-test", "bridge", "startup")
+        if (not arguments or arguments[0] in ("session", "participant", "secret", "delivery-test", "bridge", "startup")
                 or any(argument.partition("=")[0] in identity_options for argument in arguments[1:])):
             store._refresh_participants()
         args = _parser().parse_args(arguments)
@@ -421,6 +431,10 @@ def main(argv=None):
                 except (OSError, ValueError):
                     pass  # A busy, changed or unverifiable installation keeps its old versions.
             return status
+        if args.command == "secret":
+            from agi import secret_run
+            print(secret_run.command(args.action, getattr(args, "agent", None), args.name, args.tail))
+            return 0
         if args.command == "settings":
             from agi import ui_state
 

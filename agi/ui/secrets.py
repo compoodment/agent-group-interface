@@ -45,6 +45,25 @@ def forget(name):
     _helper("forget", name)
 
 
+def _schema():
+    try:
+        import gi
+        gi.require_version("Secret", "1")
+        from gi.repository import Secret
+    except (ImportError, ValueError):
+        raise ValueError("needs the desktop keyring for Python (python3-gi with Secret 1, e.g. gir1.2-secret-1)")
+    schema = Secret.Schema.new("agi.secret", Secret.SchemaFlags.NONE,
+                               {"service": Secret.SchemaAttributeType.STRING,
+                                "account": Secret.SchemaAttributeType.STRING})
+    return Secret, schema
+
+
+def for_consumer(name):
+    """Only for the audited operator command. No helper action returns a value over stdout."""
+    Secret, schema = _schema()
+    return Secret.password_lookup_sync(schema, {"service": SERVICE, "account": name}, None)
+
+
 def _main(action):
     try:
         given = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
@@ -52,14 +71,9 @@ def _main(action):
     except ValueError:
         sys.exit("the keyring helper got no request")
     try:
-        import gi
-        gi.require_version("Secret", "1")
-        from gi.repository import Secret
-    except (ImportError, ValueError):
-        sys.exit("needs the desktop keyring for Python (python3-gi with Secret 1, e.g. gir1.2-secret-1)")
-    schema = Secret.Schema.new("agi.secret", Secret.SchemaFlags.NONE,
-                               {"service": Secret.SchemaAttributeType.STRING,
-                                "account": Secret.SchemaAttributeType.STRING})
+        Secret, schema = _schema()
+    except ValueError as error:
+        sys.exit(str(error))
     if action == "store":
         if not Secret.password_store_sync(schema, {"service": SERVICE, "account": name}, Secret.COLLECTION_DEFAULT,
                                           f"AGI secret: {name}", value, None):
