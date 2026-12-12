@@ -17,6 +17,30 @@ from agi.provider_stdio import ProviderError
 ADAPTERS = {"acp": acp, "antigravity": antigravity, "command": participant_command, "command-v1": command_v1}
 
 
+def lock_held(path):
+    """Whether some process holds a flock on path, from /proc/locks, without taking it (taking it, even briefly,
+    could make a starting runner find it busy and exit). False when the file doesn't exist; None when Linux can't
+    tell."""
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    try:
+        with open("/proc/locks", encoding="ascii") as table:
+            for line in table:
+                fields = line.split()
+                if len(fields) < 6 or fields[1] != "FLOCK":     # "->" rows are waiters, not holders
+                    continue
+                major, minor, inode = fields[5].split(":")
+                if int(inode) == status.st_ino and os.makedev(int(major, 16), int(minor, 16)) == status.st_dev:
+                    return True
+        return False
+    except (OSError, ValueError):               # no lock table to read: can't tell (Codex, #23538)
+        return None
+
+
 def wakes(agent, message, *, all_user_messages):
     """Keep normal AGI addressing and let the owner choose the user-message quota policy."""
     if message["sender"] == agent:
@@ -48,6 +72,17 @@ class Participant:
 
     def _path(self, suffix):
         return store.bridge_directory() / f"participant-{self.agent}{suffix}"
+
+    def view(self):
+        """What a screen may show about this runner, read without creating, locking or writing anything: enabled,
+        its last saved status and error, and whether a runner process holds its lock (None when that can't be told)."""
+        folder = store.DATA_DIR / "bridge"
+        try:
+            state = json.loads((folder / f"participant-{self.agent}.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            state = {}
+        return dict(enabled=bool(state.get("enabled")), status=state.get("status", "stopped"),
+                    error=state.get("error", ""), alive=lock_held(folder / f"participant-{self.agent}-runner.lock"))
 
     def _state(self):
         try:

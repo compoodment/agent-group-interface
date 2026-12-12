@@ -2000,7 +2000,7 @@ class Composer:
         facts = self.off_thread(self.who_facts)
         for agent in store.AGENTS:
             fact = facts[agent]
-            state = self.presence.get(agent, {}).get("state", "unknown")
+            state = self.participant_state(agent) if self.presence else "checking…"
             acked = fact["acked"]
             unread = sum(1 for m in self.messages if m["id"] > acked and m["kind"] == "msg" and m["sender"] != agent)
             spoke = next((m for m in reversed(self.messages) if m["sender"] == agent and m["kind"] == "msg"), None)

@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- Participants that answer through a runner, such as Gemini and OpenCode, show as idle between turns instead of away, and the activity row and `/who` now always agree. They also say when a runner has stopped or a wake failed.
 - Settings show when `AGI_MOUSE` or `AGI_NOTIFY` controls the current session.
 - Suggested tasks skip quoted text and fenced code examples. The original message stays intact.
 - Update checks look beyond the first 100 releases. After a successful chat session, AGI can remove verified older packages that are no longer in use.

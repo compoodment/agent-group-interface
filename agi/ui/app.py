@@ -13,7 +13,7 @@ import time
 import tty
 from pathlib import Path
 
-from agi import admin_view, gates, membership, reminders, store, ui_state
+from agi import admin_view, gates, membership, on_demand, reminders, store, ui_state
 from agi.ui import keys as modified, participants
 from agi.ui.composer import DRAG_OFF, SLOW_SEND, QuitWhileWaiting
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
@@ -29,11 +29,20 @@ MODIFIED_KEYS = os.environ.get("AGI_KEYS") != "legacy"   # ask terminals to repo
 def with_membership(presence):
     """Presence with each agent's chat membership beside it (#6005): joined, left by choice, or another session
     asking to join. A membership file that can't be read shows as nothing extra, never as a crash."""
+    try:
+        profiles = store.agent_profiles()
+    except Exception:
+        profiles = {}
     for agent in store.AGENTS:
         try:
             presence.setdefault(agent, {})["member"] = membership.status(agent)
         except Exception:
             pass
+        if profiles.get(agent, {}).get("provider") == "on-demand":
+            try:                            # a participant that answers through a runner, not a live session
+                presence[agent]["runner"] = on_demand.Participant(agent).view()
+            except Exception:
+                pass
     return presence
 
 

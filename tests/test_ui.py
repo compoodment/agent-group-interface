@@ -419,7 +419,7 @@ class MentionAndActivityTests(unittest.TestCase):
         screen.presence["codex"]["note"] = "reviewing\nthe batch"
         self.assertIn("reviewing the batch", screen.activity(80)[1][0])
         screen.presence["claude"] = {"state": "unknown", "reachable": True}
-        self.assertEqual(screen.activity(80)[0][0], "○ claude idle · #12")
+        self.assertEqual(screen.activity(80)[0][0], "○ claude waiting · #12")   # held task: waiting (#23547)
 
     def test_a_third_participant_draws_in_the_shared_participant_style(self):
         # #22619: a configured participant beyond claude and codex (Gemini) indexed the styles and failed the draw
@@ -1235,7 +1235,7 @@ class WhoTests(unittest.TestCase):
         from unittest import mock
         from agi import store
         screen = ChipTests.screen(self)
-        screen.presence, screen.messages = {"claude": {"state": state}}, []
+        screen.presence, screen.messages, screen.claims = {"claude": {"state": state}}, [], {}
         screen.guard = {"mode": mode, "blocked": mode in ("paused", "wait")}
         screen.todo_list = todos
         with mock.patch.object(store, "get_ack", lambda agent: 0), \
@@ -1272,7 +1272,7 @@ class WhoTests(unittest.TestCase):
                                      "recent": [{"id": 1600, "wake_s": 1, "ack_s": 180}, {"id": 1604, "ack_s": 40}]}})
         self.assertEqual(rows["claude"], ("● Claude: idle · 0 unread · spoke not yet · #1604 queued 2s, handled 40s"
                                           " · slowest of 2 3m", "dim"))
-        self.assertEqual(rows["codex"], ("● Codex: unknown · 0 unread · spoke not yet", "dim"))   # nothing recorded yet
+        self.assertEqual(rows["codex"], ("● Codex: away · 0 unread · spoke not yet", "dim"))   # nothing recorded yet
 
     def test_a_missed_wake_is_red_only_when_a_wake_was_due(self):
         missed = {"claude": {"oldest_unacked": {"id": 1610, "age": 360, "queued": False},
@@ -1603,6 +1603,65 @@ class JoinLeaveTests(unittest.TestCase):
         member.update(reachable=False, pending=None)                    # joined, connection gone (#6130)
         screen.presence["claude"]["reachable"] = False
         self.assertEqual(screen.activity(80)[0][0], "○ claude connection stopped · /who")
+
+    def test_one_state_word_for_live_sessions_and_runner_participants(self):
+        # Gemini and OpenCode showed "away" in the row and "unknown" in /who while listening (#23502, #23522):
+        # both read participant_state, and a runner participant's state comes from its runner, not a session lease
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agi import ui
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.claims, screen.attr = {}, {"claude": 0, "codex": 0, "dim": 0, "error": 0}
+        joined = {"session": "s1", "joined": True, "reachable": True, "delivery_paused": False}
+        listening = {"enabled": True, "status": "listening", "error": "", "alive": True}
+        cases = [
+            ("a clean participant after its first turn", {"state": "unknown", "reachable": False,
+                                                          "member": joined, "runner": listening}, "idle"),
+            ("its own turn", {"state": "working", "member": joined, "runner": listening}, "working"),
+            ("a stopped runner with a still-fresh contact", {"state": "unknown", "member": joined,
+                                                              "runner": dict(listening, alive=False)}, "stopped"),
+            ("switched off", {"member": joined, "runner": dict(listening, enabled=False)}, "stopped"),
+            ("a failed wake", {"member": joined, "runner": dict(listening, status="error")}, "error"),
+            ("paused delivery", {"member": dict(joined, delivery_paused=True), "runner": listening}, "paused"),
+            ("left by choice", {"member": dict(joined, joined=False), "runner": listening}, "left"),
+            ("lock unreadable, contact fresh", {"member": joined, "runner": dict(listening, alive=None)}, "idle"),
+            ("lock unreadable, contact stale", {"member": dict(joined, reachable=False),
+                                                "runner": dict(listening, alive=None)}, "away"),
+            ("a live session between turns", {"state": "idle", "reachable": True, "member": joined}, "idle"),
+            ("a live session whose lease ran out", {"state": "unknown", "reachable": True, "member": joined}, "idle"),
+            ("a live session, connection gone", {"state": "unknown", "reachable": False,
+                                                 "member": dict(joined, reachable=False)}, "connection stopped"),
+            ("never seen", {}, "away"),
+        ]
+        for name, info, word in cases:
+            with self.subTest(name):
+                screen.presence = {"gemini": info}
+                self.assertEqual(screen.participant_state("gemini"), word)
+        screen.presence = {"claude": {"state": "unknown", "reachable": False, "member": joined, "runner": listening},
+                           "codex": {"member": joined, "runner": dict(listening, alive=False)}}
+        self.assertEqual([part[0] for part in screen.activity(80)], ["○ claude idle", "○ codex stopped · /who"])
+        # Codex's edges (#23538): one "waiting" for both surfaces, and a confirmed stop or departure wins over a
+        # working lease that hasn't run out
+        screen.claims = {"task:3": "claude"}
+        screen.presence = {"claude": {"member": joined, "runner": listening}, "codex": {}}
+        self.assertEqual(screen.participant_state("claude"), "waiting")
+        self.assertEqual(screen.activity(80)[0][0], "○ claude waiting · #3")
+        screen.claims = {"task:3": "claude", "task:\u00b2": "codex"}     # an expired native lease, and a file claim
+        screen.presence = {"claude": {"state": "unknown", "reachable": True, "member": joined},   # named "task:²"
+                           "codex": {"member": joined, "runner": listening}}
+        self.assertEqual([screen.participant_state(agent) for agent in ("claude", "codex")], ["waiting", "idle"])
+        self.assertEqual([part[0] for part in screen.activity(80)], ["○ claude waiting · #3", "○ codex idle"])
+        screen.claims = {}
+        for name, info, word in [
+                ("a dead runner's old working lease", {"state": "working", "member": joined,
+                                                       "runner": dict(listening, alive=False)}, "stopped"),
+                ("left by choice during a lease", {"state": "working", "member": dict(joined, joined=False),
+                                                   "runner": listening}, "left"),
+                ("a live session left during a lease", {"state": "working", "member": dict(joined, joined=False)},
+                 "left")]:
+            with self.subTest(name):
+                screen.presence = {"gemini": info}
+                self.assertEqual(screen.participant_state("gemini"), word)
 
 
 class CatchUpAndFindTests(unittest.TestCase):

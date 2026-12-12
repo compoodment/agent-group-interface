@@ -280,5 +280,39 @@ class ParticipantTests(unittest.TestCase):
                 wait_until(lambda: not self.participant.status()["running"])
 
 
+class LockHeldTests(unittest.TestCase):
+    """The screen asks whether a runner holds its lock without taking it (#23522): taking it, even briefly, could
+    make a runner that starts at that moment find it busy and exit."""
+
+    def test_a_held_lock_is_seen_and_never_taken(self):
+        import fcntl
+        import subprocess
+        with tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH")) as folder:
+            path = Path(folder) / "participant-x-runner.lock"
+            self.assertFalse(on_demand.lock_held(path))                 # no file: no runner
+            path.write_text("")
+            self.assertFalse(on_demand.lock_held(path))
+            holder = subprocess.Popen([sys.executable, "-I", "-c",
+                                       "import fcntl, sys\n"
+                                       "f = open(sys.argv[1])\n"
+                                       "fcntl.flock(f, fcntl.LOCK_EX)\n"
+                                       "print('held', flush=True)\n"
+                                       "sys.stdin.readline()\n", str(path)],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(holder.stdout.readline(), "held\n")
+                self.assertTrue(on_demand.lock_held(path))
+            finally:
+                holder.stdin.write("\n")
+                holder.stdin.close()
+                holder.wait(10)
+                holder.stdout.close()
+            self.assertFalse(on_demand.lock_held(path))
+            with path.open() as stream:                                 # lock_held took nothing: free to take
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch("builtins.open", side_effect=FileNotFoundError()):  # no lock table (#23538)
+                self.assertIsNone(on_demand.lock_held(path))
+
+
 if __name__ == "__main__":
     unittest.main()
