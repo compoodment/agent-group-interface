@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 
 # Only disposable tables live here. A full rebuild also discards board checkpoints.
-VERSION = 1
+VERSION = 2
 MAX_ID = (1 << 63) - 1
 
 
@@ -22,8 +22,18 @@ class Store:
         self.cache = self.root / ".index"
         self.path = self.cache / "journal.sqlite"
 
+    def _check_paths(self):
+        if self.cache.is_symlink() or any((self.cache / name).is_symlink()
+                for name in ("lock", "journal.sqlite", "journal.sqlite-wal", "journal.sqlite-shm", "journal.sqlite-journal")):
+            raise OSError("Unsafe journal index path")
+
+    def _stamp(self):
+        stat = self.path.stat()
+        return str((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)).encode()
+
     def discard(self):
         """Under the exclusive journal or index lock, with all SQLite handles closed."""
+        self._check_paths()
         for suffix in ("-shm", "-wal", "-journal", ""):
             self.path.with_name(self.path.name + suffix).unlink(missing_ok=True)
 
@@ -31,6 +41,7 @@ class Store:
     def read(self):
         """Hold this conversation's journal stable, including against a concurrent removal."""
         from agi.store import _file_lock
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with _file_lock(self.root / "lock", exclusive=False), self.indexed() as rows:
             yield rows
 
@@ -39,7 +50,14 @@ class Store:
         """Caller holds the journal lock. Serialize WAL writers, readers and checkpoints."""
         from agi.store import _file_lock, _parse_record
         self.cache.mkdir(mode=0o700, exist_ok=True)
-        with _file_lock(self.cache / "lock"):
+        self._check_paths()
+        with _file_lock(self.cache / "lock") as lock:
+            # SQLite-consistent edits can silently remove a retry token. Only reuse the
+            # exact file from our last clean close, including across process restarts.
+            stamp = lock.read(256)
+            if (not self.path.exists() or stamp != self._stamp()
+                    or any(self.cache.glob("journal.sqlite-*"))):
+                self.discard()
             for attempt in range(2):
                 with ExitStack() as stack:
                     try:
@@ -59,8 +77,13 @@ class Store:
                     else:
                         # Never catch an error from a caller here. In particular, never repeat a send.
                         yield rows
-                        return
+                        break
                 self.discard()
+            current = self._stamp()
+            if stamp != current:
+                lock.seek(0)
+                lock.write(current)
+                lock.truncate()
 
 
 class Journal:
@@ -83,6 +106,7 @@ class Journal:
                     modified INTEGER, changed INTEGER, offset INTEGER, lines INTEGER);
                 CREATE TABLE record(id INTEGER PRIMARY KEY, day TEXT, offset INTEGER, request TEXT, sender TEXT,
                     kind TEXT, folded BLOB);
+                CREATE INDEX by_sender ON record(sender);
                 CREATE UNIQUE INDEX receipt ON record(request) WHERE request IS NOT NULL;
                 CREATE TABLE meta(generation BLOB, last_id INTEGER, count INTEGER);
                 CREATE TABLE board(last_id INTEGER, payload BLOB, digest BLOB);
@@ -108,12 +132,13 @@ class Journal:
             self.latest, count = previous[1:]
             if self.db.execute("SELECT coalesce(max(id),0) FROM record").fetchone()[0] != self.latest:
                 raise InvalidIndex()
-            if sum(old[6] for old in prior.values()) != count:
+            if (sum(old[6] for old in prior.values()) != count
+                    or self.db.execute("SELECT count(*) FROM record").fetchone()[0] != count):
                 raise InvalidIndex()
         else:
             count = 0
         self.files = stamps
-        self.revision = (generation, tuple(stamps.items()))
+        self.revision = (self.chat, generation, tuple(stamps.items()))
         dirty = previous is None
         for day, stamp in stamps.items():
             old = prior.get(day)
@@ -158,7 +183,10 @@ class Journal:
         line = stream.readline()
         if not line.endswith(b"\n"):
             raise InvalidIndex()
-        row = self.parse(line, day)
+        try:
+            row = self.parse(line, day)
+        except ValueError as error:
+            raise InvalidIndex() from error
         if row["id"] != number:
             raise InvalidIndex()
         return row
@@ -192,6 +220,9 @@ class Journal:
             AND instr(folded,?)>0 ORDER BY id DESC LIMIT ?""",
             (last, sender, sender, query.casefold().encode(), min(MAX_ID, limit + 1)))
         found = [self._row(entry) for entry in rows]
+        if any(query.casefold() not in row["text"].casefold() or row["kind"] not in ("msg", "system")
+               or (sender is not None and row["sender"] != sender) for row in found):
+            raise InvalidIndex()
         return dict(messages=found[:limit], more=len(found) > limit)
 
     def summary(self, fold):

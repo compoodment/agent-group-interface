@@ -1225,7 +1225,7 @@ def _save_policy(policy, messages):
         _write_record('system', description + '.', 'system', messages)
     except OSError:
         pass  # The policy itself is already durable; the notice is auxiliary.
-    return _guard_state(_records())[0]
+    return _projection(_guard_state)[0]
 
 
 def set_policy(mode, *, limit=None, window_s=None, duration_s=None):
@@ -1702,7 +1702,7 @@ def handoff_ready(message, agent, *, now=None):
         return False
     now = time.time() if now is None else _reminder_time(now)
     with _locked():
-        summary = _summary(_records())
+        summary = _current_summary()
     created = message["todo_event"]["id"]
     item = summary["todos"].get(message["id"] if created is None else created)   # a new to-do takes its record's id
     return (item is not None and item["revision"] == message["id"]
@@ -2036,7 +2036,7 @@ def task_claim(task_id):
     todo.positive_id(task_id, "Task ID")
     key = f"task:{task_id}"
     with _locked():
-        summary = _summary(_records())
+        summary = _current_summary()
         owner = summary["claims"].get(key)
         if owner is None:
             return None
@@ -2162,12 +2162,20 @@ def leave_task(agent, msg_id):
     return _set_task_helper(agent, msg_id, "leave")
 
 
+def _projection(query):
+    """Use one board implementation on both the streaming and small journal paths."""
+    result = _indexed(query)
+    return query(_records()) if result is _UNAVAILABLE else result
+
+
+def _current_summary():
+    return _projection(_summary)
+
+
 def list_tasks():
     """Return tracked user requests and their most recent task outcomes."""
     with _locked():
-        messages = _records()
-        summary = _summary(messages)
-        return _task_rows(messages, summary)
+        return _projection(lambda rows: _task_rows(rows, _summary(rows)))
 
 
 def _task_rows(messages, summary):
@@ -2425,7 +2433,7 @@ def get_todo(todo_id):
     """Return one to-do, open or finished, with its items."""
     todo.positive_id(todo_id, "To-do ID")
     with _locked():
-        summary = _summary(_records())
+        summary = _current_summary()
         item = summary["todos"].get(todo_id)
         if item is None:
             raise ValueError(f"No to-do #{todo_id}")
@@ -2479,7 +2487,7 @@ def set_next_todo(actor, todo_id=None, *, owner=None, request_id=None):
 def list_todos(*, include_done=False):
     """Return open commitments in insertion order, optionally including resolved ones."""
     with _locked():
-        summary = _summary(_records())
+        summary = _current_summary()
         return _todo_rows(summary, include_done)
 
 
@@ -2493,7 +2501,7 @@ def open_task_checklist(task_id):
     """Return open checklist IDs for to-dos assigned to this request."""
     todo.positive_id(task_id, "Task ID")
     with _locked():
-        return _open_task_checklist(_summary(_records())["todos"], task_id)
+        return _open_task_checklist(_current_summary()["todos"], task_id)
 
 
 def _open_task_checklist(items, task_id):
@@ -2597,7 +2605,7 @@ def pause_todos(reason, *, project=None, lane=None, todo_ids=()):
 def held_todos():
     """{to-do id: hold reason} for open to-dos an active project or lane hold covers, by the watcher's own rule."""
     with _locked():
-        summary = _summary(_records())
+        summary = _current_summary()
         held = {}
         for record in summary["todo_pauses"].values():
             for item in summary["todos"].values():
@@ -2609,7 +2617,7 @@ def held_todos():
 def list_todo_pauses():
     """List active holds by journal ID."""
     with _locked():
-        return [_hold_row(record) for record in _summary(_records())["todo_pauses"].values()]
+        return [_hold_row(record) for record in _current_summary()["todo_pauses"].values()]
 
 
 def resume_todos(pause_id):
@@ -2668,7 +2676,7 @@ def item_history(kind, item_id, *, limit=20, before_id=None):
 def list_decisions():
     """Return marked questions with the latest explicit answer to each choice."""
     with _locked():
-        rows = _summary(_records())["decisions"].values()
+        rows = _current_summary()["decisions"].values()
         return [dict(row, choices=list(row["choices"]),
                      selections={number: dict(pick) for number, pick in row["selections"].items()}) for row in rows]
 
@@ -2971,7 +2979,7 @@ def lint_todos(owner=None):
     if owner is not None:
         _agent(owner)
     with _locked():
-        summary = _summary(_records())
+        summary = _current_summary()
         return [todo.public_item(item, summary["next_todos"], summary["todos"])
                 for item in _unassigned_todos(summary, AGENTS if owner is None else (owner,))]
 
@@ -3286,7 +3294,7 @@ def dispatch_gate_reminders():
 def dispatch_todo_answers():
     """Ask the owner to check a user answer against an open to-do."""
     with _locked():
-        if not _summary(_records())["todo_answers"]:
+        if not _current_summary()["todo_answers"]:
             return []
     with _locked(exclusive=True):
         _repair_tails()
@@ -3643,12 +3651,12 @@ def get_presence():
 
 def guard_status():
     with _locked():
-        return _guard_state(_records())[0]
+        return _projection(_guard_state)[0]
 
 
 def active_claims():
     with _locked():
-        return _claims(_records())
+        return _projection(_claims)
 
 
 class WindowBoard(NamedTuple):
@@ -3657,24 +3665,34 @@ class WindowBoard(NamedTuple):
     todos: list
 
 
-def window_status(previous_board=None):
-    """Read guard, claims, latest id and the window board under one store lock.
+class _BoardRevision(NamedTuple):
+    signature: tuple
+    claims: dict
+    guard: dict
 
-    The caller can keep the read-only board and pass it back on the next read.
-    Its revision follows the parsed record cache, including same-id removals.
-    """
-    def project(messages, revision):
-        summary = _summary(messages)
+
+def window_status(previous_board=None):
+    """Reuse the read-only board, but always reevaluate the current policy and time window."""
+    def project(messages):
+        revision = _record_revision
         board = previous_board
-        if board is None or board.revision != revision:
+        if isinstance(messages, Journal):
+            old = board.revision if board is not None else None
+            signature = (messages.revision, tuple(AGENTS))
+            if isinstance(old, _BoardRevision) and old.signature == signature:
+                guard = _guard_state(messages, summary=old.guard)[0]
+                return guard, dict(old.claims), messages.latest, board
+            summary = _summary(messages)
+            guard_fields = {key: summary[key] for key in ("streak", "times", "rate_notices")}
+            revision = _BoardRevision(signature, summary["claims"], guard_fields)
+        else:
+            summary = _summary(messages)
+        if board is None or board.revision is not revision:
             board = WindowBoard(revision, _task_rows(messages, summary), _todo_rows(summary, True))
         return _guard_state(messages, summary=summary)[0], dict(summary["claims"]), _latest(messages), board
 
     with _locked():
-        result = _indexed(lambda rows: project(rows, rows.revision))
-        if result is not _UNAVAILABLE:
-            return result
-        return project(_records(), _record_revision)
+        return _projection(project)
 
 
 def _agent(agent):
