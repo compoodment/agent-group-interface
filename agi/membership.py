@@ -61,6 +61,21 @@ def _validate(data, profiles):
     return data["agents"]
 
 
+def bound_agent(provider, session):
+    """The participant this exact provider session is bound to (selected or pending), or None.
+
+    Unlike resolve_agent, never falls back to the provider's default name: a hook running in every session of a
+    provider uses this to act only for sessions that belong to the room (T23790).
+    """
+    session = _session(session)
+    entries = _read()
+    matches = [agent for agent, profile in store.agent_profiles().items() if profile["provider"] == provider
+               and session in (entries.get(agent, EMPTY)["session"], entries.get(agent, EMPTY)["pending"])]
+    if len(matches) > 1:
+        raise ValueError(f"This {provider} session is bound to more than one participant.")
+    return matches[0] if matches else None
+
+
 def resolve_agent(provider, session):
     """Resolve one native provider session to its saved participant identity.
 
@@ -68,18 +83,12 @@ def resolve_agent(provider, session):
     delivery still needs confirmation. With multiple names for a provider,
     each process must match a selected or pending saved binding.
     """
-    session = _session(session)
-    profiles = store.agent_profiles()
-    candidates = [agent for agent, profile in profiles.items() if profile["provider"] == provider]
+    candidates = [agent for agent, profile in store.agent_profiles().items() if profile["provider"] == provider]
     if not candidates:
         raise ValueError(f"No participant is registered for the {provider} provider.")
-    entries = _read()
-    matches = [agent for agent in candidates
-               if session in (entries.get(agent, EMPTY)["session"], entries.get(agent, EMPTY)["pending"])]
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        raise ValueError(f"This {provider} session is bound to more than one participant.")
+    bound = bound_agent(provider, session)
+    if bound is not None:
+        return bound
     if provider in ("claude", "codex") and candidates == [provider]:
         return provider
     raise ValueError(f"There is no saved {provider} session binding for this session.")

@@ -362,6 +362,9 @@ def _parser():
     bind.add_argument("agent", choices=store.AGENTS)
     bind.add_argument("session", help="Exact session ID of the conversation")
     bind.add_argument("--workspace", help="Project directory to reopen for this session at login")
+    which = actions.add_parser("resolve", help="Print the participant a native session is bound to, or null")
+    which.add_argument("provider", choices=("claude", "codex"))
+    which.add_argument("session", help="Exact session ID of the conversation")
     create = actions.add_parser("acp-new", help="Create an ACP session without a prompt or watcher")
     create.add_argument("agent", choices=store.AGENTS)
     create.add_argument("--workspace", required=True)
@@ -504,6 +507,9 @@ def main(argv=None):
             elif args.action == "bind":
                 from agi import membership
                 value = membership.bind(args.agent, args.session, workspace=args.workspace)
+            elif args.action == "resolve":
+                from agi import membership
+                value = {"agent": membership.bound_agent(args.provider, args.session)}
             elif args.action == "acp-new":
                 from agi import acp
                 value = acp.new_session(args.workspace, args.agent, executable=args.executable, timeout=args.timeout)

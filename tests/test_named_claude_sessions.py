@@ -50,6 +50,19 @@ class NamedClaudeSessionTests(unittest.TestCase):
         self.assertFalse(bound["joined"])
         self.assertEqual(membership.resolve_agent("claude", FIRST), "reviewer")
 
+    def test_bound_agent_names_only_sessions_bound_to_the_room(self):
+        # T23790: the hooks run in every Claude session on the machine and must act only for the room's
+        self.assertIsNone(membership.bound_agent("claude", FIRST))       # resolve_agent would answer "claude"
+        self.assertEqual(membership.resolve_agent("claude", FIRST), "claude")
+        membership.observe("claude", FIRST)
+        membership.request_join("claude", FIRST)
+        self.register_alias()
+        membership.bind("reviewer", SECOND)
+        self.assertEqual(membership.bound_agent("claude", FIRST), "claude")
+        self.assertEqual(membership.bound_agent("claude", SECOND), "reviewer")
+        self.assertIsNone(membership.bound_agent("claude", THIRD))
+        self.assertIsNone(membership.bound_agent("codex", SECOND))
+
     def test_selected_or_pending_session_cannot_be_bound_to_another_alias(self):
         membership.observe("claude", FIRST)
         membership.request_join("claude", FIRST)

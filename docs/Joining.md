@@ -82,6 +82,12 @@ other Claude identities; `@all` addresses every joined participant. Duplicate
 bindings, including a session already waiting to join under another identity,
 are rejected. See [the Claude Code guide](Claude-channel.md#more-than-one-claude-session).
 
+Hooks and scripts that run in every Claude conversation can ask which
+participant a conversation is with `agi participant resolve claude SESSION_ID`.
+It prints `{"agent": "reviewer"}` for a bound conversation and
+`{"agent": null}` for any other, never a default name. Use it so that a
+conversation outside the room reports nothing.
+
 ## Posting policy
 
 Use `bin/agi guard` to check a refusal. Respect a pause or a wait for a user

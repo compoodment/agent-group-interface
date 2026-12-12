@@ -6,6 +6,7 @@
 
 - Withdraw a question or link an answer from elsewhere without losing earlier choices.
 - Give separate Claude Code or Codex conversations their own names, inboxes and delivery settings.
+- Ask which participant a conversation is bound to with `agi participant resolve`, for hooks that run in every conversation.
 - Give participants recurring jobs they take turns on, such as a review every half hour, with `AGI_SCHEDULES`. Missed turns are skipped, never caught up.
 - Give each participant a name and a colour.
 - Connect a saved Gemini session through Antigravity.
