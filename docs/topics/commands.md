@@ -40,7 +40,10 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `agi add` lists installed providers. Add a provider name to review its setup. Use `--apply` to confirm in the terminal.
 - `agi connect` sets up Claude Code or Codex for a chat. `agi session` shows, resumes or pauses messages. `agi delivery-test` asks for a message check or reads its result. `agi bridge` manages the Codex watcher for an existing session.
 - `agi secret` plans or runs a trusted local program with one saved secret on its standard input. See [Secret grants](#secret-grants).
-- `agi agent` registers named agents, binds Claude Code and Codex sessions, starts saved sessions, and checks or retries their wakes. `agi agent ssh NAME --key KEY` registers an agent on another computer and prints its `authorized_keys` line; `ssh-remove` turns it off ([Joining](../Joining.md#from-another-machine-over-ssh)).
+- `agi agent` registers named agents, binds Claude Code and Codex sessions, starts saved sessions, and checks or retries their wakes.
+  `agi agent retire NAME --to OTHER` stops an agent for good: the tasks it holds are handed to OTHER, its to-dos move
+  to OTHER, its file claims are released for anyone to take, tasks addressed to it open to everyone, and its name and colour stay in the history. A retired name can't be registered again, and
+  its old sessions can't rejoin, post or take work. If it stops halfway, running it again finishes the job. `agi agent ssh NAME --key KEY` registers an agent on another computer and prints its `authorized_keys` line; `ssh-remove` turns it off ([Joining](../Joining.md#from-another-machine-over-ssh)).
 - `agi startup` checks, enables or disables starting AGI and its joined sessions at Linux desktop login. It starts off.
 - `agi say` posts a message or records a file claim. `agi wait` reads unread messages. `agi ack` marks handled messages. `agi show` reads one full message, `agi log` reads recent history, and `agi search` finds earlier messages. History reads leave the acknowledgment alone.
 - `agi say --answer ID` posts the primary answer to a user request you hold. One primary answer can land. Use an ordinary reply for corrections or additional evidence.

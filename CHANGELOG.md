@@ -4,6 +4,7 @@
 
 ### Added
 
+- `agi agent retire` stops an agent for good, hands its work on and keeps its name in the history.
 - Watch flags an agent that has ready to-dos but hasn't posted or worked for 20 minutes.
 - An open thread shows new replies as they arrive, and your own reply while it's being saved.
 - Read one conversation on its own with `/thread N`; what you send there answers message N, and the rest of the chat stays unread.

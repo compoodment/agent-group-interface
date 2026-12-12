@@ -383,6 +383,10 @@ def _parser():
                      help="relay: its own messages only (default); all: all chat tools")
     ssh.add_argument("--label")
     ssh.add_argument("--colour", default="cyan")
+    retire = actions.add_parser("retire", help="Stop an agent for good: its work moves on, its name stays in the history")
+    retire.add_argument("agent", choices=store.AGENTS)
+    retire.add_argument("--to", choices=store.AGENTS,
+                        help="Who takes the tasks it holds and its to-dos; its file claims are released")
     ssh_remove = actions.add_parser("ssh-remove", help="Remove an agent's SSH key to stop new connections")
     ssh_remove.add_argument("agent")
     access = actions.add_parser("access", help="Choose what an agent can do here starting next turn")
@@ -545,6 +549,9 @@ def main(argv=None):
                 from agi import ssh_agents
                 value = ssh_agents.register(args.agent, args.key, scope=args.scope, label=args.label,
                                                   colour=args.colour)
+            elif args.action == "retire":
+                from agi import retire
+                value = retire.retire(args.agent, args.to)
             elif args.action == "ssh-remove":
                 from agi import ssh_agents
                 ssh_agents.remove(args.agent)

@@ -52,6 +52,7 @@ USER_ALIASES = tuple(dict.fromkeys((USER, "you", "all", *(
 ))))
 ADMIN = "admin"
 AGENTS = ()
+RETIRED = frozenset()   # registered IDs kept for history only (T22848.1)
 GUARDED_SENDERS = (*AGENTS, ADMIN)
 SENDERS = (USER, "system", *GUARDED_SENDERS)
 KINDS = ("msg", "claim", "release", "system")
@@ -95,8 +96,9 @@ _summary_cache = None
 
 
 def _refresh_agents():
-    global AGENTS, GUARDED_SENDERS, SENDERS, _SHARED_HEADER_VALUES, _record_revision, _summary_cache
+    global AGENTS, RETIRED, GUARDED_SENDERS, SENDERS, _SHARED_HEADER_VALUES, _record_revision, _summary_cache
     names = tuple(agent_registry.load(DATA_DIR))
+    RETIRED = agent_registry.retired_ids()
     if names != AGENTS:
         AGENTS = names
         GUARDED_SENDERS = (*names, ADMIN)
@@ -139,6 +141,8 @@ def configure_agent(agent, label, colour, *, provider=None):
         except FileNotFoundError:
             saved = {}
         existing = saved.get(agent, {"provider": "on-demand"})
+        if existing.get("retired"):
+            raise ValueError(f"{agent} is retired. Choose a new agent ID.")
         selected_provider = existing["provider"] if provider is None else provider
         if provider is not None and provider != existing["provider"] and agent in saved:
             raise ValueError(f"Agent {agent} already has a provider. Choose a new agent ID.")
@@ -150,6 +154,13 @@ def configure_agent(agent, label, colour, *, provider=None):
         _atomic_json(path, profiles)
         _refresh_agents()
         return agent_profiles()[agent]
+
+
+def active_agent(agent):
+    """Refuse a retired ID for anything new: work, a session, delivery, a post (T22848.1)."""
+    _refresh_agents()
+    if agent in RETIRED:
+        raise ValueError(f"{agent} is retired. It keeps its history but takes no new work.")
 
 
 class GuardBlocked(Exception):
@@ -1830,6 +1841,9 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         until_done = _until_done_project(until_done)
 
     def prepare(messages, doing=doing, until_done=until_done):
+        # a retired agent's old session can't post or take work: checked under the lock (Codex, #24814, #24842)
+        if kind in ("msg", "claim") and sender in RETIRED:
+            raise ValueError(f"{sender} is retired. It keeps its history but takes no new work.")
         # Resolve all indexed reads, including hints, before committing anything.
         if seen_through is not None and seen_through > _latest(messages):
             raise ValueError("Seen-through ID is beyond the latest message")
@@ -1883,6 +1897,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 target = routes.reply_target(source)
                 if target is not None and target["sender"] in AGENTS:
                     assigned.add(target["sender"])
+            assigned -= RETIRED             # work addressed to a retired agent is open to the others
             if len(assigned) == 1 and sender not in assigned:
                 raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}. "
                                     "Join as a helper once it is claimed, or ask for a handoff.")
@@ -2051,6 +2066,8 @@ def _release_task(agent, msg_id, *, evidence, done=False, note=None, handoff_to=
     key = f"task:{msg_id}"
     with _locked(exclusive=True):
         _agent(agent)
+        if handoff_to in RETIRED:
+            raise ValueError(f"{handoff_to} is retired. Hand it to an active agent.")
         if handoff_to is not None and (handoff_to not in AGENTS or handoff_to == agent or done):
             raise ValueError("A named handoff must release the request to the other agent")
         _repair_tails()
@@ -2217,6 +2234,9 @@ def _write_todo(actor, item_id, revision, changes, request_id):
     with _locked(exclusive=True):
         if actor not in todo.agents():
             raise ValueError("To-do actor must be a registered agent or the user")
+        for field in ("owner", "next_actor"):   # never fresh work for a retired agent, checked under the lock
+            if changes.get(field) in RETIRED:   # (T22848.1; Codex, #24842)
+                raise ValueError(f"{changes[field]} is retired. It keeps its history but takes no new work.")
         if not name_only and not implicit_item_revision:
             todo.validate_event(event)
         _repair_tails()
@@ -3687,6 +3707,100 @@ def get_presence():
 def guard_status():
     with _locked():
         return _projection(_guard_state)[0]
+
+
+def begin_retirement(agent, to, intent_path, new_id):
+    """Preflight, durable intent and retired mark in one locked step, so no work can reach `agent` between reading
+    what it holds and marking it (Codex, #24842). Returns the intent. A retry reuses the saved intent; one saved
+    with no destination takes one now if work has appeared."""
+    with _locked(exclusive=True):
+        _agent(agent)
+        try:
+            intent = json.loads(intent_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            intent = None
+        if intent is not None and (not isinstance(intent, dict) or intent.get("agent") != agent
+                                   or not isinstance(intent.get("id"), str)):
+            raise ValueError(f"{agent}'s retirement record is damaged. Remove {intent_path} and retry.")
+        if intent is None and agent in RETIRED:
+            return None                     # finished already, perhaps by another run just now (Codex, #24849)
+        pending = [other.stem for other in intent_path.parent.glob("*.json")
+                   if other != intent_path and _intent_names(other, agent)]
+        if pending:                         # it is still the destination of another agent's retirement
+            raise ValueError(f"{agent} is taking over {', '.join(sorted(pending))}'s work. Finish that first: "
+                             f"agi agent retire {sorted(pending)[0]}.")
+        saved_to = intent.get("to") if intent else None
+        if saved_to is not None and to is not None and to != saved_to:
+            raise ValueError(f"{agent}'s retirement already hands its work to {saved_to}. Run it again with "
+                             f"--to {saved_to}.")
+        to = saved_to if saved_to is not None else to
+        if to is not None:
+            _agent(to)
+            if to == agent:
+                raise ValueError("Hand the work to another agent, not the one being retired.")
+            if to in RETIRED:
+                raise ValueError(f"{to} is retired. Hand the work to an active agent.")
+        work = _work_of(agent, _current_summary())
+        busy = any(work.values())
+        if busy and to is None:
+            raise ValueError(f"{agent} still has work: {work_listing(work)}. Choose who takes it with --to.")
+        if intent is None or intent.get("to") != to:
+            earlier = intent or {}
+            intent = dict(agent=agent, to=to, id=earlier.get("id") or new_id,
+                          after=earlier.get("after", _latest(_records())),
+                          work=work_listing(work) if busy else earlier.get("work", ""))
+            intent_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_json(intent_path, intent)
+        path = DATA_DIR / "agents.json"
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if not saved[agent].get("retired"):
+            saved[agent] = dict(saved[agent], retired=True)
+            agent_registry.validate(saved)
+            _atomic_json(path, saved)
+            _refresh_agents()
+        return intent
+
+
+def _intent_names(path, agent):
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("to") == agent
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def work_listing(work):
+    parts = [f"#{n}" for n in work["tasks"]] + [f"#{n} (handed to it)" for n in work["handed"]]
+    parts += [f"T{item['id']}" for item in work["todos"]] + work["files"]
+    return ", ".join(parts)
+
+
+def post_system_once(text, after_id):
+    """Post a system line unless the same one is already in the log after `after_id`, in one locked step, so two
+    retries running at once can't both post it."""
+    with _locked(exclusive=True):
+        _repair_tails()
+        messages = _records()
+        if any(m["sender"] == "system" and m["text"] == text and m["id"] > after_id for m in messages):
+            return None
+        return _write_record("system", text, "system", messages)
+
+
+def _work_of(agent, summary):
+    claims = summary["claims"]
+    tasks = sorted(int(key[5:]) for key, holder in claims.items() if holder == agent and key.startswith("task:"))
+    files = sorted(key for key, holder in claims.items() if holder == agent and not key.startswith("task:"))
+    handed = sorted(int(key[5:]) for key, event in summary["tasks"].items()
+                    if event.get("kind") == "release" and event.get("handoff_to") == agent
+                    and not event.get("done") and key not in claims)
+    todos = [item for item in _todo_rows(summary, False) if agent in (item["owner"], item.get("next_actor"))]
+    return dict(tasks=tasks, files=files, handed=handed, todos=todos)
+
+
+def work_of(agent):
+    """What `agent` still holds, read in one look: task claims, file claims, tasks handed to it and not yet taken,
+    and open to-dos it owns or acts next on (T22848.1; Codex, #24814)."""
+    with _locked():
+        return _work_of(agent, _current_summary())
 
 
 def active_claims():

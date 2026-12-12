@@ -26,8 +26,11 @@ def validate(value):
     for agent, profile in value.items():
         if not valid_id(agent):
             raise ValueError("Invalid AGI agent ID")
-        if not isinstance(profile, dict) or set(profile) != {"label", "colour", "provider"}:
+        if (not isinstance(profile, dict) or not {"label", "colour", "provider"} <= set(profile)
+                or not set(profile) <= {"label", "colour", "provider", "retired"}):
             raise ValueError(f"Agent {agent} needs a label, colour and provider")
+        if profile.get("retired", True) is not True:
+            raise ValueError(f"Agent {agent}'s retired mark must be true when present")
         label = profile["label"]
         if not isinstance(label, str) or not label.strip() or len(label) > 40 or not label.isprintable():
             raise ValueError(f"Invalid display label for {agent}")
@@ -72,4 +75,11 @@ def load(data_dir):
 
 
 def ids():
+    """Every registered ID, retired ones included: history and lookups keep them (T22848.1)."""
     return tuple(_cached[2] if _cached is not None else ())
+
+
+def retired_ids():
+    """IDs kept only for history: they take no new work, delivery or session (T22848.1; Codex, #24814)."""
+    return frozenset(agent for agent, profile in (_cached[2] if _cached is not None else {}).items()
+                     if profile.get("retired"))

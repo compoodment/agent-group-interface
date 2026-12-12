@@ -304,6 +304,7 @@ def _request_join(agent, session, *, workspace=None):
     with store._locked(exclusive=True):
         agents = _read()
         profiles = store.agent_profiles()
+        store.active_agent(agent)            # checked inside the lock, after the registry refresh (Codex, #24814)
         provider = profiles[agent]["provider"]
         if provider in ("codex", "claude"):
             # A binding may have changed since the process checked its endpoint.
@@ -340,6 +341,7 @@ def bind(agent, session, *, workspace=None, replace=True):
     session = _session(session, agent=agent)
     with store._locked(exclusive=True):
         profiles = store.agent_profiles()
+        store.active_agent(agent)
         provider = profiles[agent]["provider"]
         if provider == "codex":
             from agi.codex_client import session_id
@@ -370,6 +372,7 @@ def resume(agent, session=None):
 def _resume(agent, session=None, *, expected_session=None):
     store._agent(agent)
     with store._locked(exclusive=True):
+        store.active_agent(agent)
         agents = _read()
         entry = agents.get(agent, EMPTY)
         previous = _status(agent, entry)
@@ -413,7 +416,8 @@ def can_deliver(agent, session, *, revision=None):
     store._agent(agent)
     _session(session, agent=agent)
     entry = _read().get(agent, EMPTY)
-    return (entry["joined"] and entry["session"] == session
+    store._refresh_agents()
+    return (agent not in store.RETIRED and entry["joined"] and entry["session"] == session
             and (revision is None or entry["revision"] == revision))
 
 
