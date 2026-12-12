@@ -25,6 +25,11 @@ class WatchTests(unittest.TestCase):
         self.addCleanup(importlib.reload, store)
         self.addCleanup(environment.stop)
         importlib.reload(store)
+        # these tests make ready to-dos for agents that never post; only the idle test looks at that finding
+        working = patch.object(store, "get_presence", return_value={a: {"state": "working"} for a in
+                                                                    ("claude", "codex", "reviewer")})
+        working.start()
+        self.addCleanup(working.stop)
 
     def keys(self, found):
         return sorted(problem["key"] for problem in found)
@@ -123,6 +128,41 @@ class WatchTests(unittest.TestCase):
         store.append_message("codex", "Watch: T overdue", reply_to=turn["id"])   # the answer to its Watch
         again = watch.since_last("codex")
         self.assertEqual((again["new"], again["still"]), ([], 1))
+
+    def test_an_agent_quiet_for_20_minutes_with_ready_work_is_flagged(self):
+        # the user, waking to a quiet chat (#24795): the gap should be the Watch's to catch, not theirs
+        from unittest.mock import patch
+        source = store.append_message("user", "Please fix the thing")
+        ready = store.add_todo("claude", source["id"], "AGI", "Ready", "claude", "do it", next_actor="claude")
+        store.add_todo("claude", source["id"], "AGI", "Later", "codex", "do it", next_actor="codex",
+                       due_at=time.time() + 86400)               # a dated one isn't ready yet
+        store.append_message("claude", "Landed it")
+        later = time.time() + 25 * 60
+        with patch.object(store, "get_presence", return_value={}):
+            found = {p["key"]: p for p in watch.problems(now=later)}
+            soon = watch.problems(now=time.time() + 5 * 60)
+        idle = [p for p in found.values() if p["key"].startswith("idle:claude:")]
+        self.assertEqual(len(idle), 1)
+        self.assertIn(f"T{ready['id']}", idle[0]["text"])
+        self.assertFalse([p for p in found.values() if p["key"].startswith("idle:codex:")])
+        self.assertFalse([p for p in soon if p["key"].startswith("idle:")])   # five minutes is no gap
+        with patch.object(store, "get_presence", return_value={"claude": {"state": "working"}}):
+            self.assertFalse([p for p in watch.problems(now=later) if p["key"].startswith("idle:claude:")])
+        from agi import membership
+        with patch.object(store, "get_presence", return_value={}), \
+                patch.object(membership, "delivery_paused", return_value=True):   # paused by you (Gemini, #24796)
+            self.assertFalse([p for p in watch.problems(now=later) if p["key"].startswith("idle:claude:")])
+
+    def test_an_agent_with_no_recent_post_counts_from_its_newest_ready_todo(self):
+        # Gemini, #24800: no post in the window read as quiet since 1970, flagged at once with a 56-year figure
+        from unittest.mock import patch
+        source = store.append_message("user", "Please fix the thing")
+        store.add_todo("codex", source["id"], "AGI", "Fresh", "codex", "do it", next_actor="codex")
+        with patch.object(store, "get_presence", return_value={}):
+            self.assertFalse([p for p in watch.problems(now=time.time() + 60) if p["key"].startswith("idle:codex:")])
+            late = [p for p in watch.problems(now=time.time() + 25 * 60) if p["key"].startswith("idle:codex:")]
+        self.assertEqual(len(late), 1)
+        self.assertRegex(late[0]["text"], r"for 2[0-9] min")
 
     def test_only_whats_new_since_the_callers_own_last_look(self):
         source = store.append_message("user", "Please fix the thing")

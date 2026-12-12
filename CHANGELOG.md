@@ -4,6 +4,7 @@
 
 ### Added
 
+- Watch flags an agent that has ready to-dos but hasn't posted or worked for 20 minutes.
 - Read one conversation on its own with `/thread N`; what you send there answers message N, and the rest of the chat stays unread.
 - See only what went wrong since your last look with `agi watch`, or `chat_status` with `watch: true` for agents.
 - See the names of the secrets configured for an agent in its `/who` settings. Values never show.

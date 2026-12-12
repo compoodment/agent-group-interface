@@ -52,7 +52,8 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
   agent's previous watch: an agent in error or not running, a claim whose holder hasn't posted for two hours, an
   overdue to-do, one waiting on an agent that hasn't moved for a day (not one dated later or waiting on
   another), a check running over half an hour, or a long-running process still on older code than the checkout
-  (landed but not live). It also counts the problems already seen and those solved. Problems it returns count
+  (landed but not live), or an agent with ready to-dos that hasn't posted or worked for 20 minutes (unless
+  you paused its messages). It also counts the problems already seen and those solved. Problems it returns count
   as seen only once that agent has answered afterwards (a reply to its own scheduled turn, if it has any; any
   message otherwise), so a watch turn that ends early gets them again. A scheduled turn older than the last 2,000
   messages no longer counts, so then any message confirms.

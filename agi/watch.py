@@ -11,6 +11,7 @@ QUIET_CLAIM = 2 * 3600          # a claim with no post from its holder for this 
 STALE_TODO = 24 * 3600          # a to-do untouched for this long while it waits on an agent
 RECENT = 2000                   # how many recent messages to read for the holders' last posts
 LONG_CHECK = 30 * 60            # a check or merge still running after this long
+IDLE_WITH_WORK = 20 * 60        # an agent with ready to-dos that has neither posted nor worked for this long
 
 
 def _seconds(stamp):
@@ -48,16 +49,39 @@ def problems(now=None):
             if member.get("joined") and not member.get("reachable") and agent in holding:
                 found.append(dict(key=f"agent:{agent}:silent", owner=agent,
                                   text=f"{agent} holds a request but AGI has no live contact with it"))
-    last_post = {}
+    last_post, last_post_id = {}, {}
     for message in store.read_messages(max(0, store.last_id() - RECENT)):
         if message.get("kind") == "msg":
             last_post[message["sender"]] = _seconds(message.get("ts")) or 0
+            last_post_id[message["sender"]] = message["id"]
+    todos = store.list_todos()
+    # idle with ready work (the user, waking to a quiet chat): someone has to notice before the user does
+    try:
+        presence = store.get_presence()
+    except (OSError, ValueError):
+        presence = {}
+    for agent in profiles:
+        ready = [item for item in todos if item.get("next_actor") == agent and not item.get("wait_for")
+                 and not (item.get("due_at") and item["due_at"] > now)]
+        # quiet since its last post, or, with none in the recent window, since its newest ready to-do last changed:
+        # never since 1970 (Gemini, #24800)
+        since = last_post.get(agent) or max((_seconds(item.get("updated_at")) or 0 for item in ready), default=0)
+        quiet = now - since if since else 0
+        try:
+            paused = membership.delivery_paused(agent)   # you paused its messages: not neglect (Gemini, #24796)
+        except (OSError, ValueError):
+            paused = False
+        if (ready and quiet > IDLE_WITH_WORK and not paused
+                and (presence.get(agent) or {}).get("state") != "working"):
+            found.append(dict(key=f"idle:{agent}:{last_post_id.get(agent, 0)}", owner=agent,
+                              text=f"{agent} has {len(ready)} ready to-do{'s' if len(ready) != 1 else ''} "
+                                   f"(T{ready[0]['id']} first) and hasn't posted or worked for {int(quiet // 60)} min"))
     for task in claimed:
         since = max(last_post.get(task["owner"], 0), _seconds(task.get("event_ts")) or 0)
         if since and now - since > QUIET_CLAIM:
             found.append(dict(key=f"claim:{task['id']}", owner=task["owner"],
                               text=f"#{task['id']} held by {task['owner']} with no post for {int((now - since) // 3600)}h"))
-    for item in store.list_todos():
+    for item in todos:
         actor = item.get("next_actor")
         if item.get("due_at") and item["due_at"] < now:
             found.append(dict(key=f"todo:{item['id']}:overdue", owner=item["owner"],
