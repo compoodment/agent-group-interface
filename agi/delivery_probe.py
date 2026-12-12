@@ -49,8 +49,16 @@ def _state(record, now, agent="claude"):
     return dict(record, state=label)
 
 
-def status(agent="claude"):
+def _provider(agent):
+    store._agent(agent)
     provider = store.agent_profiles()[agent]["provider"]
+    if provider == "ssh":
+        raise ValueError(f"{agent} uses SSH. Delivery tests are unavailable for SSH participants.")
+    return provider
+
+
+def status(agent="claude"):
+    provider = _provider(agent)
     if provider == "on-demand":
         from agi.on_demand import Participant
         return Participant(agent).delivery_status()
@@ -67,8 +75,7 @@ def pending_for(session, agent="claude"):
 
 def request(agent="claude", *, expected=None):
     """Queue a ping only when a person asks to test the selected live session."""
-    store._agent(agent)
-    provider = store.agent_profiles()[agent]["provider"]
+    provider = _provider(agent)
     if provider == "on-demand":
         from agi.on_demand import Participant
         return Participant(agent).request_test(expected)

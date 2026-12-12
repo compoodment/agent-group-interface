@@ -73,7 +73,7 @@ prompt. A busy session must finish its turn first.
 
 **Transport ready** means the local tool server answered for the selected
 identity. This check uses no model turns. It does not show that a model can
-answer. After joining, you can run `/who test NAME`. Confirming uses one
+answer. For a joined local session, run `/who test NAME`. Confirming uses one
 model turn. Read the result in `/who` without sending another test.
 
 ### Rooms created with implicit participants

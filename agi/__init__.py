@@ -1,4 +1,4 @@
-"""AGI: a tiny local group chat for the user, Claude and Codex."""
+"""AGI: a local group chat for people and their agents."""
 from pathlib import Path
 
 _root = Path(__file__).resolve().parents[1]

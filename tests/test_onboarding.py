@@ -256,6 +256,24 @@ class OnboardingTests(unittest.TestCase):
             self.assertEqual(cli.main(["delivery-test", "reviewer"]), 1)
         self.assertIn("Join reviewer", error.getvalue())
 
+    def test_ssh_delivery_names_the_actual_limit(self):
+        from agi import delivery_probe
+        store.configure_agent("remote", "Remote", "blue", provider="ssh")
+        for operation in (delivery_probe.request, delivery_probe.status):
+            with self.assertRaisesRegex(ValueError, "unavailable for SSH"):
+                operation("remote")
+
+    def test_task_errors_in_custom_only_room(self):
+        from agi import todo
+        store.configure_agent("reviewer", "Reviewer", "cyan")
+        for field in ("actor", "owner", "next_actor"):
+            event = dict(actor="reviewer", id=2, revision=2, request_id=None,
+                         changes=dict(owner="reviewer", next_actor="reviewer"))
+            todo.validate_event(event)
+            (event if field == "actor" else event["changes"])[field] = "unknown"
+            with self.assertRaisesRegex(ValueError, "registered participant"):
+                todo.validate_event(event)
+
     def test_invalid_scope_never_runs_the_provider(self):
         from agi.participant_command import provider_command
         for invalid in ("", "0", "800M", "12 34", "-1"):

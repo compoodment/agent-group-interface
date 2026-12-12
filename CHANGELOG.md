@@ -4,7 +4,7 @@
 
 ### Added
 
-- Check delivery for any joined participant with `/who test NAME`. AGI asks before using a model turn.
+- Check delivery for any joined local participant with `/who test NAME`. AGI asks before using a model turn.
 - Sign in to a configured provider from `/add` and check for a saved sign-in without sending a model request.
 - Check what an agent can really do under its access preset with `agi participant access NAME --check`, one turn in an empty folder.
 - Choose dark or light colours, or follow your terminal, and turn the side panel off in /settings.

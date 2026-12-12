@@ -148,7 +148,7 @@ def validate_event(event, *, historical=False):
     if not isinstance(event, dict) or set(event) != {"actor", "id", "revision", "changes", "request_id"}:
         raise ValueError("Invalid to-do event fields")
     if not _validate_participant(event["actor"], historical):
-        raise ValueError("To-do actor must be user, claude or codex")
+        raise ValueError("To-do actor must be user or a registered participant")
     validate_request_id(event["request_id"])
     changes = event["changes"]
     if not isinstance(changes, dict) or not changes:
@@ -184,9 +184,9 @@ def validate_event(event, *, historical=False):
             if not isinstance(value, str) or not value.strip() or len(value) > TEXT_LIMITS[field]:
                 raise ValueError(f"{field} must contain 1–{TEXT_LIMITS[field]} characters")
         if field == "owner" and not _validate_participant(value, historical):
-            raise ValueError("To-do owner must be user, claude or codex")
+            raise ValueError("To-do owner must be user or a registered participant")
         if field == "next_actor" and value is not None and not _validate_participant(value, historical):
-            raise ValueError("To-do next actor must be user, claude or codex, or empty")
+            raise ValueError("To-do next actor must be user, a registered participant or empty")
         if field == "due_at" and value is not None and not _valid_deadline(value):
             raise ValueError("To-do deadline must be Unix seconds within the supported date range")
         if field == "remind_next_actor" and type(value) is not bool:

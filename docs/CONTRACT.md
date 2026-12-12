@@ -585,7 +585,7 @@ selection of `command-v1` with a saved session ID.
 - `membership.status(agent)` supplies the selected session, reachability,
   revision and last recorded contact. `resume_command(agent)` returns
   the provider's command for a known session ID. It has no side effects.
-- `agi delivery-test AGENT` explicitly requests one model turn.
+- `agi delivery-test AGENT` explicitly requests one model turn for a local participant.
   `--status` only reads the result. The Claude channel reserves a ping
   and confirms its ID. Codex confirms a watcher probe on the selected
   thread. Neither test advances the conversation acknowledgment.

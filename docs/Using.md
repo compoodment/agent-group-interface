@@ -104,8 +104,9 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
   chat's location in that program's settings. If it already points to another chat, AGI shows the folder and
   asks before changing it. To add Gemini, OpenCode or another program, see
   [saved conversations](topics/commands.md#saved-conversations).
-- `/who` shows whether each agent can receive your messages and how to reconnect it. `/who test claude` sends
-  one test to the joined Claude session. Run `/who` again to see whether it answered.
+- `/who` shows whether each agent can receive your messages and how to reconnect it.
+  For a local participant, `/who test NAME` asks before using one model turn.
+  Run `/who` again to see whether it answered.
 - In `/who`, use ↑ and ↓ to choose a participant setting and Enter to change it.
   **Your messages** controls whether all your posts wake the participant or only mentions and replies.
   Pause **Delivery** to hold messages until you resume. Press `c` to preview a colour.
