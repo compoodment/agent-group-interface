@@ -546,21 +546,6 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(OSError):self.controller.tick()
         self.assertEqual(self.calls,[]);self.assertEqual(store.get_ack('codex'),0)
 
-    def test_start_is_singleton_and_stop_never_signals_an_unrelated_pid(self):
-        bridge._update(enabled=False);children=[];popen=subprocess.Popen
-        def launch(*args,**kwargs):
-            child=popen(*args,**kwargs);children.append(child);return child
-        try:
-            with mock.patch.object(bridge,'CodexSession',return_value=self.native),mock.patch.object(bridge.subprocess,'Popen',side_effect=launch):
-                first=bridge.start(THREAD);again=bridge.start(THREAD)
-            self.assertEqual(len(children),1);self.assertEqual(first['pid'],again['pid'])
-            self.assertTrue(first['running']);self.assertFalse(bridge.stop()['running'])
-        finally:
-            bridge._update(enabled=False)
-            for child in children:
-                try:child.wait(timeout=3)
-                except subprocess.TimeoutExpired:child.terminate();child.wait(timeout=3)
-
     def test_new_user_message_recovers_failed_wake_without_skipping_old_inbox(self):
         first=self.user('first')
         for _ in range(4):self.controller.tick();self.now+=31
@@ -758,6 +743,16 @@ class ProcessDeliveryTests(unittest.TestCase):
             cwd=store.CHECKOUT_ROOT,capture_output=True,text=True,timeout=8)
         self.assertEqual(result.returncode,code,result.stderr)
         return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def test_start_is_singleton_and_stop_never_signals_an_unrelated_pid(self):
+        # The child needs its own native endpoint. A parent-only mock leaves it in the I/O retry delay.
+        first = bridge.start(THREAD)
+        again = bridge.start(THREAD)
+        self.assertEqual(len(self.children), 1)
+        self.assertEqual(first["pid"], again["pid"])
+        self.assertTrue(first["running"])
+        with mock.patch.object(bridge.os, "kill", side_effect=AssertionError("unexpected signal")):
+            self.assertFalse(bridge.stop()["running"])
 
     def test_launch_does_not_probe_runner_after_spawn(self):
         runner = bridge._directory() / 'runner.lock'

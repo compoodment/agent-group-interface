@@ -156,18 +156,57 @@ class ContractTest(unittest.TestCase):
         for client in (self.mcp, self.channel):
             self.assertEqual(client.call("chat_read", after=0, limit=1000)[1]["messages"][-1][1], "codex")   # seed only
 
-    def test_an_empty_or_invalid_request_id_is_refused_and_nothing_is_stored(self):
-        for bad in ("", "not-hex", "A" * 32):
-            failed, refused = self.same("chat_post", text="should not be posted", request_id=bad)
-            self.assertTrue(failed, repr(bad))
-            self.assertIn("request_id", refused["error"])
-        for client in (self.mcp, self.channel):
-            texts = [row[3] for row in client.call("chat_read", after=0, limit=1000)[1]["messages"]]
-            self.assertNotIn("should not be posted", texts)
-            self.assertEqual(len(texts), 3)                                   # the seed only
-        failed, receipt = self.same("chat_post", text="with a good id", request_id="b" * 32)
-        self.assertFalse(failed)
-        self.assertEqual(self.same("chat_post", text="with a good id", request_id="b" * 32)[1]["id"], receipt["id"])
+    def test_repeated_writes_keep_one_receipt_and_reject_different_content(self):
+        # Replay every operation after losing its response, including a stale revision.
+        def write(number, tool, args, changed):
+            key = f"{number:032x}"
+            operation = args.get("action", tool)
+            failed, receipt = self.same(tool, request_id=key, **args)
+            self.assertFalse(failed, receipt)
+            self.assertEqual(self.same(tool, request_id=key, **args), (False, receipt), operation)
+            refused, error = self.same(tool, request_id=key, **{**args, **changed})
+            self.assertTrue(refused, error)
+            self.assertIn("already used", error["error"], operation)
+            return receipt
+
+        self.exercise_writes(write)
+
+    def test_write_operations_allow_omitted_ids_but_refuse_invalid_ids_before_writing(self):
+        def write(number, tool, args, changed):
+            for bad in ("", "not-hex", "A" * 32):
+                failed, refused = self.same(tool, request_id=bad, **args)
+                self.assertTrue(failed, (bad, args))
+                self.assertIn("request_id" if tool == "chat_post" else "request ID", refused["error"])
+            failed, receipt = self.same(tool, **args)
+            self.assertFalse(failed, receipt)
+            return receipt
+
+        post = self.exercise_writes(write)
+        # The channel adds a recovery ID for uncertain writes. Bare MCP leaves the optional ID absent.
+        _, channel = self.channel.call("chat_lookup", action="show", id=post["id"])
+        _, mcp = self.mcp.call("chat_lookup", action="show", id=post["id"])
+        self.assertRegex(channel["message"].pop("request_id"), r"^[0-9a-f]{32}$")
+        self.assertEqual(plain(channel), plain(mcp))
+
+    def exercise_writes(self, write):
+        post = write(1, "chat_post", dict(text="Check the draft", reply_to=1), dict(reply_to=2))
+        fields = dict(source_id=1, project="Demo", title="Review draft", next_action="Read the text")
+        item = write(2, "chat_todo", dict(action="add", fields=fields), dict(fields=dict(fields, title="Other")))
+        target = dict(id=item["id"], revision=item["revision"])
+        updated = write(3, "chat_todo", dict(action="update", **target, fields=dict(title="Review copy")),
+                        dict(fields=dict(title="Changed")))
+        added = write(4, "chat_todo", dict(action="item_add", id=item["id"], revision=updated["revision"],
+                                          text="Read introduction"), dict(text="Other section"))
+        done = write(5, "chat_todo", dict(action="item_done", item=added["items"][0]["id"],
+                                         revision=added["revision"], result="Checked"), dict(result="Different"))
+        closed = write(6, "chat_todo", dict(action="done", id=item["id"], revision=done["revision"],
+                                           result="Reviewed"), dict(result="Different"))
+        self.assertEqual(self.same("chat_todo", action="show", id=item["id"]), (False, closed))
+        _, page = self.same("chat_read", after=3, format="compact")
+        self.assertEqual([row[0] for row in page["messages"]],
+                         [post["id"], item["id"], updated["revision"], added["revision"],
+                          done["revision"], closed["revision"]])
+        return post
 
     def test_a_paused_participant_reads_nothing_through_either_transport(self):
         self.assertFalse(self.same("chat_read", after=0)[0])
