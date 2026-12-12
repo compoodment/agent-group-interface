@@ -34,7 +34,7 @@ search_messages(query, limit=50, before_id=None, *, kind=None) -> list[dict]
 wait_for_change(after_id, timeout=25) -> bool
 guard_status() -> {"blocked": bool, "agent_streak": int, "limit": 4}
 active_claims() -> {normalized_path: sender}
-addressed_to(message, recipient, *, lookup=None) -> bool
+routing(*, lookup=None) -> addressing.Routing
 get_ack(agent) -> int
 set_ack(agent, msg_id) -> None
 woke(agent, message_id, *, first_id=None, queued_at=None) -> None
@@ -104,7 +104,7 @@ resume_policy() -> guard_status dict
   explicitly addresses just one.
   Routing uses whole mentions in prose: inline/fenced code, quoted/indented code lines, email-like
   strings, escaped mentions and longer names do not assign a task. `@all` addresses both agents.
-  `mentioned_agents(text)` supplies these matches for task claims.
+  `routing().mentioned_agents(text)` supplies these matches for task claims.
 - Validation and overlap checks run under the same lock as the claim write. Concurrent contenders cannot
   both succeed. The second receives `ClaimConflict`, naming the current owner.
 - An owner can hand off a task or mark it complete. Both require `result` (the outcome so far),
@@ -164,11 +164,13 @@ Marked questions and user replies supply [decision records](Decisions.md).
 
 ### Message addressing
 
-- `addressed_to` recognizes whole prose mentions of the recipient or `@all`. For the user, `@you`
+- `store.routing()` binds the currently registered agents, user aliases and reply lookup for one read.
+  Build it again after changing the room or refreshing its agents.
+- `Routing.addressed_to(message, recipient)` recognizes whole prose mentions of the recipient or `@all`. For the user, `@you`
   also counts. A reply addresses the author of the exact message id in its prefix.
 - Only messages from another sender count, and replies address chat messages. The default lookup reads
   the log. A screen may supply its in-memory lookup and treat replies to missing rows as unaddressed.
-- `reply_target` resolves the earlier message behind the reply. This also lets inboxes apply their own
+- `Routing.reply_target(message)` resolves the earlier message behind the reply. This also lets inboxes apply their own
   access rules without treating a broadcast as a personal mention.
 - The Codex watcher also wakes for user messages. Task ownership uses the prose mentions above.
 

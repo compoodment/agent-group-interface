@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from agi.journal_index import InvalidIndex, Journal, Store
+from agi import addressing
 from agi import png_attachment
 from agi import gate_reminders
 from agi import related_search
@@ -70,7 +71,6 @@ _REMOVAL_TEMP = ".agi-remove-"
 _CORE_FIELDS = {"id", "ts", "sender", "kind", "text"}
 _SHARED_FIELD_NAMES = {key: key for key in _CORE_FIELDS | {"reply_to", "request_id", "attachments", "todo_hint", "todo_event"}}
 _SHARED_HEADER_VALUES = {value: value for value in (*SENDERS, *KINDS)}
-_REPLY_PREFIX = re.compile(r"^↪ #([0-9]{1,12})\s+")
 _PROMISE_PREFIX = re.compile(r"^(?:(?:↪ #\d+|@\w+|[-*]|\d+[.)])\s+)+")
 _PROMISE = re.compile(
     r"^(?:(?:after|before|once|when|if|on the next)\b[^.?!]{1,160}?[, ]\s*)?"
@@ -529,7 +529,7 @@ def _parse_record(line, location):
             target_id = message["reply_to"]
             if (message["kind"] != "msg" or message["sender"] == "system"
                     or type(target_id) is not int or not 0 < target_id < message["id"]
-                    or target_id != _reply_id(message["text"])):
+                    or target_id != addressing.reply_id(message["text"])):
                 raise ValueError("Invalid reply target")
         if "primary_answer" in message:
             todo.positive_id(message["primary_answer"], "Primary answer target")
@@ -990,10 +990,10 @@ def _fold_summary(old, tail):
                 result["decisions"][number] = dict(question, revision=message["id"], closure=closure)
         if kind == "msg" and sender == USER:
             result["streak"], result["noticed"] = 0, False
-            question_id = message.get("reply_to") or _reply_id(text)
+            question_id = message.get("reply_to") or addressing.reply_id(text)
             question = result["decisions"].get(question_id)
             if question is not None and not message.get("removed"):
-                body = _REPLY_PREFIX.sub("", text, count=1)
+                body = addressing.REPLY_PREFIX.sub("", text, count=1)
                 result["decisions"][question_id] = decisions.apply_reply(question, body, message["id"])
         elif kind == "msg" and sender != "system":
             result["streak"] += 1
@@ -1378,7 +1378,7 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
     message = {"id": max(seq, last) + 1, "ts": now.isoformat(),
                "sender": sender, "kind": kind, "text": text}
     if kind == "msg" and sender != "system":
-        target = reply_target(message, lookup=lambda msg_id: _record_at(messages, msg_id))
+        target = routing(lookup=lambda msg_id: _record_at(messages, msg_id)).reply_target(message)
         if target is not None:
             message["reply_to"] = target["id"]
             if sender == USER:
@@ -1609,7 +1609,7 @@ def remove_message(message_id):
             _sync_committed_logs()
             return receipt
 
-        reply = reply_target(target, lookup=lambda number: _record_at(messages, number))
+        reply = routing(lookup=lambda number: _record_at(messages, number)).reply_target(target)
         row = {key: target[key] for key in ("id", "ts", "sender", "kind", "request_id", "primary_answer")
                if key in target}
         if reply is not None:
@@ -1636,77 +1636,6 @@ def remove_message(message_id):
         raise ValueError("Could not locate the committed removal target")
 
 
-def _without_inline_code(line):
-    # Match whole backtick runs using their lengths, not a backtracking regex.
-    # An unmatched run stays prose; an equal closing run ends the code span.
-    runs = list(re.finditer(r"`+", line))
-    next_run, following = {}, {}
-    for index in range(len(runs)-1, -1, -1):
-        size = runs[index].end() - runs[index].start()
-        if size in following:
-            next_run[index] = following[size]
-        following[size] = index
-    result, cursor, index = [], 0, 0
-    while index < len(runs):
-        if index in next_run:
-            end = next_run[index]
-            result.append(line[cursor:runs[index].start()])
-            result.append(" ")  # removing code must not manufacture a mention
-            cursor, index = runs[end].end(), end+1
-        else:
-            index += 1
-    result.append(line[cursor:])
-    return ''.join(result)
-
-
-def mentioned_agents(text):
-    """Whole agent mentions in prose; quoted/code examples do not address an agent.
-
-    This is deliberately a small routing rule, not a full Markdown renderer.
-    Unclosed fenced blocks remain code; unmatched inline backticks remain prose.
-    """
-    result = mentioned(text, (*AGENTS, 'all'))
-    if 'all' in result:
-        result.remove('all')
-        result.update(AGENTS)
-    return result
-
-
-def _prose_lines(text, *, keep_inline_code=False):
-    """Yield lines outside quotes and code blocks."""
-    fence = None
-    for line in text.splitlines():
-        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
-        if fence is not None:
-            if match and match[1][0] == fence[0] and len(match[1]) >= fence[1] and not match[2].strip():
-                fence = None
-            continue
-        if match:
-            fence = (match[1][0], len(match[1]))
-            continue
-        if line.lstrip().startswith('>') or line[:4].expandtabs(4).startswith('    '):
-            continue
-        yield line if keep_inline_code else _without_inline_code(line)
-
-
-def mentioned(text, names):
-    """Which of `names` are @-mentioned in prose, lowercased: the one rule for agents' routing and the user's
-    highlight alike, so a mention in code, a quote or after a backslash never counts for either."""
-    if '@' not in text:
-        return set()
-    alternatives = "|".join(re.escape(name) for name in names)
-    # Skip email-like tokens with a dotted domain before looking for bare mentions.
-    address = rf"(?<![\w.+-])\w[\w.+-]*@(?:{alternatives})\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?![\w-])"
-    mention = rf"(?<![\w.\\])@({alternatives})(?![\w-])"
-    matches = re.finditer(f"{address}|{mention}", '\n'.join(_prose_lines(text)), re.I)
-    return {match[1].lower() for match in matches if match[1] is not None}
-
-
-def _reply_id(text):
-    reply = _REPLY_PREFIX.match(text)
-    return int(reply[1]) if reply else None
-
-
 def _record_at(records, msg_id):
     if isinstance(records, Journal):
         return records.get(msg_id)
@@ -1716,40 +1645,21 @@ def _record_at(records, msg_id):
     return None
 
 
-def reply_target(message, *, lookup=None):
-    """Resolve a direct reply to an earlier chat message using an optional local lookup."""
-    if message["kind"] != "msg":
-        return None
-    target_id = message.get("reply_to") or _reply_id(message["text"])
-    if not target_id or ("id" in message and target_id >= message["id"]):
-        return None
-    if lookup is None:
-        rows = read_messages(target_id - 1, limit=1)
-        target = rows[0] if rows else None
-    else:
-        target = lookup(target_id)
-    if target is not None and target["id"] == target_id and target["kind"] == "msg":
-        return target
-    return None
+def _lookup_message(target_id):
+    rows = read_messages(target_id - 1, limit=1)
+    return rows[0] if rows else None
 
 
-def named_next(message):
-    """The agent a committed to-do event names next, when someone else named it (T18766.12, Codex #18876).
-
-    The event record is the cue: it commits with the to-do's revision, so no later write can fail and lose it, a
-    retry with the same request ID finds the same record, and a paused chat holds it like any unread message."""
-    event = message.get("todo_event")
-    if message["kind"] != "system" or not event or message.get("todo_ready"):
-        return None
-    named = (event.get("changes") or {}).get("next_actor")
-    return named if named in AGENTS and event.get("actor") != named else None
+def routing(*, lookup=None):
+    """Use the current room names and either a local snapshot or the journal for replies."""
+    return addressing.Routing(AGENTS, USER, USER_ALIASES, _lookup_message if lookup is None else lookup)
 
 
 def handoff_ready(message, agent, *, now=None):
     """Whether a to-do event naming `agent` next still calls for its wake (Codex #19514): the to-do hasn't changed
     since that event (a later edit supersedes it), and it's in the agent's ready list by that list's own rule, so a
     future due time, a held project or a follow request waits as it does there."""
-    if named_next(message) != agent:
+    if routing().named_next(message) != agent:
         return False
     now = time.time() if now is None else _reminder_time(now)
     with _locked():
@@ -1764,32 +1674,7 @@ def requests_wake(message, agent, *, all_user_messages):
     """Routing shared by watchers. Provider-specific handoffs and batching stay at the caller."""
     return ((message.get("task_revocation") or {}).get("owner") == agent
             or (all_user_messages and message["kind"] == "msg" and message["sender"] == USER)
-            or addressed_to(message, agent) or handoff_ready(message, agent))
-
-
-def addressed_to(message, recipient, *, lookup=None):
-    """Check a prose mention or a reply to a message by the recipient. A to-do event naming an agent next is the
-    wake rules' to decide (handoff_ready), not a mention."""
-    if named_next(message) is not None:
-        return False
-    if (message["kind"] != "msg" and not message.get("todo_ready")) or message["sender"] == recipient:
-        return False
-    if "todo_check" in message:
-        check = message["todo_check"]
-        return (check["recipient"] if "checks" in check else check.get("recipient", check["owner"])) == recipient
-    if "todo_answer" in message:
-        return message["todo_answer"]["owner"] == recipient
-    if "idle_nudge" in message:
-        return message["idle_nudge"]["owner"] == recipient
-    if "idle_triage" in message:
-        return message["idle_triage"]["owner"] == recipient
-    if "schedule_turn" in message:
-        return message["schedule_turn"]["owner"] == recipient
-    names = USER_ALIASES if recipient == USER else (recipient, "all")
-    if mentioned(message["text"], names):
-        return True
-    target = reply_target(message, lookup=lookup)
-    return target is not None and target["sender"] == recipient
+            or routing().addressed_to(message, agent) or handoff_ready(message, agent))
 
 
 def _task_doing(value):
@@ -1814,8 +1699,8 @@ def _task_hint(message, messages):
 
 def _todo_hint(message):
     """Flag one possible future commitment for the posting agent to verify."""
-    for line in _prose_lines(message["text"], keep_inline_code=True):
-        prose = _QUOTED_PROSE.sub(" ", _without_inline_code(line))
+    for line in addressing.prose_lines(message["text"], keep_inline_code=True):
+        prose = _QUOTED_PROSE.sub(" ", addressing.without_inline_code(line))
         for sentence in _SENTENCE_GAP.split(prose):
             sentence = _PROMISE_PREFIX.sub("", sentence.strip()).strip("*_")
             if _PROMISE.match(sentence) and not _IMMEDIATE.search(sentence):
@@ -1845,8 +1730,8 @@ def _with_receipt_hints(message, messages, seen_through=None):
     if hint := _task_hint(message, messages):
         receipt["task_hint"] = hint
     if "decision_prompt" not in message:
-        body = _REPLY_PREFIX.sub("", message["text"], count=1)
-        if choices := decisions.unmarked_choices(_prose_lines(body)):
+        body = addressing.REPLY_PREFIX.sub("", message["text"], count=1)
+        if choices := decisions.unmarked_choices(addressing.prose_lines(body)):
             receipt["decision_hint"] = dict(source_id=message["id"], choices=choices,
                 advice="If this asks for a decision, mark the question with choices and project so it stays visible.")
     if hint := _todo_hint(message):
@@ -1884,7 +1769,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         todo.positive_id(reply_to, "Reply target")
         if kind != "msg" or sender == "system":
             raise ValueError("A reply requires an agent message")
-        if reply := _REPLY_PREFIX.match(text):
+        if reply := addressing.REPLY_PREFIX.match(text):
             if int(reply[1]) != reply_to:
                 raise ValueError("The reply prefix names a different message")
             if not text[reply.end():].strip() and not images:
@@ -1904,7 +1789,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         todo.positive_id(primary_answer, "Primary answer target")
         if sender not in AGENTS or kind != "msg" or not text.strip():
             raise ValueError("A primary answer requires a text message from the current task owner")
-        reply = _REPLY_PREFIX.match(text)
+        reply = addressing.REPLY_PREFIX.match(text)
         if reply:
             if int(reply[1]) != primary_answer:
                 raise ValueError("The reply target differs from the primary answer target")
@@ -1993,8 +1878,9 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             elif prior.get("task_revocation"):
                 assigned = set()
             else:
-                assigned = mentioned_agents(source["text"])
-                target = reply_target(source, lookup=lambda number: _record_at(messages, number))
+                routes = routing(lookup=lambda number: _record_at(messages, number))
+                assigned = routes.mentioned_agents(source["text"])
+                target = routes.reply_target(source)
                 if target is not None and target["sender"] in AGENTS:
                     assigned.add(target["sender"])
             if len(assigned) == 1 and sender not in assigned:
@@ -3604,7 +3490,7 @@ def search_related(query, limit=50, before_id=None, *, anchor=None):
         records = _records()
         if before_id is not None:
             records = records[:bisect_left(records, before_id, key=lambda row: row["id"])]
-        matches = related_search.find(records, query, anchor or query, limit, _reply_id)
+        matches = related_search.find(records, query, anchor or query, limit, addressing.reply_id)
         return [_copy_message(row) for row in matches]
 
 
@@ -3925,7 +3811,7 @@ def _wake_endpoint(message, agent):
         return True
     if message.get("todo_ready"):
         return message["todo_event"]["actor"] == agent
-    if named_next(message) == agent:
+    if routing().named_next(message) == agent:
         return True     # structural: a queued handoff's receipt is accepted even if it was superseded since
     return message.get("handoff_to") == agent or (message.get("task_revocation") or {}).get("owner") == agent
 

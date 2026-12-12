@@ -109,7 +109,7 @@ class Server(StdioServer):
             page = store.read_messages(through, limit=PAGE)
             for row in page:
                 through = row["id"]
-                if row["sender"] != self.agent and store.addressed_to(row, self.agent):
+                if row["sender"] != self.agent and store.routing().addressed_to(row, self.agent):
                     kept.append(row)
                     if len(kept) == wanted:
                         break
@@ -158,7 +158,7 @@ class Server(StdioServer):
         if args.get("action") != "show" or set(args) != {"action", "id"}:
             raise ValueError("Only show with the ID of a message for you is available here.")
         rows = store.read_messages(args["id"] - 1, limit=1) if type(args["id"]) is int and args["id"] > 0 else []
-        if not rows or rows[0]["id"] != args["id"] or not store.addressed_to(rows[0], self.agent):
+        if not rows or rows[0]["id"] != args["id"] or not store.routing().addressed_to(rows[0], self.agent):
             raise ValueError(f"No message #{args['id']} for {self.agent}.")
         return self.bound_tools.call("chat_lookup", args)
 

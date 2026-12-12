@@ -69,8 +69,8 @@ class ScheduleTests(unittest.TestCase):
         notice, = self.awake(START)
         self.assertEqual(notice["schedule_turn"], {"schedule": "Review", "owner": "claude", "start": START})
         self.assertEqual(notice["text"], "@claude Review: check one recent change")
-        self.assertTrue(store.addressed_to(notice, "claude"))
-        self.assertFalse(store.addressed_to(notice, "codex"))
+        self.assertTrue(store.routing().addressed_to(notice, "claude"))
+        self.assertFalse(store.routing().addressed_to(notice, "codex"))
         self.assertEqual(schedules.dispatch(START + 20), [])          # a second dispatcher in the same window
         store.set_ack("claude", notice["id"])
         following, = self.awake(START + LENGTH)

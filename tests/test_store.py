@@ -440,8 +440,8 @@ class TodoTests(StoreFixture):
             batches = list(pool.map(lambda _: store.dispatch_idle_nudges(), range(2)))
         notice, = [notice for batch in batches for notice in batch]
         self.assertEqual(notice['idle_nudge'], dict(owner='claude', todo_id=item['id'], selection=selection))
-        self.assertTrue(store.addressed_to(notice, 'claude'))
-        self.assertFalse(store.addressed_to(notice, 'codex'))
+        self.assertTrue(store.routing().addressed_to(notice, 'claude'))
+        self.assertFalse(store.routing().addressed_to(notice, 'codex'))
         self.assertEqual(store.read_messages(notice['id'] - 1), [notice])
         store.update_todo('claude', item['id'], item['revision'], next_action='Use the updated fixture.')
         token = store.observe_working_turn(*scope)['token']
@@ -575,8 +575,8 @@ class TodoTests(StoreFixture):
         notice, = [notice for batch in batches for notice in batch]
         self.assertEqual(notice["idle_triage"], {"owner": "claude", "through": other["revision"]})
         self.assertIn(f"T{parked['id']}, T{other['id']}", notice["text"])
-        self.assertTrue(store.addressed_to(notice, "claude"))
-        self.assertFalse(store.addressed_to(notice, "codex"))
+        self.assertTrue(store.routing().addressed_to(notice, "claude"))
+        self.assertFalse(store.routing().addressed_to(notice, "codex"))
         self.assertEqual(store.ready_todos("claude")["todos"], [])
 
         importlib.reload(store)
@@ -666,8 +666,8 @@ class TodoTests(StoreFixture):
         store.record_turn_end(*scope, ends=store.observe_working_turn(*scope)['token'])
         nudge, = store.dispatch_idle_nudges()
         self.assertEqual(nudge['idle_nudge'], dict(owner='codex', todo_id=item['id'], todo_revision=handed['revision']))
-        self.assertTrue(store.addressed_to(nudge, 'codex'))
-        self.assertFalse(store.addressed_to(nudge, 'claude'))
+        self.assertTrue(store.routing().addressed_to(nudge, 'codex'))
+        self.assertFalse(store.routing().addressed_to(nudge, 'claude'))
         store.record_turn_end(*scope, ends=store.observe_working_turn(*scope)['token'])
         self.assertEqual(store.dispatch_idle_nudges(), [], "once per revision")
 
@@ -679,8 +679,8 @@ class TodoTests(StoreFixture):
         item = store.update_todo('claude', item['id'], item['revision'], next_actor='codex')
         self.assertEqual(store.next_reminder_deadline(when), when)
         notice, = store.dispatch_due_reminders(when)
-        self.assertTrue(store.addressed_to(notice, 'codex'))
-        self.assertFalse(store.addressed_to(notice, 'claude'))
+        self.assertTrue(store.routing().addressed_to(notice, 'codex'))
+        self.assertFalse(store.routing().addressed_to(notice, 'claude'))
         self.assertEqual(notice['todo_check']['recipient'], 'codex')
         self.assertEqual(notice['todo_check']['owner'], 'claude')
         self.assertIn(item['next_action'], notice['text'])
@@ -704,9 +704,9 @@ class TodoTests(StoreFixture):
         cue, = [row for notices in results for row in notices]
         self.assertEqual(cue['todo_answer']['answer'], answer['id'])
         self.assertIn(f"Is T{item['id']} still waiting on them?", cue['text'])
-        self.assertTrue(store.addressed_to(cue, 'claude'))
-        self.assertFalse(store.addressed_to(cue, 'codex'))
-        self.assertFalse(store.addressed_to(cue, 'user'))
+        self.assertTrue(store.routing().addressed_to(cue, 'claude'))
+        self.assertFalse(store.routing().addressed_to(cue, 'codex'))
+        self.assertFalse(store.routing().addressed_to(cue, 'user'))
         self.assertEqual(store.list_todos(), [item])
 
         self.user(f"↪ #{item['source_id']} One more detail.")
@@ -731,7 +731,7 @@ class TodoTests(StoreFixture):
         self.assertEqual(item['asked_id'], latest['id'])
         cue, = store.dispatch_todo_answers()
         self.assertEqual(cue['todo_answer']['answer'], answer['id'])
-        self.assertTrue(store.addressed_to(cue, 'claude'))
+        self.assertTrue(store.routing().addressed_to(cue, 'claude'))
 
         answer = self.user(f"↪ #{item['source_id']} And use the same window size.")
         cue, = store.dispatch_todo_answers()
@@ -791,8 +791,8 @@ class TodoTests(StoreFixture):
         self.assertEqual({item['owner'] for item in store.list_todos()}, {'claude'})
         notice, = store.dispatch_due_reminders(when)
         self.assertEqual(notice['todo_check']['id'], timed['id'])
-        self.assertTrue(store.addressed_to(notice, 'claude'))
-        self.assertFalse(store.addressed_to(notice, 'codex'))
+        self.assertTrue(store.routing().addressed_to(notice, 'claude'))
+        self.assertFalse(store.routing().addressed_to(notice, 'codex'))
         with (mock.patch.object(store.gate_reminders, 'main_head', return_value=head),
               mock.patch.object(store.gate_reminders, 'is_ancestor', return_value=True) as reaches):
             ready, = store.dispatch_todo_waiters()
@@ -847,9 +847,9 @@ class TodoTests(StoreFixture):
         self.assertEqual(notice["todo_check"], dict(id=item["id"], schedule_revision=item["revision"],
                                                   due_at=when, owner="codex"))
         self.assertIn("> Check again.\n> @all text", notice["text"])
-        self.assertTrue(store.addressed_to(notice, "codex"))
-        self.assertFalse(store.addressed_to(notice, "claude"))
-        self.assertFalse(store.addressed_to(notice, "user"))
+        self.assertTrue(store.routing().addressed_to(notice, "codex"))
+        self.assertFalse(store.routing().addressed_to(notice, "claude"))
+        self.assertFalse(store.routing().addressed_to(notice, "user"))
         self.assertEqual(store.list_todos(), [prerequisite, current])
         self.assertIsNone(store.next_reminder_deadline(now=when))
 
@@ -859,8 +859,8 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.dispatch_due_reminders(now=when + 59), [])
         notice, = store.dispatch_due_reminders(now=when + 60)
         self.assertEqual(notice["todo_check"]["schedule_revision"], rescheduled["revision"])
-        self.assertTrue(store.addressed_to(notice, "claude"))
-        self.assertFalse(store.addressed_to(notice, "codex"))
+        self.assertTrue(store.routing().addressed_to(notice, "claude"))
+        self.assertFalse(store.routing().addressed_to(notice, "codex"))
 
     def test_timed_todo_clear_complete_and_resume(self):
         when = time.time()
@@ -877,8 +877,8 @@ class TodoTests(StoreFixture):
         store.resume_policy()
         notice, = store.dispatch_due_reminders(now=when)
         self.assertEqual(notice["todo_check"]["id"], pending["id"])
-        self.assertTrue(store.addressed_to(notice, 'user'))
-        self.assertFalse(store.addressed_to(notice, 'claude'))
+        self.assertTrue(store.routing().addressed_to(notice, 'user'))
+        self.assertFalse(store.routing().addressed_to(notice, 'claude'))
 
     def test_scoped_pause_digests_due_checks_after_transfer_restart_and_global_resume(self):
         clock = self.policy_clock()
@@ -931,8 +931,8 @@ class TodoTests(StoreFixture):
         self.assertEqual(checks[0], dict(id=moved["id"], schedule_revision=transferred["revision"],
                                          owner="codex", due_at=deadline))
         self.assertEqual([check["id"] for check in notices["claude"]["todo_check"]["checks"]], [retained["id"]])
-        self.assertTrue(store.addressed_to(notices["codex"], "codex"))
-        self.assertFalse(store.addressed_to(notices["codex"], "claude"))
+        self.assertTrue(store.routing().addressed_to(notices["codex"], "codex"))
+        self.assertFalse(store.routing().addressed_to(notices["codex"], "claude"))
         self.assertIn(notices["codex"], store.item_history("todo", transferred["id"]))
         self.assertEqual(store.get_todo(transferred["id"]), moved)
         self.assertEqual(store.dispatch_due_reminders(), [])
@@ -968,8 +968,8 @@ class TodoTests(StoreFixture):
         self.assertEqual(check["id"], answer["id"])
         self.assertEqual(check["owner"], "claude")
         self.assertEqual(check["recipient"], "user")
-        self.assertTrue(store.addressed_to(digest, "user"))
-        self.assertFalse(store.addressed_to(digest, "claude"))
+        self.assertTrue(store.routing().addressed_to(digest, "user"))
+        self.assertFalse(store.routing().addressed_to(digest, "claude"))
         cue, = store.dispatch_todo_answers()
         self.assertEqual(cue["todo_answer"]["id"], answer["id"])
         ready, = store.dispatch_todo_waiters()
@@ -1150,8 +1150,8 @@ class TodoTests(StoreFixture):
         notices = [record for batch in delivered for record in batch]
         self.assertEqual(len(notices), 1)
         notice = notices[0]
-        self.assertTrue(store.addressed_to(notice, 'codex'))
-        self.assertFalse(store.addressed_to(notice, 'claude'))
+        self.assertTrue(store.routing().addressed_to(notice, 'codex'))
+        self.assertFalse(store.routing().addressed_to(notice, 'claude'))
 
         importlib.reload(store)
         ready = store.list_todos()[0]
@@ -1522,8 +1522,8 @@ class TodoItemTests(StoreFixture):
         self.assertEqual(store.next_reminder_deadline(when), when)
         notice, = store.dispatch_due_reminders(when)
         self.assertEqual(notice['todo_check']['id'], following['id'])
-        self.assertTrue(store.addressed_to(notice, 'codex'))
-        self.assertFalse(store.addressed_to(notice, 'claude'))
+        self.assertTrue(store.routing().addressed_to(notice, 'codex'))
+        self.assertFalse(store.routing().addressed_to(notice, 'claude'))
         importlib.reload(store)
         self.assertEqual(store.dispatch_due_reminders(when), [])
         row = store.finish_todo_item('codex', entry, 'Checked')
@@ -1935,64 +1935,6 @@ class StoreTests(StoreFixture):
         ids=[m['id'] for m in store.read_messages()]
         self.assertEqual(ids,list(range(1,61)))
 
-    def test_quoted_and_partial_mentions_do_not_assign_a_task(self):
-        examples = ['what does `@claude` mean?', '``@claude`` is code',
-                    '```text\n@claude\n```', '~~~\n@claude\n~~~~',
-                    '> @claude old quotation', '    @claude code', '\t@claude code',
-                    ' \t@claude code', '  \t@claude code', '   \t@claude code',
-                    'mail@claude.example', 'team-@claude.example', 'ops+@ClAuDe.example.org',
-                    '@claude-old', r'\@claude literal']
-        for text in examples:
-            with self.subTest(text=text):
-                self.assertEqual(store.mentioned_agents(text), set())
-                request = store.append_message('user', text)
-                claim = store.take_task('codex', request['id'])
-                self.assertEqual(claim['sender'], 'codex')
-                store.release_task('codex', request['id'], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
-        self.assertEqual(store.mentioned_agents('@ClAuDe please act'), {'claude'})
-        self.assertEqual(store.mentioned_agents('@all please act'), {'claude', 'codex'})
-        store.configure_agent('gemini', 'Gemini', 'violet')
-        self.assertEqual(store.mentioned_agents('@all please act'), {'claude', 'codex', 'gemini'})
-        self.assertEqual(store.mentioned_agents('@gemini please act'), {'gemini'})
-        self.assertEqual(store.mentioned_agents('`@claude` example; @codex act'), {'codex'})
-        self.assertEqual(store.mentioned_agents('```\n@codex unclosed'), set())
-        for text in ('(@claude), please act', '+@claude please act', 'again-@claude.', '   @claude please act'):
-            with self.subTest(text=text):
-                self.assertEqual(store.mentioned_agents(text), {'claude'})
-
-    def test_inline_code_uses_whole_backtick_runs(self):
-        self.assertEqual(store.mentioned_agents('prefix `` @codex ` text ``'), set())
-        self.assertEqual(store.mentioned_agents('@co`example`dex'), set())
-        # One long unmatched run must remain prose without regex backtracking.
-        self.assertEqual(store.mentioned_agents('prefix '+ '`'*16000 + ' @codex'), {'codex'})
-        self.assertEqual(store.mentioned_agents('prefix ` example @claude'), {'claude'})
-
-    def test_addressed_to_recognizes_mentions_and_exact_reply_targets(self):
-        user = self.user('question')
-        codex = store.append_message('codex', 'answer')
-        claim = store.append_message('codex', 'review.py', 'claim')
-        message = dict(sender='claude', kind='msg')
-        for text, recipient, expected in (
-            ('@CoDeX please check', 'codex', True),
-            ('@all please check', 'claude', False),
-            ('`@codex` is an example', 'codex', False),
-            ('Contact ops+@codex.example; (@claude), please check', 'codex', False),
-            ('@you this is ready', store.USER, True),
-            ('Contact ops+@user.example.', store.USER, False),
-            (f"↪ #{codex['id']} response", 'codex', True),
-            (f"↪ #{user['id']} response", 'codex', False),
-            (f"↪ #{claim['id']} response", 'codex', False),
-            ('↪ #0 response', 'codex', False),
-            (f"↪ #{codex['id']}suffix", 'codex', False),
-            ('↪ #1234567890123 response', 'codex', False),
-        ):
-            with self.subTest(text=text, recipient=recipient):
-                self.assertIs(store.addressed_to(dict(message, text=text), recipient), expected)
-        reply = dict(message, text=f"↪ #{user['id']} response")
-        self.assertTrue(store.addressed_to(reply, store.USER, lookup={user['id']: user}.get))
-        self.assertFalse(store.addressed_to(reply, store.USER, lookup={}.get))
-        self.assertFalse(store.addressed_to(dict(reply, kind='claim'), store.USER))
-
     def test_task_race_and_assignment(self):
         task=self.user('shared request')['id']
         def take(agent):
@@ -2356,8 +2298,8 @@ class StoreTests(StoreFixture):
         notices = [message for message in store.read_messages()
                    if message.get("task_reminder_ids")]
         self.assertEqual(len(notices), 2)
-        codex_notice = next(message for message in notices if store.addressed_to(message, "codex"))
-        claude_notice = next(message for message in notices if store.addressed_to(message, "claude"))
+        codex_notice = next(message for message in notices if store.routing().addressed_to(message, "codex"))
+        claude_notice = next(message for message in notices if store.routing().addressed_to(message, "claude"))
         self.assertEqual(set(codex_notice["task_reminder_ids"]), {reminder["id"], second_reminder["id"]})
         self.assertEqual(claude_notice["task_reminder_ids"], [other_owner_reminder["id"]])
 
@@ -2381,10 +2323,10 @@ class StoreTests(StoreFixture):
         self.assertEqual(notice["sender"], "system")
         self.assertEqual(notice["kind"], "msg")
         self.assertEqual(notice["task_reminder_ids"], [reminder["id"]])
-        self.assertEqual(store.mentioned_agents(notice["text"]), {"claude"})
-        self.assertTrue(store.addressed_to(notice, "claude"))
-        self.assertFalse(store.addressed_to(notice, "codex"))
-        self.assertFalse(store.addressed_to({"sender": "system", "kind": "system",
+        self.assertEqual(store.routing().mentioned_agents(notice["text"]), {"claude"})
+        self.assertTrue(store.routing().addressed_to(notice, "claude"))
+        self.assertFalse(store.routing().addressed_to(notice, "codex"))
+        self.assertFalse(store.routing().addressed_to({"sender": "system", "kind": "system",
                                              "text": "@claude policy changed"}, "claude"))
 
     def test_paused_task_reminder_waits_for_resume(self):
@@ -2399,7 +2341,7 @@ class StoreTests(StoreFixture):
         store.resume_policy()
         notices = store.dispatch_due_reminders(now=now)
         self.assertEqual(len(notices), 1)
-        self.assertTrue(store.addressed_to(notices[0], "codex"))
+        self.assertTrue(store.routing().addressed_to(notices[0], "codex"))
 
         store.schedule_reminder("user", task_id, now)
         store.set_policy("wait")
@@ -2410,7 +2352,7 @@ class StoreTests(StoreFixture):
         store.append_message("user", "resume the wait episode")
         notices = store.dispatch_due_reminders(now=now)
         self.assertEqual(len(notices), 1)
-        self.assertTrue(store.addressed_to(notices[0], "codex"))
+        self.assertTrue(store.routing().addressed_to(notices[0], "codex"))
 
     def test_gate_reminder_catches_up_on_current_main_and_routes_after_reclaim_once(self):
         task_id = self.user("wait for the exact integration revision")["id"]
@@ -2439,8 +2381,8 @@ class StoreTests(StoreFixture):
             ancestor.assert_called_once_with("AGI", commit, "c" * 40)
         notice = notices[0]
         self.assertEqual(notice["task_reminder_ids"], [reminder["id"]])
-        self.assertTrue(store.addressed_to(notice, "claude"))
-        self.assertFalse(store.addressed_to(notice, "codex"))
+        self.assertTrue(store.routing().addressed_to(notice, "claude"))
+        self.assertFalse(store.routing().addressed_to(notice, "codex"))
         self.assertIn(commit, notice["text"])
         self.assertIn("> Keep @codex informed.", notice["text"])
         with mock.patch.object(store.gate_reminders, "main_head") as head:

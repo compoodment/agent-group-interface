@@ -32,7 +32,7 @@ class PersonalTodoTests(unittest.TestCase):
         self.assertEqual((item["title"], item["next_action"]), ("Check @all settings", "Check @all settings"))
         self.assertEqual((item["source_id"], item["owner"], item["next_actor"]), (None, "user", "user"))
         self.assertFalse(bridge.relevant(origin))
-        self.assertFalse(store.addressed_to(origin, "claude"))
+        self.assertFalse(store.routing().addressed_to(origin, "claude"))
         self.assertEqual(store.get_ack("codex"), 0)
         self.assertEqual(store.get_ack("claude"), 0)
 
@@ -41,9 +41,9 @@ class PersonalTodoTests(unittest.TestCase):
         self.assertEqual(store.next_reminder_deadline(now=deadline - 1), deadline)
         notice, = store.dispatch_due_reminders(now=deadline)
         self.assertEqual(notice["text"].count("Check @all settings"), 1)
-        self.assertTrue(store.addressed_to(notice, "user"))
+        self.assertTrue(store.routing().addressed_to(notice, "user"))
         self.assertFalse(bridge.relevant(notice))
-        self.assertFalse(store.addressed_to(notice, "claude"))
+        self.assertFalse(store.routing().addressed_to(notice, "claude"))
 
         importlib.reload(store)
         self.assertEqual(store.dispatch_due_reminders(now=deadline), [])

@@ -98,9 +98,9 @@ def catch_up(after):
                     add(active, "task", number, f"{owner} · {action or scope['text']}", record_id=event["id"])
 
         other = 0
+        routes = store.routing(lookup=lambda ident: store._record_at(rows, ident))
         for row in unread:
-            if row["id"] not in represented and store.addressed_to(
-                    row, store.USER, lookup=lambda ident: store._record_at(rows, ident)):
+            if row["id"] not in represented and routes.addressed_to(row, store.USER):
                 add(waiting, "message", row["id"], row["text"], record_id=row["id"])
             elif row["id"] not in represented:
                 other += 1

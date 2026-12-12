@@ -10,7 +10,7 @@ import time
 import unicodedata
 from datetime import datetime
 
-from agi import __version__, admin_view, gates, journal_index, store
+from agi import __version__, addressing, admin_view, gates, journal_index, store
 from agi.ui import panel_style, agents
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, SLOW_SEND, UNTIL_KEY, WAITING, question
 from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
@@ -120,8 +120,8 @@ def _recipients(sender, kind, text, agents):
         return ()
     names = set(agents) if sender == store.USER else set()
     if "@" in text:                         # the cheap test first: most messages mention no one
-        names |= store.mentioned_agents(text) - {sender}
-    if "@" in text and store.mentioned(text, ("admin",)) and sender != ADMIN:
+        names |= store.routing().mentioned_agents(text) - {sender}
+    if "@" in text and addressing.mentioned(text, ("admin",)) and sender != ADMIN:
         names.add("admin")
     return tuple(name for name in (*agents, "admin") if name in names)
 
@@ -708,12 +708,12 @@ class Renderer:
     def addressed_to_me(self, message):
         """An @user/@all mention, or a reply to one of the user's own messages: the store's one rule, resolved
         against the messages on screen so the check never reads the disk."""
-        return store.addressed_to(message, store.USER, lookup=self.by_id.get)
+        return store.routing(lookup=self.by_id.get).addressed_to(message, store.USER)
 
     @staticmethod
     def mentions_me(message):
         """The store's rule (not in code, quotes or after a backslash), for the names that mean the user."""
-        return bool(store.mentioned(message["text"], tuple(name[1:] for name in ME)))
+        return bool(addressing.mentioned(message["text"], tuple(name[1:] for name in ME)))
 
     @staticmethod
     def _task_summary(events):

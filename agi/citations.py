@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 
-from agi import store
+from agi import addressing, store
 
 SECONDS = 1.5                               # the whole check, the to-do list and every repository together
 
@@ -35,7 +35,7 @@ class Refused(ValueError):
 
 def prose(text, keep_inline_code=True):
     """text without code blocks and quoted lines, as the chat draws them: the store's one rule (Codex, #10232)."""
-    return "\n".join(store._prose_lines(text, keep_inline_code=keep_inline_code))
+    return "\n".join(addressing.prose_lines(text, keep_inline_code=keep_inline_code))
 
 
 def todo_numbers(text):

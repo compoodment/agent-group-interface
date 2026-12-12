@@ -94,10 +94,10 @@ def split(batch):
 
 def urgent(message, all_user_messages=True, *, agent=AGENT):
     """The user, or a message addressed to this agent: a real mention or @all in prose (quoted or code
-    mentions don't count) or an answer to one of its own messages, by the store's one rule (store.addressed_to). With
+    mentions don't count) or an answer to one of its own messages, by the shared addressing rule. With
     `all_user_messages` off (the agent setting, membership.set_all_user_messages) the user's ordinary
     messages stop being urgent: only one addressed to Claude is, as for any other sender."""
-    return ((all_user_messages and message["sender"] == "user") or store.addressed_to(message, agent)
+    return ((all_user_messages and message["sender"] == "user") or store.routing().addressed_to(message, agent)
             or taken_back(message, agent) or store.handoff_ready(message, agent))
 
 

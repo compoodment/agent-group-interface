@@ -14,7 +14,7 @@ import tempfile
 import zipfile
 import zlib
 
-from agi import __version__, membership, on_demand, agent_registry, store, todo
+from agi import __version__, addressing, membership, on_demand, agent_registry, store, todo
 
 
 DIRECTORIES = ("admin-mentions", "attachments", "chat", "cursors", "recovery", "skills", "ui", "updates")
@@ -165,7 +165,7 @@ def _contains_original(path, target):
                     keys = ("sender", "kind", "ts", "request_id", "primary_answer")
                     found = (not row.get("removed") and all(row.get(k) == target.get(k) for k in keys)
                              and ("reply_to" not in target
-                                  or target["reply_to"] == store._reply_id(row["text"])))
+                                  or target["reply_to"] == addressing.reply_id(row["text"])))
     return found is True
 
 

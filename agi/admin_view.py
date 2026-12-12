@@ -4,7 +4,7 @@ screen runs in a tree without that entry point (T4669, for the public release); 
 
 import json
 
-from agi import store
+from agi import addressing, store
 
 
 def _agent_message(message):
@@ -12,7 +12,7 @@ def _agent_message(message):
 
 
 def _explicit_mention(message):
-    return bool(store.mentioned(message["text"], (store.ADMIN,)))
+    return bool(addressing.mentioned(message["text"], (store.ADMIN,)))
 
 
 def addressed_to_admin(message, *, lookup=None):
@@ -25,7 +25,7 @@ def addressed_to_admin(message, *, lookup=None):
     # did not give admin inbox access under the policy at the time.
     if "reply_to" not in message:
         return False
-    target = store.reply_target(message, lookup=lookup)
+    target = store.routing(lookup=lookup).reply_target(message)
     return target is not None and target["sender"] == store.ADMIN
 
 

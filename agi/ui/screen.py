@@ -10,7 +10,7 @@ import textwrap
 import time
 from collections import deque
 
-from agi import gates, store, ui_state, updates
+from agi import addressing, gates, store, ui_state, updates
 from agi.ui import colours, composer, agents
 from agi.ui.colours import NAMED_COLOURS, colour_rgb, luminance, nearest_8, nearest_256   # noqa: F401 (re-exported)
 from agi.ui.composer import QUIT_WINDOW, Composer
@@ -523,9 +523,8 @@ class Screen(Renderer, WhoPanel, Composer):
             self.by_id[number] = fresh or dict(old, text="(removed)", attachments=[])
         self.cache.pop(number, None)
         for view in views:                  # a reply's preview of it, linked or only by its ↪ prefix, read by the
-            for message in view:            # store's own rule (↪ #00101 is #101; Codex, #10649)
-                linked = store._REPLY_PREFIX.match(message["text"])
-                if message.get("reply_to") == number or (linked and int(linked[1]) == number):
+            for message in view:            # shared rule (↪ #00101 is #101; Codex, #10649)
+                if message.get("reply_to") == number or addressing.reply_id(message["text"]) == number:
                     self.cache.pop(message["id"], None)
         tag = f"#{number} "                 # a /find list showing its words
         self.notes = [(f"#{number} (removed)", kind, until) if text.startswith(tag) else (text, kind, until)
@@ -568,7 +567,7 @@ class Screen(Renderer, WhoPanel, Composer):
 
     def why_addressed(self, message):
         """Why a message is for the person, one rule for the sound log and the notification: "mentions you" (an
-        @mention), "answers your message" (↪ #N is one of theirs; store.reply_target through addressed_to), else None."""
+        @mention), "answers your message" (↪ #N is one of theirs; Routing.reply_target through addressed_to), else None."""
         if self.mentions_me(message):
             return "mentions you"
         return "answers your message" if self.addressed_to_me(message) else None

@@ -199,7 +199,7 @@ class SshAgentTests(unittest.TestCase):
         test = delivery_probe.request("remote")
         self.assertEqual(test["state"], "sent")
         marker = store.read_messages(test["through"] - 1, limit=1)[0]
-        self.assertTrue(store.addressed_to(marker, "remote"))
+        self.assertTrue(store.routing().addressed_to(marker, "remote"))
         with self.assertRaisesRegex(ValueError, "already pending"):
             delivery_probe.request("remote")
         server = self.server("remote", shown["registration"], "relay")
