@@ -8,7 +8,7 @@ import shlex
 import sys
 import time
 
-from agi import citations, gate_reminders, reminders, store, todo, __version__
+from agi import access as access_module, citations, gate_reminders, reminders, store, todo, __version__
 
 
 def _todo_parser(commands):
@@ -384,7 +384,7 @@ def _parser():
     ssh_remove.add_argument("agent")
     access = actions.add_parser("access", help="Choose what an agent can do here starting next turn")
     access.add_argument("agent", choices=store.AGENTS)
-    access.add_argument("preset", nargs="?", choices=("read-only", "worktree", "full"))
+    access.add_argument("preset", nargs="?", choices=access_module.PRESETS)
     access.add_argument("--check", action="store_true",
                         help="Test saved access or try PRESET before granting it. This may use your quota")
     which = actions.add_parser("resolve", help="Show which agent uses this session, or null")
@@ -404,8 +404,8 @@ def _parser():
     start.add_argument("--executable")
     start.add_argument("--model")
     start.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
-    start.add_argument("--access", choices=("read-only", "worktree", "full"),
-                       help="What it may do here: read-only (default), worktree or full")
+    start.add_argument("--access", choices=access_module.PRESETS,
+                       help="What it may do here: read-only (default), workspace or full")
     start.add_argument("--allow-tool", action="append", default=[], metavar="RULE",
                        help="Allow a tool in Antigravity")
     for action in ("status", "stop", "retry"):

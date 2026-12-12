@@ -56,7 +56,7 @@ chat. Review the program path, workspace, agent, tools and settings
 before applying. Claude Code and Codex registration can change which chat
 the client connects to. AGI creates a short `AGENTS.md` only if absent.
 A terminal sandbox alone does not restrict every file edit. What each agent may do is its access
-level (`read-only`, `worktree` or `full` in the CLI; shown as Read only, Edit its workspace or Full on screen); see [the commands](topics/commands.md).
+level (`read-only`, `workspace` or `full` in the CLI; shown as Read only, Edit its workspace or Full on screen); see [the commands](topics/commands.md).
 
 Use `--session ID` to attach an exact saved session. Antigravity and named
 Claude Code or Codex agents require one. OpenCode and command-v1 can

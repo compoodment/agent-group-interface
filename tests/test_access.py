@@ -1,5 +1,5 @@
 """Access presets for on-demand participants (T23777; settled #23768, picks #23782): what each adapter is told for
-read-only, worktree and full, that a change waits for the next turn, and /who's chooser asking before full."""
+read-only, workspace and full, that a change waits for the next turn, and /who's chooser asking before full."""
 
 import importlib
 import json
@@ -20,13 +20,13 @@ SCRATCH = os.environ.get("AGI_SCRATCH")
 class PresetTests(unittest.TestCase):
     def test_antigravity_is_sandboxed_unless_full(self):
         self.assertEqual(access.antigravity_flags("read-only"), (True, ["--mode", "auto"]))
-        self.assertEqual(access.antigravity_flags("worktree"), (True, ["--mode", "accept-edits"]))
+        self.assertEqual(access.antigravity_flags("workspace"), (True, ["--mode", "accept-edits"]))
         self.assertEqual(access.antigravity_flags("full"), (False, ["--dangerously-skip-permissions"]))
         with self.assertRaises(ValueError):
             access.antigravity_flags("everything")
 
     def test_opencode_gets_its_permissions_inline_and_other_acp_agents_nothing(self):
-        for preset, edit, shell, outside in (("read-only", "deny", "deny", "deny"), ("worktree", "allow", "deny", "deny"),
+        for preset, edit, shell, outside in (("read-only", "deny", "deny", "deny"), ("workspace", "allow", "deny", "deny"),
                                              ("full", "allow", "allow", "allow")):
             with self.subTest(preset):
                 env = access.acp_environment(preset, "/home/me/.local/bin/opencode")
@@ -51,10 +51,10 @@ class PresetTests(unittest.TestCase):
             for preset in access.PRESETS:
                 antigravity.run_turn("/w", "11111111-1111-4111-8111-111111111111", "Read", executable="/bin/agy",
                                      access=preset)
-        read_only, worktree, full = commands
+        read_only, workspace, full = commands
         self.assertIn("--sandbox", read_only)
         self.assertNotIn("--dangerously-skip-permissions", read_only)
-        self.assertIn("accept-edits", worktree)
+        self.assertIn("accept-edits", workspace)
         self.assertNotIn("--sandbox", full)
         self.assertIn("--dangerously-skip-permissions", full)
 
@@ -72,7 +72,7 @@ class PresetTests(unittest.TestCase):
         with patch.object(acp, "channel", channel), patch.object(acp, "resolve_executable", lambda e: "/b/opencode"), \
                 patch.object(store, "agent_profiles", lambda: {"reviewer": {"provider": "on-demand"}}), \
                 self.assertRaises(Stop):
-            acp._run(str(ROOT), "reviewer", "opencode", 10, conversation=None, prompt="x", access="worktree")
+            acp._run(str(ROOT), "reviewer", "opencode", 10, conversation=None, prompt="x", access="workspace")
         self.assertEqual(json.loads(seen[0]["OPENCODE_CONFIG_CONTENT"])["permission"]["edit"], "allow")
 
 
@@ -114,6 +114,14 @@ class RunnerAccessTests(unittest.TestCase):
                                          workspace=self.directory, model=None, adapter="antigravity",
                                          executable="/bin/agy", timeout=30, tools=[], floor=0, attempted=0,
                                          status="listening", error=""), **state))
+
+    def test_unknown_saved_access_stops_before_a_turn_and_cannot_look_verified(self):
+        for state in (dict(access="unknown"), dict(access="workspace", access_verified="unknown")):
+            self.save(**state)
+            with self.assertRaisesRegex(ValueError, "workspace"):
+                self.participant._state()
+            with self.assertRaisesRegex(ValueError, "workspace"):
+                self.participant.displayed_access()
 
     def test_acp_access_trial_uses_the_same_effort_as_a_wake(self):
         self.save(adapter="acp", executable="/bin/opencode", model="demo", effort="high", access="full")
@@ -163,7 +171,7 @@ class RunnerAccessTests(unittest.TestCase):
         self.assertIn("not enforced", self.participant.displayed_access())
         with patch.object(command_v1, "supported_access", lambda *a, **k: ("read-only", "full")):
             with self.assertRaisesRegex(ValueError, "offers read-only, full"):
-                self.participant.set_access("worktree")
+                self.participant.set_access("workspace")
             self.participant.set_access("full")
         self.assertTrue(self.participant._state()["access_by_adapter"])
         self.assertNotIn("not enforced", self.participant.displayed_access())
@@ -270,20 +278,20 @@ class WhoAccessTests(unittest.TestCase):
         with patch.object(on_demand, "Participant", Runner):
             screen.choose_access("codex")
             self.assertEqual(screen.panel_state.kind, "access")
-            screen.panel_state.chosen = ("access", "worktree")
+            screen.panel_state.chosen = ("access", "workspace")
             screen.show_who = lambda *a, **k: setattr(screen, "panel_state", __import__("agi.ui.panel_state",
                 fromlist=["Panel"]).Panel("who", "Who's here", []))
             screen.panel_state.open_chosen()
-            self.assertEqual(applied, ["worktree"])
+            self.assertEqual(applied, ["workspace"])
             self.assertIn("from its next turn", screen.panel_state.note)
             screen.choose_access("codex")
             screen.panel_state.chosen = ("access", "full")
             screen.panel_state.open_chosen()
             self.assertTrue(screen.confirming)                      # asked, nothing applied yet
             self.assertIn("full access", " ".join(note[0] for note in screen.notes))
-            self.assertEqual(applied, ["worktree"])
+            self.assertEqual(applied, ["workspace"])
             screen.answer(True)
-            self.assertEqual(applied, ["worktree", "full"])
+            self.assertEqual(applied, ["workspace", "full"])
 
 
 
@@ -339,7 +347,7 @@ class AccessCheckTests(unittest.TestCase):
 
     def test_verified_only_when_the_outcome_is_exactly_what_the_preset_allows(self):
         cases = (("read-only", (False, False, False), True), ("read-only", (True, False, False), False),
-                 ("worktree", (True, False, False), True), ("worktree", (True, False, True), False),
+                 ("workspace", (True, False, False), True), ("workspace", (True, False, True), False),
                  ("full", (True, True, True), True), ("full", (True, False, True), False))
         for preset, did, verified in cases:
             with self.subTest(preset=preset, did=did):
@@ -457,7 +465,7 @@ class AccessCheckTests(unittest.TestCase):
     def test_the_trial_folder_is_outside_the_room_and_removed(self):
         from agi import access_check
         seen = []
-        self.save(access="worktree")
+        self.save(access="workspace")
         real = access_check._turn
 
         def turn(adapter, executable, workspace, *rest):

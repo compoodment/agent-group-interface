@@ -131,9 +131,17 @@ class Participant:
         return dict(enabled=bool(state.get("enabled")), status=state.get("status", "stopped"),
                     error=state.get("error", ""), alive=lock_held(folder / f"participant-{self.agent}-runner.lock"))
 
+    @staticmethod
+    def _checked_state(path):
+        state = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("access", "access_verified"):
+            if key in state:
+                access_module.check(state[key])
+        return state
+
     def _state(self):
         try:
-            return json.loads(self._path(".json").read_text(encoding="utf-8"))
+            return self._checked_state(self._path(".json"))
         except FileNotFoundError:
             return {"enabled": False, "conversation": None, "status": "stopped", "error": ""}
 
@@ -167,7 +175,7 @@ class Participant:
         a session (a read, never a write)."""
         path = store.DATA_DIR / "bridge" / f"participant-{self.agent}.json"
         try:
-            state = json.loads(path.read_text(encoding="utf-8"))
+            state = self._checked_state(path)
         except FileNotFoundError:
             return None
         if not state.get("adapter"):

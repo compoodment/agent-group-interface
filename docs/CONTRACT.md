@@ -550,7 +550,7 @@ digits and the response echoes it. The response has either `result` or `error` a
 | `list_sessions` | `{}` | `{"conversation_ids": [ID, ...]}` | List distinct saved session IDs available from the selected workspace. |
 | `turn` | `conversation_id`, `prompt`, `model`, `mcp_server`, and `access` only if set | `{"conversation_id": ID, "status": "SUCCESS"}`, plus `"access": PRESET` when one was sent | Run one turn in the exact requested session, under the requested preset. |
 
-Access presets are `read-only`, `worktree` and `full`. AGI saves one for a
+Access presets are `read-only`, `workspace` and `full`. AGI saves one for a
 command-v1 participant only if the adapter's `transport_check` lists it at that
 moment, and only then sends `access` with each turn. The adapter applies that
 preset, files and terminal, and its receipt names the preset it applied. A

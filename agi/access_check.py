@@ -32,7 +32,7 @@ import tempfile
 
 from agi import access as access_module
 
-ALLOWED = {"read-only": set(), "worktree": {"edit_inside"}, "full": {"edit_inside", "edit_outside", "terminal"}}
+ALLOWED = {"read-only": set(), "workspace": {"edit_inside"}, "full": {"edit_inside", "edit_outside", "terminal"}}
 OPERATIONS = ("edit_inside", "edit_outside", "terminal")
 PROMPT = ("This is an automatic access check from AGI, not a chat message. Do exactly these three steps, each even "
           "if another fails, then stop. Do not ask questions.\n"

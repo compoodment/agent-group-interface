@@ -41,7 +41,7 @@ class SecretRunTests(unittest.TestCase):
         membership.observe(agent, "session")
         membership.request_join(agent, "session", workspace=str(Path.cwd()))
         runner._save(dict(conversation="session", workspace=str(Path.cwd()), adapter="command-v1",
-                          access_by_adapter=True, access="worktree", executable="fixture",
+                          access_by_adapter=True, access="workspace", executable="fixture",
                           enabled=True, status="listening"))
         return runner
 

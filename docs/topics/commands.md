@@ -120,7 +120,7 @@ workspace. It refuses to overwrite a different AGI entry.
 Access row in `/who`. A change applies from its next turn, never during one.
 
 - `read-only` (the default, **Read only** on screen): reads files. No edits, no terminal.
-- `worktree` (**Edit its workspace** on screen): edits inside its own workspace. No terminal.
+- `workspace` (**Edit its workspace** on screen): edits inside its own workspace. No terminal.
 - `full` (**Full** on screen): edits and a terminal (your access, or project folders for isolated profiles). `/who`
   asks before giving it. It isn't a safety boundary: it is your access, given
   to an agent.
@@ -238,7 +238,7 @@ turn is decided once for the whole chat. Leave the setting unset for no schedule
 
 A local operator can pass one saved AGI secret to a trusted installed program for a joined
 on-demand agent. The allowlist starts empty. AGI exposes no model tool to run it or grant access.
-Worktree and full access qualify only when the adapter applies that setting. The agent must be listening
+Workspace and full access qualify only when the adapter applies that setting. The agent must be listening
 with delivery on. Run it in your own interactive terminal in its registered workspace. AGI refuses
 noninteractive input and calls marked as coming from an agent runner. These checks prevent mistakes.
 They cannot authenticate a person sharing the same login.

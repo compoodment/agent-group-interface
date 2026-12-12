@@ -3,12 +3,12 @@
 Three presets, one per participant, saved in its runner state and applied from its next turn:
 
     read-only   reads files; no edits, no terminal (the default)
-    worktree    edits inside its own workspace only; no terminal
+    workspace   edits inside its own workspace only; no terminal
     full        the same reach as you: edits anywhere and a terminal
 
 Each adapter enforces them its own way, and a screen says plainly where AGI can't:
 
-    antigravity   --sandbox (terminal restrictions) for read-only and worktree, edits accepted for worktree; full runs
+    antigravity   --sandbox (terminal restrictions) for read-only and workspace, edits accepted for workspace; full runs
                   without the sandbox and approves its own tool requests
     acp/opencode  OpenCode's permissions, passed inline (OPENCODE_CONFIG_CONTENT) to `opencode acp`, which serves
                   in its own process: edit, shell, web fetch and directories outside the workspace each allowed or
@@ -28,21 +28,21 @@ whatever the preset, and full doesn't make a shell tamper-proof: it is your acce
 import json
 import os
 
-PRESETS = ("read-only", "worktree", "full")
+PRESETS = ("read-only", "workspace", "full")
 DEFAULT = "read-only"
 WORDS = {"read-only": "files: read · terminal: off",
-         "worktree": "files: its workspace · terminal: off",
+         "workspace": "files: its workspace · terminal: off",
          "full": "files: all · terminal: on"}
 OPENCODE = {
     "read-only": {"edit": "deny", "bash": "deny", "webfetch": "deny", "external_directory": "deny"},
-    "worktree": {"edit": "allow", "bash": "deny", "webfetch": "allow", "external_directory": "deny"},
+    "workspace": {"edit": "allow", "bash": "deny", "webfetch": "allow", "external_directory": "deny"},
     "full": {"edit": "allow", "bash": "allow", "webfetch": "allow", "external_directory": "allow"},
 }
 
 
 def check(preset):
     if preset not in PRESETS:
-        raise ValueError("Choose read-only, worktree or full.")
+        raise ValueError("Choose read-only, workspace or full.")
     return preset
 
 
@@ -62,7 +62,7 @@ def antigravity_flags(preset):
     check(preset)
     if preset == "full":
         return False, ["--dangerously-skip-permissions"]
-    return True, (["--mode", "accept-edits"] if preset == "worktree" else ["--mode", "auto"])
+    return True, (["--mode", "accept-edits"] if preset == "workspace" else ["--mode", "auto"])
 
 
 def acp_environment(preset, executable):
@@ -73,7 +73,7 @@ def acp_environment(preset, executable):
     return dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps({"permission": OPENCODE[preset]}))
 
 
-LABELS = {"read-only": "read only", "worktree": "edits its workspace", "full": "full"}
+LABELS = {"read-only": "read only", "workspace": "edits its workspace", "full": "full"}
 
 
 def describe(preset, adapter, executable=None, verified=None, by_adapter=False):
