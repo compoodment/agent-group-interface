@@ -147,7 +147,7 @@ def _saved_delivery_settings():
     for settings in value.values():
         if (not isinstance(settings, dict) or set(settings) - {"delivery_paused", "all_user_messages"}
                 or any(type(choice) is not bool for choice in settings.values())):
-            raise ValueError("Invalid participant delivery settings")
+            raise ValueError("Invalid delivery settings for an agent")
     return value
 
 

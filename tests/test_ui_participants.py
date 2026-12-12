@@ -159,7 +159,7 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
         with registry(), mock.patch.object(membership, "status", lambda agent: {"session": None, "joined": False,
                                                                                  "reachable": False}):
             screen.membership_command("/join", "claude")
-        self.assertIn("No Claude session is connected · start Claude with", screen.notes[0][0])
+        self.assertIn("No live Claude session · start Claude with", screen.notes[0][0])
 
 
 class FakeTerminal:

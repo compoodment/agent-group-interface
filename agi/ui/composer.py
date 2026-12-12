@@ -36,9 +36,9 @@ COMMAND_HELP = {            # the / menu: command -> (argument hint, what it doe
     "/export": ("[A-B]", "save the chat as Markdown"),
     "/custom": ("N M [D]", "set a custom posting rate or reset with off"),
     "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
-    "/resume": ("", "let agents post again"), "/who": ("", "who is here: status, response times, colour and delivery settings"),
+    "/resume": ("", "let agents post again"), "/who": ("", "who is here: status, response times, colours and messages"),
     "/model": ("NAME", "each agent's model; with a name, choose one between its turns where AGI can"),
-    "/colour": ("(or /color) NAME COLOUR", "change a colour live, yours (you) or a participant's: a name or #rrggbb"),
+    "/colour": ("(or /color) NAME COLOUR", "change a colour live, yours or an agent's: a name or #rrggbb"),
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
     "/sound": ("away | always | off", "a sound when you're mentioned"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
@@ -53,7 +53,7 @@ COMMAND_HELP = {            # the / menu: command -> (argument hint, what it doe
     "/secrets": ("", "your saved password and key names: Enter replaces one, Delete removes it"),
     "/todo": ("[add what when | #N 30m | #N gate PROJECT SHA | #N off]",
               "to-dos, one of your own, or a check on a request"),
-    "/gates": ("", "integration locks and waiting branches"),
+    "/gates": ("", "checks and merges"),
     "/whatsnew": ("", "what's new in this version"),
     "/settings": ("", "sound, notifications, mouse, your colour, agents' posting and reminders, start at login"),
     "/update": ("", "check for a newer AGI and install it"),
@@ -84,7 +84,8 @@ def argument_choices(command):
     if command == "/connect":
         return tuple(participants.clients().items())
     if command == "/who":
-        return tuple((f"test {agent}", f"test {participants.label(agent)} · uses one model turn")
+        return tuple((f"test {agent}", f"test {participants.label(agent)} · asks the agent to respond and may use"
+                     " your quota")
                      for agent in participants.agents() if participants.has_delivery_test(agent))
     if command in ("/join", "/leave"):
         return tuple((agent, f"{participants.label(agent)}'s session") for agent in participants.agents())
@@ -1045,8 +1046,8 @@ class Composer:
         labels = {"sound": "Sound when you're mentioned", "notifications": "Desktop notifications", "colour": "Your colour",
                   "mouse": "Mouse scrolls the chat", "posting": "Agents' posting",
                   "keep_agents_working": "Agents keep going until a marked request is done",
-                  "idle_reminder": "Remind an idle agent of its next to-do", "startup": "Start at login",
-                  "theme": "Colours for a", "side_panel": "Side panel"}
+                  "idle_reminder": "Remind an agent between turns of its next to-do", "startup": "Start at login",
+                  "theme": "Colours for your terminal", "side_panel": "Side panel"}
         rows = []
         for name in ("sound", "notifications", "mouse", "colour", "theme", "side_panel", "posting",
                      "keep_agents_working", "idle_reminder", "startup"):
@@ -1076,7 +1077,7 @@ class Composer:
             if panel.chosen == "colour":
                 return "Enter picks a colour"
             if panel.chosen in ("posting", "startup"):
-                return "Enter asks" if panel.chosen in pending else "←→ first"
+                return "Enter asks" if panel.chosen in pending else "←→ choose first"
             count = sum(1 for name in self.PREFERENCES if name in pending)
             return f"Enter saves {count} change{'s' * (count != 1)}" if count else "Enter saves"
         panel.actions = [panel_state.Action("Esc closes", (), None, 0),
@@ -1458,7 +1459,7 @@ class Composer:
             return True
         if not state.get("session") or (participants.needs_reachable(agent) and not state.get("reachable")):
             # a bridge's watcher may be stopped while its session is fine: its resume checks and starts it
-            self.note(f"No {name} session is connected · {participants.start_line(agent)}", "error", sticky=True)
+            self.note(f"No live {name} session · {participants.start_line(agent)}", "error", sticky=True)
             return False
         return self.membership_step(resume, agent, f"{name} joined · messages reach it again")
 
@@ -1509,7 +1510,7 @@ class Composer:
         words = " ".join(clean(message["text"]).split())
         pictures = len(message.get("attachments") or ())
         what = f"{message['sender']}: {words[:60]}{'…' if len(words) > 60 else ''}" + \
-            (f" (+{pictures} picture{'s' if pictures > 1 else ''})" if pictures else "")
+            (f" (+{pictures} image{'s' if pictures > 1 else ''})" if pictures else "")
         self.ask(f"Remove #{number} for good? {what}", lambda: self.remove_now(int(number)),
                  action=f"Remove #{number}", danger=True,
                  still=lambda: [m["text"] for m in self.off_thread(store.read_messages, int(number) - 1, 1)][:1]
@@ -1532,7 +1533,7 @@ class Composer:
         self.show_read("removal", "Message removed", [
             (f"Removed #{number} from this chat. Checking older backups…", "dim"),
             (f"Use /remove {number} again to recheck copies.", "dim"),
-            ("Copies may remain in participant logs or with a provider.", "dim")])
+            ("Copies may remain in the agents' own logs, or wherever the chat is delivered.", "dim")])
         pending = self.panel_state
 
         def finished(notes):
@@ -1562,11 +1563,11 @@ class Composer:
         if isinstance(notes, Exception):
             notes = [(f"Couldn't check older backups: {notes}", "error", UNTIL_KEY)]
         self.show_read("removal", "Message removed", [
-            (f"Removed #{number} and any pictures used only there from this chat. "
+            (f"Removed #{number} and any images used only there from this chat. "
              "The next backup will exclude them.", "dim"),
             *((text, style) for text, style, _ in notes),
             *([] if notes else [("No copies found in AGI’s default backups.", "dim")]),
-            ("Copies may remain in participant logs or with a provider. AGI cannot remove those copies.", "dim")])
+            ("Copies may remain in the agents' own logs, or wherever the chat is delivered. AGI cannot remove those copies.", "dim")])
 
     SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
@@ -2242,7 +2243,7 @@ class Composer:
                 if state.get("adapter") == "acp" and state.get("workspace"):
                     how, switchable = f"/model {agent} chooses from what its session offers", True
                 elif state.get("adapter"):
-                    how = "set when it was added; its adapter doesn't list models"
+                    how = "set when it was added; it doesn't offer a choice here"
                 else:
                     model, how = "not set up yet", f"/add sets it up"
             elif participants.is_native(agent):     # the client's own window chooses it
@@ -2267,7 +2268,7 @@ class Composer:
             return True
         found = next((fact for fact in facts if fact[0] == argument), None)
         if found is None:
-            self.note(f"No participant called {argument} · /model lists them", "error")
+            self.note(f"No agent called {argument} · /model lists them", "error")
             return False
         agent, model, how, switchable = found
         if switchable:

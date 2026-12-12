@@ -1415,7 +1415,7 @@ class JoinLeaveTests(unittest.TestCase):
         with mock.patch.object(membership, "status", lambda agent: gone), \
                 mock.patch.object(membership, "resume", side_effect=AssertionError("must not resume")):
             self.run_command(screen, "/join claude")
-        self.assertIn("No Claude session is connected", screen.notes[0][0])
+        self.assertIn("No live Claude session", screen.notes[0][0])
         self.assertIn("--dangerously-load-development-channels server:agi", screen.notes[0][0])
 
     def test_a_waiting_session_moves_only_on_its_button_and_enter_alone_declines(self):
@@ -1523,7 +1523,7 @@ class JoinLeaveTests(unittest.TestCase):
                 time.sleep(0.01)
             rows = [note[0] for note in screen.notes]
             self.assertTrue(rows[1].startswith("Removed #900"))
-            self.assertIn("participant logs", rows[-1])
+            self.assertIn("agents' own logs", rows[-1])
             self.assertIn("Still in older backups: agi-backup-2026-11-25.zip · left as they are", rows)
             message.update(removed=True, text="(removed)")
             with mock.patch.object(screen, "in_background", lambda work, then: then(work())):
@@ -2358,7 +2358,7 @@ class SettingsTests(unittest.TestCase):
                 JoinLeaveTests.run_command(self, screen, "/settings")
                 variable = next(iter(launch))
                 shown = "light background (AGI_THEME)" if variable == "AGI_THEME" else "off (NO_COLOR)"
-                self.assertIn(f"Colours for a\t{shown}", " ".join(note[0] for note in screen.notes))
+                self.assertIn(f"Colours for your terminal\t{shown}", " ".join(note[0] for note in screen.notes))
                 screen.panel_state.chosen = "theme"
                 screen.key(curses_key("KEY_RIGHT"))
                 self.assertIn(f"{variable} controls this session", screen.panel_state.note)
@@ -2406,7 +2406,7 @@ class SettingsTests(unittest.TestCase):
             screen.panel_state.chosen = "posting"
             screen.sync_panel()
             self.assertNotIn("Enter saves", screen.notes[0][0])          # Posting asks, once a value is chosen
-            self.assertIn("←→ first", screen.notes[0][0])
+            self.assertIn("←→ choose first", screen.notes[0][0])
 
     def test_esc_with_staged_changes_asks_first_and_starts_on_keep_editing(self):
         import contextlib
@@ -2484,7 +2484,7 @@ class SettingsTests(unittest.TestCase):
         with mock.patch.object(ui_state, "user_settings", mock.Mock(side_effect=ValueError("bad file"))), \
                 mock.patch.object(startup, "status", lambda: dict(entry)):
             JoinLeaveTests.run_command(self, screen, "/settings")
-            self.assertIn("Remind an idle agent of its next to-do\tcan't tell", [row[0] for row in screen.notes])
+            self.assertIn("Remind an agent between turns of its next to-do\tcan't tell", [row[0] for row in screen.notes])
 
 
 class StaleClaimTests(unittest.TestCase):
@@ -2759,7 +2759,7 @@ class SetupTests(unittest.TestCase):
         screen = self.screen()
         facts = [("claude", "chosen in its own window", "switch it in Claude itself", False),
                  ("opencode", "vendor/two", "/model opencode chooses from what its session offers", True),
-                 ("gemini", "gemini-4", "set when it was added; its adapter doesn't list models", False)]
+                 ("gemini", "gemini-4", "set when it was added; it doesn't offer a choice here", False)]
         opened = []
         with patch.object(type(screen), "model_facts", lambda self: facts), \
                 patch.object(add, "open_models", lambda s, agent: opened.append(agent)):

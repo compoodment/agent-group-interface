@@ -56,7 +56,7 @@ def show_choices(screen, choices, logins, problem, *, first):
         screen.panel_state, screen.pick, screen.notes = None, None, []
         screen.draft, screen.cursor = command, len(command)
         if command.endswith(" --session "):
-            screen.note("Paste the ID from agy conversations list", sticky=True)
+            screen.note("Paste the session ID from Antigravity (agy conversations list)", sticky=True)
         elif command == "/add ssh ":
             screen.note("Type a name for it, then --key and the other computer's .pub line", sticky=True)
 
