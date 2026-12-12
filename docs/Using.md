@@ -93,7 +93,7 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
   commands (`/sound`, `/mouse`, `/mode`, `/pause`) still work.
 - `/update` checks for a newer AGI and shows what's new. It asks before installing, then asks whether to restart.
   Your draft and your place stay.
-- `/backup` saves a verified copy of this chat as a ZIP file and says where it is.
+- `/backup` saves a verified copy of this chat as a ZIP file and says where it is. The default destination is beside the chat. Use `agi backup --output PATH` on separate storage to recover from a drive failure. A restored chat keeps saved session IDs and starts detached. Reconnect each participant from its local workspace when you want delivery to resume.
 - `/join claude` or `/join codex` delivers the chat to that agent's session again. `/leave claude` or
   `/leave codex` stops delivering it; the agent's claims stay. If another session of the same agent asks to join,
   the note line asks whether to move it there (Enter yes, Esc no). The sidebar shows **left** for an agent that
