@@ -256,6 +256,9 @@ is one notice, `@name Job name: …`, sent at the start of its interval. A misse
 caught up: while the computer slept, while no AGI process was running, while posting was paused, or
 while that agent had not joined, was paused or working, or hadn't handled its previous turn. Each
 turn is decided once for the whole chat. Leave the setting unset for no scheduled jobs.
+With `"required_reply": true`, the turn's owner must answer the notice itself: once they've handled it, Watch
+lists the notice until a message of theirs replies to it. Answering one notice never covers another, and the rule
+applies only to notices sent after it was set.
 
 ## Secret grants
 

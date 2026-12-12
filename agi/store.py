@@ -737,7 +737,9 @@ def _parse_record(line, location):
         if "schedule_turn" in message:             # a scheduled job's turn (agi/schedules.py, T23684)
             receipt = message["schedule_turn"]
             if (message["kind"] != "msg" or message["sender"] != "system"
-                    or not isinstance(receipt, dict) or receipt.keys() != {"schedule", "owner", "start"}
+                    or not isinstance(receipt, dict)
+                    or receipt.keys() - {"required_reply"} != {"schedule", "owner", "start"}
+                    or receipt.get("required_reply", True) is not True
                     or not agent_registry.valid_id(receipt["owner"])
                     or not isinstance(receipt["schedule"], str) or not receipt["schedule"].strip()
                     or ":" in receipt["schedule"] or not receipt["schedule"].isprintable()
@@ -3801,6 +3803,22 @@ def work_of(agent):
     and open to-dos it owns or acts next on (T22848.1; Codex, #24814)."""
     with _locked():
         return _work_of(agent, _current_summary())
+
+
+def unanswered_notices():
+    """Every scheduled notice that requires a reply and has none yet from its owner, over the whole chat: an old one
+    never ages out of view (Codex, #25047). A reply is the owner's own normal message with reply_to the notice."""
+    with _locked():
+        waiting = {}
+        for message in _records():
+            turn = message.get("schedule_turn")
+            if turn and turn.get("required_reply"):
+                waiting[message["id"]] = message
+            elif message["kind"] == "msg" and message.get("reply_to") in waiting:
+                notice = waiting[message["reply_to"]]
+                if message["sender"] == notice["schedule_turn"]["owner"]:
+                    del waiting[message["reply_to"]]
+        return [_copy_message(notice) for notice in waiting.values()]
 
 
 def active_claims():

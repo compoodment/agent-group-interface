@@ -50,7 +50,8 @@ def problems(now=None):
                 found.append(dict(key=f"agent:{agent}:silent", owner=agent,
                                   text=f"{agent} holds a request but AGI has no live contact with it"))
     last_post, last_post_id = {}, {}
-    for message in store.read_messages(max(0, store.last_id() - RECENT)):
+    recent = store.read_messages(max(0, store.last_id() - RECENT))
+    for message in recent:
         if message.get("kind") == "msg":
             last_post[message["sender"]] = _seconds(message.get("ts")) or 0
             last_post_id[message["sender"]] = message["id"]
@@ -76,6 +77,18 @@ def problems(now=None):
             found.append(dict(key=f"idle:{agent}:{last_post_id.get(agent, 0)}", owner=agent,
                               text=f"{agent} has {len(ready)} ready to-do{'s' if len(ready) != 1 else ''} "
                                    f"(T{ready[0]['id']} first) and hasn't posted or worked for {int(quiet // 60)} min"))
+    # a required notice its owner handled without answering it (T24970): the notice's own reply, a normal
+    # message, is the only proof; a notice not yet handled is a delivery matter, not a skip (Codex, #24991)
+    for notice in store.unanswered_notices():          # the whole chat, not the recent window (Codex, #25047)
+        turn = notice["schedule_turn"]
+        owner = turn["owner"]
+        try:
+            handled = store.get_ack(owner) >= notice["id"]
+        except (OSError, ValueError):
+            continue
+        if handled:
+            found.append(dict(key=f"unanswered:{notice['id']}", owner=owner,
+                              text=f"{owner} handled the {turn['schedule']} notice #{notice['id']} without answering it"))
     for task in claimed:
         since = max(last_post.get(task["owner"], 0), _seconds(task.get("event_ts")) or 0)
         if since and now - since > QUIET_CLAIM:

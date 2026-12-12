@@ -77,6 +77,50 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(following["schedule_turn"]["owner"], "codex")
         self.assertEqual(len(self.turns()), 2)
 
+    def test_a_required_reply_is_carried_on_the_notice_only_when_set(self):
+        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, required_reply="yes")])):
+            self.assertEqual(schedules.jobs(), [])                  # a non-boolean turns every job off
+        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, required_reply=True)])):
+            notice, = self.awake(START)
+        self.assertEqual(notice["schedule_turn"],
+                         {"schedule": "Review", "owner": "claude", "start": START, "required_reply": True})
+        store.set_ack("claude", notice["id"])
+        following, = self.awake(START + LENGTH)                    # the setting without it: no flag on the notice
+        self.assertNotIn("required_reply", following["schedule_turn"])
+
+    def test_watch_flags_a_required_notice_handled_without_its_own_answer(self):
+        # T24970 (Codex, #24991): two required notices together; answering one never covers the other; only a normal
+        # message replying to the notice counts; a late answer clears it; an unhandled notice isn't a skip
+        from agi import watch
+        jobs = [dict(REVIEW, name="Watch", turns=["claude"], required_reply=True),
+                dict(REVIEW, name="Conversation", turns=["claude"], required_reply=True),
+                dict(REVIEW, name="Old", turns=["claude"])]
+        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps(jobs)):
+            posted = self.awake(START)
+        notices = {n["schedule_turn"]["schedule"]: n for n in posted}
+        self.assertEqual(set(notices), {"Watch", "Conversation", "Old"})
+
+        def unanswered():
+            return sorted(p["key"] for p in watch.problems() if p["key"].startswith("unanswered:"))
+        self.assertEqual(unanswered(), [])                          # not handled yet: a delivery matter
+        store.set_ack("claude", max(n["id"] for n in posted))
+        self.assertEqual(unanswered(), [f"unanswered:{notices['Watch']['id']}",
+                                        f"unanswered:{notices['Conversation']['id']}"])
+        # posting reads the limit's (status, noticed); the dispatcher's stand-in above gives only the status
+        self.enterContext(patch.object(store, "_guard_state", lambda messages, now=None, **kw: ({"blocked": False}, True)))
+        store.append_message("claude", f"↪ #{notices['Watch']['id']} checked #1-#9: nothing new",
+                             reply_to=notices["Watch"]["id"])
+        self.assertEqual(unanswered(), [f"unanswered:{notices['Conversation']['id']}"])   # Watch's answer only
+        store.append_message("claude", "docs/x.md", kind="claim")    # a claim is no answer
+        self.assertEqual(unanswered(), [f"unanswered:{notices['Conversation']['id']}"])
+        for _ in range(3):                                          # the recent window moves on (Codex, #25047)
+            store.append_message(store.USER, "unrelated")
+        with patch.object(watch, "RECENT", 2):
+            self.assertEqual(unanswered(), [f"unanswered:{notices['Conversation']['id']}"])
+        store.append_message("claude", f"↪ #{notices['Conversation']['id']} Point 1: …",
+                             reply_to=notices["Conversation"]["id"])
+        self.assertEqual(unanswered(), [])                          # a late answer clears it
+
     def test_jobs_run_independently(self):
         standup = {"name": "Standup", "every": 60, "turns": ["codex"], "job": "say what you are on"}
         with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([REVIEW, standup])):

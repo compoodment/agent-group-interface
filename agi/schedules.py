@@ -47,20 +47,22 @@ def jobs():
     # first reads the chat, which silently dropped every job naming Gemini or OpenCode
     known, names, result = set(store.agent_profiles()), set(), []
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) - {"name", "every", "turns", "job", "only_if_new"}:
+        if not isinstance(entry, dict) or set(entry) - {"name", "every", "turns", "job", "only_if_new", "required_reply"}:
             return []
         name, every, turns, job = (entry.get(key) for key in ("name", "every", "turns", "job"))
         only_if_new = entry.get("only_if_new", False)
+        required_reply = entry.get("required_reply", False)   # its owner must answer the notice itself (T24970)
         if (not isinstance(name, str) or not 0 < len(name.strip()) <= NAME_LIMIT or not name.isprintable()
                 or ":" in name or name.strip() in names
                 or type(every) is not int or not 10 <= every <= 1440
                 or not isinstance(turns, list) or not turns
                 or any(not isinstance(agent, str) or agent not in known for agent in turns)
-                or not isinstance(job, str) or not job.strip() or type(only_if_new) is not bool):
+                or not isinstance(job, str) or not job.strip() or type(only_if_new) is not bool
+                or type(required_reply) is not bool):
             return []           # one bad entry turns every job off rather than running a half-read setting
         names.add(name.strip())
         result.append(dict(name=name.strip(), every=every, turns=list(turns), job=" ".join(job.split()),
-                           only_if_new=only_if_new))
+                           only_if_new=only_if_new, required_reply=required_reply))
     return result
 
 
@@ -149,7 +151,11 @@ def _dispatch_job(job, now, previous):
                 text = f"@{owner} {job['name']}: {job['job']}"
                 posted = store._write_record("system", text, "msg", messages,
                                              schedule_turn={"schedule": job["name"], "owner": owner,
-                                                            "start": started})
+                                                            "start": started,
+                                                            # carried on the notice, so the rule applies from the
+                                                            # turn it was on, never to earlier ones (Codex, #24991)
+                                                            **({"required_reply": True} if job["required_reply"]
+                                                               else {})})
                 entry["last"][owner] = posted["id"]
         store._atomic_json(_state_path(), state)    # a skipped window is final too: nothing queues for a resume
         return posted
