@@ -14,7 +14,7 @@ import tty
 from pathlib import Path
 
 from agi import admin_view, gates, membership, reminders, store, ui_state
-from agi.ui import keys as modified
+from agi.ui import keys as modified, participants
 from agi.ui.composer import DRAG_OFF, SLOW_SEND, QuitWhileWaiting
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
 from agi.ui.text import clean, fit
@@ -110,6 +110,7 @@ class StatusThread(threading.Thread):
         self.todo_lines = {}                # /todo's status line per open to-do (T9729), while /todo is shown
         self.todo_collector = None
         self.board = None                   # store.window_status's board, handed back so an unchanged log is reused
+        self.look = None                    # the colours the screen is drawn in as saved now (participants.current_look)
 
     def read_status(self):
         """One pass: (guard, claims, presence, latest id, tasks, to-dos, acks, wakes)."""
@@ -151,6 +152,10 @@ class StatusThread(threading.Thread):
                     self.todo_lines = {}
             elif self.todo_lines:
                 self.todo_lines = {}        # closed: no stale "gate running" when /todo opens again (Opus F4)
+            try:                            # a colour saved in another window, or a participant joining: redrawn in it
+                self.look = participants.current_look()
+            except Exception:               # noqa: BLE001 - the colours stay as they are
+                pass
             os.write(self.wake_fd, b"s")
             self.wanted.wait(STATUS_EVERY)
             self.wanted.clear()
@@ -171,6 +176,7 @@ def _run(win, screen_box):
                      + (modified.ENABLE if MODIFIED_KEYS else ""))
     sys.stdout.flush()
     screen = Screen(win)
+    participants.follow()                   # from here the input and draw thread read no participant from the disk
     screen_box.append(screen)
     screen.background_reads = True          # the chat is read off this thread: the first frame never waits for the drive
     background_read, background_write = _pipe()
@@ -332,6 +338,7 @@ def _loop(win, screen, background_read):
         if status_read in ready:
             _drain(status_read)
             dirty |= screen.apply_status(status.result)
+            dirty |= screen.apply_look(status.look)
             screen.gate_receipts = getattr(status, "gate_receipts", None)
             dirty |= screen.apply_gates(status.gate_result)
             if status.todo_lines != screen.todo_lines:

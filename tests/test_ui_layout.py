@@ -183,7 +183,7 @@ class NarrowScreenTests(ScreenCase):
         # the user (#5881): "? for shortcuts" was in the empty box and on the bottom line at once
         for cols, where in ((100, -1), (34, None)):
             screen = self.open(0, rows=20, cols=cols)
-            self.assertTrue(screen.until(lambda: "Message clau" in screen.term.text()))
+            self.assertTrue(screen.until(lambda: "Message Clau" in screen.term.text()))
             screen.pump(0.3)
             lines = screen.term.text().splitlines()
             self.assertEqual(sum("? for shortcuts" in line for line in lines), 1, (cols, lines))
@@ -1003,7 +1003,7 @@ class FormattingTests(unittest.TestCase):
         from agi import ui
         screen = ui.Screen.__new__(ui.Screen)
         screen.highlight = None
-        screen.attr = {"code": 1 << 20, "dim": 1 << 21, "me": 1 << 22, "claude_mention": 1 << 23, "codex_mention": 1 << 24}
+        screen.attr = {"code": 1 << 20, "dim": 1 << 21, "me": 1 << 22, "mention:claude": 1 << 23, "mention:codex": 1 << 24}
         self.curses = curses
         return [(t, a) for t, a in screen._spans(text) if t != "\n"]
 

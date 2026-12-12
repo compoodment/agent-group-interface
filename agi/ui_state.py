@@ -25,6 +25,7 @@ def _directory():
 
 SETTING_ENV = {"notifications": "AGI_NOTIFY", "mouse": "AGI_MOUSE"}
 SETTING_NAMES = (*SETTING_ENV, "keep_agents_working", "idle_reminder")
+COLOUR = re.compile(r"(?:[a-z]{3,16}|#[0-9a-f]{6})")     # the user's own colour: a name or #rrggbb, as a participant's
 
 
 def _saved_settings():
@@ -33,10 +34,32 @@ def _saved_settings():
     except FileNotFoundError:
         return {}
     if (not isinstance(data, dict) or data.get("version") != VERSION
-            or set(data) - {"version", *SETTING_NAMES}
-            or any(type(data[name]) is not bool for name in SETTING_NAMES if name in data)):
+            or set(data) - {"version", "user_colour", *SETTING_NAMES}
+            or any(type(data[name]) is not bool for name in SETTING_NAMES if name in data)
+            or ("user_colour" in data and not (isinstance(data["user_colour"], str)
+                                               and COLOUR.fullmatch(data["user_colour"])))):
         raise ValueError("Invalid AGI user settings.")
-    return {name: data[name] for name in SETTING_NAMES if name in data}
+    return {name: data[name] for name in (*SETTING_NAMES, "user_colour") if name in data}
+
+
+def user_colour():
+    """The colour you chose for yourself (a name or #rrggbb), or None for the default."""
+    return _saved_settings().get("user_colour")
+
+
+def set_user_colour(colour):
+    """Save your own colour; None goes back to the default. Its own write, apart from the on/off switches."""
+    if colour is not None and not (isinstance(colour, str) and COLOUR.fullmatch(colour)):
+        raise ValueError("Choose a colour name or #rrggbb.")
+    directory = _directory()
+    with store._locked(exclusive=True):
+        saved = _saved_settings()
+        if colour is None:
+            saved.pop("user_colour", None)
+        else:
+            saved["user_colour"] = colour
+        store._atomic_json(directory / "settings.json", dict(saved, version=VERSION))
+    return colour
 
 
 def user_settings():

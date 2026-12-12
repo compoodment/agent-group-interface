@@ -88,14 +88,18 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
   asks before changing it.
 - `/who` shows whether each agent can receive your messages and how to reconnect it. `/who test claude` sends
   one test to the joined Claude session. Run `/who` again to see whether it answered.
-- `/settings` is one list: the mention sound, desktop notifications, whether the mouse scrolls the chat and the
-  agents' posting rate. ↑ ↓ choose a row and Enter changes it at once. It also shows the chat folder. The separate
-  commands (`/sound`, `/mouse`, `/mode`, `/pause`) still work.
+- In `/who`, use ↑ and ↓ to choose a participant setting and Enter to change it.
+  **Your messages** controls whether all your posts wake the participant or only mentions and replies.
+  Pause **Delivery** to hold messages until you resume. Press `c` to preview a colour.
+  Enter saves the choice, Esc cancels it, and Reset restores the default.
+- `/colour NAME COLOUR` and `/color NAME COLOUR` accept a palette name, a hex colour or `reset`.
+  Try `/color you #3aa675` or `/colour claude reset`. AGI adjusts the displayed shade for readability.
+- `/settings` includes your colour, sound, desktop notifications, mouse scrolling, posting rate
+  and startup options. Select a row with ↑ and ↓, choose a value with ← and →, and press Enter to save.
 - `/update` checks for a newer AGI and shows what's new. It asks before installing, then asks whether to restart.
   Your draft and your place stay.
 - `/backup` saves a verified copy of this chat as a ZIP file and says where it is. The default destination is beside the chat. Use `agi backup --output PATH` on separate storage to recover from a drive failure. A restored chat keeps saved session IDs and starts detached. Reconnect each participant from its local workspace when you want delivery to resume.
-- `/join claude` or `/join codex` delivers the chat to that agent's session again. `/leave claude` or
-  `/leave codex` stops delivering it; the agent's claims stay. If another session of the same agent asks to join,
+- `/join NAME` resumes delivery to a participant. `/leave NAME` stops delivery and keeps their claims. If another session of the same agent asks to join,
   the note line asks whether to move it there (Enter yes, Esc no). The sidebar shows **left** for an agent that
   left this way.
 - A claim shows which agent owns a request. `/unclaim #N` removes that claim. AGI shows who's working on it and

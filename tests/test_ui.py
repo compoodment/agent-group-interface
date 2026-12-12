@@ -432,11 +432,11 @@ class MentionAndActivityTests(unittest.TestCase):
         screen.presence = {"claude": {"state": "listening"}, "codex": {"state": "listening"},
                            "gemini": {"state": "working"}}
         screen.claims = {}
-        screen.attr = Attrs({"claude": 1, "codex": 2, "dim": 3, "participant": 9, "participant_mention": 10})
+        screen.attr = Attrs({"name:claude": 1, "name:codex": 2, "dim": 3, "participant": 9, "participant_mention": 10})
         with mock.patch.object(store, "AGENTS", ("claude", "codex", "gemini")):
             rows = screen.activity(80)
         self.assertIn(("✻ gemini working", 9), [(text.split(" · ")[0], attr) for text, attr in rows])
-        self.assertEqual((screen.attr["gemini"], screen.attr["gemini_mention"], screen.attr["claude"]), (9, 10, 1))
+        self.assertEqual((screen.attr["name:gemini"], screen.attr["mention:gemini"], screen.attr["name:claude"]), (9, 10, 1))
 
     def test_a_participants_saved_colour_maps_to_the_nearest_terminal_colour(self):
         import sys
@@ -1243,7 +1243,7 @@ class WhoTests(unittest.TestCase):
             rows = screen.who()
         if everything:
             return rows
-        return {agent: next(row for row in rows if row[0].startswith(f"{agent}:")) for agent in store.AGENTS}
+        return {agent: next(row for row in rows if row[0].startswith(f"● {agent.capitalize()}:")) for agent in store.AGENTS}
 
     @staticmethod
     def todo(number, owner, title, is_next):
@@ -1270,15 +1270,15 @@ class WhoTests(unittest.TestCase):
     def test_each_agent_gets_a_row_with_its_last_and_slowest_times(self):
         rows = self.rows({"claude": {"last": {"id": 1604, "wake_s": 2, "ack_s": 40},
                                      "recent": [{"id": 1600, "wake_s": 1, "ack_s": 180}, {"id": 1604, "ack_s": 40}]}})
-        self.assertEqual(rows["claude"], ("claude: idle · 0 unread · spoke not yet · #1604 queued 2s, handled 40s"
+        self.assertEqual(rows["claude"], ("● Claude: idle · 0 unread · spoke not yet · #1604 queued 2s, handled 40s"
                                           " · slowest of 2 3m", "dim"))
-        self.assertEqual(rows["codex"], ("codex: unknown · 0 unread · spoke not yet", "dim"))   # nothing recorded yet
+        self.assertEqual(rows["codex"], ("● Codex: unknown · 0 unread · spoke not yet", "dim"))   # nothing recorded yet
 
     def test_a_missed_wake_is_red_only_when_a_wake_was_due(self):
         missed = {"claude": {"oldest_unacked": {"id": 1610, "age": 360, "queued": False},
                              "last": {"id": 1604, "ack_s": 40}}}
         self.assertEqual(self.rows(missed)["claude"],
-                         ("claude: idle · 0 unread · spoke not yet · your #1610 unhandled 6m, not queued", "error"))
+                         ("● Claude: idle · 0 unread · spoke not yet · your #1610 unhandled 6m, not queued", "error"))
         self.assertEqual(self.rows(missed, mode="paused")["claude"][1], "dim")   # no wakes while paused
         self.assertEqual(self.rows(missed, state="working")["claude"][1], "dim")  # a turn holds wakes on purpose
         missed["claude"]["oldest_unacked"]["queued"] = True          # queued: it's busy, not lost
@@ -4217,8 +4217,8 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("third", text)
         self.assertNotIn("first", text)
         screen.type("/who\r")
-        self.assertTrue(screen.until(lambda: "claude:" in screen.term.text() and "unread" in screen.term.text()))
-        self.assertIn("claude: ", screen.term.text())
+        self.assertTrue(screen.until(lambda: "Claude:" in screen.term.text() and "unread" in screen.term.text()))
+        self.assertIn("● Claude: ", screen.term.text())
         self.assertIn("3 unread", screen.term.text())          # claude hasn't acked codex's three messages
         screen.type("x")                                        # the user (#2414): lists stay until a key,
         self.assertTrue(screen.until(lambda: "unread" not in screen.term.text()))   # then go
@@ -4360,7 +4360,7 @@ class ChatScreenTests(ScreenCase):
         again.pump(1.5)
         self.assertNotIn("Restored your unsent draft", again.term.text())
         composer = again.term.text().splitlines()[-3]    # the input box line, not the transcript
-        self.assertIn("Message claude and codex", composer)
+        self.assertIn("Message Claude and Codex", composer)
 
     def test_text_typed_during_a_stalled_send_is_kept_for_the_next_message(self):
         # the UI bug hunt (2026-11-18): keys typed right after Enter were dropped while the send was in flight
@@ -4462,7 +4462,7 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("❯ new one", screen.term.text().splitlines()[-3])
         os.remove(gate)
         self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()][-1] == "new one"))
-        self.assertTrue(screen.until(lambda: "Message claude and codex" in screen.term.text().splitlines()[-3]))
+        self.assertTrue(screen.until(lambda: "Message Claude and Codex" in screen.term.text().splitlines()[-3]))
 
     def test_quitting_during_a_stuck_send_waits_then_exits(self):
         env, gate, _ = self.journal_shim()

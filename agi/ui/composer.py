@@ -1,4 +1,4 @@
-"""The input box: keys, paste, chips, history, completion and commands. Owner: Claude."""
+"""The input box: keys, paste, chips, history, completion and commands."""
 
 import curses
 import difflib
@@ -18,7 +18,7 @@ from datetime import datetime
 
 from agi import (__version__, backup, connect, delivery_probe, gate_reminders, installation, membership, startup,
                  store, todo as todo_state, ui_state)
-from agi.ui import clipboard, panel_state, panel_style, pixbuf, secrets, sound, when
+from agi.ui import clipboard, colours, panel_state, panel_style, participants, pixbuf, secrets, sound, when
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
 from agi.ui_state import CHIP_FIRST, is_chip
@@ -31,19 +31,20 @@ QUIT_WINDOW = 2             # seconds for the second Ctrl+C
 MENU_ROWS = 6               # commands shown at once in the / menu
 COMMAND_HELP = {            # the / menu: command -> (argument hint, what it does); order is menu order
     "/reply": ("N text", "answer message N · Tab picks a reply"),
-    "/find": ("words [from:codex]", "search messages: the newest, and a list of older ones"),
+    "/find": ("words [from:{agent}]", "search messages: the newest, and a list of older ones"),
     "/catchup": ("", "what's waiting for you since you last read"),
     "/export": ("[A-B]", "save the chat as Markdown"),
     "/custom": ("N M [D]", "set a custom posting rate or reset with off"),
     "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
-    "/resume": ("", "let agents post again"), "/who": ("", "agent status and response times · /who test claude checks delivery"),
+    "/resume": ("", "let agents post again"), "/who": ("", "who is here: status, response times, colour and delivery settings"),
+    "/colour": ("(or /color) NAME COLOUR", "change a colour live, yours (you) or a participant's: a name or #rrggbb"),
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
     "/sound": ("away | always | off", "a sound when you're mentioned"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
-    "/connect": ("", "set up Claude Code or Codex for this chat"),
-    "/join": ("claude | codex", "deliver the chat to that agent again"),
-    "/leave": ("claude | codex", "stop delivering to that agent; its claims stay"),
+    "/connect": ("", "set up {clients} for this chat"),
+    "/join": ("{agents}", "deliver the chat to that agent again"),
+    "/leave": ("{agents}", "stop delivering to that agent; its claims stay"),
     "/unclaim": ("#N", "take an agent's claim off request N"),
     "/remove": ("#N", "remove message N for good: it stays as (removed)"),
     "/secret": ("NAME", "type a password or key into your login keyring, never into the chat"),
@@ -51,7 +52,7 @@ COMMAND_HELP = {            # the / menu: command -> (argument hint, what it doe
               "to-dos, one of your own, or a check on a request"),
     "/gates": ("", "integration locks and waiting branches"),
     "/whatsnew": ("", "what's new in this version"),
-    "/settings": ("", "sound, notifications, mouse, agents' posting and reminders, start at login"),
+    "/settings": ("", "sound, notifications, mouse, your colour, agents' posting and reminders, start at login"),
     "/update": ("", "check for a newer AGI and install it"),
     "/backup": ("", "save a copy of this chat as a ZIP"),
     "/decisions": ("", "your answers to marked questions"),
@@ -63,21 +64,39 @@ ARGUMENT_CHOICES = {
     "/sound": (("away", "only while you're not looking at AGI"), ("always", "also while AGI is in front"),
                ("off", "no sound")),
     "/custom": (("off", "return to the default posting rate"),),
-    "/connect": (("claude", "Claude Code"), ("codex", "Codex")),
-    "/who": (("test claude", "check that messages reach Claude's session"),),
 }
-START_LINE = {"claude": "start Claude with `claude --dangerously-load-development-channels server:agi` and say "
-                        "\"join the chat\"",
-              "codex": "start Codex and say \"join the chat\""}
-def codex_resume(agent, session=None):
-    """Codex rejoins through its bridge, which also starts the watcher for the chosen session (Codex, #6026)."""
-    from agi import bridge
-    return bridge.resume(session=session)
+
+
+def command_text(text):
+    """A /menu hint or description with the chat's own names filled in: {agents} (every participant's id), {agent}
+    (the first), {clients} (what /connect sets up) and {names} (the participants and "you")."""
+    ids = participants.agents()
+    return (text.replace("{agents}", " | ".join(ids)).replace("{agent}", ids[0] if ids else "NAME")
+            .replace("{clients}", " or ".join(participants.clients().values()))
+            .replace("{names}", " | ".join((*ids, "you"))))
+
+
+def argument_choices(command):
+    """The values a command's menu offers after its name, from the participants and clients as they are now."""
+    if command == "/connect":
+        return tuple(participants.clients().items())
+    if command == "/who":
+        return tuple((f"test {agent}", f"check that messages reach {participants.label(agent)}'s session")
+                     for agent in participants.agents() if participants.has_delivery_test(agent))
+    if command in ("/join", "/leave"):
+        return tuple((agent, f"{participants.label(agent)}'s session") for agent in participants.agents())
+    return ARGUMENT_CHOICES.get(command, ())
+
 
 
 def timestamp(value):
     """A store time as Unix seconds: to-dos keep ISO times (created_at, updated_at) and Unix ones (due_at)."""
     return float(value) if isinstance(value, (int, float)) else datetime.fromisoformat(value).timestamp()
+
+
+def default_of(target):
+    """What Reset goes back to for `target`: a participant's profile default, or your own default green."""
+    return "your default green" if target == "you" else participants.default_colour(target)
 
 
 ITEM_MARKS = {"done": "✓", "open": "☐", "moved": "→", "superseded": "⤳"}   # the picked 11a's symbols
@@ -126,6 +145,7 @@ UNTIL_KEY = float("inf")    # a note's lifetime for lists you read (/claims, /wh
 WAKE_LATE = 180             # /who: a message of yours unhandled this long (seconds) says whether a wake was queued;
                             # above the 120 s a watcher may hold a quiet message to batch a burst
 COMMANDS = tuple(COMMAND_HELP)
+ALIASES = {"/color": "/colour"}     # another spelling of a command: the same handler, one menu entry
 PASTE_START, PASTE_END = "[200~", "[201~"
 PASTE_IDLE = 2.0             # a terminal sends a paste in one burst: this long without its end marker ends it
 REPLY_DRAFT = re.compile(r"/reply(?:\s+#?(\d+))?\s*")   # what Tab fills in /reply's number for
@@ -371,7 +391,7 @@ class Composer:
                         self.pending = []
                         return False
                     continue
-                self.interacted = True      # before: closing a list says it wasn't reading (#6113)
+                self.interacted = True      # before: closing a list says it wasn't reading
                 self.escape()
                 index += 1
                 continue
@@ -539,6 +559,11 @@ class Composer:
         (a file dropped on the terminal pastes its path) attaches them."""
         if self.secret is not None:          # the masked field: a pasted password goes there, not the draft;
             self.secret["value"] += "".join(text.splitlines())   # a trailing newline doesn't save it (#10642)
+            return
+        if self.picker is not None:          # the colour picker's hex field takes a pasted colour
+            for character in text.strip():
+                if character in self.PICKER_KEYS:
+                    self.picker_type(character)
             return
         if getattr(self, "todo_filter", None) is not None and self.todo_open is None:   # the find field has it
             self.todo_filter += " ".join(text.split())   # one line (Codex, #10931: a paste went to the chat)
@@ -734,22 +759,23 @@ class Composer:
                 or self.history_pos is not None):   # a recalled command isn't being typed: ↑↓ keep walking the
             return []                               # history, no menu (the user, #11059); editing clears it
         command, *rest = self.draft.split(maxsplit=1)
-        query = command.casefold()
+        query = ALIASES.get(command.casefold(), command.casefold())
         if self.draft != command:
-            return self._argument_menu(query, rest[0].strip() if rest else "")
+            return self._argument_menu(query, (rest[0].lstrip() if query == "/colour" else rest[0].strip()) if rest else "")
         names = [name for name in COMMANDS if name.startswith(query)]
         if not names:
-            return [MenuChoice(name, f"{name} {hint}".rstrip(), description, False)
+            return [MenuChoice(name, f"{name} {command_text(hint)}".rstrip(), command_text(description), False)
                     for name, (hint, description) in COMMAND_HELP.items()
-                    if query[1:] in description.casefold()]
+                    if query[1:] in command_text(description).casefold()]
         choices = []
         for name in names:
             hint, description = COMMAND_HELP[name]
+            description = command_text(description)
             # its whole name typed, and its arguments optional ("[…]"): Enter runs it, as /export always did; the newcomer
             # run had to press Enter twice to open /todo (#6130)
             default = hint.startswith("[") and name == query
             repeat_find = name == "/find" and self.found
-            choices.append(MenuChoice(name, f"{name} {hint}".rstrip(), description,
+            choices.append(MenuChoice(name, f"{name} {command_text(hint)}".rstrip(), description,
                                       not hint or default or bool(repeat_find)))
         return choices
 
@@ -757,18 +783,29 @@ class Composer:
         if command == "/release":
             available = [(path, "release your claim") for path, owner in sorted(self.claims.items())
                          if owner == store.USER and not path.startswith("task:")]
-        elif command in ("/join", "/leave"):
-            available = [(name, f"{name.capitalize()}'s session") for name in store.AGENTS]
-            partial = partial.casefold()
+        elif command == "/colour":
+            available = self.colour_choices(partial)
+            partial = f"/colour {partial}".casefold().rstrip() if partial.strip() else "/colour"   # each is a whole line
         else:
-            available = ARGUMENT_CHOICES.get(command, ())
+            available = argument_choices(command)
             partial = partial.casefold()
         choices = []
         for argument, description in available:
             if argument.startswith(partial):
-                draft = f"{command} {argument}"
+                draft = f"{command} {argument}" if command != "/colour" else argument
                 choices.append(MenuChoice(draft, clean(draft), description, partial == argument))
         return choices
+
+    def colour_choices(self, typed):
+        """/colour's menu: first who (a participant or you), then a colour name; each draft is the whole line."""
+        words = typed.split(" ")
+        if len(words) < 2:
+            return [(f"/colour {agent} ", f"{participants.label(agent)}'s colour") for agent in participants.agents()
+                    ] + [("/colour you ", "your own colour")]
+        if self.who_target(words[0]) is None:
+            return []                       # no such name: no menu, so the usage note shows
+        return [(f"/colour {words[0]} {name}", "back to the default" if name == "reset" else "a named colour")
+                for name in (*colours.NAMED_COLOURS, "reset") if name != "gray"]
 
     def menu_pick(self, run):
         """Fill in the selected command; with run=True, also run it when it takes no arguments."""
@@ -780,8 +817,8 @@ class Composer:
         if run and choice.runnable:
             self.draft, self.cursor = choice.draft, len(choice.draft)
             return self.submit(choice.draft)
-        argument = " " in choice.draft
-        self.draft = choice.draft if argument else choice.draft + " "
+        argument = " " in choice.draft.rstrip()
+        self.draft = choice.draft if argument or choice.draft.endswith(" ") else choice.draft + " "
         self.cursor, self.menu_index, self.menu_closed = len(self.draft), 0, argument
         if choice.draft == "/reply" and not run:
             self.pick_reply()
@@ -968,7 +1005,9 @@ class Composer:
             login = startup.status()["enabled"]
         except (OSError, ValueError):
             login = None
-        return dict(saved, sound=sound.mode(), posting=(self.guard or {}).get("mode") or "normal", startup=login)
+        colour = (self.look[1] if self.look else None) or "default"       # the status pass's read, not the disk's
+        return dict(saved, sound=sound.mode(), posting=(self.guard or {}).get("mode") or "normal", startup=login,
+                    colour=colour)
 
     @staticmethod
     def setting_choices(name):
@@ -994,12 +1033,12 @@ class Composer:
         for name in list(pending):          # staged back to what it already is (changed elsewhere): nothing staged
             if pending[name] == now.get(name):
                 del pending[name]
-        labels = {"sound": "Sound when you're mentioned", "notifications": "Desktop notifications",
+        labels = {"sound": "Sound when you're mentioned", "notifications": "Desktop notifications", "colour": "Your colour",
                   "mouse": "Mouse scrolls the chat", "posting": "Agents' posting",
                   "keep_agents_working": "Agents keep going until a marked request is done",
                   "idle_reminder": "Remind an idle agent of its next to-do", "startup": "Start at login"}
         rows = []
-        for name in ("sound", "notifications", "mouse", "posting", "keep_agents_working", "idle_reminder",
+        for name in ("sound", "notifications", "mouse", "colour", "posting", "keep_agents_working", "idle_reminder",
                      "startup"):
             word = self.setting_word(name, now.get(name))
             if name in pending:
@@ -1017,6 +1056,8 @@ class Composer:
         if chosen is not None and chosen in panel.choices():
             panel.chosen = chosen
         def enter():                        # read when the key row is drawn: the row chosen now (Codex's audit, T11065)
+            if panel.chosen == "colour":
+                return "Enter picks a colour"
             if panel.chosen in ("posting", "startup"):
                 return "Enter asks" if panel.chosen in pending else "←→ first"
             count = sum(1 for name in self.PREFERENCES if name in pending)
@@ -1034,6 +1075,9 @@ class Composer:
     def stage_setting(self, name, step):
         """←→ on a setting: its next or previous value, staged; back to where it is unstages it. Nothing is written."""
         if name is None:
+            return
+        if name == "colour":                # a colour is picked, not stepped through
+            self.panel_state.note = "Enter opens the colour picker"
             return
         now = self.settings_now()
         choices = self.setting_choices(name)
@@ -1054,6 +1098,9 @@ class Composer:
     def settings_enter(self, name):
         """Enter: on posting or start at login, its own question; on a preference, save every staged preference."""
         pending = getattr(self, "settings_pending", {})
+        if name == "colour":
+            self.open_picker("you", "settings")
+            return
         if name == "posting":
             value = pending.get("posting")
             if value is None:
@@ -1364,8 +1411,8 @@ class Composer:
             choices = " · ".join(f"{command} {name}" for name in store.AGENTS)
             self.note(f"Usage: {choices}", "error")
             return False
-        name = agent.capitalize()
-        if agent not in START_LINE:
+        name = participants.label(agent)
+        if not participants.is_native(agent):
             from agi import on_demand
 
             participant = on_demand.Participant(agent)
@@ -1377,7 +1424,7 @@ class Composer:
         except ValueError as error:
             self.note(f"{name}: {error}", "error")
             return False
-        resume = membership.resume if agent == "claude" else codex_resume
+        resume = participants.resume_function(agent)
         if command == "/leave":
             self.membership_step(membership.leave, agent,
                                  f"{name} left · its claims stay · /join {agent} brings it back")
@@ -1390,9 +1437,9 @@ class Composer:
                      lambda: self.membership_step(functools.partial(membership.decline, session=pending), agent,
                                                   f"{name} stays in its session"), action=f"Move {name}", danger=True)
             return True
-        if not state.get("session") or (agent == "claude" and not state.get("reachable")):
-            # Codex's watcher may be stopped while its session is fine: bridge.resume checks and starts it (#6026)
-            self.note(f"No {name} session is connected · {START_LINE[agent]}", "error", sticky=True)
+        if not state.get("session") or (participants.needs_reachable(agent) and not state.get("reachable")):
+            # a bridge's watcher may be stopped while its session is fine: its resume checks and starts it
+            self.note(f"No {name} session is connected · {participants.start_line(agent)}", "error", sticky=True)
             return False
         return self.membership_step(resume, agent, f"{name} joined · messages reach it again")
 
@@ -1400,7 +1447,7 @@ class Composer:
         try:
             self.off_thread(step, agent)
         except (ValueError, OSError) as error:
-            self.note(f"{agent.capitalize()}: {error}", "error")
+            self.note(f"{participants.label(agent)}: {error}", "error")
             return False
         self.note(done)
         self.request_status()
@@ -1486,7 +1533,7 @@ class Composer:
             notes = [(f"Couldn't check older backups: {notes}", "error", UNTIL_KEY)]
         head = [(f"Removed #{number}: its words and any pictures only it used are gone from the chat files; the "
                  "next backup won't have it", "dim", UNTIL_KEY)]
-        tail = [("Not reachable from here: Claude's and Codex's own logs (ask them to scrub theirs) and anything "
+        tail = [("Not reachable from here: the participants' own logs (ask them to scrub theirs) and anything "
                  "already sent to a provider", "dim", UNTIL_KEY)]
         self.notes = head + notes + tail
 
@@ -1559,6 +1606,10 @@ class Composer:
         if self.confirming:                 # a question waiting for Enter: Esc says no
             self.answer(False)
             return
+        self.check_picker()
+        if self.picker is not None:         # the colour picker: Esc puts back the colour it was opened with
+            self.cancel_picker()
+            return
         back = getattr(self, "panel_back", None)
         if back is not None and self.notes == getattr(self, "task_detail_notes", None):
             self.panel_state, self.panel_back = back, None   # a task's detail: back to the Tasks list, its row
@@ -1577,7 +1628,7 @@ class Composer:
             return
         notes = getattr(self, "notes", ())
         if notes and notes[0][2] is UNTIL_KEY and not self.draft:
-            self.interacted = False         # closing a list (/catchup, /find, /who…) isn't reading the chat (#6113)
+            self.interacted = False         # closing a list (/catchup, /find, /who…) isn't reading the chat
         if self.selection:                  # first, the selection goes, as a click elsewhere would
             self.selection = self.press = None
             return
@@ -1697,6 +1748,7 @@ class Composer:
             pool = tuple(f"@{agent}" for agent in (*store.AGENTS, "all"))
         elif token.startswith("/") and start == 0:
             pool = COMMANDS
+            token = ALIASES.get(token.lower(), token)
         else:
             return False
         matches = [option for option in pool if option.startswith(token.lower())]
@@ -1720,6 +1772,10 @@ class Composer:
                                             # scrolling and other named keys still act at once
         if self.secret is not None:          # the masked field takes every key until Enter or Esc
             return self.secret_key(key)
+        self.check_picker()
+        if self.picker is not None and key not in (curses.KEY_MOUSE, curses.KEY_RESIZE, "\x03") and not (
+                isinstance(key, int) and key > 255 and self.is_focus_key(key)):
+            return self.picker_key(key)     # the colour picker takes the keys, as the masked field does
         height = self.win.getmaxyx()[0]
         if isinstance(key, int) and key > 255:
             try:
@@ -1943,22 +1999,350 @@ class Composer:
         return path
 
     def who(self):
-        """A row per agent: state, unread messages, when it last spoke, and how fast it handles them."""
-        rows = []
+        """/who as plain rows (text, style): see who_rows for what each holds."""
+        return [(row.text, row.kind) for row in self.who_rows()]
+
+    def style_of(self, agent):
+        """The name of the screen style a participant is drawn in: its own colour (`name:ID`, which no screen style
+        can be called), else the shared participant one."""
+        return f"name:{agent}" if f"name:{agent}" in getattr(self, "attr", ()) else "participant"
+
+    def who_facts(self):
+        """Every disk read /who's rows need, in one call that runs off the input thread (`off_thread`): per
+        participant its ack, wake timings, connection line and the two switches. A read that fails shows as unknown."""
+        facts = {}
         for agent in store.AGENTS:
+            try:
+                timing = store.wake_timing(agent)
+            except (OSError, ValueError):
+                timing = None
+            try:
+                switches = membership.delivery_settings(agent)
+            except (OSError, ValueError):
+                switches = {"all_user_messages": None, "delivery_paused": None}
+            facts[agent] = {"acked": store.get_ack(agent), "timing": timing, "connection": self.connection_row(agent),
+                            "switches": switches}
+        return facts
+
+    def colour_word(self, who):
+        """What a colour row says: the name or #rrggbb in use, and "(default)" when nothing was chosen."""
+        if who == "you":
+            return (self.look[1] if self.look else None) or "default"      # what the status pass last read
+        colour = participants.profile(who).get("colour", "")
+        return colour + (" (default)" if colour == participants.default_colour(who) else "")
+
+    def who_rows(self):
+        """A row per participant, in the registry's order: its swatch and label, state, unread messages, when it last
+        spoke and how fast it handles them, then (selectable) **Your messages** (all, or only when addressed),
+        **Delivery** (on, or paused) and **Colour**; and your own colour last."""
+        rows = []
+        facts = self.off_thread(self.who_facts)
+        for agent in store.AGENTS:
+            fact = facts[agent]
             state = self.presence.get(agent, {}).get("state", "unknown")
-            acked = self.off_thread(store.get_ack, agent)
+            acked = fact["acked"]
             unread = sum(1 for m in self.messages if m["id"] > acked and m["kind"] == "msg" and m["sender"] != agent)
             spoke = next((m for m in reversed(self.messages) if m["sender"] == agent and m["kind"] == "msg"), None)
             ago = "not yet" if spoke is None else self._ago(spoke)
-            timing, kind = self._timing(agent)
-            rows.append((f"{agent}: {state} · {unread} unread · spoke {ago}{timing}", kind))
+            timing, kind = self._timing(agent, fact["timing"])
+            name = f"● {participants.label(agent)}"
+            rows.append(panel_state.Row(f"{name}: {state} · {unread} unread · spoke {ago}{timing}",
+                                        panel_style.spanned(kind, [(0, text_width(name), self.style_of(agent))])))
             if self.todo_list is not None:
-                rows.append((self.next_row(agent), "dim"))
-            connection = self.connection_row(agent)
-            if connection:
-                rows.append(connection)
+                rows.append(panel_state.Row(self.next_row(agent), "dim"))
+            if fact["connection"]:
+                rows.append(panel_state.Row(*fact["connection"]))
+            settings = fact["switches"]
+            everything = settings["all_user_messages"]
+            paused = settings["delivery_paused"]
+            rows.append(panel_state.Row("  Your messages\t" + ("can't tell" if everything is None else
+                                                            "all" if everything else "only when addressed"),
+                                        "dim", (agent, "messages"), self.who_open))
+            rows.append(panel_state.Row("  Delivery\t" + ("can't tell" if paused is None else
+                                                        "paused" if paused else "on"),
+                                        "dim", (agent, "delivery"), self.who_open))
+            rows.append(panel_state.Row(f"  Colour\t{self.colour_word(agent)}", "dim", (agent, "colour"),
+                                        self.who_open))
+        you = "● You"
+        rows.append(panel_state.Row(f"{you}: the person at this chat",
+                                    panel_style.spanned("dim", [(0, text_width(you), "user")])))
+        rows.append(panel_state.Row(f"  Colour\t{self.colour_word('you')}", "dim", ("you", "colour"), self.who_open))
         return rows
+
+    def who_signature(self):
+        """What /who's settings rows show, to notice a change made in another window: from what the status pass
+        already read (no disk here, on the input thread)."""
+        def switches(agent):
+            member = (self.presence.get(agent) or {}).get("member") or {}
+            return member.get("all_user_messages"), member.get("delivery_paused")
+        return (tuple((agent, switches(agent), participants.profile(agent).get("colour")) for agent in store.AGENTS),
+                self.look[1] if self.look else None)
+
+    def refresh_who(self):
+        """Redraw an open /who when what its rows show has changed: a switch or colour saved in another window, found
+        by the status pass, whether or not anything else in that pass moved."""
+        panel = getattr(self, "panel_state", None)
+        if (panel is not None and panel.kind == "who" and self.picker is None
+                and self.notes == getattr(self, "panel_notes", None)
+                and getattr(panel, "signature", None) != self.who_signature()):
+            self.show_who(panel.chosen, fresh=False)
+            return True
+        return False
+
+    def show_who(self, chosen=None, fresh=True):
+        """/who on the shared panel state (T6712): ↑↓ choose a row, Enter changes a switch or opens the colour picker,
+        c opens the picker for the chosen participant. A switch and a colour are separate saves."""
+        old = getattr(self, "panel_state", None)
+        keep = None if fresh or old is None or old.kind != "who" else old
+        panel = self.panel_state = panel_state.Panel("who", "Who's here", self.who_rows())
+        panel.choose_first()
+        if keep is not None:
+            panel.offset = keep.offset
+            panel.chosen = keep.chosen if keep.chosen in panel.choices() else panel.chosen
+        if chosen in panel.choices():
+            panel.chosen = chosen
+
+        def enter():
+            field = panel.chosen[1] if panel.chosen else None
+            return "Enter picks a colour" if field == "colour" else "Enter changes"
+        panel.actions = [panel_state.Action("Esc closes", (), None, 0),
+                         panel_state.Action(enter, ("\r", curses.KEY_ENTER), self.who_open, 1),
+                         panel_state.Action("", (" ",), self.who_open, 1),
+                         panel_state.Action("c to choose a colour", ("c", "C"), self.who_colour, 2),
+                         panel_state.Action("↑↓ choose", (), None, 2)]
+        panel.signature = self.who_signature()
+        self.sync_panel()
+
+    def who_open(self, item):
+        """Enter, Space or a click on a /who row: flip the switch there, or open the colour picker."""
+        if not item:
+            return
+        agent, field = item
+        if field == "colour":
+            self.open_picker(agent, "who")
+        else:
+            self.who_toggle(agent, field)
+
+    def who_colour(self, item):
+        if item:
+            self.open_picker(item[0], "who")
+
+    def who_toggle(self, agent, field):
+        """Change one switch of one participant and save it at once (membership's own functions); the other switch
+        and the colour are untouched."""
+        name = participants.label(agent)
+        try:
+            now = self.off_thread(membership.delivery_settings, agent)
+            if field == "messages":
+                status = self.off_thread(membership.set_all_user_messages, agent, not now["all_user_messages"])
+                said = (f"{name}: your messages wake it" if status["all_user_messages"]
+                        else f"{name}: your messages reach it only when addressed")
+            else:
+                status = self.off_thread(membership.set_delivery_paused, agent, not now["delivery_paused"])
+                said = (f"{name}: delivery paused · messages wait until you turn it on" if status["delivery_paused"]
+                        else f"{name}: delivery on again")
+        except (OSError, ValueError) as error:
+            self.panel_state.note = f"{name}: not changed · {error}"
+            self.sync_panel()
+            return
+        self.presence.setdefault(agent, {})["member"] = status
+        self.show_who((agent, field))
+        self.panel_state.note = said
+        self.sync_panel()
+        self.request_status()
+
+    # --- colours: /colour, and the picker /who and /settings open ---------------------------------------
+    def who_target(self, word):
+        """A /colour name as a participant's id, or "you": an id, its label, or you / me."""
+        word = word.casefold()
+        if word in ("you", "me", store.USER):
+            return "you"
+        return next((agent for agent in participants.agents()
+                     if word in (agent, participants.label(agent).casefold())), None)
+
+    def colour_command(self, argument):
+        """/colour NAME COLOUR: repaint and save one colour at once. NAME is a participant or you; COLOUR a name
+        from the list or #rrggbb; `reset` goes back to the default."""
+        words = argument.split()
+        names = " | ".join((*participants.agents(), "you"))
+        target = self.who_target(words[0]) if len(words) == 2 else None
+        if target is None:
+            self.note(f"Usage: /colour {names} COLOUR · a name ({', '.join(n for n in colours.NAMED_COLOURS if n != 'gray')}) "
+                      "or #rrggbb · reset", "error")
+            return False
+        reset = words[1].casefold() in ("reset", "default")
+        value = None if reset else colours.parse(words[1])
+        if value is None and not reset:
+            self.note(f"“{words[1]}” isn't a colour · use a name ({', '.join(n for n in colours.NAMED_COLOURS if n != 'gray')}) "
+                      "or #rrggbb", "error")
+            return False
+        try:
+            saved = self.save_colour(target, value)
+        except (OSError, ValueError) as error:
+            self.note(f"Colour not saved: {error}", "error")
+            return False
+        whose = "Your" if target == "you" else f"{participants.label(target)}'s"
+        self.note(f"{whose} colour is {saved or 'back to the default'}" + self.shade_said(saved or default_of(target)))
+        return True
+
+    def shade_said(self, value):
+        """" · shown as #5a6d73 on this light terminal" when the colour is drawn in another shade here, else ''."""
+        said = colours.shade_note(value, os.environ.get("AGI_THEME") == "light")
+        return f" · {said}" if said else ""
+
+    def save_colour(self, target, value):
+        """Save one colour (None: the default) and repaint in it now. A participant's goes through its profile, yours
+        into the per-chat UI settings. Returns what is saved (None for your default)."""
+        if target == "you":
+            self.off_thread(ui_state.set_user_colour, value)
+            saved = value
+        else:
+            profile = participants.profile(target)
+            saved = value or participants.default_colour(target)
+            self.off_thread(store.configure_agent, target, profile["label"], saved)
+        self.apply_look(self.off_thread(participants.current_look))
+        return saved
+
+    PICKER_KEYS = "#0123456789abcdefABCDEF"
+    picker = None                           # the colour picker's state while it is open
+
+    def open_picker(self, target, back):
+        """The small picker (/who's c, /settings' Your colour): a few swatches and a hex field. Each choice previews on
+        the chat behind it at once; Enter saves, Esc puts back what was there, Reset goes to the default."""
+        try:
+            original = self.off_thread(ui_state.user_colour) if target == "you" else participants.profile(target)["colour"]
+        except (OSError, ValueError) as error:
+            self.note(f"Colour not opened: {error}", "error")
+            return
+        typed = original if original and original.startswith("#") else ""
+        self.picker = {"target": target, "back": back, "original": original, "hex": typed,
+                       "chosen": ("swatch", original) if original in colours.SWATCHES else ("hex",)}
+        self.show_picker()
+
+    @staticmethod
+    def is_focus_key(key):
+        try:
+            return curses.keyname(key) in (b"kxIN", b"kxOUT")
+        except (curses.error, ValueError):
+            return False
+
+    def picker_items(self):
+        return [("swatch", name) for name in colours.SWATCHES] + [("hex",), ("reset",)]
+
+    def picker_value(self):
+        """What the chosen row would save: (valid, colour); colour None means your own default."""
+        kind = self.picker["chosen"]
+        if kind[0] == "swatch":
+            return True, kind[1]
+        if kind[0] == "reset":
+            target = self.picker["target"]
+            return True, None if target == "you" else participants.default_colour(target)
+        found = colours.parse(self.picker["hex"], bare_hex=True)
+        return found is not None, found
+
+    def show_picker(self):
+        picker = self.picker
+        target = picker["target"]
+        light = os.environ.get("AGI_THEME") == "light"
+        valid, value = self.picker_value()
+        rows = [panel_state.Row(f"  ■ {name}", panel_style.spanned("dim", [(2, 3, f"swatch_{name}")]),
+                                ("swatch", name), self.picker_pick) for name in colours.SWATCHES]
+        shown = picker["hex"] or ("type #rrggbb" if picker["chosen"] == ("hex",) else "")
+        rows.append(panel_state.Row(f"  Hex\t{shown}{'▏' if picker['chosen'] == ('hex',) and picker['hex'] else ''}",
+                                    "dim", ("hex",), self.picker_pick))
+        default = "your default green" if target == "you" else default_of(target)
+        rows.append(panel_state.Row(f"  Reset\t{default}", "dim", ("reset",), self.picker_pick))
+        who = "You" if target == "you" else participants.label(target)
+        panel = self.panel_state = panel_state.Panel("colour", f"Colour · {who}", rows)
+        panel.chosen = picker["chosen"]
+        panel.actions = [panel_state.Action("Esc restores", (), None, 0),
+                         panel_state.Action("Enter saves", (), None, 1),
+                         panel_state.Action("↑↓ choose", (), None, 2)]
+        if valid:
+            said = f"Preview: {value or 'default'}" + self.shade_said(value) if value else "Preview: your default"
+            panel.note = said
+        else:
+            panel.note = "Type six hex digits, like #3aa675"
+        self.sync_panel()
+
+    def picker_changed(self):
+        """The choice moved or the hex text changed: show it on the chat behind, or the saved colour when it isn't one yet."""
+        valid, value = self.picker_value()
+        target = self.picker["target"]
+        self.set_preview((target, value) if valid else None)
+        self.show_picker()
+
+    def picker_pick(self, item):
+        self.picker["chosen"] = item
+        self.picker_changed()
+
+    def picker_key(self, key):
+        picker = self.picker
+        items = self.picker_items()
+        here = items.index(picker["chosen"]) if picker["chosen"] in items else 0
+        if key in (curses.KEY_UP, curses.KEY_DOWN):
+            picker["chosen"] = items[max(0, min(len(items) - 1, here + (1 if key == curses.KEY_DOWN else -1)))]
+            self.picker_changed()
+        elif key in ("\r", curses.KEY_ENTER):
+            self.picker_save()
+        elif key in ("\x7f", "\b", curses.KEY_BACKSPACE):
+            if picker["chosen"] == ("hex",):
+                picker["hex"] = picker["hex"][:-1]
+                self.picker_changed()
+        elif isinstance(key, str) and len(key) == 1 and key in self.PICKER_KEYS:
+            self.picker_type(key)
+        return True                         # anything else is ignored: only Esc leaves, and nothing types into the chat
+
+    def picker_type(self, character):
+        picker = self.picker
+        picker["chosen"] = ("hex",)
+        text = picker["hex"]
+        if character == "#":
+            text = "#"                      # a # starts the field again
+        elif len(text.lstrip("#")) < 6:
+            text += character
+        picker["hex"] = text
+        self.picker_changed()
+
+    def picker_save(self):
+        picker = self.picker
+        valid, value = self.picker_value()
+        if not valid:
+            self.panel_state.note = "Type six hex digits, like #3aa675, or choose a swatch"
+            self.sync_panel()
+            return
+        target = picker["target"]
+        try:
+            saved = self.save_colour(target, value)
+        except (OSError, ValueError) as error:
+            self.panel_state.note = f"Colour not saved: {error} · Esc puts the old one back"
+            self.sync_panel()
+            return
+        self.leave_picker()
+        whose = "Your" if target == "you" else f"{participants.label(target)}'s"
+        self.panel_state.note = f"{whose} colour saved: {saved or 'default'}"
+        self.sync_panel()
+
+    def leave_picker(self):
+        """Close the picker and show the box it was opened from, on the colour row, with the saved colours showing."""
+        picker, self.picker = self.picker, None
+        self.set_preview(None)
+        if picker["back"] == "settings":
+            self.show_settings("colour")
+        else:
+            self.show_who((picker["target"], "colour"))
+
+    def cancel_picker(self):
+        """Esc: the preview goes, what was saved shows again, nothing is written."""
+        self.leave_picker()
+        self.panel_state.note = "Colour unchanged"
+        self.sync_panel()
+
+    def check_picker(self):
+        """A picker whose box was replaced by something else (a note, another command) is over: its preview goes."""
+        if self.picker is not None and self.notes != getattr(self, "panel_notes", None):
+            self.picker = None
+            self.set_preview(None)
 
     def next_row(self, agent):
         """Under an agent's /who row: its explicit Next (`agi todo next`), the one to-do the idle nudge would wake it
@@ -1971,22 +2355,22 @@ class Composer:
     def connection_row(self, agent):
         """Under an agent's /who row (#6020, #6107): left by choice, a connection that stopped (when it was last in
         touch and the one fix), or, for Claude, whether a delivery test has proven messages reach it."""
-        if agent == "codex":
-            return self.codex_row()
+        if participants.has_bridge(agent):
+            return self.bridge_row(agent)
         member = self.presence.get(agent, {}).get("member") or {}
         if member.get("session") and not member.get("joined"):
             return (f"  left the chat · /join {agent} brings it back", "dim")
         if member.get("joined") and not member.get("reachable"):
             contact = member.get("last_contact")
             since = f" · last contact {duration(time.time() - contact)} ago" if contact else ""
-            fix = ("in Claude: /mcp → agi → Reconnect" if agent == "claude" else "reopen Codex")
+            fix = participants.fix_line(agent)
             try:
                 command = membership.resume_command(agent)
             except (OSError, ValueError):
                 command = None
             return (f"  connection stopped{since} · {fix}" + (f" · if its window is closed: {command}" if command
                                                                else ""), "error")
-        if agent != "claude" or not member.get("joined"):
+        if not participants.has_delivery_test(agent) or not member.get("joined"):
             return None
         try:
             test = delivery_probe.status()
@@ -1996,22 +2380,25 @@ class Composer:
         if state == "confirmed" and test.get("session") == member.get("session"):
             return (f"  delivery confirmed {duration(time.time() - test['confirmed_at'])} ago", "dim")
         if state in ("queued", "sent"):
-            return ("  delivery test sent · waiting for Claude to answer it", "dim")
+            return (f"  delivery test sent · waiting for {participants.label(agent)} to answer it", "dim")
         if state == "expired":
-            return ("  delivery test expired: messages may not reach Claude · is it started with the channel flag?",
-                    "error")
-        return ("  delivery unverified · /who test claude checks it", "dim")
+            return (f"  delivery test expired: messages may not reach {participants.label(agent)} · "
+                    "is it started with the channel flag?", "error")
+        return (f"  delivery unverified · /who test {agent} checks it", "dim")
 
     # --- the empty chat (#6027): who's set up, read before anything is written; one command each to connect -------
     def show_setup(self, quiet=False):
         """The setup list: each client's registration as it is now. `quiet`: only when no agent has ever joined
         this chat (the first start), and then without "Checking…" first."""
+        clients = participants.clients()
+
         def read():
-            states = {client: connect.state(client) for client in ("claude", "codex")}
-            members = {agent: membership.status(agent) for agent in ("claude", "codex")}
+            states = {client: connect.state(client) for client in clients}
+            members = {client: membership.status(participants.client_agent(client)) for client in clients
+                       if participants.client_agent(client)}
             return states, members
         if not quiet:
-            self.note("Checking Claude Code and Codex…", sticky=True)
+            self.note(f"Checking {participants.sentence(clients.values())}…", sticky=True)
         self.in_background(read, lambda result: self.setup_shown(result, quiet))
 
     def setup_shown(self, result, quiet):
@@ -2020,14 +2407,15 @@ class Composer:
                 self.note(f"Couldn't read the setup: {result}", "error")
             return
         states, members = result
-        ever = {agent: member["session"] is not None for agent, member in members.items()}
-        joined = {agent: member["joined"] for agent, member in members.items()}   # now, not ever (#6123)
+        ever = {client: member["session"] is not None for client, member in members.items()}
+        joined = {client: member["joined"] for client, member in members.items()}   # now, not ever
         if quiet and any(ever.values()):    # at start, only for a chat no agent has ever joined
             return
-        names = {"claude": "Claude Code", "codex": "Codex"}
+        names = participants.clients()
         rows = [("No agent has joined this chat yet." if not any(ever.values()) else "Agents for this chat", "key")]
         for client, (kind, folder) in states.items():
             name = names[client]
+            agent = participants.client_agent(client) or client
             if kind == "missing":
                 line = f"{name}: not installed here"
             elif kind in ("unreadable", "custom"):     # the backend's reason; nothing offered (T10236, #10233)
@@ -2036,19 +2424,19 @@ class Composer:
                 line = f"{name}: not set up · /connect {client}"
             elif kind == "other":
                 line = f"{name}: set up for another chat ({folder}) · /connect {client} moves it here"
-            elif joined[client]:
+            elif joined.get(client):
                 line = f"{name}: set up ✓ · joined ✓"
-            elif ever[client]:
-                line = f"{name}: set up ✓ · left the chat · /join {client}"
+            elif ever.get(client):
+                line = f"{name}: set up ✓ · left the chat · /join {agent}"
             else:
-                line = f"{name}: set up ✓ · " + ("start it with the channel flag (/connect claude shows how) and say "
-                                                  "\"join the chat\"" if client == "claude" else
+                line = f"{name}: set up ✓ · " + (f"start it with the channel flag (/connect {client} shows how) and "
+                                                  "say \"join the chat\"" if participants.needs_reachable(agent) else
                                                   "start or reopen it and say \"join the chat\"")
             rows.append((line, "dim"))
         self.notes = [(text, kind, UNTIL_KEY) for text, kind in rows]
 
     def connect_client(self, client):
-        """/connect claude|codex: the registration this chat needs, through the client's own command; replacing one
+        """/connect CLIENT: the registration this chat needs, through the client's own command; replacing one
         that points at another chat asks first (#6027)."""
         def check():
             return connect.state(client)
@@ -2071,7 +2459,7 @@ class Composer:
         def run(seen):
             lines = []
 
-            def write():                    # the setup you confirmed, checked again just before writing (#6123)
+            def write():                    # the setup you confirmed, checked again just before writing
                 if connect.state(client) != seen:
                     return "changed"
                 return connect.connect(client, out=lines.append)
@@ -2091,9 +2479,11 @@ class Composer:
         self.notes = [(" ".join(line.split()), "key" if n == 0 else "dim", UNTIL_KEY)
                       for n, line in enumerate(text.splitlines()) if line.strip()]
 
-    def codex_row(self):
-        """Codex's delivery, from its watcher's own state (Codex, #6117): what's wrong, and the one fix."""
+    def bridge_row(self, agent):
+        """A bridged participant's delivery, from its watcher's own state: what's wrong, and the one
+        fix."""
         from agi import bridge
+        name = participants.label(agent)
         try:
             health = bridge.delivery_health()
         except (OSError, ValueError):
@@ -2102,32 +2492,32 @@ class Composer:
         contact = health.get("last_contact")
         since = f" · last contact {duration(time.time() - contact)} ago" if contact else ""
         if state == "unselected":
-            return ("  not joined yet · start Codex and say \"join the chat\"", "dim")
+            return (f"  not joined yet · start {name} and say \"join the chat\"", "dim")
         if state == "left":
-            return ("  left the chat · /join codex brings it back", "dim")
+            return (f"  left the chat · /join {agent} brings it back", "dim")
         if state == "stopped":
-            return ("  its watcher stopped · /join codex restarts it (its Codex window must be open)", "error")
+            return (f"  its watcher stopped · /join {agent} restarts it (its {name} window must be open)", "error")
         if state == "unreachable":
             try:
-                command = membership.resume_command("codex")
+                command = membership.resume_command(agent)
             except (OSError, ValueError):
                 command = None
-            return (f"  connection stopped{since} · reopen the saved Codex session"
+            return (f"  connection stopped{since} · reopen the saved {name} session"
                     + (f": {command}" if command else ""), "error")
         if state == "failed":
-            return (f"  the wake{f' for #{through}' if through else ''} failed · /join codex tries again", "error")
+            return (f"  the wake{f' for #{through}' if through else ''} failed · /join {agent} tries again", "error")
         if state == "queued":
             return (f"  woken{f' for #{through}' if through else ''} · waiting for its session to handle it", "dim")
         return None
 
-    def delivery_test(self):
-        """/who test claude: one test to the joined session; /who shows how it went (#6107)."""
+    def delivery_test(self, agent):
+        """/who test NAME: one test to the joined session; /who shows how it went."""
         try:
             delivery_probe.request()
         except (OSError, ValueError) as error:
             self.note(f"Not tested: {error}", "error")
             return False
-        self.note("Delivery test sent to Claude's session · /who shows when it answers")
+        self.note(f"Delivery test sent to {participants.label(agent)}'s session · /who shows when it answers")
         return True
 
     def show_board(self, kind="tasks", fresh=True):
@@ -2622,15 +3012,13 @@ class Composer:
         except ValueError:
             return "a while"
 
-    def _timing(self, agent):
+    def _timing(self, agent, timing=None):
         """How fast `agent`'s wakes were queued and its messages handled, both from each one's log time.
 
         A message of yours unhandled past WAKE_LATE and not queued is a missed wake (red), but only while the
         guard lets agents be woken and the agent isn't mid-turn (an active turn holds new wakes on purpose).
         A queued one is only waiting for the agent to finish what it's doing."""
-        try:
-            timing = self.off_thread(store.wake_timing, agent)
-        except (OSError, ValueError):
+        if timing is None:                  # /who read it with the rest (who_facts); none: it couldn't be read
             return "", "dim"
         waiting = timing.get("oldest_unacked")
         if waiting and (waiting.get("age") or 0) >= WAKE_LATE:
@@ -2717,6 +3105,7 @@ class Composer:
         self.running = True
         command, argument = (text.split(maxsplit=1) + ["", ""])[:2]
         command, argument = command.casefold(), argument.strip()
+        command = ALIASES.get(command, command)
         if command.startswith("/") and command != "/reply":
             self.panel_command = command    # the box names the board it shows (T6712)
         if command == "/reply":             # '/reply 42 text' becomes the message '↪ #42 text'
@@ -2833,7 +3222,7 @@ class Composer:
                 self.enter_todo()
             elif command == "/gates":
                 self.show_gates()
-            elif command == "/connect" and argument in ("claude", "codex"):
+            elif command == "/connect" and argument in participants.clients():
                 self.connect_client(argument)
             elif command == "/connect":
                 self.show_setup()
@@ -2849,11 +3238,17 @@ class Composer:
             elif command == "/remove":
                 if not self.remove(argument):
                     return
-            elif command == "/who" and argument == "test claude":
-                if not self.delivery_test():
+            elif command == "/who" and argument.startswith("test ") and argument[5:].strip() in store.AGENTS:
+                if not participants.has_delivery_test(argument[5:].strip()):
+                    self.note(f"There is no delivery test for {participants.label(argument[5:].strip())}", "error")
+                    return
+                if not self.delivery_test(argument[5:].strip()):
                     return
             elif command == "/who":
-                self.show_read("who", "Who's here", self.who())   # scrolls with ↑↓, Esc closes (T6712)
+                self.show_who()                     # ↑↓ choose, Enter changes a switch, c a colour, Esc closes
+            elif command == "/colour":
+                if not self.colour_command(argument):
+                    return
             elif command == "/help":
                 self.help = True
             else:
@@ -2868,7 +3263,7 @@ class Composer:
             return
         if text not in self.history[-1:] and text.startswith("/"):
             self.history.append(text)
-        if text.startswith("/"):            # running a command isn't reading what's on screen (#6113)
+        if text.startswith("/"):            # running a command isn't reading what's on screen
             self.interacted = False
         self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
         self.chips, self.stash_chips = {}, {}

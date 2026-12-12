@@ -11,7 +11,7 @@ import unicodedata
 from datetime import datetime
 
 from agi import __version__, admin_view, gates, store
-from agi.ui import panel_style
+from agi.ui import panel_style, participants
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, SLOW_SEND, UNTIL_KEY, WAITING, question
 from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
                          helpers_tag, text_width, waiting_for, wrap)
@@ -32,7 +32,7 @@ HELP = [("Writing", None),
         ("Enter", "send"),
         ("Ctrl+J or Alt+Enter", "a new line (continues 1. and - lists)"),
         ("Tab", "complete a name or a command"),
-        ("@", "mention claude or codex"),
+        ("@", "mention someone in the chat"),
         ("Ctrl+W", "delete the word before the cursor"),
         ("Esc Esc", "clear the message (↑ brings it back)"),
         ("Moving around", None),
@@ -81,14 +81,12 @@ def help_rows(inner):
     return rows
 
 
-PLACEHOLDER = "Message claude and codex · @ to mention"
 SHORTCUTS_HINT = "? for shortcuts · ctrl+j newline"   # once on screen: the bottom line, or the empty box when narrow
 
 
-PARTICIPANTS = ("claude", "codex", "admin")     # the order marks are drawn in
-ADMIN = store.ADMIN                             # the user's admin session: posts too, reads only its mentions (#3581)
-MARK_GLYPHS = {"claude": "✓", "codex": "✓", "admin": "✓"}   # one check, told apart by each reader's colour (#4212)
-RAIL_WIDTH, RAIL_FROM = 26, 80                  # the rail (the user picked it, #3302): people, tasks and gates
+ADMIN = store.ADMIN                             # the administrator reads mentions
+CHECK = "✓"                                     # one check, told apart by each reader's colour
+RAIL_WIDTH, RAIL_FROM = 26, 80                  # people, tasks and gates
                                                 # beside the chat from 80 columns; narrower keeps today's look
 REF = re.compile(r"(?<![\w#&/])([#T])(\d{1,9})\b")      # "#3433" a message, "T4157" a to-do (the user, #4257)
 TABLE_ROW = re.compile(r"\s*\|.*\|\s*")                                     # | a | b |
@@ -104,22 +102,28 @@ def rail_words(text):
 
 
 def glyph(name, acked):
-    return MARK_GLYPHS[name] if acked else DELIVERED
+    return CHECK if acked else DELIVERED
+
+
+def recipients(sender, kind, text):
+    """Who a message is for, in mark order (every participant in the registry's order, then the admin): you write to
+    all the agents (and the admin when you say @admin); an agent's message goes to the agents it mentions, never
+    itself. Nothing for chatter and system lines."""
+    return _recipients(sender, kind, text, store.AGENTS)
 
 
 @functools.lru_cache(maxsize=4096)
-def recipients(sender, kind, text):
-    """Who a message is for, in mark order: you write to both agents (and the admin when you say @admin); an
-    agent's message goes to the agents it mentions, never itself. Nothing for chatter and system lines.
-    Cached: the mention scan is the slow part and a message never changes."""
-    if kind != "msg" or sender not in (store.USER, ADMIN, *store.AGENTS):
+def _recipients(sender, kind, text, agents):
+    """Cached: the mention scan is the slow part and a message never changes (the participants it is read with are
+    part of the key, so one joining later is not left out of an old message's marks)."""
+    if kind != "msg" or sender not in (store.USER, ADMIN, *agents):
         return ()
-    names = set(store.AGENTS) if sender == store.USER else set()
+    names = set(agents) if sender == store.USER else set()
     if "@" in text:                         # the cheap test first: most messages mention no one
         names |= store.mentioned_agents(text) - {sender}
     if "@" in text and store.mentioned(text, ("admin",)) and sender != ADMIN:
         names.add("admin")
-    return tuple(name for name in PARTICIPANTS if name in names)
+    return tuple(name for name in (*agents, "admin") if name in names)
 
 
 DATED_WIDTH = 60                                # a message from another day shows its date from this width up
@@ -307,10 +311,11 @@ class Renderer:
                     if MENTION.fullmatch(piece):
                         name = piece.lower()[1:]
                         fallback = attr | curses.A_BOLD
-                        if name in store.AGENTS:
-                            fallback = self.attr.get("participant_mention", fallback)
-                        out.append((piece, self.attr["me"] if piece.lower() in ME else
-                                    self.attr.get(f"{name}_mention", fallback)))
+                        if name in store.AGENTS:    # its own colour (`mention:ID`), else the shared one
+                            style = self.attr.get(f"mention:{name}", self.attr.get("participant_mention", fallback))
+                        else:
+                            style = self.attr.get(f"{name}_mention", fallback)     # @admin
+                        out.append((piece, self.attr["me"] if piece.lower() in ME else style))
                     elif REF.search(piece):   # "#3433" goes there (#3458); "T4157" opens that to-do (#4257)
                         at = 0
                         for found in REF.finditer(piece):
@@ -505,9 +510,20 @@ class Renderer:
             stamp = "--:--"
         return Meta(f"#{message['id']} {stamp}", self.marks.get(message["id"], ()))
 
+    def sender_attr(self, name):
+        """The style a participant (or the admin) is drawn in: a participant's own `name:ID`, else the shared
+        participant style, never its bare ID (which could be the name of a screen style). A bare mapping without a
+        participant style (a unit test's) is read by the name itself."""
+        if name not in store.AGENTS:
+            return self.attr[name]
+        found = self.attr.get(f"name:{name}")
+        if found is not None:
+            return found
+        return self.attr["participant"] if "participant" in self.attr else self.attr.get(name, 0)
+
     def faint(self, name):
         """A participant's colour, quiet: read marks are dim, not bold like their names."""
-        return (self.attr[name] & ~curses.A_BOLD) | curses.A_DIM
+        return (self.sender_attr(name) & ~curses.A_BOLD) | curses.A_DIM
 
     @staticmethod
     def _folded(message, by_id):
@@ -625,7 +641,7 @@ class Renderer:
                 rows.append(([("  └  ", self.attr["dim"]),
                               (self._task_summary(events), self.attr["dim"])], None, False))
         elif kind == "msg" and sender in (ADMIN, *store.AGENTS):
-            header = [("● " + sender, self.attr[sender])]
+            header = [("● " + sender, self.sender_attr(sender))]
             mine = self.addressed_to_me(message)    # marked by the bar below, not a badge as well
             rows = [(header, meta, False)] + quote
             # the first row leaves room for '#id time', so a grouped message can drop its header
@@ -1213,7 +1229,7 @@ class Renderer:
             if state == "working":
                 text = f"✻ {agent} working" + (f" · {task}" if task else "") + \
                     (f" · {duration(now - since)}" if since else "")
-                attr = self.attr[agent]
+                attr = self.sender_attr(agent)
             elif state == "unknown" and info.get("reachable"):
                 # reachable, but its last report's lease ran out: it went quiet, so it's idle, for as long as it's been
                 # quiet (Claude's promise, #11324: "connected" was the wrong word for a real state, #11321)
@@ -1222,7 +1238,7 @@ class Renderer:
                 attr = self.attr["dim"]
             elif info.get("reachable", state in ("idle", "listening")):
                 text = f"○ {agent} waiting · {task}" if task else f"○ {agent} idle"
-                attr = self.attr[agent] if task else self.attr["dim"]
+                attr = self.sender_attr(agent) if task else self.attr["dim"]
             else:
                 text, attr = f"○ {agent} away" + (f" · {task}" if task else ""), self.attr["dim"]
             member = info.get("member") or {}
@@ -1473,7 +1489,8 @@ class Renderer:
         # "? for shortcuts" once (the user, #5881): on the bottom line when it fits there, else in the empty box
         footer_has_hint = text_width(self.footer()[0]) + text_width(SHORTCUTS_HINT) + 6 <= full
         if not self.draft and getattr(self, "secret", None) is None:
-            placeholder = PLACEHOLDER if footer_has_hint else "? for shortcuts · " + PLACEHOLDER   # first: cut last
+            placeholder = participants.placeholder()
+            placeholder = placeholder if footer_has_hint else "? for shortcuts · " + placeholder   # first: cut last
             self._put(composer_top, 2, fit(placeholder, width - 3), self.attr["dim"])
         self._put(y, 0, "─" * width, self.attr["rule"])
         y += 1
@@ -1539,7 +1556,7 @@ class Renderer:
             if rest:
                 rows.append(("  " + rest, dim, ("person", text)))
         if "admin" in self.acks:
-            rows.append((f"{MARK_GLYPHS['admin']} admin read #{self.acks['admin']}", self.faint("admin"), None))
+            rows.append((f"{CHECK} admin read #{self.acks['admin']}", self.faint("admin"), None))
         return rows
 
     def rail_tasks(self):
@@ -1762,7 +1779,7 @@ class Renderer:
 def rail_name(lead, branch):
     """A branch on a rail row after `lead`: without its agent's prefix, which the rail has no room for, and a long one
     cut in the middle, so both its start and its distinguishing end show (Codex, #20284)."""
-    name = branch.split("/", 1)[1] if branch.startswith(("claude/", "codex/")) else branch
+    name = branch.split("/", 1)[1] if branch.startswith(tuple(f"{agent}/" for agent in store.AGENTS)) else branch
     room = RAIL_WIDTH - 1 - text_width(lead)
     if text_width(name) <= room:
         return lead + name

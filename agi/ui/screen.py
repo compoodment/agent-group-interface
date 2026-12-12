@@ -1,4 +1,4 @@
-"""Screen state and data refresh; drawing and input live in the Renderer and Composer mixins. Owner: Claude."""
+"""Screen state and data refresh; drawing and input live in the Renderer and Composer mixins."""
 
 import curses
 import functools
@@ -11,7 +11,8 @@ import time
 from collections import deque
 
 from agi import gates, store, ui_state, updates
-from agi.ui import composer
+from agi.ui import colours, composer, participants
+from agi.ui.colours import NAMED_COLOURS, colour_rgb, luminance, nearest_8, nearest_256   # noqa: F401 (re-exported)
 from agi.ui.composer import QUIT_WINDOW, Composer
 from agi.ui import panel_style, pixbuf, sound
 from agi.ui.desktop import Desktop
@@ -28,49 +29,31 @@ NOTE_SECONDS = 20           # transient notes clear after this, or on the next k
 GATE_OUTCOMES = {"integrated": ("✓ Passed", "panel"), "passed": ("✓ Passed", "panel"),
                  "failed": ("✗ Failed", "error"), "busy": ("– Busy", "dim")}
 
-NAMED_COLOURS = {"white": (255, 255, 255), "lightblue": (190, 225, 255), "blue": (106, 134, 242),
-                 "cyan": (95, 215, 215), "teal": (0, 175, 175), "green": (135, 215, 135), "yellow": (215, 175, 95),
-                 "orange": (255, 175, 95), "red": (255, 95, 95), "pink": (255, 135, 215), "magenta": (215, 95, 215),
-                 "violet": (175, 135, 255), "purple": (135, 95, 215), "grey": (178, 178, 178), "gray": (178, 178, 178)}
+PARTICIPANT_FIRST = 50      # the first colour pair of a participant; each takes two (its name, its @mention)
+MOST_PARTICIPANTS = 32      # how many get a pair of their own, however many pairs the terminal has
 
 
-def colour_rgb(value):
-    """A profile colour: one of NAMED_COLOURS or #rrggbb, as (r, g, b), or None."""
-    if isinstance(value, str) and len(value) == 7 and value.startswith("#"):
-        try:
-            return tuple(int(value[i:i + 2], 16) for i in (1, 3, 5))
-        except ValueError:
-            return None
-    return NAMED_COLOURS.get(value)
+def pair_plan(total, rich=True):
+    """How many participants get colour pairs of their own on a terminal with `total` pairs. The layout, from
+    PARTICIPANT_FIRST: their name and @mention pairs (2 each), then, on a 256-colour terminal, one band twin for each
+    of those (the same colours on the rail's band), then the picker's swatches; the ranges never overlap. Any
+    participant beyond this count is drawn in the shared participant style."""
+    return max(0, min(MOST_PARTICIPANTS, (total - PARTICIPANT_FIRST - len(colours.SWATCHES)) // (4 if rich else 2)))
 
 
-def luminance(rgb):
-    return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255
-
-
-def nearest_256(rgb):
-    """The nearest xterm-256 colour: the 6×6×6 cube or the grey ramp."""
-    levels = (0, 95, 135, 175, 215, 255)
-    cube = [min(range(6), key=lambda i: abs(levels[i] - channel)) for channel in rgb]
-    best = (16 + 36 * cube[0] + 6 * cube[1] + cube[2], tuple(levels[i] for i in cube))
-    grey = min(range(24), key=lambda i: abs(8 + 10 * i - sum(rgb) / 3))
-    candidates = [best, (232 + grey, (8 + 10 * grey,) * 3)]
-    return min(candidates, key=lambda item: sum((a - b) ** 2 for a, b in zip(item[1], rgb)))[0]
-
-
-def nearest_8(rgb):
-    basic = {curses.COLOR_RED: (205, 0, 0), curses.COLOR_GREEN: (0, 205, 0), curses.COLOR_YELLOW: (205, 205, 0),
-             curses.COLOR_BLUE: (0, 0, 238), curses.COLOR_MAGENTA: (205, 0, 205), curses.COLOR_CYAN: (0, 205, 205),
-             curses.COLOR_WHITE: (229, 229, 229)}
-    return min(basic, key=lambda colour: sum((a - b) ** 2 for a, b in zip(basic[colour], rgb)))
+def swatch_pair(total, rich=True):
+    """The first of the picker's swatch pairs: after the participants' pairs and their twins."""
+    return PARTICIPANT_FIRST + (4 if rich else 2) * pair_plan(total, rich)
 
 
 class Attrs(dict):
-    """The screen's styles. A sender or @mention with no style of its own (any configured participant beyond the
-    built-in names) takes the shared participant style instead of failing the draw (#22619)."""
+    """The screen's styles. A participant's name is kept as `name:ID` and its @mention as `mention:ID`, so no ID can
+    take the place of a screen style (`dim`, `code`, `claude_mention`): the colon is not in any ID. One with no style
+    of its own (beyond the pairs the terminal has) takes the shared participant style instead of failing the draw
+   ."""
 
     def __missing__(self, key):
-        return self["participant_mention"] if str(key).endswith("_mention") else self["participant"]
+        return self["participant_mention"] if str(key).startswith("mention:") else self["participant"]
 
 
 def without_enter(keys):
@@ -122,6 +105,8 @@ class Writer(threading.Thread):
 
 class Screen(Renderer, Composer):
     image_note_shown = frozenset()   # which missing-GTK notes appeared this run: "attach", "clipboard"
+    preview = None                   # (who, colour) a picker shows before it is saved
+    look = None                      # the profiles and your colour the colour pairs were last defined from
 
     def __init__(self, win):
         self.win = win
@@ -216,40 +201,59 @@ class Screen(Renderer, Composer):
         self.running = True
         self._colors()
 
-    def _colors(self):
+    def _colors(self, look=None):
+        """(Re)define every colour pair from the registry's profiles and your own colour. Pair numbers depend only on
+        a participant's place in the registry, so a live change (a /colour, a picker preview, another window's save)
+        redefines the same pairs and the next frame shows it. `look` is what participants.current_look() read."""
         A = curses
-        self.attr = Attrs({"user": A.A_BOLD, "claude": A.A_BOLD, "codex": A.A_BOLD, "dim": A.A_DIM,
+        self.look = look = look or participants.current_look()
+        participants.remember(look[0])      # what the draw and the input thread read: never the store itself
+        self.attr = Attrs({"user": A.A_BOLD, "dim": A.A_DIM,
                      "error": A.A_BOLD, "admin": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
                      "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
                      "found": A.A_REVERSE, "sending": A.A_DIM, "quote": A.A_DIM, "panel": 0, "raised": 0,
                      "p_rule": A.A_DIM | A.A_BOLD, "ok": A.A_BOLD, "warn": A.A_BOLD,
-                     "participant": A.A_BOLD, "participant_mention": 0})
+                     "participant": A.A_BOLD, "participant_mention": A.A_BOLD})
         self.on_band = {}                   # colour pair -> the same colour on your messages' band
+        self.participant_pairs = []         # every participant's pairs, for the band twins below
+        if hasattr(self, "cache"):
+            self.cache.clear()              # rows drawn in the old colours are laid out again
         if os.environ.get("NO_COLOR") or not curses.has_colors():
             return
         curses.use_default_colors()
         rich = curses.COLORS >= 256
         light = os.environ.get("AGI_THEME") == "light"   # set by app.detect_theme() unless the user chose
+        profiles, mine = look
+        preview = getattr(self, "preview", None)         # (who, colour) while a picker shows a colour not yet saved
+        if preview and preview[0] == "you":
+            mine = preview[1]
         # your green: a fixed index like the agents' colours, so 256-colour terminals use the same one, as captures do
-        # (the user, #6274 "1a"): 157 is the nearest of 256 to the brand's #a3f0b8 on dark, 28 on light
-        palette = {"user": (28 if light else 157) if rich else curses.COLOR_GREEN,
-                   "claude": (166 if light else 173) if rich else curses.COLOR_YELLOW,
-                   # the brand's blue (the user, #5432, #5579): #6a86f2 on dark, #1f5ae6 on light, nearest of 256
-                   "codex": (26 if light else 69) if rich else curses.COLOR_BLUE,
+        # 157 is the nearest of 256 to the brand's #a3f0b8 on dark, 28 on light; a colour
+        # you chose for yourself replaces it
+        user = (28 if light else 157) if rich else curses.COLOR_GREEN
+        chosen = colour_rgb(mine)
+        if chosen is not None:
+            user = self.terminal_colour(chosen, rich, light)
+        palette = {"user": user,
                    "error": curses.COLOR_RED,
                    # the admin's muted amber; with few colours cyan, which the other names don't use
                    "admin": (136 if light else 178) if rich else curses.COLOR_CYAN}
-        for number, (name, color) in enumerate(palette.items(), 1):
-            curses.init_pair(number, color, -1)
-            self.attr[name] |= curses.color_pair(number)
-        # any other configured participant (a second Claude, Gemini, ...): one shared colour until the registry gives
-        # it its own; a magenta the built-in names don't use (#22590, #22619)
-        self.participant_pairs = [6, 7]
+        numbers = {"user": 1, "error": 4, "admin": 5}
+        for name, color in palette.items():
+            curses.init_pair(numbers[name], color, -1)
+            self.attr[name] |= curses.color_pair(numbers[name])
+        # any participant the registry's colours can't reach (too many for the terminal's pairs): one shared colour,
+        # a magenta the built-in names don't use
+        self.participant_pairs = [6, 7]     # their colours on the bands too, below
         curses.init_pair(6, (127 if light else 176) if rich else curses.COLOR_MAGENTA, -1)
         self.attr["participant"] |= curses.color_pair(6)
         curses.init_pair(7, (96 if light else 182) if rich else curses.COLOR_MAGENTA, -1)
         self.attr["participant_mention"] = curses.color_pair(7)
-        self._participant_colours(rich, light)
+        self._participant_colours(profiles, preview, rich, light)
+        for number, name in enumerate(colours.SWATCHES, swatch_pair(curses.COLOR_PAIRS, rich)):  # the picker's samples, in the shade drawn here
+            if number < curses.COLOR_PAIRS:
+                curses.init_pair(number, self.terminal_colour(colour_rgb(name), rich, light), -1)
+                self.attr[f"swatch_{name}"] = curses.color_pair(number)
         self.attr["ok"], self.attr["warn"] = self.attr["user"], self.attr["admin"]   # your green, the admin's amber:
                                                                                       # done marks, counts left
         curses.init_pair(10, (25 if light else 110) if rich else curses.COLOR_CYAN, -1)
@@ -263,50 +267,79 @@ class Screen(Renderer, Composer):
             self.attr["band"] = curses.color_pair(8)
             curses.init_pair(9, palette["user"], band)
             self.attr["user_band"] = curses.color_pair(9) | curses.A_BOLD
-        # @claude / @codex in text: the agents' colours, paler than their names in headers but easy to read
-        soft = {"claude": (137 if light else 180) if rich else curses.COLOR_YELLOW,
-                "codex": (26 if light else 69) if rich else curses.COLOR_BLUE,   # @codex: its blue, not bold
-                "admin": (94 if light else 143) if rich else curses.COLOR_CYAN}
-        for number, (name, color) in enumerate(soft.items(), 12):
-            curses.init_pair(number, color, -1)
-            self.attr[f"{name}_mention"] = curses.color_pair(number)
+        # @admin in text: paler than its name in headers but easy to read (the participants' own are set above)
+        curses.init_pair(14, (94 if light else 143) if rich else curses.COLOR_CYAN, -1)
+        self.attr["admin_mention"] = curses.color_pair(14)
         self.attr.update({"panel": 0, "p_rule": self.attr["rule"] | A.A_BOLD, "raised": 0})   # without 256 colours
         if rich and curses.COLOR_PAIRS > 50:     # the rail's band (B, #10785): the same tint as your messages' band
             curses.init_pair(44, -1, 254 if light else 236)   # 8-colour terminals keep a ruled rail instead
             self.attr["raised"] = curses.color_pair(44)
         if rich and curses.COLOR_PAIRS > 40:   # every coloured style on the band keeps the band behind it: a pair
-            band_pairs = (*range(1, 6), 10, 12, 13, 14)
-            for pair in band_pairs:
+            for pair in (1, 4, 5, 10, 14):     # with the default background punched a dark hole there
                 curses.init_pair(20 + pair, curses.pair_content(pair)[0], band)
                 self.on_band[pair] = 20 + pair
             for pair in self.participant_pairs:
-                twin = 20 + pair if pair < 10 else 100 + pair
+                twin = 20 + pair if pair < 10 else pair + 2 * pair_plan(curses.COLOR_PAIRS, rich)
                 if twin < curses.COLOR_PAIRS:
                     curses.init_pair(twin, curses.pair_content(pair)[0], band)
                     self.on_band[pair] = twin
 
-    def _participant_colours(self, rich, light):
-        """Each configured participant beyond the built-in names in the colour its profile names (#22662): a name or
-        #rrggbb, matched to the nearest terminal colour. A colour too pale for a light background is darkened there."""
-        try:
-            profiles = store.agent_profiles()
-        except (OSError, ValueError):
-            return                          # the shared participant style stays
-        pair = 50
-        for agent, profile in profiles.items():
-            if agent in ("claude", "codex") or pair + 1 >= curses.COLOR_PAIRS:
-                continue
-            rgb = colour_rgb(profile.get("colour", ""))
-            if rgb is None:
-                continue
-            if light and luminance(rgb) > 0.55:
-                rgb = tuple(channel * 0.45 for channel in rgb)
-            soft = tuple(channel + (255 - channel) * (0.3 if not light else 0) for channel in rgb)
-            for number, (name, value) in enumerate(((agent, rgb), (f"{agent}_mention", soft)), pair):
-                curses.init_pair(number, nearest_256(value) if rich else nearest_8(value), -1)
-                self.attr[name] = curses.color_pair(number) | (curses.A_BOLD if name == agent else 0)
+    @staticmethod
+    def terminal_colour(rgb, rich, light):
+        """The terminal colour that stands for `rgb` here: its readable shade, the nearest of 256 or of 8."""
+        shade = colours.readable(rgb, light)
+        return nearest_256(shade) if rich else nearest_8(shade)
+
+    def _participant_colours(self, profiles, preview, rich, light):
+        """Every participant in the colour its profile names: a name or #rrggbb, matched to the nearest
+        terminal colour, its @mention paler on a dark background. A built-in participant still on its provider's
+        default colour keeps the provider's hand-picked look (participants.PROVIDERS). A colour too pale for a
+        light background is darkened there. `preview`: (who, colour) overrides one while a picker shows it."""
+        pair = PARTICIPANT_FIRST
+        for place, (agent, profile) in enumerate(profiles.items()):
+            if place >= pair_plan(curses.COLOR_PAIRS, rich):
+                break                       # the rest keep the shared participant style
+            value = preview[1] if preview and preview[0] == agent else profile.get("colour", "")
+            kind = participants.provider_look({**profile, "colour": value})
+            if kind:
+                number = 1 if light else 0
+                shades = (kind["name"][number] if rich else kind["basic"],
+                          kind["mention"][number] if rich else kind["basic"])
+            else:
+                rgb = colour_rgb(value)
+                if rgb is None:
+                    pair += 2
+                    continue
+                shade = colours.readable(rgb, light)
+                soft = tuple(channel + (255 - channel) * (0.3 if not light else 0) for channel in shade)
+                convert = nearest_256 if rich else nearest_8
+                shades = (convert(shade), convert(soft))
+            for number, (name, terminal) in enumerate(((f"name:{agent}", shades[0]), (f"mention:{agent}", shades[1])), pair):
+                curses.init_pair(number, terminal, -1)
+                self.attr[name] = curses.color_pair(number) | (curses.A_BOLD if name.startswith("name:") else 0)
                 self.participant_pairs.append(number)
             pair += 2
+
+    def apply_look(self, look):
+        """The saved colours as the status thread read them: redraw in them when they changed, as another window's
+        save, /colour or a participant joining does. True when the screen changed."""
+        if look is None or look == getattr(self, "look", None):
+            return False
+        try:
+            self._colors(look)
+        except curses.error:                # no terminal to define colours in (tests)
+            self.look = look
+            participants.remember(look[0])
+        self.refresh_who()                  # an open /who shows the saved colours, whatever else the pass found
+        return True
+
+    def set_preview(self, preview):
+        """Show a colour not saved yet (the picker): (who, colour), or None to go back to what is saved."""
+        self.preview = preview
+        try:
+            self._colors(getattr(self, "look", None))
+        except curses.error:                # no terminal to define colours in (tests)
+            pass
 
     # -- data -------------------------------------------------------------
 
@@ -842,6 +875,9 @@ class Screen(Renderer, Composer):
             self.update_marks()
         if changed and self.board and self.notes == self.board:   # still showing a board (by value: the notes
             self.show_board(self.board_kind, fresh=False)         # list is rebuilt on every draw): keep it current
+        self.check_picker()
+        if self.refresh_who():
+            changed = True
         if latest > self.last_id:           # a wake was missed: catch up now instead of on the next key
             try:
                 self.refresh_data()
