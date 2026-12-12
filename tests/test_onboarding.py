@@ -366,6 +366,40 @@ class OnboardingTests(unittest.TestCase):
         self.assertEqual((self.workspace / "calls").read_text().splitlines(),
                          ["initialize", "session/new", "initialize", "session/load"])
 
+    def test_effort_selection_follows_the_model_and_refuses_stale_or_busy_windows(self):
+        from agi import on_demand
+        from test_acp import FAKE
+        os.environ["PATH"] += ":/usr/bin:/bin"
+        os.environ["TEST_MODE"] = "effort"
+        self.executable(self.bin / "opencode").write_text(f"#!{sys.executable}\n" + FAKE)
+        plan = onboarding.preview("opencode", workspace=self.workspace)
+        first = onboarding.apply(plan).models
+        agent = on_demand.Participant(plan.agent)
+        self.assertEqual(first.efforts, ("low", "mid"))
+        first.choose("demo")
+        pending = agent.models()
+        self.assertTrue(pending.pending_model)
+        self.assertFalse(pending.efforts)
+        self.assertNotIn("session/set_config_option", (self.workspace / "calls").read_text())
+        options = agent.models(apply=pending)
+        self.assertEqual(options.efforts, ("low", "high"))
+        with self.assertRaisesRegex(ValueError, "offered"):
+            options.choose_effort("mid")
+        options.choose_effort("high")
+        self.assertEqual(agent.status()["effort"], "high")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            options.choose_effort("low")
+        current = agent.models()
+        agent._save(dict(agent._state(), status="working"))
+        with self.assertRaisesRegex(ValueError, "turn"):
+            current.choose_effort(None)
+        agent._save(dict(agent._state(), status="stopped"))
+        current.choose("small")
+        self.assertIsNone(agent.status()["effort"])
+        with self.assertRaisesRegex(ValueError, "changed"):
+            agent.models(apply=pending)
+        self.assertNotIn("session/prompt", (self.workspace / "calls").read_text())
+
     def test_cli_application_picks_from_the_provider_list_without_a_prompt_to_the_model(self):
         from agi import on_demand
         from test_acp import FAKE

@@ -2778,13 +2778,32 @@ class SetupTests(unittest.TestCase):
         from agi.ui.add import choose_model
         from unittest.mock import Mock
         screen = self.screen()
-        models = Mock(agent="writer", choices=("one", "vendor/two"), selected="vendor/two")
+        models = Mock(agent="writer", choices=("one", "vendor/two"), selected="vendor/two",
+                      effort=None, efforts=(), pending_model=False)
         choose_model(screen, models, [])
         self.assertEqual(screen.panel_state.chosen, ("model", "vendor/two"))
         models.choose.assert_not_called()
         screen.panel_state.move(-1)
         screen.panel_state.open_chosen()
         models.choose.assert_called_once_with("one")
+
+    def test_effort_picker_only_offers_advertised_values_and_saves_on_enter(self):
+        from agi.ui.add import choose_model
+        from unittest.mock import Mock
+        screen = self.screen()
+        models = Mock(agent="writer", choices=("one",), selected="one", effort=None, efforts=(), pending_model=False)
+        choose_model(screen, models, [])
+        self.assertNotIn(("efforts", None), screen.panel_state.choices())
+        models.efforts = ("low", "high")
+        choose_model(screen, models, [])
+        screen.panel_state.move(1)
+        screen.panel_state.open_chosen()
+        self.assertEqual(list(screen.panel_state.choices()), [("effort", None), ("effort", "low"), ("effort", "high")])
+        screen.panel_state.move(1)
+        models.choose_effort.assert_not_called()
+        screen.panel_state.open_chosen()
+        models.choose_effort.assert_called_once_with("low")
+        models.choose.assert_not_called()
 
     def test_late_setup_never_steals_a_draft(self):
         screen = self.screen()

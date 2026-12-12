@@ -107,7 +107,7 @@ def confirm(screen, plan):
             screen.setup_problem(f"Setup stopped · {value}")
             return
         rows = [(piece, "panel") for line in value.message.splitlines() for piece in textwrap.wrap(line, 44)]
-        if value.models and value.models.choices:
+        if value.models and (value.models.choices or value.models.efforts):
             choose_model(screen, value.models, rows)
         else:
             screen.show_read("add", "Agent setup", rows)
@@ -120,7 +120,7 @@ def confirm(screen, plan):
     screen.ask(plan.describe() + "\nSigned in and ready to apply?", save, action="Apply", danger=True)
 
 
-def open_models(screen, agent):
+def open_models(screen, agent, *, apply=None):
     """Ask the selected saved ACP session what it offers, without sending a prompt."""
     from agi.on_demand import Participant
     screen.panel_state, screen.pick = None, None
@@ -132,31 +132,47 @@ def open_models(screen, agent):
         else:
             choose_model(screen, result, [])
 
-    screen.setup_background(lambda: Participant(agent).models(), loaded, applied=True)
+    def read():
+        runner = Participant(agent)
+        return runner.models() if apply is None else runner.models(apply=apply)
+
+    screen.setup_background(read, loaded, applied=True)
 
 
-def choose_model(screen, models, rows):
+def choose_model(screen, models, rows, *, effort=False):
+    label = "Reasoning effort" if effort else "Model"
+    default = "Use session setting" if effort else "Provider default"
+    choices = models.efforts if effort else models.choices
+    selected = models.effort if effort else models.selected
+    field = "effort" if effort else "model"
+
     def save(item):
-        model = item[1]
+        value = item[1]
         screen.panel_state, screen.pick = None, None
         try:
-            screen.off_thread(models.choose, model)
+            screen.off_thread(models.choose_effort if effort else models.choose, value)
         except (OSError, ValueError) as error:
             screen.setup_problem(str(error))
             return
-        screen.note(f"Model for {models.agent} · {model or 'provider default'} · applies on the next turn",
-                    sticky=True)
+        screen.note(f"{label} for {models.agent} · {value or default} · applies on the next turn", sticky=True)
 
-    rows.append((f"Current · {models.selected or 'provider default'}", "dim"))
+    rows.append((f"Current · {selected or default}", "dim"))
     actions = {}
-    if models.choices:
-        for model in (None, *models.choices):
-            actions[len(rows)] = (("model", model), save)
-            rows.append((model or "Provider default", "panel"))
+    if choices or (effort and selected):
+        for value in (None, *choices):
+            actions[len(rows)] = ((field, value), save)
+            rows.append((value or default, "panel"))
     else:
         rows.append(("This session did not offer any models.", "dim"))
-    screen.show_read("models", f"Model for {models.agent}", rows, actions)
-    current = ("model", models.selected)
+    if not effort:
+        if models.pending_model:
+            actions[len(rows)] = (("load", None), lambda _: open_models(screen, models.agent, apply=models))
+            rows.append(("Apply saved model and load its settings", "panel"))
+        if models.efforts or models.effort:
+            actions[len(rows)] = (("efforts", None), lambda _: choose_model(screen, models, [], effort=True))
+            rows.append((f"Reasoning effort · {models.effort or 'session setting'}", "panel"))
+    screen.show_read("models", f"{label} for {models.agent}", rows, actions)
+    current = (field, selected)
     if current in screen.panel_state.choices():
         screen.panel_state.chosen = current
         screen.sync_panel()
