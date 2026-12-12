@@ -15,7 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 PROJECT = "compoodment/agent-group-interface"
 RELEASES = f"https://api.github.com/repos/{PROJECT}/releases"
 DOWNLOADS = f"https://github.com/{PROJECT}/releases/download"
-VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-alpha\.(0|[1-9][0-9]*))?")
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-alpha\.(0|[1-9][0-9]*)(?:\.dev\.(0|[1-9][0-9]*))?)?")
 DIGEST = re.compile(r"sha256:([a-f0-9]{64})")
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_UNPACKED = 128 * 1024 * 1024
@@ -37,8 +37,25 @@ def version_key(version):
     match = VERSION.fullmatch(version)
     if not match:
         raise ValueError(f"Unsupported AGI version: {version}")
-    major, minor, patch, alpha = match.groups()
-    return int(major), int(minor), int(patch), alpha is None, int(alpha or 0)
+    major, minor, patch, alpha, dev = match.groups()
+    return int(major), int(minor), int(patch), alpha is None, int(alpha or 0), dev is not None, int(dev or 0)
+
+
+def channel(version):
+    key = version_key(version)
+    return "dev" if key[5] else "stable" if key[3] else "alpha"
+
+
+def version_display(source, version):
+    if channel(version) != "dev":
+        return f"AGI {version}"
+    path = source / "BUILD_COMMIT"
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 41:
+        raise ValueError("A development package needs a source commit.")
+    commit = path.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("Invalid source commit in development package.")
+    return f"AGI {version} ({commit})"
 
 
 def _check_url(url):
@@ -71,17 +88,27 @@ def _records(url):
     return json.loads(content)
 
 
+def _published(requested):
+    if requested is not None:
+        yield _records(f"{RELEASES}/tags/v{requested}")
+        return
+    for page in range(1, 101):
+        records = _records(f"{RELEASES}?per_page=100&page={page}")
+        if not isinstance(records, list):
+            raise ValueError("GitHub returned invalid release metadata.")
+        yield from records
+        if len(records) < 100:
+            return
+    raise ValueError("Too many releases to check. Select a specific version.")
+
+
 def find(installed, requested=None):
     current = version_key(installed)
-    if requested is not None:
-        version_key(requested)
-        records = [_records(f"{RELEASES}/tags/v{requested}")]
-    else:
-        records = _records(f"{RELEASES}?per_page=100")
-    if not isinstance(records, list):
-        raise ValueError("GitHub returned invalid release metadata.")
-    candidates = []
-    for item in records:
+    selected = channel(installed)
+    if requested is not None and channel(requested) != selected:
+        raise ValueError(f"Choose a newer version on the {selected} channel.")
+    best = None
+    for item in _published(requested):
         if not isinstance(item, dict) or item.get("draft") is not False or not item.get("published_at"):
             continue
         tag = item.get("tag_name")
@@ -91,15 +118,16 @@ def find(installed, requested=None):
         key = version_key(version)
         if key <= current or (requested is not None and version != requested):
             continue
-        if requested is None and (key[3] != current[3] or item.get("prerelease") != (not current[3])):
+        if channel(version) != selected or item.get("prerelease") is not (selected != "stable"):
             continue
-        candidates.append((key, version, item))
-    if not candidates:
+        if best is None or key > best[0]:
+            best = (key, version, item)
+    if best is None:
         if requested is not None:
             raise ValueError(f"No published AGI release newer than {installed} matches {requested}.")
         return None
 
-    _, version, record = max(candidates, key=lambda candidate: candidate[0])
+    _, version, record = best
     name = f"agent-group-interface-{version}.tar.gz"
     assets = record.get("assets")
     if not isinstance(assets, list):

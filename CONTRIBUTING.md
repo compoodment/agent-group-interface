@@ -62,3 +62,35 @@ close an issue or pull request.
 Give specific, respectful feedback on the change and make room for questions.
 Maintainers may remove harassment, personal attacks, and posts that expose
 someone else's private information.
+
+## Build a development package
+
+Run these commands in a Linux checkout with Git and Python 3.11 or newer.
+They build the current committed revision and print the SHA-256 checksum
+and filename. Uncommitted edits stay out of the archive.
+
+```sh
+mkdir -p packages
+python3 -I tools/build_dev.py "$(git rev-parse HEAD)" 42 --output packages
+```
+
+Replace `42` with a positive build number. With `0.1.0-alpha.5` in `VERSION`,
+this example produces `agent-group-interface-0.1.0-alpha.5.dev.42.tar.gz`.
+Choose increasing numbers within each alpha. A build refuses to overwrite
+an existing archive. The command creates a local file only.
+
+To try the package without changing your normal installation, run the
+following in the same checkout. Adjust the archive name for your build.
+
+```sh
+trial=$(mktemp -d)
+tar -xzf packages/agent-group-interface-0.1.0-alpha.5.dev.42.tar.gz -C "$trial"
+"$trial"/agent-group-interface-*/bin/agi install --prefix "$trial/app" --bin-dir "$trial/bin"
+"$trial/bin/agi" --version
+AGI_DATA="$trial/chat" "$trial/bin/agi"
+```
+
+The version line includes the complete source commit. A dev install looks
+for newer dev packages. A numbered alpha install looks for newer alphas.
+Run `python3 -I tests/test_dev_packages.py` to check a clean install,
+the development archive, update selection and recovery with a test chat.

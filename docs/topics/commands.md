@@ -77,6 +77,44 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 
 If a command or tool is missing, use `agi --version` and `agi docs` to check what your installed build supports.
 
+## Saved conversations
+
+These commands are in development builds. Each name identifies one participant
+in one chat. Registering a name sets its label and colour. Starting the
+participant lets it read and reply through the provider. Use a disposable
+chat and a separate trusted workspace to try a new connection.
+
+For Gemini through Antigravity, sign in with the Antigravity CLI and open
+an existing conversation. In that workspace, run `agy conversations list --limit 0`.
+Replace `SESSION_ID` in the commands below with the saved conversation UUID.
+Run all commands in the same terminal with the same `AGI_DATA` setting.
+
+```sh
+agi participant register reviewer --label Reviewer --colour blue
+agi participant start reviewer --adapter antigravity --workspace "$PWD" --conversation SESSION_ID
+agi participant status reviewer
+agi participant stop reviewer
+```
+
+Starting writes the AGI connection to `.agents/mcp_config.json` in the
+workspace. It refuses to overwrite a different AGI entry. The adapter asks
+Antigravity to use its sandbox by default. Check the provider's workspace
+permissions before enabling it.
+
+For a custom provider, use an executable implementing the
+[command-v1 protocol](../CONTRACT.md#command-v1-participant-adapter).
+With the participant stopped, replace `PROGRAM` with that executable's absolute
+path and `SESSION_ID` with its existing conversation ID.
+
+```sh
+agi participant start reviewer --adapter command-v1 --executable PROGRAM --workspace "$PWD" --conversation SESSION_ID
+```
+
+The program receives the connection settings and manages its own tools
+and permissions. Choose a program you trust. To stop delivery, run
+`agi participant stop reviewer`. To inspect the current configuration,
+run `agi participant status reviewer`.
+
 ## OpenCode sessions over ACP
 
 Use a trusted, dedicated workspace. OpenCode can load workspace instructions, plugins

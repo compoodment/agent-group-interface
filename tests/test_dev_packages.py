@@ -1,0 +1,113 @@
+"""Portable install and update checks in a fresh account with synthetic messages."""
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from agi import release_assets as assets, updates
+from tools.build_dev import build
+
+
+def release(version):
+    name = f"agent-group-interface-{version}.tar.gz"
+    return dict(tag_name="v" + version, draft=False, published_at="2026-01-01", prerelease="-" in version,
+                assets=[dict(name=name, state="uploaded", size=1024, digest="sha256:" + "a" * 64,
+                             browser_download_url=f"{assets.DOWNLOADS}/v{version}/{name}")])
+
+
+class ChannelTests(unittest.TestCase):
+    def test_numeric_order_and_channel_separation(self):
+        ordered = ["1.0.0-alpha.5", "1.0.0-alpha.5.dev.2", "1.0.0-alpha.5.dev.10",
+                   "1.0.0-alpha.6", "1.0.0"]
+        self.assertEqual(sorted(reversed(ordered), key=assets.version_key), ordered)
+        with patch.object(assets, "_records", return_value=list(map(release, ordered))):
+            self.assertEqual(assets.find(ordered[0]).version, ordered[3])
+            self.assertEqual(assets.find(ordered[1]).version, ordered[2])
+            self.assertIsNone(assets.find(ordered[2]))
+            self.assertIsNone(assets.find(ordered[4]))
+        for bad in ["1.0.0.dev.4", "1.0.0-alpha.1.dev.01", "1.0.0-alpha.1.dev.", "1.0.0-alpha.1.dev.-1"]:
+            with self.assertRaises(ValueError):
+                assets.version_key(bad)
+
+    def test_explicit_version_cannot_change_channel(self):
+        with patch.object(assets, "_records") as records:
+            with self.assertRaisesRegex(ValueError, "channel"):
+                assets.find("1.0.0-alpha.1", "1.0.0-alpha.1.dev.2")
+            records.assert_not_called()
+
+    def test_second_page_can_contain_the_latest_alpha(self):
+        first = [release(f"1.0.0-alpha.2.dev.{i}") for i in range(100)]
+        with patch.object(assets, "_records", side_effect=[first, [release("1.0.0-alpha.2")]]) as fetch:
+            self.assertEqual(assets.find("1.0.0-alpha.1").version, "1.0.0-alpha.2")
+            self.assertIn("page=2", fetch.call_args.args[0])
+
+    def test_checked_in_release_has_one_dated_heading(self):
+        self.assertIsNotNone(updates.current_release())
+
+
+class PortableInstallTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH"))
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name).resolve()
+        self.env = dict(HOME=str(self.home), PATH=os.environ["PATH"], LANG="C.UTF-8",
+                        TMPDIR=str(self.home), PYTHONDONTWRITEBYTECODE="1")
+
+    def command(self, *args):
+        return subprocess.run(args, cwd=self.home, env=self.env, check=True, timeout=30,
+                              stdout=subprocess.PIPE, text=True).stdout.strip()
+
+    def exercise(self, source):
+        self.command(source / "bin/agi", "install")
+        app = self.home / ".local/bin/agi"
+        self.command(app, "participant", "register", "portability", "--label", "Portability", "--colour", "blue")
+        self.command(app, "say", "--from", "user", "Portable fixture")
+        self.command(app, "say", "--from", "portability", "↪ #1 Portable response")
+        self.command(app, "backup", "--output", self.home / "fixture.zip")
+        self.command(app, "restore", self.home / "fixture.zip", "--into", self.home / "nested/restore")
+        self.env["AGI_DATA"] = str(self.home / "nested/restore")
+        self.assertIn("Portable response", self.command(app, "log", "--last", "3"))
+        return self.command(app, "--version")
+
+    def test_default_install_without_local_setup(self):
+        version = (ROOT / "VERSION").read_text().strip()
+        self.assertEqual(self.exercise(ROOT), f"AGI {version}")
+
+
+    def test_exact_commit_install_ignores_uncommitted_changes(self):
+        source = self.home / "source"
+        source.mkdir()
+        for folder in ("agi", "docs", "bin"):
+            shutil.copytree(ROOT / folder, source / folder, ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("VERSION", "CHANGELOG.md", "README.md", "LICENSE"):
+            shutil.copy2(ROOT / name, source / name)
+
+        def git(*args):
+            return self.command("git", "-C", source, *args)
+
+        git("init", "--quiet")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture")
+        revision = git("rev-parse", "HEAD")
+        (source / "VERSION").write_text("wrong")
+        package = build(source, revision, 42, self.home)
+        other = build(source, revision, 42, source)
+        self.assertEqual(package.read_bytes(), other.read_bytes())
+        version = (ROOT / "VERSION").read_text().strip() + ".dev.42"
+        release = assets.Release(version, package.name, "", "", package.stat().st_size, "")
+        unpacked = assets.unpack(release, package, self.home)
+        self.assertEqual(self.exercise(unpacked), f"AGI {version} ({revision})")
+        self.assertFalse((unpacked / "tests").exists())
+        (unpacked / "BUILD_COMMIT").unlink()
+        with self.assertRaises(ValueError):
+            assets.version_display(unpacked, version)
+
+
+if __name__ == "__main__":
+    unittest.main()

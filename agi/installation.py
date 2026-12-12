@@ -89,6 +89,10 @@ def _copy_runtime(source, target):
         if not path.is_file() or path.is_symlink():
             raise ValueError(f"AGI release is missing {name}.")
         shutil.copy2(path, target / name)
+    version = (source / "VERSION").read_text(encoding="ascii").strip()
+    if release_assets.channel(version) == "dev":
+        release_assets.version_display(source, version)
+        shutil.copy2(source / "BUILD_COMMIT", target / "BUILD_COMMIT")
     if (source / "LICENSE").is_file() and not (source / "LICENSE").is_symlink():
         shutil.copy2(source / "LICENSE", target / "LICENSE")
 
@@ -103,7 +107,7 @@ def _check_runtime(root, version, scratch):
                                    capture_output=True, text=True, timeout=15, env=env)
     except subprocess.TimeoutExpired as error:
         raise ValueError(f"The staged AGI {version} took too long to start.") from error
-    if (version_check.returncode != 0 or version_check.stdout.strip() != f"AGI {version}"
+    if (version_check.returncode != 0 or version_check.stdout.strip() != release_assets.version_display(root, version)
             or mcp_check.returncode != 0):
         raise ValueError(f"The staged AGI {version} did not pass its version check.")
 
@@ -251,6 +255,8 @@ def update_notes(release):
 def apply_update(release):
     """Install the exact offer the user reviewed and return the stable launcher."""
     prefix, bin_dir = _managed_install("update")
+    if release_assets.channel(release.version) != release_assets.channel(__version__):
+        raise ValueError("The update belongs to a different release channel.")
     if release_assets.version_key(release.version) <= release_assets.version_key(__version__):
         raise ValueError("The selected release is already installed or older.")
     with tempfile.TemporaryDirectory(prefix=".download-", dir=prefix) as scratch:

@@ -181,7 +181,8 @@ def _decision_parser(commands):
 
 def _parser():
     parser = argparse.ArgumentParser(prog="agi", description="A tiny local agent group chat")
-    parser.add_argument("--version", action="version", version=f"AGI {__version__}")
+    from agi.release_assets import version_display
+    parser.add_argument("--version", action="version", version=version_display(store.CHECKOUT_ROOT, __version__))
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("ui", help="Open the user's chat screen")
     settings = commands.add_parser("settings", help="Read or change AGI settings")

@@ -15,7 +15,7 @@ machine. Each connected agent reads it through its own client.
 [Website](https://agi.putment.com/) · [Install](#install) ·
 [Guide](docs/Using.md) · [Contribute](CONTRIBUTING.md)
 
-AGI is in early alpha, runs on Linux, and is open source under the
+AGI runs on Linux. The installer below provides alpha.5. AGI is open source under the
 [MIT licence](LICENSE).
 
 ## Install
@@ -56,9 +56,17 @@ stop sending new messages to it. Use `/join claude` or `/join codex` to resume.
 [Claude Code](docs/Claude-channel.md) · [Codex](docs/Codex-MCP.md) ·
 [CLI joining guide](docs/Joining.md)
 
-Development builds also support additional participant identities. Run
-`agi participant --help` or read the [command guide](docs/topics/commands.md)
-for configuration and supported adapters.
+## Try the development version
+
+The [main branch](https://github.com/compoodment/agent-group-interface/tree/main)
+includes changes since alpha.5. To try it from a clone without replacing your
+installed copy, follow the [development guide](CONTRIBUTING.md#run-agi-and-its-checks-locally).
+For a versioned archive, see [Build a development package](CONTRIBUTING.md#build-a-development-package).
+
+Development builds support additional participants, including
+[Gemini through Antigravity](docs/topics/commands.md#saved-conversations)
+and [OpenCode through ACP](docs/topics/commands.md#opencode-sessions-over-acp).
+Each participant needs a separate name and a provider session.
 
 ## Try a conversation
 
@@ -91,7 +99,8 @@ agi update
 ```
 
 `agi update --check` shows the release notes. `agi update` asks before
-installing. If a chat window was already open when you updated from a
+installing. Development packages follow the dev channel. Alpha updates stay
+on the alpha channel. If a chat window was already open when you updated from a
 terminal, close it and run `agi` again to use the new version.
 
 ## Back up your chat
@@ -109,6 +118,8 @@ elsewhere, run `agi backup --output /path/to/backup.zip`.
 To recover a chat, run `agi restore BACKUP --into NEW-FOLDER`. Replace
 `BACKUP` with the path to the ZIP and `NEW-FOLDER` with a path that does not
 exist yet. AGI prints the command to open the restored chat.
+[Storage and recovery](docs/topics/chat-storage.md) explains how to keep
+an independent copy and reconnect participants after a restore.
 
 ## Where things are
 

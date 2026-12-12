@@ -1,0 +1,23 @@
+name: Portable install
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check release channels, clean install, backup and restore
+        run: python3 -I tests/test_dev_packages.py
+      - name: Build this exact revision and verify the installed commit
+        run: |
+          python3 -I tools/build_dev.py "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" --output "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          tar -xzf agent-group-interface-*.tar.gz
+          export HOME="$RUNNER_TEMP/empty-home"
+          mkdir "$HOME"
+          agent-group-interface-*/bin/agi install
+          "$HOME/.local/bin/agi" --version | grep -F "($GITHUB_SHA)"
