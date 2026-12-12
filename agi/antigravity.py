@@ -23,8 +23,8 @@ def _check_saved_conversation(executable, workspace, conversation):
         listing = subprocess.run(
             participant_command.provider_command([executable, "conversations", "list", "--limit", "0"]),
             cwd=workspace, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=15,
-        )
+            capture_output=True, text=True, timeout=45,     # a fresh memory scope alone took 3.6 s here; under
+        )                                                   # load the listing passed 15 s and failed a wake (#24147)
     except subprocess.TimeoutExpired as error:
         raise OSError("Antigravity could not list its saved conversations in time") from error
     if listing.returncode:

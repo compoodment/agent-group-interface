@@ -73,6 +73,7 @@
 
 ### Fixed
 
+- Give Antigravity 45 seconds to list its conversations before a wake, so a busy computer doesn't fail it.
 - Start OpenCode's ACP connection again: it refused the `--standalone` option added with access presets.
 - Keep a saved secret's name off the keyring helper's command line, where other programs could read it.
 - Read and scroll the full recovery steps when agent setup fails, even after resizing the terminal.

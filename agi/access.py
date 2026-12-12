@@ -21,7 +21,7 @@ What the screen shows is the preset *requested*. Whether the agent is really hel
 recorded only by a check that tries an edit inside and outside its workspace and a terminal command (T23777;
 Codex, #24046): a sandbox flag or a resolved configuration is a setting, not an outcome.
 
-Nothing here starts a process or changes a running turn. The 800 MiB memory scope (AGI_PROVIDER_MEMORY_MIB) applies
+Nothing here starts a process or changes a running turn. The memory limit a launcher sets (AGI_PROVIDER_MEMORY_MIB) applies
 whatever the preset, and full doesn't make a shell tamper-proof: it is your access, given to an agent.
 """
 

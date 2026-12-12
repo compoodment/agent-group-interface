@@ -400,7 +400,8 @@ class SendWhileTheDriveStallsTests(ScreenCase):
         again.type("\x1b[A", 0.3)
         self.assertTrue(again.until(lambda: "/reply 999 first" in self.box(again), 5), again.term.text())
         self.assertNotIn("not sent:", again.term.text())
-        self.assertEqual(self.unsent_files(), [])                    # it is the box's draft again
+        # it is the box's draft again; its unsent file goes on the writer thread, a moment after the screen shows it
+        self.assertTrue(again.until(lambda: self.unsent_files() == [], 5), self.unsent_files())
 
     def test_a_failed_send_with_an_empty_box_returns_the_text_with_its_note(self):
         screen = self.open()
