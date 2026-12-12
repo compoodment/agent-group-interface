@@ -834,7 +834,7 @@ class SelectionTests(unittest.TestCase):
                 mock.patch.object(clipboard, "copy", side_effect=ValueError("no clipboard")):
             self.assertTrue(screen.copy_selection())
         self.assertEqual(screen.selection, chosen)
-        self.assertIn("Not copied: no clipboard", screen.notes[-1][0])
+        self.assertIn("Not copied · no clipboard", screen.notes[-1][0])
         with mock.patch.object(clipboard, "over_ssh", lambda: False), mock.patch.object(clipboard, "copy"):
             self.assertTrue(screen.copy_selection())
         self.assertIsNone(screen.selection)
@@ -1028,7 +1028,7 @@ class SelectionTests(unittest.TestCase):
         with mock.patch.object(clipboard, "copy", mock.Mock(side_effect=ValueError("no desktop display to copy to"))):
             screen.selection = ((1, rows[0], 0), (1, rows[0], 4))
             screen.key("\x03")
-        self.assertEqual(screen.notes[0][:2], ("Not copied: no desktop display to copy to", "error"))
+        self.assertEqual(screen.notes[0][:2], ("Not copied · no desktop display to copy to", "error"))
 
     def test_a_drag_selects_a_click_still_clicks_and_esc_clears(self):
         import curses
@@ -2301,7 +2301,7 @@ class NotifyAndImageSupportTests(unittest.TestCase):
         screen.attaching = 2
         screen.writer.done.put(("attach", None, ValueError("a.png couldn't be read as an image")))
         screen.apply_writes()
-        self.assertEqual([note[0] for note in screen.notes], ["Not attached: a.png couldn't be read as an image"])
+        self.assertEqual([note[0] for note in screen.notes], ["Not attached · a.png couldn't be read as an image"])
         screen.writer.done.put(("clipboard", None, None))
         screen.apply_writes()
         self.assertEqual([note[0] for note in screen.notes][-1], "The clipboard is empty")
@@ -3309,7 +3309,7 @@ class TaskTests(unittest.TestCase):
         todo["revision"] = 9                                       # someone changed it meanwhile
         with mock.patch.object(store, "complete_todo", side_effect=ValueError("To-do changed")):
             self.assertFalse(screen.finish_todo("T2 too late"))
-        self.assertIn("T2 not closed: To-do changed", [text for text, _, _ in screen.notes])
+        self.assertIn("T2 not closed · to-do changed", [text for text, _, _ in screen.notes])
         screen.drafts, screen.history, screen.images = None, [], []   # what submit needs from a real screen
         screen.save_draft = lambda now=False: None
         with mock.patch.object(store, "complete_todo") as complete:   # Enter again: still the revision it opened at
@@ -4175,6 +4175,42 @@ class DurationTests(unittest.TestCase):
                          ["5s", "2m", "2h 03m", "1d 1h", "29d 1h", "400d"])
 
 
+class ReasonTests(unittest.TestCase):
+    def test_a_failure_reads_as_what_happened_then_why_without_numbers_or_paths(self):
+        # T24437 (style rule 4, #24309; Ollama's sweep #24314): no "[Errno 28] …: '/home/…'" on screen
+        import errno
+        sys.path.insert(0, str(ROOT))
+        from agi.ui.text import reason
+        self.assertEqual(reason(OSError(errno.ENOSPC, "No space left on device", "/home/x/chat")), "the disk is full")
+        self.assertEqual(reason(PermissionError(errno.EACCES, "Permission denied", "/a")), "permission denied")
+        self.assertEqual(reason(OSError(errno.ENOTSUP, "Operation not supported", "/a")), "operation not supported")
+        self.assertEqual(reason(ValueError("To-do changed.")), "to-do changed")      # AGI's own words, mid-line
+        self.assertEqual(reason(ValueError("AGI_PROJECTS is unset")), "AGI_PROJECTS is unset")   # a name keeps its case
+        self.assertEqual(reason(OSError("its turn ran out of time")), "its turn ran out of time")
+        self.assertEqual(reason(ValueError("")), "something went wrong")
+        odd = OSError("couldn't open /private/fixture/chat.jsonl")      # Codex, #24585: no path, whatever the shape
+        odd.filename = "/private/fixture/chat.jsonl"
+        self.assertNotIn("/private", reason(odd))
+        from agi.ui.text import problem
+        self.assertEqual(problem(PermissionError(13, "Permission denied", "/private/fixture")), "Permission denied")
+
+
+class FindErrorTests(unittest.TestCase):
+    def test_a_failed_search_says_why_without_the_path(self):
+        # Codex, #24585: /find printed "[Errno 13] Permission denied: '/private/fixture'"
+        from unittest import mock
+        from agi import history_view
+        screen = ChipTests.screen(self)
+        screen.off_thread = lambda function, *args, **kwargs: function(*args, **kwargs)
+        failure = PermissionError(13, "Permission denied", "/private/fixture")
+        with mock.patch.object(history_view, "find", side_effect=failure):
+            screen.show_found("anything")
+        shown = " ".join(note[0] for note in screen.notes)
+        self.assertIn("Search failed · permission denied", shown)
+        self.assertNotIn("/private", shown)
+        self.assertNotIn("Errno", shown)
+
+
 class AddressSpaceTests(unittest.TestCase):
     def test_both_copies_lower_only_the_soft_limit_and_never_raise_one(self):
         # Codex, #24212: raising the hard limit to 1536 MiB failed under an 800 MiB parent and dropped every image.
@@ -4840,7 +4876,7 @@ class ChatScreenTests(ScreenCase):
         screen.type("/todo #1 off\r")
         self.assertTrue(screen.until(lambda: f"Cancelled T{check['id']}" in screen.term.text()))
         screen.type("/todo #7 30m\r")                                                   # nobody holds it
-        self.assertTrue(screen.until(lambda: "Nobody holds #7" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "nobody holds #7" in screen.term.text()))
 
     def test_mentions_notify_the_desktop_only_when_unfocused(self):
         record = os.path.join(self.folder.name, "notified.txt")
@@ -5303,7 +5339,7 @@ class ChatScreenTests(ScreenCase):
         screen.pump(0.3)
         log.chmod(0o444)
         os.remove(gate)
-        self.assertTrue(screen.until(lambda: "not sent:" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "not sent ·" in screen.term.text()))
         log.chmod(0o644)
         screen.pump(0.5)
         self.assertEqual([m["text"] for m in screen.messages()], ["first"])      # nothing went by itself
@@ -5442,7 +5478,7 @@ class ChatScreenTests(ScreenCase):
         screen = self.open(**env)
         screen.type("unsaved thought")
         screen.type("\x03\x03", 0)         # quit before the debounce: the final save is queued and fails
-        self.assertTrue(screen.until(lambda: "Draft not saved: injected save failure" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "Draft not saved · the drive" in screen.term.text()))
         screen.pump(1.0)
         self.assertEqual(os.waitpid(screen.pid, os.WNOHANG)[0], 0, "quit with unsaved text")
         self.assertIn("❯ unsaved thought", screen.term.text())
@@ -5459,7 +5495,7 @@ class ChatScreenTests(ScreenCase):
         Path(fail).touch()
         screen = self.open(**env)
         screen.type("retry me\r")
-        self.assertTrue(screen.until(lambda: "Not sent: injected journal failure" in screen.term.text()
+        self.assertTrue(screen.until(lambda: "Not sent · the drive reported" in screen.term.text()
                                      and "❯ retry me" in screen.term.text()))
         self.assertEqual(screen.messages(), [])
         os.remove(fail)

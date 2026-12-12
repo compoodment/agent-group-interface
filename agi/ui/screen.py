@@ -17,7 +17,7 @@ from agi.ui.composer import QUIT_WINDOW, Composer
 from agi.ui import panel_style, pixbuf, sound
 from agi.ui.desktop import Desktop
 from agi.ui.render import RAIL_WIDTH, Renderer
-from agi.ui.text import ME, TASK, clean, duration, fit
+from agi.ui.text import ME, TASK, clean, duration, fit, reason
 
 
 HISTORY = 1000              # messages kept in memory
@@ -389,13 +389,13 @@ class Screen(Renderer, Composer):
         """A background refresh came back (main thread)."""
         self.refreshing = False
         if isinstance(result, Exception):
-            self.note(f"Store error: {result}", "error")
+            self.note(f"The chat couldn't be read · {reason(result)}", "error")
         else:
             new, fresh, early = result
             try:
                 self._show_new(new, fresh, initial)
             except (ValueError, OSError) as error:   # a bad log line: say so, keep the screen and the draft
-                self.note(f"Store error: {error}", "error")
+                self.note(f"The chat couldn't be read or saved · {reason(error)}", "error")
             if early:
                 self.note(early, "error")
         if initial:
@@ -603,7 +603,7 @@ class Screen(Renderer, Composer):
             marker = ui_state.get_read_marker()
             self.marked = self.seen = marker
         except (ValueError, OSError) as error:
-            self.note(f"Read marker unavailable: {error}", "error")
+            self.note(f"Couldn't find where you stopped reading · {reason(error)}", "error")
         if self.loaded or not self.background_reads:
             self.mark_new()
         else:
@@ -698,7 +698,7 @@ class Screen(Renderer, Composer):
             self.drafts.save(*state[:4], attachments=state[4])
             self.saved_state, self.edited_at = state, None
         except (ValueError, OSError) as error:
-            self.note(f"Draft not saved: {error}", "error")
+            self.note(f"Draft not saved · {reason(error)} · your text is still here", "error")
             self.edited_at = time.monotonic()
 
     def apply_writes(self):
@@ -716,7 +716,7 @@ class Screen(Renderer, Composer):
                     if not self._take_receipt(result):
                         self.refresh_data()
                 except (ValueError, OSError) as error:
-                    self.note(f"Store error: {error}", "error")
+                    self.note(f"The chat couldn't be read or saved · {reason(error)}", "error")
                 continue
             if kind == "intent":            # the failed message's file, written again alone
                 out = self.outgoing
@@ -736,7 +736,7 @@ class Screen(Renderer, Composer):
                     self.todo_history[item_id] = records
                 continue
             if kind == "todo-check":
-                self.note(f"Not saved · {error}" if error else result, "error" if error else "dim")
+                self.note(f"Not saved · {reason(error)}" if error else result, "error" if error else "dim")
                 continue
             if isinstance(error, pixbuf.ImageSupportMissing) and kind in ("attach", "clipboard"):
                 self.image_support_missing(kind)    # one note per run, not the paste's own error
@@ -753,13 +753,13 @@ class Screen(Renderer, Composer):
             if kind == "save":
                 if error:
                     self.saved_state = None     # try again on the next save
-                    reason = error.strerror.lower() if isinstance(error, OSError) and error.strerror else str(error)
+                    why = reason(error)
                     if self.closing:            # don't quit with unsaved text: stay open and say why
                         self.closing = False
-                        self.note(f"Draft not saved: {reason} · your text is still here; Ctrl+C twice to retry",
+                        self.note(f"Draft not saved · {why} · your text is still here; Ctrl+C twice to retry",
                                   "error", sticky=True)
                     else:
-                        self.note(f"Draft not saved: {reason}", "error")
+                        self.note(f"Draft not saved · {why}", "error")
                 continue
             out, self.sending = self.sending, None
             if out is None:                 # a send nobody is waiting for (it was dropped): nothing to show
@@ -775,7 +775,7 @@ class Screen(Renderer, Composer):
                 if not self._take_receipt(result):
                     self.refresh_data()     # a gap before it, or no usable receipt: the normal read fills it
             except (ValueError, OSError) as error:
-                self.note(f"Sent · the screen couldn't refresh yet: {error}", "error", sticky=True)
+                self.note(f"Sent · the screen couldn't refresh yet · {reason(error)}", "error", sticky=True)
             self._settle_outgoing()
             queued, self.send_queued = self.send_queued, None
             if queued is not None:
@@ -836,21 +836,21 @@ class Screen(Renderer, Composer):
             out["landed"] = True
 
     def _send_failed(self, out, error):
-        reason = error.strerror.lower() if isinstance(error, OSError) and error.strerror else str(error)
+        why = reason(error)
         if isinstance(error, ui_state.IntentNotSaved):
             out["unsaved"], out["tried"] = True, time.monotonic()   # nothing on disk keeps it: written again, alone
         if self.draft or self.images:       # new text in the box: the failed message stays apart, as its own row
-            out["failed"] = reason
+            out["failed"] = why
             self.show_outgoing(out)
-            self._warn_unsaved(out, reason)
+            self._warn_unsaved(out, why)
             return
         self.drop_outgoing()                # the box is empty: the text goes back in, to retry with Enter
         self._restore(out["snap"])
-        self.note(f"Not sent: {reason} · your text is still here, press Enter to retry", "error", sticky=True)
+        self.note(f"Not sent · {why} · your text is still here, press Enter to retry", "error", sticky=True)
 
-    def _warn_unsaved(self, out, reason):
+    def _warn_unsaved(self, out, why):
         if out.get("unsaved"):
-            self.note(f"Not saved to disk: {reason} · AGI keeps trying; ↑ in an empty box brings the message back",
+            self.note(f"Not saved to disk · {why} · AGI keeps trying; ↑ in an empty box brings the message back",
                       "error", sticky=True)
 
     def intent_unsaved(self):
@@ -1000,7 +1000,7 @@ class Screen(Renderer, Composer):
         """Take (guard, claims, presence, latest id, tasks, to-dos, acks, wakes) or an error from the status thread.
         True if it changed."""
         if isinstance(result, Exception):
-            self.note(f"Store error: {result}", "error")
+            self.note(f"The chat couldn't be read · {reason(result)}", "error")
             return True
         guard, claims, presence, latest, tasks, todos, acks, wakes, questions = result
         before = (self.guard, self.claims, self.presence, self.task_list, self.todo_all, self.acks, self.wakes,
@@ -1025,7 +1025,7 @@ class Screen(Renderer, Composer):
             try:
                 self.refresh_data()
             except (ValueError, OSError) as error:   # a bad log line: say so, keep the screen and the draft
-                self.note(f"Store error: {error}", "error")
+                self.note(f"The chat couldn't be read or saved · {reason(error)}", "error")
             changed = True
         return changed
 
@@ -1063,7 +1063,7 @@ class Screen(Renderer, Composer):
             try:
                 self.off_thread(updates.acknowledge_release, store.USER, version)
             except (ValueError, OSError) as error:
-                self.note(f"Couldn't record that you've read it: {error}", "error")
+                self.note(f"Couldn't record that you've read it · {reason(error)}", "error")
         # hidden once the choice is saved, so a quit right after the line goes can't bring it back next time
         # (the gate's test_esc_hides_the_new_version_line_for_good quit in that gap, 12 Dec)
         self.whatsnew = None
@@ -1074,7 +1074,7 @@ class Screen(Renderer, Composer):
         try:
             records = self.off_thread(store.list_decisions)
         except (OSError, ValueError) as error:
-            self.note(f"Decisions unavailable: {error}", "error")
+            self.note(f"Couldn't load the questions · {reason(error)}", "error")
             return
         if not records:
             self.note("No marked questions yet")
@@ -1118,7 +1118,7 @@ class Screen(Renderer, Composer):
             result = self.off_thread(history_view.find, query, before=before, limit=8)
         except (OSError, ValueError) as error:
             if not below:
-                self.note(str(error), "error")
+                self.note(f"Search failed · {reason(error)}", "error")      # Codex, #24585: no raw path
             return
         hits = result["messages"]
         if not hits:
@@ -1150,7 +1150,7 @@ class Screen(Renderer, Composer):
         try:
             view = self.off_thread(history_view.catch_up, after or 0)
         except (OSError, ValueError) as error:
-            self.note(f"Catch-up unavailable: {error}", "error")
+            self.note(f"Couldn't load what you missed · {reason(error)}", "error")
             return
         link = {"decision": "#", "message": "#", "task": "#", "todo": "T"}
         rows = [("Since you last read · click a # or T to open it · Tab returns · Esc closes", "key")]

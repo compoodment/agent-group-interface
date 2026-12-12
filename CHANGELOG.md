@@ -58,6 +58,7 @@
 
 ### Changed
 
+- Say what failed and why in plain words, such as "Draft not saved · the disk is full", never an error number or a file path.
 - Say messages and Send test instead of delivery, chat instead of room, and quiet instead of away for an owner who went silent.
 - Call the integration board "Checks and merges": "checking" while tests run, "merging" and "merged" only for the merge itself, and say when no projects are set up.
 - Show `/who` as one line per agent (state, model, access); Enter opens its settings. States read listening, not running, last seen … ago or not joined instead of idle, away or stopped.

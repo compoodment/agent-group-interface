@@ -15,6 +15,7 @@ from pathlib import Path
 
 from agi import admin_view, gates, membership, on_demand, reminders, store, ui_state
 from agi.ui import keys as modified, participants
+from agi.ui.text import reason
 from agi.ui.composer import DRAG_OFF, SLOW_SEND, QuitWhileWaiting
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
 
@@ -245,7 +246,7 @@ def _recover_removal():
     try:
         store.recover_message_removal()
     except (OSError, ValueError) as error:
-        return f"An interrupted message removal didn't finish: {error}"
+        return f"An interrupted message removal didn't finish · {reason(error)}"
     return None
 
 
@@ -325,12 +326,12 @@ def _loop(win, screen, background_read):
         if wake_read in ready:
             _drain(wake_read)
             if watcher.error:
-                screen.note(f"Store error: {watcher.error}", "error")
+                screen.note(f"The chat couldn't be read · {reason(watcher.error)}", "error")
                 watcher.error = None
             try:
                 screen.refresh_data()       # read off this thread; the watcher is released when the read lands
             except (ValueError, OSError) as error:
-                screen.note(f"Store error: {error}", "error")
+                screen.note(f"The chat couldn't be read or saved · {reason(error)}", "error")
             seen_by_watcher = True
             dirty = True
         screen.read_keys()

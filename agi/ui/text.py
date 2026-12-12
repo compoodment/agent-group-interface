@@ -251,3 +251,30 @@ def held_over_a_day(task):
     except (KeyError, TypeError, ValueError):
         return False
     return (datetime.now(claimed.tzinfo) - claimed).total_seconds() > 86400
+
+
+_OS_REASONS = {                     # errno name: what people read (T24270 style rule 4: what happened · why)
+    "ENOSPC": "the disk is full", "EDQUOT": "the disk quota is used up", "EROFS": "the drive is read-only",
+    "EACCES": "permission denied", "EPERM": "permission denied", "ENOENT": "a file it needs is missing",
+    "ENOTDIR": "a folder it needs is missing", "EIO": "the drive reported a read or write error",
+    "ETIMEDOUT": "it timed out", "ECONNREFUSED": "nothing answered", "EBUSY": "the file is in use",
+    "ENOMEM": "the computer is short of memory", "EMFILE": "too many files are open", "ENFILE": "too many files are open",
+}
+
+
+def reason(error):
+    """Why something failed, in words people read: an operating-system error by what it means, never its number or
+    a file path; AGI's own errors (ValueError, and OSErrors raised with a message, like ProviderError) as written."""
+    import errno
+    if isinstance(error, OSError) and error.errno is not None:
+        return _OS_REASONS.get(errno.errorcode.get(error.errno, ""), (error.strerror or "the drive couldn't be used").lower())
+    text = " ".join(str(error).split()).rstrip(".")       # it sits mid-line: "Draft not saved · the disk is full"
+    if isinstance(error, OSError) and getattr(error, "filename", None):   # never a path, even from an odd OSError
+        text = text.replace(str(error.filename), "a file")
+    return (text[:1].lower() + text[1:] if text[:2] != text[:2].upper() else text) or "something went wrong"
+
+
+def problem(error):
+    """reason() as a whole note: the same words, starting with a capital."""
+    why = reason(error)
+    return why[:1].upper() + why[1:]

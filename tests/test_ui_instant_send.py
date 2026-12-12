@@ -376,11 +376,11 @@ class SendWhileTheDriveStallsTests(ScreenCase):
         screen.pump(1.5)                                             # the box is saved too (behind the send)
         folder = self.refuse_writes()                                # the drive then refuses the append
         self.release_store()
-        self.assertTrue(screen.until(lambda: "not sent:" in screen.term.text(), 20), screen.term.text())
+        self.assertTrue(screen.until(lambda: "not sent ·" in screen.term.text(), 20), screen.term.text())
         text = screen.term.text()
         self.assertIn("❯ first", self.above(screen))                 # the failed message, apart, a red line under it
         self.assertIn("↪ #999", self.above(screen))
-        self.assertIn("not sent: permission denied", text)
+        self.assertIn("not sent · permission denied", text)
         self.assertIn("brings it back", text)
         self.assertIn("/reply 2 second", self.box(screen))           # the second draft is untouched
         self.assertEqual(self.texts(screen), [])
@@ -394,12 +394,12 @@ class SendWhileTheDriveStallsTests(ScreenCase):
         self.assertIn("/reply 2 second", self.box(again))
         self.assertIn("↪ #999", self.above(again))
         self.assertIn("❯ first", self.above(again))
-        self.assertIn("not sent:", again.term.text())
+        self.assertIn("not sent ·", again.term.text())
         again.type("\x15", 0)                                        # empty the box, then ↑ brings the first back
         self.assertTrue(again.until(lambda: "/reply 2 second" not in self.box(again), 3))
         again.type("\x1b[A", 0.3)
         self.assertTrue(again.until(lambda: "/reply 999 first" in self.box(again), 5), again.term.text())
-        self.assertNotIn("not sent:", again.term.text())
+        self.assertNotIn("not sent ·", again.term.text())
         # it is the box's draft again; its unsent file goes on the writer thread, a moment after the screen shows it
         self.assertTrue(again.until(lambda: self.unsent_files() == [], 5), self.unsent_files())
 

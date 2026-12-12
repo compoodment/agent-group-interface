@@ -24,7 +24,7 @@ from agi.ui.shiftkey import shift_held
 from agi.ui_state import CHIP_FIRST, is_chip
 from agi.ui.text import (REPLY, cell_width, clean, clusters, duration, fit, held_over_a_day, helpers_tag,
                          parse_duration, text_width, waiting_for)
-from agi.ui.text import wrap as text_wrap
+from agi.ui.text import problem, reason, wrap as text_wrap
 
 
 QUIT_WINDOW = 2             # seconds for the second Ctrl+C
@@ -509,7 +509,7 @@ class Composer:
         if error:
             if kept is not None and self.selection is None:     # nothing newer selected meanwhile
                 self.selection = kept
-            self.note(f"Not copied: {error}", "error")
+            self.note(f"Not copied · {reason(error)}", "error")
         elif sent:                          # OSC 52: the terminal may refuse it, so say only what AGI did (#10515)
             self.note(f"Sent {sent} to your terminal's clipboard")
         else:
@@ -535,7 +535,7 @@ class Composer:
                 self.secret["value"] += "".join(found[1].splitlines())
             return
         if error:
-            self.note(f"Not pasted: {error}", "error")
+            self.note(f"Not pasted · {reason(error)}", "error")
         elif found is None:
             self.note("The clipboard is empty", "error")
         elif found[0] == "text":
@@ -606,7 +606,7 @@ class Composer:
     def attached(self, ref, error):
         self.attaching = max(0, self.attaching - 1)
         if error:
-            self.note(f"Not attached: {error}", "error")
+            self.note(f"Not attached · {reason(error)}", "error")
         elif len(self.images) < store.MAX_ATTACHMENTS:
             self.images = [*self.images, ref]
             self.interacted = True
@@ -1145,7 +1145,7 @@ class Composer:
                     pending.pop("startup", None)
                     said = f"Start at login is {'on' if value else 'off'}"
                 except (OSError, ValueError) as error:   # its own result, on its own row's box (Codex, #10950)
-                    said = f"Start at login not changed: {error} · it's as it was"
+                    said = f"Start at login not changed · {reason(error)} · it's as it was"
                 self.show_settings("startup")
                 self.panel_state.note = said
                 self.sync_panel()
@@ -1186,7 +1186,7 @@ class Composer:
                     pending.pop(name, None)
                     started.pop(name, None)
             except (OSError, ValueError) as error:
-                failed.append(f"not saved: {error}")
+                failed.append(f"not saved · {reason(error)}")
             else:
                 for name in switches:
                     pending.pop(name, None)
@@ -1196,7 +1196,8 @@ class Composer:
                 self.off_thread(sound.set_mode_if, started.get("sound"), pending["sound"])   # its own file (Codex, #10958)
                 saved.append("sound")
             except (OSError, ValueError) as error:
-                failed.append(f"sound {error}, choose again" if "elsewhere" in str(error) else f"sound: {error}")
+                failed.append(f"sound {reason(error)}, choose again"     # only AGI's own message (Codex, #24585)
+                              if isinstance(error, ValueError) and "elsewhere" in str(error) else f"sound · {reason(error)}")
             pending.pop("sound", None)
             started.pop("sound", None)
         chosen = self.panel_state.chosen if getattr(self, "panel_state", None) else None
@@ -1362,7 +1363,7 @@ class Composer:
         try:
             self.off_thread(store.complete_todo, store.USER, number, revision, " ".join(result.split()))
         except (OSError, ValueError) as error:   # the revision stays pinned: Enter again can't close a changed one
-            self.note(f"T{number} not closed: {error}", "error")
+            self.note(f"T{number} not closed · {reason(error)}", "error")
             return False
         self.todo_done_revision = None
         self.note(f"T{number} is done")
@@ -1379,7 +1380,7 @@ class Composer:
         try:
             title, due = when.parse(text)
         except ValueError as error:
-            self.note(f"{error} · e.g. 30m · 2h · tomorrow 9:00 · fri 17:00 · {when.example()}", "error")
+            self.note(f"{problem(error)} · e.g. 30m · 2h · tomorrow 9:00 · fri 17:00 · {when.example()}", "error")
             return False
 
         name, separator, details = title.partition(" | ")
@@ -1396,14 +1397,14 @@ class Composer:
         try:
             name = todo_state.short_name(name)
         except ValueError as error:
-            self.note(f"{error} · use name | details, then the due time", "error")
+            self.note(f"{problem(error)} · use name | details, then the due time", "error")
             return False
 
         def save():
             try:
                 todo = self.off_thread(store.add_personal_todo, title, name=name, due_at=due.timestamp() if due else None)
             except (OSError, ValueError) as error:
-                self.note(f"To-do not added: {error}", "error")
+                self.note(f"To-do not added · {reason(error)}", "error")
                 return
             self.note(f"Added T{todo['id']} for you" + (f" · due {when.say(due)}" if due else "") + " · /todo lists it")
             self.request_status()
@@ -1442,7 +1443,7 @@ class Composer:
         try:
             state = membership.status(agent)
         except ValueError as error:
-            self.note(f"{name}: {error}", "error")
+            self.note(f"{name} · {reason(error)}", "error")
             return False
         resume = participants.resume_function(agent)
         if command == "/leave":
@@ -1467,7 +1468,7 @@ class Composer:
         try:
             self.off_thread(step, agent)
         except (ValueError, OSError) as error:
-            self.note(f"{participants.label(agent)}: {error}", "error")
+            self.note(f"{participants.label(agent)} · {reason(error)}", "error")
             return False
         self.note(done)
         self.request_status()
@@ -1481,7 +1482,7 @@ class Composer:
         try:
             claim = self.off_thread(store.task_claim, int(number))
         except ValueError as error:
-            self.note(str(error), "error")
+            self.note(problem(error), "error")
             return False
         if not claim:
             self.note(f"Nobody holds #{number}", "error")
@@ -1522,9 +1523,9 @@ class Composer:
             self.off_thread(store.remove_message, number)
         except (ValueError, OSError) as error:
             if "incomplete" in str(error):   # the words may be gone already, the pictures or receipt not (#10642)
-                self.note(f"#{number} removal didn't finish: {error} · AGI finishes it when it next starts", "error")
+                self.note(f"#{number} removal didn't finish · {reason(error)} · AGI finishes it when it next starts", "error")
             else:
-                self.note(f"#{number} not removed: {error}", "error")
+                self.note(f"#{number} not removed · {reason(error)}", "error")
             return
         self.request_status()
         self.check_removed_copies(number)
@@ -1550,7 +1551,7 @@ class Composer:
         try:
             copies = backup.message_removal_copies(number)
         except (ValueError, OSError) as error:
-            return [(f"Couldn't check older backups: {error}", "error", UNTIL_KEY)]
+            return [(f"Couldn't check older backups · {reason(error)}", "error", UNTIL_KEY)]
         if copies.get("matches"):
             names = ", ".join(os.path.basename(path) for path in copies["matches"][:4])
             more = f" +{len(copies['matches']) - 4}" if len(copies["matches"]) > 4 else ""
@@ -1586,7 +1587,7 @@ class Composer:
                 self.note(f"Removed {words[0]} from your keyring")
                 return True
         except (ValueError, OSError) as error:
-            self.note(f"Keyring: {error}", "error")
+            self.note(f"The keyring couldn't be used · {reason(error)}", "error")
             return False
         if len(words) != 1 or not self.SECRET_NAME.fullmatch(words[0]):
             self.note("Usage: /secret NAME (letters, digits, . _ -) · /secret lists · /secret NAME --forget", "error")
@@ -1601,7 +1602,7 @@ class Composer:
         try:
             names = self.off_thread(secrets.names)
         except (ValueError, OSError) as error:
-            self.note(f"Keyring: {error}", "error")
+            self.note(f"The keyring couldn't be used · {reason(error)}", "error")
             return False
         # the keyring can hold names AGI would never save ("a --forget", "two words"): shown, never acted on, so no
         # name is ever read back as a command (Codex, #23930)
@@ -1644,7 +1645,7 @@ class Composer:
             try:
                 self.off_thread(secrets.forget, name)
             except (ValueError, OSError) as error:
-                self.show_secrets(f"Not removed: {error}")
+                self.show_secrets(f"Not removed · {reason(error)}")
                 return
             self.show_secrets(f"Removed {name} from your keyring")
         self.panel_state = None
@@ -1668,7 +1669,7 @@ class Composer:
             try:
                 secrets.store(name, value)
             except (ValueError, OSError) as error:
-                self.note(f"Not saved: {error}", "error")
+                self.note(f"Not saved · {reason(error)}", "error")
                 return True
             self.notes = []
             self.note(f"Saved {name} to your login keyring")
@@ -1682,7 +1683,7 @@ class Composer:
         try:
             self.off_thread(store.release_task_claim, number, claim["claim_id"])
         except (ValueError, OSError, store.ClaimConflict) as error:
-            self.note(f"#{number} not released: {error}", "error")
+            self.note(f"#{number} not released · {reason(error)}", "error")
             return
         self.note(f"#{number} released from {claim['owner']}")
         self.request_status()
@@ -2334,7 +2335,7 @@ class Composer:
         try:
             facts = self.off_thread(self.model_facts)
         except (OSError, ValueError) as error:
-            self.note(f"Models: {error}", "error")
+            self.note(f"Models · {reason(error)}", "error")
             return False
         if not argument:
             rows = [(f"{participants.label(agent)}\t{model}", "panel") for agent, model, _, _ in facts]
@@ -2362,14 +2363,14 @@ class Composer:
         try:
             basis = self.off_thread(Participant(agent).access_basis)    # what this choice is about (#24049)
         except (OSError, ValueError) as error:
-            self.note(f"Access: {error}", "error", sticky=True)
+            self.note(f"Access · {reason(error)}", "error", sticky=True)
             return
 
         def apply(preset):
             try:
                 result = self.off_thread(Participant(agent).set_access, preset, basis)
             except (OSError, ValueError) as error:
-                self.note(f"Access not changed: {error}", "error", sticky=True)
+                self.note(f"Access not changed · {reason(error)}", "error", sticky=True)
                 return
             self.show_who((agent, "access"), fresh=False)
             self.panel_state.note = f"{participants.label(agent)} · {result['describe']} · from its next turn"
@@ -2413,7 +2414,7 @@ class Composer:
                 said = (f"{name}: messages paused · they wait until you turn them back on" if status["delivery_paused"]
                         else f"{name}: messages on again")
         except (OSError, ValueError) as error:
-            self.panel_state.note = f"{name}: not changed · {error}"
+            self.panel_state.note = f"{name}: not changed · {reason(error)}"
             self.sync_panel()
             return
         self.presence.setdefault(agent, {})["member"] = status
@@ -2450,7 +2451,7 @@ class Composer:
         try:
             saved = self.save_colour(target, value)
         except (OSError, ValueError) as error:
-            self.note(f"Colour not saved: {error}", "error")
+            self.note(f"Colour not saved · {reason(error)}", "error")
             return False
         whose = "Your" if target == "you" else f"{participants.label(target)}'s"
         self.note(f"{whose} colour is {saved or 'back to the default'}" + self.shade_said(saved or default_of(target)))
@@ -2483,7 +2484,7 @@ class Composer:
         try:
             original = self.off_thread(ui_state.user_colour) if target == "you" else participants.profile(target)["colour"]
         except (OSError, ValueError) as error:
-            self.note(f"Colour not opened: {error}", "error")
+            self.note(f"Colour not opened · {reason(error)}", "error")
             return
         typed = original if original and original.startswith("#") else ""
         self.picker = {"target": target, "back": back, "original": original, "hex": typed,
@@ -2586,7 +2587,7 @@ class Composer:
         try:
             saved = self.save_colour(target, value)
         except (OSError, ValueError) as error:
-            self.panel_state.note = f"Colour not saved: {error} · Esc puts the old one back"
+            self.panel_state.note = f"Colour not saved · {reason(error)} · Esc puts the old one back"
             self.sync_panel()
             return
         self.leave_picker()
@@ -2675,7 +2676,7 @@ class Composer:
     def setup_shown(self, result, quiet):
         if isinstance(result, Exception):
             if not quiet:
-                self.note(f"Couldn't read the setup: {result}", "error")
+                self.note(f"Couldn't read the setup · {reason(result)}", "error")
             return
         states, members = result
         ever = {client: member["session"] is not None for client, member in members.items()}
@@ -2737,7 +2738,7 @@ class Composer:
 
         def checked(result):
             if isinstance(result, Exception):
-                self.setup_problem(f"Couldn't read {client}'s setup: {result}")
+                self.setup_problem(f"Couldn't read {client}'s setup · {reason(result)}")
                 return
             kind, folder = result
             if kind == "missing":
@@ -2817,7 +2818,7 @@ class Composer:
         try:
             member = self.off_thread(membership.status, agent)
         except (OSError, ValueError) as error:
-            self.note(f"Not tested: {error}", "error")
+            self.note(f"Not tested · {reason(error)}", "error")
             return False
         remote = participants.provider(agent) == "ssh"     # its own connection is its binding (T23531.8)
         if (not member["joined"] and not remote) or member["delivery_paused"]:
@@ -2828,7 +2829,7 @@ class Composer:
             try:
                 self.off_thread(delivery_probe.request, agent, expected=member["revision"])
             except (OSError, ValueError) as error:
-                self.note(f"Not tested: {error}", "error")
+                self.note(f"Not tested · {reason(error)}", "error")
                 return
             self.note(f"Test sent to {participants.label(agent)} · /who shows the result")
 
@@ -3256,11 +3257,11 @@ class Composer:
             self.off_thread(store.close_decision, store.USER, question["question_id"],
                             revision=question["revision"], reason="withdrawn")
         except ValueError as error:
-            self.todo_said = (f"Not closed: {error} · the list will reload", "error")
+            self.todo_said = (f"Not closed · {reason(error)} · the list will reload", "error")
             self.request_status()
             return
         except OSError as error:
-            self.todo_said = (f"Not closed: {error}", "error")
+            self.todo_said = (f"Not closed · {reason(error)}", "error")
             return
         self.questions = [q for q in self.questions or () if q["question_id"] != question["question_id"]]
         self.todo_said = (f"#{question['question_id']} closed: it no longer counts", "dim")
@@ -3297,7 +3298,7 @@ class Composer:
     def next_todo_result(self, item, error):
         """What marking a to-do next did, said where /todo is looking; the owner is the saved row's, not the list's."""
         if error:
-            self.todo_said = (f"Not marked next · {error}", "error")
+            self.todo_said = (f"Not marked next · {reason(error)}", "error")
         elif item:
             self.todo_said = (f"T{item['id']} is {item['owner']}'s next", "dim")
         self.request_status()
@@ -3426,7 +3427,7 @@ class Composer:
         if nav != self.nav:                 # Esc or another jump came first: this one is no longer wanted
             return
         if isinstance(result, Exception):
-            self.note(f"Couldn't search: {result}", "error")
+            self.note(f"Couldn't search · {reason(result)}", "error")
             return
         older, view = result
         if older:                           # older than the screen holds: open a history view around it
@@ -3537,7 +3538,7 @@ class Composer:
                 try:
                     self.off_thread(sound.set_mode, argument)
                 except OSError as error:
-                    self.note(f"Couldn't save the sound setting: {error}", "error")
+                    self.note(f"Couldn't save the sound setting · {reason(error)}", "error")
                     return
                 self.note({"away": "Sound on while you're away from AGI", "always": "Sound on for every mention",
                            "off": "Sound off"}[argument])
@@ -3634,8 +3635,8 @@ class Composer:
                 self.note(f"Unknown command {command}{hint}", "error")
                 return
         except (store.GuardBlocked, store.ClaimConflict, ValueError, OSError) as error:
-            reason = error.strerror.lower() if isinstance(error, OSError) and error.strerror else str(error)
-            self.note(f"Not sent: {reason} · your text is still here, press Enter to retry", "error", sticky=True)
+            why = reason(error)
+            self.note(f"Not sent · {why} · your text is still here, press Enter to retry", "error", sticky=True)
             return
         if text not in self.history[-1:] and text.startswith("/"):
             self.history.append(text)
@@ -3654,7 +3655,7 @@ class Composer:
             try:
                 self.refresh_data()
             except (ValueError, OSError) as error:
-                self.note(f"Sent · the screen couldn't refresh yet: {error}", "error", sticky=True)
+                self.note(f"Sent · the screen couldn't refresh yet · {reason(error)}", "error", sticky=True)
 
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".avif")

@@ -641,7 +641,7 @@ class Renderer:
         for row in rows:
             row[0][:] = [(text, attr | dim) for text, attr in row[0]]
         if failed:
-            for line in textwrap.wrap(f"not sent: {failed} · ↑ in an empty box brings it back", max(10, width - 2)):
+            for line in textwrap.wrap(f"not sent · {failed} · ↑ in an empty box brings it back", max(10, width - 2)):
                 rows.append(([("  " + line, self.attr["error"])], None, False))
         return rows
 

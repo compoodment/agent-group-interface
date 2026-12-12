@@ -21,6 +21,7 @@ import subprocess
 import sys
 
 from agi.ui import clipboard_owner
+from agi.ui.text import reason
 from agi.ui.pixbuf import ADDRESS_SPACE, NO_GTK, TIMEOUT_S, ImageSupportMissing, cap_address_space, load_gtk
 
 
@@ -31,7 +32,7 @@ def _helper(arguments, data=b"", timeout=TIMEOUT_S):
     except subprocess.TimeoutExpired:
         raise ValueError("the clipboard took too long; try again") from None
     except (OSError, subprocess.SubprocessError) as error:
-        raise ValueError(f"the clipboard helper didn't start ({error})") from None
+        raise ValueError(f"the clipboard helper didn't start ({reason(error)})") from None
 
 
 OSC52_LIMIT = 1_000_000                     # bytes of text; terminals cap the sequence, and a chat copy is far smaller

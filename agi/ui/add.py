@@ -4,6 +4,7 @@ import shlex
 import textwrap
 
 from agi import onboarding, ssh_participants, store
+from agi.ui.text import problem
 
 
 class Parser(argparse.ArgumentParser):
@@ -33,7 +34,7 @@ def open_add(screen, argument="", *, quiet=False):
         try:
             return selection, onboarding.sign_ins(), None
         except (OSError, ValueError) as error:
-            return selection, [], str(error)
+            return selection, [], problem(error)
 
     def show(value):
         if value is None:
@@ -86,9 +87,9 @@ def show_choices(screen, choices, logins, problem, *, first):
 def confirm_sign_in(screen, login):
     def finished(result):
         if isinstance(result, Exception):
-            screen.setup_problem(str(result))
-        else:
-            screen.show_read("add", "Provider sign-in", [(f"{result} · sign-in found", "panel"),
+            screen.setup_problem(problem(result))
+        else:                               # here result is the provider's name, not an error
+            screen.show_read("add", "Provider sign-in", [(f"{result} · sign-in found", "panel"),   # wording: ok
                              ("No model request sent. No agent added.", "dim")])
 
     def start():
@@ -152,7 +153,7 @@ def choose_model(screen, models, rows, *, effort=False):
         try:
             screen.off_thread(models.choose_effort if effort else models.choose, value)
         except (OSError, ValueError) as error:
-            screen.setup_problem(str(error))
+            screen.setup_problem(problem(error))
             return
         screen.note(f"{label} for {models.agent} · {value or default} · applies on the next turn", sticky=True)
 
@@ -193,7 +194,7 @@ def open_ssh(screen, argument):
             raise ValueError(taken)
         shown = screen.off_thread(ssh_participants.preview, args.name, key, args.scope)
     except (ValueError, OSError) as error:
-        screen.setup_problem(f"{error}\nUse: /add ssh NAME --key ssh-ed25519 AAAA… (the other computer's .pub line)")
+        screen.setup_problem(f"{problem(error)}\nUse: /add ssh NAME --key ssh-ed25519 AAAA… (the other computer's .pub line)")
         return
 
     def finished(value):

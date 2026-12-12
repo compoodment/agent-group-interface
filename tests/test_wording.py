@@ -59,7 +59,35 @@ def offences(texts):
     return found
 
 
+# A raw error on screen can carry an error number and a file path (Codex, #24585): notes go through text.reason or
+# text.problem. These lines interpolate one for a reason.
+RAW_ERROR_ALLOWED = {
+    "clipboard_owner.py": "a standalone helper that can't import AGI; its parent shows the text through reason()",
+    "secrets.py": "the agi secrets command's own exit line in a terminal, not the chat screen",
+    "text.py": "reason() itself",
+}
+
+
+def raw_errors():
+    """Lines in agi/ui that put an exception's own text into something people read."""
+    found = []
+    for path in sorted((ROOT / "agi" / "ui").glob("*.py")):
+        if path.name in RAW_ERROR_ALLOWED:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.rstrip().endswith("# wording: ok"):    # a value that isn't an error, said so on its line
+                continue
+            code = line.split("#", 1)[0]
+            if (re.search(r"\{(error|exc|exception|result|watcher\.error)\}|\bstr\((error|exc)\)", code)
+                    and not re.search(r"\bin str\(error\)", code)):   # result: the status thread hands back errors
+                found.append(f"{path.name}:{number}: {line.strip()[:80]}")
+    return found
+
+
 class WordingTests(unittest.TestCase):
+    def test_no_raw_error_text_reaches_the_screen(self):
+        self.assertEqual(raw_errors(), [])
+
     def test_no_retired_word_on_screen(self):
         self.assertEqual(offences(strings()), [])
 

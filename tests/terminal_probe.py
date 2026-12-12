@@ -137,7 +137,7 @@ def main():
         broken=p.root/'chat/2000-01-01.jsonl'
         broken.write_text('invalid committed record\n')
         p.send(b'hello\r')
-        results['failed_send_error_visible']=p.until(lambda:b'Not sent:' in p.output)
+        results['failed_send_error_visible']=p.until(lambda:b'Not sent \xc2\xb7' in p.output)
         broken.unlink()
         p.send(b'\x7f\r')
         messages=p.wait_messages(1)

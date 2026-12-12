@@ -514,7 +514,7 @@ class ColourCommandTests(unittest.TestCase):
             screen = plain_screen()
             with mock.patch.object(store, "configure_agent", side_effect=OSError("disk full")):
                 self.run_command(screen, "/colour gemini teal")
-            self.assertIn("Colour not saved: disk full", screen.notes[0][0])
+            self.assertIn("Colour not saved · disk full", screen.notes[0][0])
 
     def test_the_menu_offers_who_then_a_colour_and_runs_a_whole_line(self):
         with registry():
@@ -738,7 +738,7 @@ class PickerTests(unittest.TestCase):
             screen.key(curses.KEY_UP)
             screen.key("\r")
             self.assertIsNotNone(screen.picker)
-            self.assertIn("Colour not saved: read-only", screen.panel_state.note)
+            self.assertIn("Colour not saved · read-only", screen.panel_state.note)
             screen.escape()
             self.assertIsNone(screen.preview)
 
