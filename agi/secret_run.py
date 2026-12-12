@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 
 from agi import access, membership, on_demand, store
 
@@ -68,7 +69,7 @@ def _binding(runner, name, argv, content):
     session = current["session"]
     if (not current["joined"] or not current["reachable"] or current["pending"]
             or current["delivery_paused"] or not state.get("enabled")
-            or state.get("status") not in ("listening", "working")
+            or state.get("status") != "listening"
             or session != state.get("conversation") or not current["revision"]
             or str(directory) != state.get("workspace") or membership.workspace(agent, session) != str(directory)
             or runner._chosen_access(state) not in ("worktree", "full")
@@ -113,6 +114,9 @@ def command(action, agent, name, tail):
         runner = on_demand.Participant(agent)
         with store._locked(), store._file_lock(runner._path("-state.lock")):
             return " ".join(_binding(runner, name, argv, content))
+    # Avoid accidental noninteractive use. A full-login process can itself create a terminal.
+    if "AGI_PARTICIPANT" in os.environ or not sys.stdin.isatty():
+        raise ValueError("Use your own interactive terminal while the agent is listening.")
     grant = _approved(name, argv, audit=True)
     from agi.ui import secrets
     try:

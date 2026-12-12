@@ -23,6 +23,9 @@ class SecretRunTests(unittest.TestCase):
         self.addCleanup(importlib.reload, store)
         self.enterContext(patch.dict(os.environ, AGI_DATA=str(self.home / "data")))
         importlib.reload(store)
+        os.environ.pop("AGI_PARTICIPANT", None)
+        self.terminal = self.enterContext(patch.object(sys, "stdin"))
+        self.terminal.isatty.return_value = True
         directory = self.home / "workspace"
         directory.mkdir()
         self.enterContext(contextlib.chdir(directory))
@@ -86,7 +89,7 @@ class SecretRunTests(unittest.TestCase):
         state = self.runner._state()
         for change in (dict(access="read-only"), dict(access="full"), dict(enabled=False),
                        dict(conversation="different"), dict(workspace="/"), dict(executable="other"),
-                       dict(access_by_adapter=False), dict(status="error")):
+                       dict(access_by_adapter=False), dict(status="error"), dict(status="working")):
             self.runner._save(dict(state, **change))
             self.call("run", *self.argv, status=1)
         self.runner._save(state)
@@ -106,6 +109,14 @@ class SecretRunTests(unittest.TestCase):
             self.call("run", *self.argv, status=1)
         self.policy.write_text(line)
         self.policy.chmod(0o644)
+        self.call("run", *self.argv, status=1)
+        self.keyring.assert_not_called()
+
+    def test_agent_and_noninteractive_calls_do_not_reach_the_keyring(self):
+        self.grant()
+        with patch.dict(os.environ, AGI_PARTICIPANT="worker"):
+            self.call("run", *self.argv, status=1)
+        self.terminal.isatty.return_value = False
         self.call("run", *self.argv, status=1)
         self.keyring.assert_not_called()
 

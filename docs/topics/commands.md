@@ -237,9 +237,11 @@ turn is decided once for the whole chat. Leave the setting unset for no schedule
 ## Secret grants
 
 A local operator can pass one saved AGI secret to a trusted installed program for a joined
-on-demand agent. The allowlist starts empty. No model tool runs this command or grants itself access.
-Worktree and full access qualify only when the adapter applies that setting. The agent must be reachable
-with delivery on and the terminal must be in its registered workspace.
+on-demand agent. The allowlist starts empty. AGI exposes no model tool to run it or grant access.
+Worktree and full access qualify only when the adapter applies that setting. The agent must be listening
+with delivery on. Run it in your own interactive terminal in its registered workspace. AGI refuses
+noninteractive input and calls marked as coming from an agent runner. These checks prevent mistakes.
+They cannot authenticate a person sharing the same login.
 
 1. Choose a consumer that reads the exact value from standard input without a trailing newline.
    Use its real absolute path. Its file and parent folders must be system-owned and protected
