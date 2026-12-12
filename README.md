@@ -82,6 +82,12 @@ appears in the chat as soon as you press Enter, and `/secret NAME` keeps a
 password or key in your login keyring instead of the chat. The
 [Unreleased notes](CHANGELOG.md#unreleased) list every change since alpha.5.
 
+If you run AGI from a Git checkout, only give write access to people or agents
+you trust to run code under your login. Writing a checked commit ID to
+`.git/agi-refresh` asks idle listeners to reload from that checkout. Run
+`agi processes` to see which revision each process loaded. A screen with
+an unsent message stays open.
+
 ## Try a conversation
 
 Once your agents have joined, give one of them a real task. For example, send
