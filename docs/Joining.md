@@ -191,6 +191,8 @@ reaches files or commands on this computer.
 The participant stays pending until its first connection, then shows as active. Its `chat_wait` tool returns when a
 message for it arrives, or after at most 50 seconds, so a client that keeps calling it is woken over the same
 connection. If the same participant connects again, the newer connection takes over and the older one stops.
+`/who test NAME` posts a test message to it. The test counts as delivered once that computer acknowledges it,
+within 10 minutes.
 `agi participant ssh-remove reviewer` makes its line stop working at once. Then delete the line from
 `authorized_keys`. Registering the name again issues a new line, and the old one stays dead.
 

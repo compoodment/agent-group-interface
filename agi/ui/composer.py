@@ -2514,14 +2514,15 @@ class Composer:
                 command = None
             return (f"  connection stopped{since} · {fix}" + (f" · if its window is closed: {command}" if command
                                                                else ""), "error")
-        if not participants.has_delivery_test(agent) or not member.get("joined"):
+        remote = participants.provider(agent) == "ssh"     # no bound session: its registration is checked instead
+        if not participants.has_delivery_test(agent) or not (member.get("joined") or remote):
             return None
         try:
             test = delivery_probe.status(agent)
         except (OSError, ValueError):
             return None
         state = test.get("state")
-        if state == "confirmed" and test.get("session") == member.get("session"):
+        if state == "confirmed" and (remote or test.get("session") == member.get("session")):
             return (f"  delivery confirmed {duration(time.time() - test['confirmed_at'])} ago", "dim")
         if state in ("queued", "sent"):
             return (f"  delivery test sent · waiting for {participants.label(agent)} to answer it", "dim")
@@ -2691,7 +2692,8 @@ class Composer:
         except (OSError, ValueError) as error:
             self.note(f"Not tested: {error}", "error")
             return False
-        if not member["joined"] or member["delivery_paused"]:
+        remote = participants.provider(agent) == "ssh"     # its own connection is its binding (T23531.8)
+        if (not member["joined"] and not remote) or member["delivery_paused"]:
             self.note(f"Join {agent} and resume delivery in /who before testing.", "error")
             return False
 
@@ -2704,6 +2706,8 @@ class Composer:
             self.note(f"Delivery test requested for {participants.label(agent)} · /who shows the result")
 
         detail = "" if participants.is_native(agent) else " A test message will appear in this room."
+        if remote:
+            detail += " It counts once that computer acknowledges it, within 10 minutes."
         self.ask(f"Test delivery to {participants.label(agent)}? This uses one model turn.{detail}",
                  send, action="Test delivery", danger=True)
         return True

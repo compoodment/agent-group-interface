@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import time
 import uuid
 
 from agi import store
@@ -210,3 +211,47 @@ def current(agent, connection):
         saved = {}
     if saved.get("connection") != connection:
         raise ValueError("Replaced by a newer connection for this participant. This one has stopped.")
+
+
+TEST_SECONDS = 600                  # a remote agent wakes on its own chat_wait loop, so give it time
+
+
+def _test_path(agent):
+    return store.DATA_DIR / f"ssh-delivery-test-{agent}.json"
+
+
+def request_test(agent):
+    """A delivery test for a participant on another computer (T23531.8): a marker addressed to it, confirmed when
+    it acknowledges the marker, which only its own connection can do. Nothing reaches its machine but the message."""
+    entry = _read().get(agent)
+    if entry is None:
+        raise ValueError(f"{agent} has no SSH registration.")
+    if entry["state"] != "active":
+        raise ValueError(f"{agent} hasn't connected yet. Test it after its first connection.")
+    if test_status(agent)["state"] == "sent":       # reads the ack: outside the store lock taken below
+        raise ValueError("A delivery test is already pending.")
+    with store._locked(exclusive=True), _lock():
+        if _read().get(agent, {}).get("registration") != entry["registration"]:
+            raise ValueError(f"{agent}'s registration changed. Open /who again.")
+        marker = store._write_record("system", f"@{agent} Delivery test. Acknowledge when handled. No reply needed.",
+                                     "msg", store._records())
+        test = dict(state="sent", through=marker["id"], registration=entry["registration"],
+                    expires_at=time.time() + TEST_SECONDS)
+        store._atomic_json(_test_path(agent), test)
+    return test_status(agent)
+
+
+def test_status(agent):
+    """sent, confirmed (it acknowledged the marker), expired, cancelled (its key was replaced) or idle."""
+    try:
+        test = json.loads(_test_path(agent).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {"state": "idle"}
+    entry = _read().get(agent)
+    if entry is None or entry["registration"] != test.get("registration"):
+        return dict(test, state="cancelled")
+    if store.get_ack(agent) >= test["through"]:
+        return dict(test, state="confirmed", confirmed_at=test.get("confirmed_at") or time.time())
+    if time.time() >= test["expires_at"]:
+        return dict(test, state="expired")
+    return dict(test, state="sent")

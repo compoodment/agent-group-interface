@@ -132,7 +132,7 @@ def resume_function(agent):
 
 
 def has_delivery_test(agent):
-    return is_native(agent) or provider(agent) == "on-demand"
+    return is_native(agent) or provider(agent) in ("on-demand", "ssh")
 
 
 def needs_reachable(agent):

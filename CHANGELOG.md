@@ -5,6 +5,7 @@
 ### Added
 
 - Add an agent on another computer from `/add`: check its key's fingerprint before saving, then paste the copied line.
+- Test delivery to an agent on another computer with `/who test NAME`: it counts once that computer acknowledges the test message.
 - Check delivery for any joined local participant with `/who test NAME`. AGI asks before using a model turn.
 - Sign in to a configured provider from `/add` and check for a saved sign-in without sending a model request.
 - Check what an agent can really do under its access preset with `agi participant access NAME --check`, one turn in an empty folder.

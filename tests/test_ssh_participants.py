@@ -189,6 +189,32 @@ class SshParticipantTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.call("chat_wait", {"timeout": 51})
 
+    def test_a_delivery_test_is_confirmed_only_by_its_own_ack(self):
+        # T23531.8: a marker addressed to it; confirmed when that computer acknowledges it
+        from agi import delivery_probe
+        shown = self.register()
+        with self.assertRaisesRegex(ValueError, "hasn't connected yet"):
+            delivery_probe.request("remote")
+        ssh_participants.activate("remote", shown["registration"])
+        test = delivery_probe.request("remote")
+        self.assertEqual(test["state"], "sent")
+        marker = store.read_messages(test["through"] - 1, limit=1)[0]
+        self.assertTrue(store.addressed_to(marker, "remote"))
+        with self.assertRaisesRegex(ValueError, "already pending"):
+            delivery_probe.request("remote")
+        server = self.server("remote", shown["registration"], "relay")
+        self.assertEqual(server.call("chat_read", {})["messages"][-1][0], marker["id"])   # it reaches the relay
+        server.call("chat_ack", {"id": marker["id"]})
+        self.assertEqual(delivery_probe.status("remote")["state"], "confirmed")
+        with mock.patch.object(ssh_participants.time, "time", return_value=time.time() + 700):
+            delivery_probe.request("remote")
+            self.assertEqual(delivery_probe.status("remote")["state"], "sent")
+        with mock.patch.object(ssh_participants.time, "time", return_value=time.time() + 2000):
+            self.assertEqual(delivery_probe.status("remote")["state"], "expired")
+        ssh_participants.remove("remote")
+        self.register()                                            # a new key: the old test doesn't count
+        self.assertEqual(delivery_probe.status("remote")["state"], "cancelled")
+
     def test_a_removal_during_a_wait_ends_it(self):
         shown = self.register()
         server = self.server("remote", shown["registration"], "relay")
