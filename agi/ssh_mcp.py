@@ -201,8 +201,9 @@ def main():
     args = parser.parse_args()
     try:
         from agi import runtime
+        server = Server(args.agent, args.registration, args.scope)
         runtime.record("ssh-mcp", args.agent)
-        Server(args.agent, args.registration, args.scope).serve()
+        server.serve()
     except (BrokenPipeError, KeyboardInterrupt):
         return
     except (OSError, ValueError) as error:

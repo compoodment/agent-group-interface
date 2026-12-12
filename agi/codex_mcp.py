@@ -65,8 +65,9 @@ def main():
     args = parser.parse_args()
     try:
         from agi import runtime
+        server = Server(args.agent, session=args.session)
         runtime.record("codex-mcp", args.agent)
-        Server(args.agent, session=args.session).serve()
+        server.serve()
     except (BrokenPipeError, KeyboardInterrupt):
         return
     except (OSError, ValueError) as error:
