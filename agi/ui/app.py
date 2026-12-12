@@ -201,6 +201,8 @@ def _run(win, screen_box):
     sys.stdout.write("\x1b[?1007s\x1b[?1007l\x1b[?2004h\x1b[?1004h\x1b]0;AGI\x07"
                      + (modified.ENABLE if MODIFIED_KEYS else ""))
     sys.stdout.flush()
+    for key in reversed(_typed_early):      # typed during the colour probe: read first, in order (LIFO pushback)
+        curses.unget_wch(key)
     screen = Screen(win)
     participants.follow()                   # from here the input and draw thread read no participant from the disk
     screen_box.append(screen)
@@ -421,12 +423,27 @@ def _goodbye(screen):
     print(goodbye_line(screen))
 
 
+_typed_early = ""                           # keys typed while the colour probe listened, given to the screen (T22907)
+
+
+def _without_reply(reply):
+    """What was typed during the probe: the bytes around the terminal's OSC 11 answer, if any."""
+    start = reply.find(b"\x1b]11;")
+    if start < 0:
+        return reply
+    ends = [at + len(mark) for mark in (b"\x07", b"\x1b\\") if (at := reply.find(mark, start)) >= 0]
+    return reply[:start] + (reply[min(ends):] if ends else b"")
+
+
 def detect_theme(timeout=0.25):
-    """Ask the terminal for its background colour (OSC 11). 'light', 'dark', or None when it doesn't answer."""
+    """Ask the terminal for its background colour (OSC 11). 'light', 'dark', or None when it doesn't answer.
+    Keys typed meanwhile used to be read as part of the answer and lost, a first draft on a terminal that never
+    answers (#22905): they are kept in _typed_early for the screen."""
+    global _typed_early
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     try:
-        tty.setraw(fd)
+        tty.setraw(fd, termios.TCSANOW)     # not the default TCSAFLUSH: that threw away what was already typed
         sys.stdout.write("\x1b]11;?\x07")
         sys.stdout.flush()
         reply, deadline = b"", time.monotonic() + timeout
@@ -435,6 +452,7 @@ def detect_theme(timeout=0.25):
                 reply += os.read(fd, 64)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+    _typed_early = _without_reply(reply).decode("utf-8", "replace")
     match = re.search(rb"rgb:([0-9a-fA-F]+)/([0-9a-fA-F]+)/([0-9a-fA-F]+)", reply)
     if not match:
         return None

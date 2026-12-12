@@ -3582,6 +3582,33 @@ class ModeTests(unittest.TestCase):
             self.assertEqual(screen.footer()[0], "paused · agents can't post · /resume")
 
 
+class ColourProbeTests(unittest.TestCase):
+    """The start-up OSC 11 colour probe keeps what you type while it listens (#22905, T22907)."""
+
+    def probe(self, typed, answer=b""):
+        import io
+        import pty
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from agi.ui import app
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        os.write(master, typed + answer)
+        stdin = mock.Mock(fileno=lambda: slave)
+        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", io.StringIO()):
+            theme = app.detect_theme(timeout=0.2)
+        return theme, app._typed_early
+
+    def test_keys_typed_on_a_silent_terminal_are_kept(self):
+        self.assertEqual(self.probe("héllo".encode()), (None, "héllo"))
+
+    def test_keys_around_an_answer_are_kept_and_the_answer_read(self):
+        theme, typed = self.probe(b"ab", b"\x1b]11;rgb:ffff/ffff/ffff\x07")
+        self.assertEqual((theme, typed), ("light", "ab"))
+        self.assertEqual(self.probe(b"", b"\x1b]11;rgb:0000/0000/0000\x1b\\"), ("dark", ""))
+
+
 class ModifiedKeyTests(unittest.TestCase):
     """Modified-key reports (kitty CSI u, xterm modifyOtherKeys) decode to the keys the chat already knows."""
 
