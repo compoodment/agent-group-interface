@@ -433,7 +433,9 @@ def main(argv=None):
             return status
         if args.command == "secret":
             from agi import secret_run
-            print(secret_run.command(args.action, getattr(args, "agent", None), args.name, args.tail))
+            # argparse removes the separator even with REMAINDER. Require it in the original command.
+            tail = arguments[4 if args.action == "plan" else 3:]
+            print(secret_run.command(args.action, getattr(args, "agent", None), args.name, tail))
             return 0
         if args.command == "settings":
             from agi import ui_state

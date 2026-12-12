@@ -79,7 +79,7 @@ class SecretRunTests(unittest.TestCase):
     def test_stale_command_membership_and_no_audit_fail_before_lookup(self):
         self.grant()
         for argv in (["bad name", *self.argv[1:]], ["other", *self.argv[1:]], self.argv[:-1],
-                     self.argv + ["more"], ["token", "true"], ["token", "--", "true"]):
+                     self.argv + ["more"], ["token", self.argv[2], "--fixed"], ["token", "--", "true"]):
             self.call("run", *argv, status=1)
         with patch.object(secret_run, "_program", return_value="changed"):
             self.call("run", *self.argv, status=1)
