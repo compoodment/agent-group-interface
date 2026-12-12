@@ -10,10 +10,10 @@ import threading
 import time
 import traceback
 
-from agi import acp, antigravity, membership, participant_command, store
+from agi import acp, antigravity, command_v1, membership, participant_command, store
 
 
-ADAPTERS = {"acp": acp, "antigravity": antigravity, "command": participant_command}
+ADAPTERS = {"acp": acp, "antigravity": antigravity, "command": participant_command, "command-v1": command_v1}
 
 
 def wakes(agent, message, *, all_user_messages):
@@ -109,6 +109,8 @@ class Participant:
                 raise ValueError("Leave the running participant before changing its settings")
             if adapter == "antigravity":
                 provider.configure_tools(workspace, self.agent)
+            elif adapter == "command-v1":
+                provider.configure_tools(workspace, self.agent, executable=executable, timeout=timeout)
             floor = previous["floor"] if "floor" in previous else store.last_id()
             attempted = previous.get("attempted", floor)
             error = ""
@@ -225,10 +227,11 @@ class Participant:
                         store.set_presence(self.agent, "working", ttl=settings["timeout"] + 35)
                         store.woke(self.agent, through, first_id=first, queued_at=time.time())
                     try:
+                        identity = {"agent": self.agent} if settings["adapter"] == "command-v1" else {}
                         ADAPTERS[settings["adapter"]].run_turn(
                             settings["workspace"], conversation, turn_prompt(self.agent, after, through),
                             executable=settings["executable"], model=settings["model"], timeout=settings["timeout"],
-                            sandbox=settings["sandbox"], tools=settings["tools"],
+                            sandbox=settings["sandbox"], tools=settings["tools"], **identity,
                         )
                         if store.get_ack(self.agent) < through:
                             raise OSError(f"{self.agent} ended before acknowledging message #{through}")

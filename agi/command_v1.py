@@ -1,0 +1,155 @@
+"""Versioned JSON operations for an explicitly selected participant executable."""
+
+import os
+import subprocess
+import time
+import uuid
+
+from agi import connect, store
+from agi.participant_command import conversation_id, find_executable
+from agi.provider_stdio import ProviderError, channel
+
+
+VERSION = 1
+PROVIDER_ERRORS = ("signed_out", "quota", "missing_session", "unsupported")
+
+
+def resolve_executable(executable):
+    if isinstance(executable, os.PathLike):
+        executable = os.fspath(executable)
+    if not isinstance(executable, str) or not executable.strip():
+        raise ValueError("The command-v1 adapter requires --executable")
+    try:
+        return find_executable(executable)
+    except (OSError, ValueError):
+        raise ProviderError("unavailable") from None
+
+
+def validate_settings(sandbox, tools):
+    if sandbox is not None or tools:
+        raise ValueError("The command-v1 adapter manages its own sandbox and tools. Omit AGI sandbox and tool settings.")
+
+
+def _mcp_server(agent):
+    if not isinstance(agent, str) or store.agent_profiles().get(agent, {}).get("provider") != "on-demand":
+        raise ValueError("Command-v1 needs a registered on-demand participant")
+    return {
+        "name": "agi",
+        "command": str(connect.stable_root() / "bin" / "agi-mcp"),
+        "args": ["--as", agent],
+        "env": {"AGI_DATA": str(store.DATA_DIR.absolute())},
+    }
+
+
+def _wait_for_exit(io):
+    try:
+        status = io.process.wait(timeout=max(0, io.deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        raise ProviderError("timeout") from None
+    if status:
+        raise ProviderError("exit")
+
+
+def _exchange(io, request):
+    sent = True
+    try:
+        io.send(request)
+    except BrokenPipeError:
+        sent = False
+    io.process.stdin.close()
+
+    receipt = None
+    while True:
+        try:
+            frame = io.receive()
+        except ProviderError as error:
+            if error.kind != "disconnected":
+                raise
+            break
+        if receipt is not None:
+            raise ProviderError("invalid_response")
+        receipt = frame
+
+    _wait_for_exit(io)
+    if io.buffer:  # EOF with an unterminated line.
+        raise ProviderError("invalid_response")
+    if not sent or receipt is None:
+        raise ProviderError("disconnected")
+    return receipt
+
+
+def _request(workspace, executable, timeout, verb, result_fields=(), **params):
+    executable = resolve_executable(executable)
+    request = dict(version=VERSION, id=uuid.uuid4().hex, verb=verb, params=params)
+    try:
+        with channel([executable], workspace, timeout) as io:
+            frame = _exchange(io, request)
+    except ProviderError:
+        raise
+    except UnicodeEncodeError:
+        raise ProviderError("invalid_request") from None
+    except OSError:
+        raise ProviderError("unavailable") from None
+
+    version = frame.get("version")
+    if type(version) is not int:
+        raise ProviderError("invalid_response")
+    if version != VERSION:
+        raise ProviderError("unsupported")
+    if frame.get("id") != request["id"]:
+        raise ProviderError("wrong_request")
+    if frame.keys() == {"version", "id", "error"}:
+        error = frame["error"]
+        if isinstance(error, dict) and error.keys() == {"kind"} and error["kind"] in PROVIDER_ERRORS:
+            raise ProviderError(error["kind"])
+    elif frame.keys() == {"version", "id", "result"}:
+        result = frame["result"]
+        if isinstance(result, dict) and result.keys() == set(result_fields):
+            return result
+    raise ProviderError("invalid_response")
+
+
+def _reported_conversation(value):
+    try:
+        return conversation_id(value)
+    except ValueError:
+        raise ProviderError("invalid_response") from None
+
+
+def transport_check(workspace, *, executable, timeout=15):
+    return _request(workspace, executable, timeout, "transport_check")
+
+
+def configure_tools(workspace, agent, *, executable, timeout=15):
+    return _request(workspace, executable, timeout, "configure_tools", mcp_server=_mcp_server(agent))
+
+
+def new_session(workspace, agent, *, executable, timeout=60):
+    result = _request(workspace, executable, timeout, "new_session", ("conversation_id",),
+                      mcp_server=_mcp_server(agent))
+    _reported_conversation(result["conversation_id"])
+    return result
+
+
+def list_sessions(workspace, *, executable, timeout=15):
+    result = _request(workspace, executable, timeout, "list_sessions", ("conversation_ids",))
+    if not isinstance(result["conversation_ids"], list):
+        raise ProviderError("invalid_response")
+    conversations = [_reported_conversation(value) for value in result["conversation_ids"]]
+    if len(conversations) != len(set(conversations)):
+        raise ProviderError("invalid_response")
+    return result
+
+
+def run_turn(workspace, conversation, prompt, *, executable, agent, model=None, timeout=300, sandbox=None, tools=()):
+    validate_settings(sandbox, tools)
+    conversation = conversation_id(conversation)
+    if not isinstance(prompt, str) or (model is not None and not isinstance(model, str)):
+        raise ValueError("Give valid command-v1 prompt and model settings")
+    result = _request(workspace, executable, timeout, "turn", ("conversation_id", "status"),
+                      conversation_id=conversation, prompt=prompt, model=model, mcp_server=_mcp_server(agent))
+    if _reported_conversation(result["conversation_id"]) != conversation:
+        raise ProviderError("wrong_session")
+    if result["status"] != "SUCCESS":
+        raise ProviderError("invalid_response")
+    return result

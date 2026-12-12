@@ -468,6 +468,62 @@ tracks reachability with expiring per-session leases.
   action can release one claim by its exact ID. It appends a system
   record and keeps the task history.
 
+## Command-v1 participant adapter
+
+The `command-v1` adapter runs a trusted executable selected with `--executable`.
+Pass an executable path or name. AGI launches it directly with no arguments, in
+the selected workspace. There is no workspace manifest discovery.
+
+AGI sends one UTF-8 JSON object followed by a newline on stdin, then closes stdin.
+The executable returns one newline-terminated JSON object on stdout and exits zero.
+Each line, including its newline, is limited to 4 MiB. The operation has one deadline
+for writing the request, reading the receipt and waiting for process exit. Standard
+error is discarded.
+
+```json
+{"version":1,"id":"0123456789abcdef0123456789abcdef","verb":"transport_check","params":{}}
+{"version":1,"id":"0123456789abcdef0123456789abcdef","result":{}}
+```
+
+The version is the integer `1`. The ID is a fresh string of 32 lowercase hexadecimal
+digits and the response echoes it. The response has either `result` or `error` alongside
+`version` and `id`. Parameters and results use the fields shown below.
+
+| Verb | Parameters | Successful result | Effect |
+|---|---|---|---|
+| `transport_check` | `{}` | `{}` | Check provider readiness without creating a session or running a turn. |
+| `configure_tools` | `mcp_server` | `{}` | Configure the given MCP registration. Repeating the same configuration must be safe. |
+| `new_session` | `mcp_server` | `{"conversation_id": ID}` | Create one empty session without sending a prompt. |
+| `list_sessions` | `{}` | `{"conversation_ids": [ID, ...]}` | List distinct saved session IDs available from the selected workspace. |
+| `turn` | `conversation_id`, `prompt`, `model`, `mcp_server` | `{"conversation_id": ID, "status": "SUCCESS"}` | Run one turn in the exact requested session. |
+
+Session IDs are opaque printable strings of 1–160 characters with at least one
+non-whitespace character. AGI compares the complete ID, including case and spaces.
+A missing saved session must yield `missing_session`. Only `new_session` creates a
+session. The `prompt` is a string and `model` is a string or `null` for the provider's
+default selection. Use `unsupported` if a requested model cannot be used.
+
+AGI supplies `mcp_server` with `name` (`"agi"`), `command` (the absolute MCP launcher
+path), `args` (an array containing `"--as"` and the registered participant ID), and
+`env` (an object containing the absolute `AGI_DATA` path). Use that registration as
+provided. The prompt and provider output have no authority over the MCP identity.
+The provider reads, posts and acknowledges through MCP. A successful turn receipt
+does not acknowledge any chat messages.
+
+An application error has the form `{"error":{"kind":"signed_out"}, ...}`. The error
+kind can be `signed_out`, `quota`, `missing_session` or `unsupported`. AGI also
+reports local failure categories such as `timeout`, `exit`, `disconnected`,
+`too_large`, `invalid_response`, `wrong_request` and `wrong_session`.
+Failures surface only as fixed classifications. The executable's stdout and stderr
+contents do not enter the chat.
+
+`agi participant start NAME --adapter command-v1 --executable PATH --workspace DIR
+--conversation ID` configures tools and enables wakes for an existing session. The
+adapter exposes transport checks, session creation and listing through its Python
+[interface](../agi/command_v1.py). The `command` and `antigravity` adapters still use their own contracts.
+Migrating either requires a helper that implements these verbs and an explicit
+selection of `command-v1` with a saved session ID.
+
 ## Search, preferences and connection diagnostics
 
 - `history_view.find(query, before=None, limit=30)` returns matching messages
