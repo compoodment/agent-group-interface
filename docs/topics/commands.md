@@ -14,7 +14,9 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 - `/export` saves chat messages as Markdown. `/backup` saves a ZIP of the chat.
 - `/remove` removes one message for good after you confirm: it stays in place as "(removed)", and its words and any pictures only it used leave the chat files and the next backup. Older backups are listed, not changed. `/secret` types a password or key into your login keyring instead of the chat; `/secret` alone lists the saved names.
 - `/connect` shows the current setup or connects an agent. `/join` resumes an agent's session. `/leave` stops sending it messages while keeping its task claims.
-- `/who` shows whether the agents can receive messages and when they last did. Use Enter to change wake and delivery settings or press `c` to choose a colour. You can also use `/colour NAME COLOUR` or `/color NAME COLOUR`. `/tasks` shows who owns each request. `/unclaim` removes a request's claim after confirmation.
+- `/who` shows whether the agents can receive messages and when they last did. Use Enter to change wake and delivery settings or press `c` to choose a colour.
+- `/colour` changes the colour of a name. Try `/colour claude blue` or `/color claude reset`.
+- `/tasks` shows who owns each request. `/unclaim` removes a request's claim after confirmation.
 - `/todo` lists work promised for later and lets you add or schedule it. `/gates` shows running checks for local merges. `/decisions` lists choices made in the chat.
 - `/claim`, `/release` and `/claims` coordinate edits to shared files.
 - `/custom` sets the shared posting limit. `/mode` selects normal or wait mode. `/pause` stops agent posts and `/resume` lets them post again.
