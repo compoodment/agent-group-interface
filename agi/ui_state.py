@@ -10,6 +10,8 @@ import uuid
 from agi import store
 
 VERSION = 1
+DRAFT_VERSION = 2          # draft and unsent files; older ones are refused, never upgraded
+UNSENT_SUFFIX = '.unsent.json'
 SESSION_ID = re.compile(r'[0-9a-f]{32}')
 
 
@@ -208,7 +210,7 @@ def _payload(draft, cursor, chips, chip_count, *, attachments=None):
 
 def _saved_payload(path):
     value = json.loads(path.read_text())
-    if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] != VERSION:
+    if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] != DRAFT_VERSION:
         raise ValueError('unsupported draft version')
     updated = value.get('updated_at')
     if type(updated) not in (int, float) or not math.isfinite(updated):
@@ -224,7 +226,7 @@ def _saved_payload(path):
             raise ValueError('invalid pending send')
         store._request_id(pending.get('request_id'))
         pending = dict(pending)
-    return payload, pending
+    return payload, pending, value
 
 
 def _same_content(first, second):
@@ -232,11 +234,22 @@ def _same_content(first, second):
             and first.get('attachments', []) == second.get('attachments', []))
 
 
+class IntentNotSaved(OSError):
+    """A send failed before its unsent file was on disk: nothing was appended, and nothing keeps the message."""
+
+
 class DraftSession:
-    """Own one draft lock; recover an inactive window rather than another live one."""
+    """Own one draft lock; recover an inactive window rather than another live one.
+
+    The box draft lives in `<session>.json`, each write stamped with a fresh `revision`. A message being sent has its own file beside it,
+    `<session>.unsent.json`: the sent payload and its request id, written before the append and removed after the
+    commit, so the box keeps saving normally while a slow drive holds the send. `unsent` is set when a start
+    finds such a file that did not go through and its text could not go back into the box (the box held
+    something else): the screen shows it as a failed message."""
 
     def __init__(self):
         self.restored = None
+        self.unsent = None
         self.warnings = []
         self._mutex = threading.RLock()
         root = _directory()
@@ -246,15 +259,21 @@ class DraftSession:
         if created:
             store._sync_directory(root)
         self._lock = None
-        self._pending = None
-        candidates = []
+        self._pending = None            # the request id the box draft would send under (a retried text)
+        self._failed = None             # the request id in the unsent file
+        self._superseded = None         # the revision the last send replaced (kept for a rewrite of its unsent file)
+        self._revision = None           # the revision of the box draft file on disk, None when there is none
+        candidates = {}
         for path in self.directory.glob('*.json'):
-            if SESSION_ID.fullmatch(path.stem):
+            stem = path.name[:-len(UNSENT_SUFFIX)] if path.name.endswith(UNSENT_SUFFIX) else path.stem
+            if SESSION_ID.fullmatch(stem):
                 try:
-                    candidates.append((path.stat().st_mtime_ns, path))
+                    candidates[stem] = max(candidates.get(stem, 0), path.stat().st_mtime_ns)
                 except FileNotFoundError:
                     pass
-        for _, path in sorted(candidates, reverse=True):
+        for stem, _ in sorted(candidates.items(), key=lambda item: item[1], reverse=True):
+            path = self.directory / (stem + '.json')
+            unsent_path = self.directory / (stem + UNSENT_SUFFIX)
             try:
                 lock = store._file_lock(path.with_suffix('.lock'), nonblocking=True)
             except BlockingIOError:
@@ -262,43 +281,136 @@ class DraftSession:
             except OSError as error:
                 self.warnings.append(f'Saved draft {path.name} could not be locked; preserved ({type(error).__name__})')
                 continue
+            saved = pending = unsent = revision = None
+            name = path.name
             try:
-                saved, pending = _saved_payload(path)
-                if not saved['draft'] and not saved.get('attachments'):
-                    lock.close()
-                    continue
-            except FileNotFoundError:
-                lock.close()
-                continue
+                try:
+                    saved, pending, record = _saved_payload(path)
+                    revision = record.get('revision')
+                    if not saved['draft'] and not saved.get('attachments'):
+                        saved = pending = revision = None
+                except FileNotFoundError:
+                    pass
+                name = unsent_path.name
+                try:
+                    payload, sent, record = _saved_payload(unsent_path)
+                    if sent is None:
+                        raise ValueError('unsent file without its send')
+                    unsent = (payload, sent, record.get('supersedes'))
+                except FileNotFoundError:
+                    pass
             except (ValueError, TypeError, KeyError, OSError) as error:
                 lock.close()
                 detail = str(error) if isinstance(error, ValueError) else type(error).__name__
-                self.warnings.append(f'Saved draft {path.name} could not be read; preserved ({detail})')
+                self.warnings.append(f'Saved draft {name} could not be read; preserved ({detail})')
                 continue
             if pending is not None:
                 try:
-                    committed = store.find_request(pending['request_id'])
-                    if committed is not None:
-                        if (committed['sender'] != store.USER or committed['text'] != pending['text']
-                                or committed.get('attachments', []) != pending.get('attachments', [])):
-                            raise ValueError('pending send does not match its committed record')
-                        try:
-                            path.unlink()
-                            store._sync_directory(self.directory)
-                        except OSError:
-                            self.warnings.append('An already sent draft could not be cleaned up; it was not restored')
-                        lock.close()
-                        continue
+                    if self._committed(pending):
+                        self._remove(path, 'An already sent draft')
+                        saved = pending = revision = None
                 except (ValueError, OSError) as error:
                     self.warnings.append(f'Draft delivery could not be confirmed; preserved ({type(error).__name__})')
-            self._pending = pending
-            self.path, self._lock, self.restored = path, lock, saved
+            if unsent is not None:
+                try:
+                    if self._committed(unsent[1]):
+                        # the exact draft this send superseded goes first (a newer one stays, whatever it says),
+                        # and only once it is gone and synced does the intent go: any failure keeps the intent
+                        gone = True
+                        if saved is not None and revision is not None and revision == unsent[2]:
+                            gone = self._remove(path, 'An already sent draft')
+                            saved = pending = revision = None       # sent either way: never put back in the box
+                        if gone:
+                            self._remove(unsent_path, 'An already sent message')
+                        unsent = None               # confirmed sent: not adopted, whether or not its files went
+                except (ValueError, OSError) as error:
+                    self.warnings.append(f'Draft delivery could not be confirmed; preserved ({type(error).__name__})')
+            if saved is None and unsent is None:
+                lock.close()
+                continue
+            if unsent is not None and saved is not None and revision is not None and revision == unsent[2]:
+                saved = pending = revision = None       # the draft this send superseded: the message replaces it
+            self.path, self._lock = path, lock
+            self.unsent_path = unsent_path
+            self.restored, self._pending, self._revision = saved, pending, revision
+            if unsent is not None:
+                self._adopt(unsent, saved, pending)
             break
         if self._lock is None:
             self.path = self.directory / (uuid.uuid4().hex + '.json')
             self._lock = store._file_lock(self.path.with_suffix('.lock'), nonblocking=True)
         self.session_id = self.path.stem
+        self.unsent_path = self.path.with_name(self.session_id + UNSENT_SUFFIX)
         self._last_payload = _payload(**self.restored) if self.restored else None
+
+    @staticmethod
+    def _committed(pending):
+        """True when this pending send is already in the log (and says the same); ValueError if the record differs."""
+        committed = store.find_request(pending['request_id'])
+        if committed is None:
+            return False
+        if (committed['sender'] != store.USER or committed['text'] != pending['text']
+                or committed.get('attachments', []) != pending.get('attachments', [])):
+            raise ValueError('pending send does not match its committed record')
+        return True
+
+    def _remove(self, path, what):
+        """Delete `path` and sync the folder; False (with a warning) if that could not be done."""
+        try:
+            path.unlink()
+            store._sync_directory(self.directory)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            self.warnings.append(f'{what} could not be cleaned up; it was not restored')
+            return False
+
+    def _adopt(self, unsent, saved, pending):
+        """An unsent message that did not go through. With an empty box (or the same text in it) it goes back into
+        the box under its request id, so a retry stays one message; with other text in the box it stays apart, as
+        `unsent`, for the screen to show."""
+        payload, sent, _ = unsent
+        if saved is not None and (pending is None or pending['request_id'] != sent['request_id']):
+            self.unsent = {'payload': payload, 'pending': sent}
+            self._failed = sent
+            return
+        try:
+            self._reclaim(payload, sent)
+        except OSError as error:
+            self.warnings.append(f'Unsent message could not be moved into the draft; preserved ({type(error).__name__})')
+            self.unsent = {'payload': payload, 'pending': sent}
+            self._failed = sent
+            return
+        self.restored = payload
+
+    def _reclaim(self, payload, pending):
+        """The box draft becomes `payload` with `pending` as its request id; the unsent file goes."""
+        revision = uuid.uuid4().hex
+        record = dict(payload, version=DRAFT_VERSION, updated_at=time.time(), pending_send=pending, revision=revision)
+        store._atomic_json(self.path, record)
+        self._pending, self._last_payload, self._failed, self._revision = pending, _payload(**payload), None, revision
+        try:
+            self.unsent_path.unlink()
+            store._sync_directory(self.directory)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass                        # the same request id sits in both: the next start drops the unsent one
+
+    def reclaim(self, draft, cursor, chips=None, chip_count=0, *, attachments=None):
+        """A failed message goes back into the box: saved as the draft, keeping its request id so a retry is
+        idempotent. Whatever draft was saved is replaced: the screen only asks with an empty box."""
+        payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)
+        with self._mutex:
+            if self._lock is None:
+                raise ValueError('Draft session is closed')
+            store._prepare()
+            if self._failed is None:
+                self.save(draft, cursor, chips, chip_count, attachments=attachments)
+                return
+            self._reclaim(payload, self._failed)
+            self.restored = None
 
     def save(self, draft, cursor, chips=None, chip_count=0, *, attachments=None):
         payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)
@@ -315,19 +427,48 @@ class DraftSession:
                     store._sync_directory(self.directory)
                 except FileNotFoundError:
                     pass
+                self._revision = None
             else:
-                record = dict(payload, version=VERSION, updated_at=time.time())
+                revision = uuid.uuid4().hex
+                record = dict(payload, version=DRAFT_VERSION, updated_at=time.time(), revision=revision)
                 if self._pending is not None and self._last_payload and _same_content(payload, self._last_payload):
                     pending = record['pending_send'] = self._pending
                 store._atomic_json(self.path, record)
+                self._revision = revision
             self._pending = pending
             self._last_payload = payload
             self.restored = None
 
+    def _journal(self, text, payload, supersedes):
+        """Write the unsent file for `text` (the box as sent is `payload`), under the request id of an earlier
+        try of the same text if there is one. Returns the pending send."""
+        images = payload.get('attachments', [])
+        pending = next((p for p in (self._pending, self._failed)
+                        if p is not None and p['text'] == text and p.get('attachments', []) == images), None)
+        if pending is None:
+            pending = {'request_id': uuid.uuid4().hex, 'text': text}
+            if images:
+                pending['attachments'] = images
+        record = dict(payload, version=DRAFT_VERSION, updated_at=time.time(), pending_send=pending,
+                      supersedes=supersedes)       # the saved draft this message replaces, by revision
+        store._atomic_json(self.unsent_path, record)
+        self._failed = pending              # on disk now: a failure from here on can be retried under this id
+        return pending
+
+    def keep_unsent(self, text, draft, cursor, chips=None, chip_count=0, *, attachments=None):
+        """Write the unsent file of a message whose first write failed, so it survives a restart; nothing is sent."""
+        payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)
+        with self._mutex:
+            if self._lock is None:
+                raise ValueError('Draft session is closed')
+            store._prepare()                # (a failure here comes back to the screen as it is: it retries)
+            self._journal(text, payload, self._superseded)
+
     def send(self, text, draft, cursor, chips=None, chip_count=0, *, attachments=None, committed=None):
-        """Journal the intent before append; a committed retry never becomes a second message. `committed`, if
-        given, is called with the record as soon as it is durable, before the cleared draft is saved; an error
-        in it is dropped, never a failed send."""
+        """Journal the message in its own unsent file before the append; a committed retry never becomes a second
+        message. `draft`..`attachments` are the box as it was sent (what a failed send puts back). `committed`, if
+        given, is called with the record as soon as it is durable; an error in it is dropped, never a failed send.
+        The box draft is not touched, except to clear it when it still holds the text just sent."""
         payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)
         images = payload.get('attachments', [])
         if not isinstance(text, str) or (not text.strip() and not images):
@@ -337,28 +478,35 @@ class DraftSession:
         with self._mutex:
             if self._lock is None:
                 raise ValueError('Draft session is closed')
-            store._prepare()
-            pending = self._pending
-            if pending is None or pending['text'] != text or pending.get('attachments', []) != images:
-                pending = {'request_id': uuid.uuid4().hex, 'text': text}
-                if images:
-                    pending['attachments'] = images
-            record = dict(payload, version=VERSION, updated_at=time.time(), pending_send=pending)
-            store._atomic_json(self.path, record)
-            self._pending, self._last_payload, self.restored = pending, payload, None
+            self._superseded = self._revision   # fixed now: a later draft is not what this message replaces
+            try:
+                store._prepare()
+                pending = self._journal(text, payload, self._superseded)
+            except OSError as error:
+                raise IntentNotSaved(error.errno, error.strerror or str(error)) from error
             message = store.append_message(store.USER, text, request_id=pending['request_id'], attachments=images)
+            self._failed = None
             if committed is not None:
                 try:
                     committed(message)
                 except Exception:           # noqa: BLE001 - only a hint to draw sooner: the send's own result
                     pass                    # still reaches the caller, and the intent is cleared below
-            try:
-                self.save('', 0)
-            except OSError:
-                # Disk still has a recognizable committed intent. In memory,
-                # however, the next draft is a new intent even if its text is
-                # identical; force its next save rather than reusing this token.
-                self._pending = self._last_payload = self.restored = None
+            cleared = True
+            if self._revision is not None:
+                try:
+                    self.save('', 0)        # the saved draft is an earlier edit of this text: it must not come back
+                except OSError:
+                    # The unsent file stays, committed: the next start drops that exact draft by its revision.
+                    cleared = False
+                    self._pending = self._last_payload = self.restored = None
+            if self._pending is not None and self._pending['request_id'] == pending['request_id']:
+                self._pending = None
+            if cleared:
+                try:
+                    self.unsent_path.unlink()
+                    store._sync_directory(self.directory)
+                except OSError:
+                    pass                    # committed: the next start finds it so and removes it
             return message
 
     def close(self):

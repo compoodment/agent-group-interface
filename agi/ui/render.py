@@ -618,10 +618,35 @@ class Renderer:
 
     def block(self, message, width):
         """Rows for one message, as (segments, right_text, band). Cached per width."""
+        if message.get("outgoing"):         # your own message still saving, or one that did not go: never cached
+            return self._outgoing_rows(message, width)
         rows = self.cache.get(message["id"])
         if rows is not None:
             return rows
-        meta = self._meta(message, width)
+        rows = self._message_rows(message, width)
+        self.cache[message["id"]] = rows
+        return rows
+
+    def _outgoing_rows(self, message, width):
+        """The row of a message on its way (or not sent), in the same layout the saved record will have: dimmed, its
+        right edge saying `sending…` in as many columns as the saved '#id time' will take, so nothing rewraps or
+        moves when it turns real. A message that did not go has a red line under it that says why."""
+        out = self.outgoing
+        failed = out.get("failed")
+        label = "sending…"
+        real = self._meta({"id": self.last_id + 1, "ts": message["ts"]}, width)
+        meta = Meta("" if failed else label.rjust(text_width(real)))
+        rows = self._message_rows(dict(message, outgoing=False), width, meta)
+        dim = curses.A_DIM
+        for row in rows:
+            row[0][:] = [(text, attr | dim) for text, attr in row[0]]
+        if failed:
+            for line in textwrap.wrap(f"not sent: {failed} · ↑ in an empty box brings it back", max(10, width - 2)):
+                rows.append(([("  " + line, self.attr["error"])], None, False))
+        return rows
+
+    def _message_rows(self, message, width, meta=None):
+        meta = meta if meta is not None else self._meta(message, width)
         room = width - text_width(meta) - 2
         sender, kind = message["sender"], message["kind"]
         text, quote = self._reply(message, width) if kind == "msg" else (message["text"], [])
@@ -662,7 +687,6 @@ class Renderer:
             info = []
             body = wrap([(symbol, self.attr["dim"])], "  ", self._refs(text, self.attr[kind_name]), room, info=info)
             rows = _rows(_sourced(body, info, text.split("\n")), meta)
-        self.cache[message["id"]] = rows
         return rows
 
     def _reply(self, message, width):
@@ -728,6 +752,9 @@ class Renderer:
             self.cache_width, self.cache_day = width, day
             self.selection = None           # its rows are numbered for the old width
         messages = self.view if self.view is not None else self.messages
+        tail = self._outgoing_message()
+        if tail is not None:
+            messages = [*messages, tail]
         for index in range(len(messages) - 1, -1, -1):
             message = messages[index]
             block = self.block(message, width)
@@ -754,6 +781,15 @@ class Renderer:
             else:
                 separator = []
             yield message, separator + block
+
+    def _outgoing_message(self):
+        """Your message not yet shown as saved, as a stand-in at the foot of the live chat (never in a history
+        view); None when there is none."""
+        out = self.outgoing
+        if out is None or out.get("landed") or self.view is not None:
+            return None
+        return {"id": 0, "ts": datetime.now().astimezone().isoformat(timespec="seconds"), "sender": store.USER,
+                "kind": "msg", "text": out["text"], "attachments": out["images"], "outgoing": True}
 
     GROUP_SECONDS = 180             # an agent's messages this close together share one header
 
@@ -1451,9 +1487,8 @@ class Renderer:
         # the eye already is (#5509): sending…, a second-press warning, then a note
         x = 1
         status = []
-        if self.sending:                    # still going after a few seconds: say why, so it isn't read as frozen
-            slow = self.sending_since is not None and time.monotonic() - self.sending_since > SLOW_SEND
-            status.append(("sending… slow drive" if slow else "sending…", self.attr["sending"]))
+        if self.sending and self.sending_since is not None and time.monotonic() - self.sending_since > SLOW_SEND:
+            status.append(("sending… slow drive", self.attr["sending"]))   # its row says sending…; this says why it lasts
         elif self.waiting_for_drive() or (self.opening and not self.loaded):
             status.append((WAITING, self.attr["sending"]))
         if time.time() - self.ctrl_c_at < QUIT_WINDOW:

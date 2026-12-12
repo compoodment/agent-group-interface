@@ -88,7 +88,7 @@ class AttachmentTests(unittest.TestCase):
             with mock.patch.object(store, 'append_message', side_effect=OSError('before append')):
                 with self.assertRaises(OSError):
                     draft.send('', '', 0, attachments=[ref])
-            pending = json.loads(draft.path.read_text())['pending_send']
+            pending = json.loads(draft.unsent_path.read_text())['pending_send']
         with ui_state.DraftSession() as draft:
             self.assertEqual(draft.restored['attachments'], [ref])
             message = draft.send('', '', 0, attachments=[ref])

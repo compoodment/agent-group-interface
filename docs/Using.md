@@ -17,6 +17,19 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
   AGI can check the Shift key directly. `AGI_SHIFT_ENTER=0` disables that check.
 - What you're typing is saved as you go, so after a crash or power cut the next `agi` restores it.
 - Sending keeps you where you're reading; it doesn't scroll to the bottom.
+- When you press Enter, your message shows in the chat at once, dimmed and marked `sending…`, and the box is empty
+  for the next message. It turns into the saved message when the drive has written it. On a slow drive the line
+  above the box adds `slow drive`. One message saves at a time: press Enter again before it has saved and the new
+  text stays in the box, with a note. If reading the chat waits on the drive, the line says `Waiting for the
+  drive…` and you can keep typing.
+- If a message can't be saved and the box is empty, its text comes back into the box with the reason, and Enter
+  tries again without sending it twice. If you have typed something new meanwhile, the failed message stays in
+  the chat as a red `not sent` row and your new text stays in the box. Empty the box and press ↑ to bring the
+  failed message back; until then AGI sends nothing else. If even the note of the failed message can't be written
+  to the drive, AGI says `Not saved to disk`, keeps trying, and on quit waits (Ctrl+C again quits and prints both
+  texts). Otherwise both survive closing AGI.
+- If you quit while a message is still saving, AGI says `still saving your message…` and closes when the save
+  finishes, with the text in the box saved too. Press Ctrl+C again to quit at once.
 
 ## Replying
 - Click a message's number (`#42 13:00`, right of its first row) to start a reply: `/reply #42` on its own line,

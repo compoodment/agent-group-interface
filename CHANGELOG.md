@@ -12,7 +12,7 @@
 
 ### Changed
 
-- Your message appears as soon as it is saved. You can keep typing while the drive is busy, and a local index speeds up searches and catch-up in long chats.
+- Pressing Enter shows your message in the chat at once, dimmed with `sending…`, and clears the box so you can type the next one while a slow drive saves it. If it can't be saved, your text comes back and nothing you typed is lost. A local index also speeds up searches and catch-up in long chats.
 - Restoring a backup keeps saved session IDs with delivery stopped. Reconnect each participant from its workspace when you're ready.
 - Run `agi` to open the chat, `agi pause` to pause posts and `agi resume` to resume them. The `ui`, `mode paused`, `mode resume` and `heartbeat` commands have been removed.
 

@@ -163,8 +163,8 @@ class Screen(Renderer, Composer):
         self.fresh_rows = {}        # removed message number -> its row as the store has it, read with a refresh
         self.nav = 0                # bumped by each jump and by Esc: a late history read for an older one is dropped
         self.sending_since = None
-        self.sending = None         # draft snapshot of the send in flight; the draft stays until it commits
-        self.typed_ahead = []       # keys pressed while it was in flight, replayed once it lands
+        self.sending = None         # the outgoing message while its send is in flight (else None)
+        self.outgoing = None        # your message not yet shown as saved, or one that did not go (see show_outgoing)
         self.closing = False        # quit asked while a write was in flight: waiting for it, visibly
         self.force_quit = False     # quit anyway: the unsaved text is printed on exit
         self.unsaved = ""           # text that a forced quit left neither sent nor saved
@@ -444,6 +444,7 @@ class Screen(Renderer, Composer):
         anchor = self._view_anchor() if not initial and new and self.scroll and self.view is None else None
         for message in new:
             self._add(message)
+            self._landed(message)
             if "removal_of" in message:     # housekeeping, not news: no unread mark, no bell (Codex, #10642)
                 continue
             if not initial and message["sender"] != store.USER:
@@ -461,6 +462,7 @@ class Screen(Renderer, Composer):
         if new:
             self.last_id = new[-1]["id"]
             self.update_marks()
+            self._settle_outgoing()
         if anchor is not None:
             self._restore_anchor(anchor)
         if not initial:                     # at startup the first draw comes first; status follows
@@ -604,8 +606,8 @@ class Screen(Renderer, Composer):
         else:
             self.after_load.append(self.mark_new)   # the rule needs the messages
         # The draft session may ask the store whether a send it journalled before a quit went through, and that
-        # waits behind the store's lock: open it off the input thread, keys typed meanwhile wait in typed_ahead
-        # and are replayed once it is open, so a restored draft never lands on top of new text.
+        # waits behind the store's lock: open it off the input thread, keys typed meanwhile wait in `held`
+        # and are handled once it is open, so a restored draft never lands on top of new text.
         self.opening = True
         self.read_store(ui_state.DraftSession, self.drafts_opened)
 
@@ -633,6 +635,14 @@ class Screen(Renderer, Composer):
                     self.note("Restored your unsent draft · your Enter waited: press it again to send")
                 held = kept
             self.saved_state = self._draft_state()
+            unsent = self.drafts.unsent
+            if unsent:                      # a message from before the last quit that did not go, with other text in the box
+                payload = unsent["payload"]
+                state = (payload["draft"], payload["cursor"], dict(payload["chips"]), payload["chip_count"],
+                         [dict(ref) for ref in payload.get("attachments", [])])
+                self.show_outgoing({"text": unsent["pending"]["text"], "snap": state, "images": state[4],
+                                    "since": time.monotonic(), "after": self.last_id, "id": None, "landed": False,
+                                    "failed": "it did not finish saving before you last quit"})
         self.pending = held + self.pending  # typed, pasted and pressed meanwhile, now handled on top of it
         if held and self.background_wake is not None:
             try:
@@ -661,9 +671,10 @@ class Screen(Renderer, Composer):
 
     def save_draft(self, now=False):
         """Save the draft about a second after the last edit, or right away with now=True."""
-        if not self.drafts or self.sending:
-            return                          # while sending, the send's journal holds this draft; a save
-        state = self._draft_state()         # queued behind it would bring the sent text back as a ghost
+        self.retry_intent()
+        if not self.drafts:
+            return
+        state = self._draft_state()
         if state == self.saved_state:
             self.edited_at = None
             return
@@ -691,11 +702,22 @@ class Screen(Renderer, Composer):
             if kind in ("seen", "position"):   # read marker and reading position are convenience saves
                 continue
             if kind == "committed":         # the send is durable; the cleared draft is still being saved
+                if self.sending is not None and isinstance(result, dict):
+                    self.sending["id"] = result.get("id")
                 try:
                     if not self._take_receipt(result):
                         self.refresh_data()
                 except (ValueError, OSError) as error:
                     self.note(f"Store error: {error}", "error")
+                continue
+            if kind == "intent":            # the failed message's file, written again alone
+                out = self.outgoing
+                if out is not None and out.get("unsaved"):
+                    out["retrying"], out["tried"] = False, time.monotonic()
+                    if error is None:
+                        out["unsaved"] = False
+                        self.notes = [n for n in self.notes if not n[0].startswith("Not saved to disk")]
+                        self.note("Saved: the message that was not sent is kept until you bring it back")
                 continue
             if kind == "todo-next":
                 self.next_todo_result(result, error)
@@ -731,22 +753,21 @@ class Screen(Renderer, Composer):
                     else:
                         self.note(f"Draft not saved: {reason}", "error")
                 continue
-            snapshot, self.sending = self.sending, None
-            if error:
-                reason = error.strerror.lower() if isinstance(error, OSError) and error.strerror else str(error)
-                self.note(f"Not sent: {reason} · your text is still here, press Enter to retry", "error", sticky=True)
-                self._keep_typed_ahead()
+            out, self.sending = self.sending, None
+            if out is None:                 # a send nobody is waiting for (it was dropped): nothing to show
                 continue
-            self.draft, self.cursor, self.history_pos, self.stash, self.chips = "", 0, None, "", {}
-            self.stash_chips, self.images = {}, []
-            self.saved_state = self._draft_state()  # the send cleared the saved draft; your place in the chat stays
+            if error:
+                self._send_failed(out, error)
+                continue
             self.notes = [n for n in self.notes if n[1] != "error"]
+            if isinstance(result, dict) and out.get("id") is None:
+                out["id"] = result.get("id")
             try:
                 if not self._take_receipt(result):
                     self.refresh_data()     # a gap before it, or no usable receipt: the normal read fills it
             except (ValueError, OSError) as error:
                 self.note(f"Sent · the screen couldn't refresh yet: {error}", "error", sticky=True)
-            self._replay_typed_ahead()
+            self._settle_outgoing()
         return changed
 
     def _take_receipt(self, receipt):
@@ -759,31 +780,97 @@ class Screen(Renderer, Composer):
         if not isinstance(number, int) or not (self.loaded or not self.background_reads):
             return False                    # the first read is still coming and will include it
         if number <= self.last_id:
+            self._landed(receipt)           # the watcher had it first: it is the outgoing one, if it is yours
             return True
         if number != self.last_id + 1:
             return False
         self._apply_new([dict(receipt)], False)
         return True
 
-    def _keep_typed_ahead(self):
-        """After a failed send, what was typed meanwhile joins the draft as text, an Enter as a new line, so
-        nothing sends by itself: retrying is a deliberate Enter (Codex, #1431)."""
-        ahead, self.typed_ahead = self.typed_ahead, []
-        text = "".join("\n" if key in ("\r", "\n") else key for key in ahead
-                       if key in ("\r", "\n") or key.isprintable())
-        if text.strip():
-            self.draft = self.draft.rstrip("\n") + "\n" + text.lstrip("\n")
-            self.cursor = len(self.draft)
+    def show_outgoing(self, out):
+        """Put your message at the foot of the chat as it will be (dimmed, saying `sending…`), or as a failed one,
+        keeping your place if you are reading further up."""
+        anchor = self._view_anchor() if self.scroll and self.view is None else None
+        self.outgoing = out
+        if anchor is not None:
+            self._restore_anchor(anchor)
 
-    def _replay_typed_ahead(self):
-        """The keys pressed during the send, now that the draft is free; an Enter among them sends again and
-        the rest waits for that send in turn."""
-        ahead, self.typed_ahead = self.typed_ahead, []
-        for index, key in enumerate(ahead):
-            if self.sending:
-                self.typed_ahead = ahead[index:] + self.typed_ahead
-                return
-            self.key(key)
+    def drop_outgoing(self):
+        self.show_outgoing(None)
+
+    def _settle_outgoing(self):
+        """The outgoing row goes once its record is on screen (the watcher's delivery or the receipt put it there)
+        and its send has finished."""
+        out = self.outgoing
+        if out is None or self.sending is out or out.get("failed"):
+            return
+        if out.get("landed") or (out.get("id") is not None and out["id"] <= self.last_id):
+            self.outgoing = None            # already hidden or about to be replaced by the real row: no layout change
+
+    def _landed(self, message):
+        """A record just shown is the outgoing message, wherever it came from: the receipt's id, or (when the
+        watcher came first) the same words from you, newer than anything seen when you pressed Enter."""
+        out = self.outgoing
+        if out is None or out.get("landed") or out.get("failed"):
+            return
+        if message["id"] == out.get("id") or (
+                out.get("id") is None and message["id"] > out["after"] and message["kind"] == "msg"
+                and message["sender"] == store.USER and message["text"] == out["text"]
+                and message.get("attachments", []) == out["images"]):
+            out["landed"] = True
+
+    def _send_failed(self, out, error):
+        reason = error.strerror.lower() if isinstance(error, OSError) and error.strerror else str(error)
+        if isinstance(error, ui_state.IntentNotSaved):
+            out["unsaved"], out["tried"] = True, time.monotonic()   # nothing on disk keeps it: written again, alone
+        if self.draft or self.images:       # new text in the box: the failed message stays apart, as its own row
+            out["failed"] = reason
+            self.show_outgoing(out)
+            self._warn_unsaved(out, reason)
+            return
+        self.drop_outgoing()                # the box is empty: the text goes back in, to retry with Enter
+        self._restore(out["snap"])
+        self.note(f"Not sent: {reason} · your text is still here, press Enter to retry", "error", sticky=True)
+
+    def _warn_unsaved(self, out, reason):
+        if out.get("unsaved"):
+            self.note(f"Not saved to disk: {reason} · AGI keeps trying; ↑ in an empty box brings the message back",
+                      "error", sticky=True)
+
+    def intent_unsaved(self):
+        """The failed message whose file could not be written yet (it exists only in memory)."""
+        out = self.outgoing
+        return out if out is not None and out.get("failed") and out.get("unsaved") else None
+
+    def retry_intent(self, now=False):
+        """Write the failed message's file alone again, every few seconds (or at once on quit) until it lands."""
+        out = self.intent_unsaved()
+        if out is None or out.get("retrying") or not self.drafts or not self.writer:
+            return
+        if not now and time.monotonic() - out.get("tried", 0) < 2:
+            return
+        out["retrying"] = True
+        draft, cursor, chips, chip_count, images = out["snap"]
+        self.writer.submit("intent", functools.partial(self.drafts.keep_unsent, out["text"], attachments=images),
+                           draft, cursor, chips, chip_count)
+
+    def _restore(self, state):
+        """The failed message back in the (empty) box, saved as the draft with its request id."""
+        draft, cursor, chips, chip_count, images = state
+        self.draft, self.cursor, self.history_pos = draft, cursor, None
+        self.chips, self.chip_count, self.images = dict(chips), max(self.chip_count, chip_count), [dict(r) for r in images]
+        self.saved_state = self._draft_state()
+        if self.drafts and self.writer:
+            self.writer.submit("save", functools.partial(self.drafts.reclaim, attachments=state[4]), *state[:4])
+        elif self.drafts:
+            self.saved_state = None
+
+    def bring_back(self):
+        """↑ in an empty box: the message that did not go returns to it."""
+        out, self.outgoing = self.outgoing, None
+        self._restore(out["snap"])
+        self.notes = [n for n in self.notes if n[1] != "error"]
+        self.note("Back in the box · press Enter to retry")
 
     def capture_seen(self):
         """After an interaction at the live bottom, everything on screen counts as seen."""
@@ -809,12 +896,13 @@ class Screen(Renderer, Composer):
             threading.Thread(target=write, daemon=True).start()
 
     def writes_pending(self):
-        return bool(self.writer and (self.sending or self.writer.jobs.unfinished_tasks))
+        return bool(self.writer and (self.sending or self.writer.jobs.unfinished_tasks or self.intent_unsaved()))
 
     def queue_final_writes(self):
         """On a normal quit: queue the dirty draft and the read marker on the writer, then wait for them."""
         if not self.writer:
             return
+        self.retry_intent(now=True)
         self.save_draft(now=True)           # queues; a no-op when the draft is already saved
         if self.seen > self.marked:
             self.writer.submit("seen", ui_state.mark_read, self.seen)
@@ -867,13 +955,18 @@ class Screen(Renderer, Composer):
             self.apply_writes()
             self.writer = None
             dirty = bool(self.draft or self.images) and self._draft_state() != self.saved_state
-            if self.force_quit or not finished:
+            if self.force_quit or not finished or self.intent_unsaved():
                 # Forced or signal exit, or a stuck disk: no writes from here (they could block on the same
                 # disk) and no assumption that a journal landed. Print anything not known to be saved.
-                if self.sending or dirty or not finished or self.abandoned is not None:
-                    draft, _, chips, *_ = self.sending or self._draft_state()
-                    self.chips = chips      # print what the user typed and pasted, not chip labels
-                    self.unsaved = self.expand(draft)
+                if self.sending or dirty or not finished or self.abandoned is not None or self.intent_unsaved():
+                    # the message being sent (its text is as sent) and the box, behind it in the writer's queue
+                    parts = [self.sending["text"]] if self.sending else []
+                    if self.intent_unsaved():
+                        parts.append(self.outgoing["text"])     # a failed message no file keeps
+                    if (self.draft.strip() or self.images) and (self.sending or dirty or not finished
+                                                                or self.abandoned is not None or self.intent_unsaved()):
+                        parts.append(self.expand(self.draft))   # what the user typed and pasted, not chip labels
+                    self.unsaved = "\n\n".join(parts)
                 return
             if self.drafts:                 # everything was written by the writer; just release the lock
                 self.drafts.close()

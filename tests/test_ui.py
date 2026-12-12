@@ -3169,8 +3169,7 @@ class TaskTests(unittest.TestCase):
         # the user (#4357): "sending…" was a note that pushed the chat up a row; the jump hint sat at the
         # right and couldn't be clicked
         screen = self.screen()
-        screen.notes, screen.sending = [], ("draft", 0)
-        self.assertTrue(screen.busy())
+        screen.notes, screen.sending = [], {"text": "draft"}
         self.assertEqual(screen.notes, [])                         # no row added: the chat stays where it was
         screen.rail_shown, screen.left, screen.rows_top, screen.shown_rows = False, 0, 0, []
         screen.view, screen.scroll, screen.unseen = None, 12, {7: "codex", 8: "codex", 9: "codex"}
@@ -4342,7 +4341,8 @@ class ChatScreenTests(ScreenCase):
         screen = self.open(60, **env)
         screen.type("hello\r")
         self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
-        self.assertLeftOnTheRule(screen, "sending…")      # the user (#5509): status on the left, not the right
+        row = next(line for line in screen.term.text().splitlines() if "sending…" in line)
+        self.assertIn("❯ hello", row)       # 1a: the message itself, dimmed, says it is sending (no status on the rule)
         start = time.time()
         screen.type("\x1b[5~")              # the screen still scrolls while the send is stuck
         self.assertTrue(screen.until(lambda: "Esc to jump" in screen.term.text(), 3))
@@ -4397,7 +4397,8 @@ class ChatScreenTests(ScreenCase):
         self.assertNotIn("did you mean", screen.term.text())
 
     def test_a_failed_send_keeps_what_was_typed_meanwhile_without_sending_it(self):
-        # Codex (#1431): a queued Enter replayed into the failed draft would send old and new text at once
+        # Codex (#1431): an Enter pressed meanwhile must not send old and new text at once. With 1a the second Enter
+        # is refused while one saves, and the failed message stays apart from what was typed after it.
         env, gate, _ = self.journal_shim()
         screen = self.open(**env)
         screen.chat("say", "--from", "user", "first")
@@ -4410,13 +4411,12 @@ class ChatScreenTests(ScreenCase):
         screen.pump(0.3)
         log.chmod(0o444)
         os.remove(gate)
-        self.assertTrue(screen.until(lambda: "Not sent" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "not sent:" in screen.term.text()))
         log.chmod(0o644)
         screen.pump(0.5)
         self.assertEqual([m["text"] for m in screen.messages()], ["first"])      # nothing went by itself
-        self.assertIn("lost?", screen.term.text())
-        self.assertIn("line", screen.term.text())
-        self.assertNotIn("lost?next", screen.term.text())   # replayed, the Enter would have retried at once
+        self.assertIn("❯ lost?", screen.term.text())                             # the failed message, as a row
+        self.assertIn("❯ nextline", screen.term.text().splitlines()[-3])         # the new text, untouched in the box
 
     def test_a_paste_whose_end_never_comes_lets_go_after_a_pause(self):
         # the UI bug hunt (2026-11-18): without the end marker every later key, Ctrl+C too, joined the paste
@@ -4460,7 +4460,8 @@ class ChatScreenTests(ScreenCase):
         screen.pump(1.0)
         self.assertEqual([row for row in screen.term.text().splitlines() if "message" in row], shown)
 
-    def test_history_recall_waits_while_a_send_is_in_flight(self):
+    def test_the_box_takes_keys_while_a_send_is_in_flight(self):
+        # 1a replaces "the draft is frozen until it lands": the box is free the moment Enter is pressed
         env, gate, _ = self.journal_shim()
         screen = self.open(**env)
         screen.chat("say", "--from", "user", "an older message")
@@ -4468,12 +4469,14 @@ class ChatScreenTests(ScreenCase):
         Path(gate).touch()
         screen.type("new one\r")
         self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
-        screen.type("\x1bOA\t\x1b\x1b")      # ↑ recall, Tab, double Esc: none may change the draft now
+        self.assertIn("Message Claude and Codex", screen.term.text().splitlines()[-3])    # the box is empty
+        screen.type("abc def\x17")           # typed, then Ctrl+W: it edits like any draft
         screen.pump(0.5)
-        self.assertIn("❯ new one", screen.term.text().splitlines()[-3])
+        self.assertTrue(screen.term.text().splitlines()[-3].rstrip().endswith("❯ abc"))
         os.remove(gate)
         self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()][-1] == "new one"))
-        self.assertTrue(screen.until(lambda: "Message Claude and Codex" in screen.term.text().splitlines()[-3]))
+        self.assertTrue(screen.until(lambda: "sending…" not in screen.term.text()))
+        self.assertTrue(screen.term.text().splitlines()[-3].rstrip().endswith("❯ abc"))
 
     def test_quitting_during_a_stuck_send_waits_then_exits(self):
         env, gate, _ = self.journal_shim()

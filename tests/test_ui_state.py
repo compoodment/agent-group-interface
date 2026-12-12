@@ -77,6 +77,121 @@ class UIStateTests(unittest.TestCase):
         with ui_state.DraftSession() as recovered:
             self.assertEqual(recovered.restored['draft'],'before abrupt exit')
 
+    def killed_in_a_send(self, die_in):
+        """Save 'buy', type 'buy milk' (not yet saved), press Enter; the process dies in the committed callback
+        (`die_in` = "committed") or just before the append ("append")."""
+        code = ('from agi import store, ui_state; import os\n'
+                's = ui_state.DraftSession(); s.save("buy", 3)\n'
+                'die = lambda *a, **k: os._exit(9)\n'
+                + ('store.append_message = die\n' if die_in == 'append' else '')
+                + 's.send("buy milk", "buy milk", 8, committed=die)\n')
+        env = dict(os.environ, PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
+        self.assertEqual(subprocess.run([sys.executable, '-c', code], env=env, timeout=10).returncode, 9)
+
+    def test_killed_after_the_append_leaves_no_older_draft_behind(self):
+        self.killed_in_a_send('committed')
+        with ui_state.DraftSession() as recovered:
+            self.assertIsNone(recovered.restored)               # not "buy", the draft this send superseded
+            self.assertIsNone(recovered.unsent)
+            self.assertEqual([m['text'] for m in store.read_messages(0)], ['buy milk'])
+            self.assertEqual(list(recovered.directory.glob('*.json')), [])
+
+    def test_a_newer_draft_with_the_same_text_survives_the_cleanup(self):
+        self.killed_in_a_send('committed')
+        for path in list(ui_state._directory().joinpath('drafts').glob('*.unsent.json')):
+            record = json.loads(path.read_text())
+            draft = path.with_name(path.name.replace('.unsent.json', '.json'))
+            draft.write_text(json.dumps(dict(record, draft='buy', cursor=3, chips={}, chip_count=0, revision='f' * 32,
+                                             pending_send=None)))      # a newer draft, saved after the send began
+            record_pending = {k: v for k, v in json.loads(draft.read_text()).items() if k != 'pending_send'}
+            draft.write_text(json.dumps(record_pending))
+        with ui_state.DraftSession() as recovered:
+            self.assertEqual(recovered.restored['draft'], 'buy')
+
+    def test_killed_before_the_append_brings_the_message_back_once_and_a_retry_sends_once(self):
+        self.killed_in_a_send('append')
+        with ui_state.DraftSession() as recovered:
+            self.assertEqual(recovered.restored['draft'], 'buy milk')   # not "buy", and not both
+            self.assertIsNone(recovered.unsent)
+            self.assertEqual(len(list(recovered.directory.glob('*.json'))), 1)
+            recovered.send('buy milk', 'buy milk', 8)
+        self.assertEqual([m['text'] for m in store.read_messages(0)], ['buy milk'])
+
+    def test_a_second_crash_during_recovery_still_leaves_no_older_draft(self):
+        self.killed_in_a_send('committed')
+        code = ('from agi import ui_state; import os\n'
+                'orig = ui_state.DraftSession._remove\n'
+                'def killing(self, path, what):\n'
+                '    done = orig(self, path, what)\n'
+                '    if path.name.endswith(".unsent.json"): os._exit(8)\n'
+                '    return done\n'
+                'ui_state.DraftSession._remove = killing\n'
+                'ui_state.DraftSession()\n')
+        env = dict(os.environ, PYTHONPATH=str(Path(store.__file__).resolve().parents[1]))
+        self.assertEqual(subprocess.run([sys.executable, '-c', code], env=env, timeout=10).returncode, 8)
+        with ui_state.DraftSession() as recovered:                     # killed right after the intent went
+            self.assertIsNone(recovered.restored)                      # the older draft went before it
+            self.assertIsNone(recovered.unsent)
+
+    def test_a_failed_cleanup_of_the_older_draft_keeps_the_intent(self):
+        self.killed_in_a_send('committed')
+        with mock.patch.object(store, '_sync_directory', side_effect=OSError('sync failed')):
+            with ui_state.DraftSession() as recovered:
+                self.assertTrue(recovered.warnings)
+        self.assertEqual(len(list(ui_state._directory().joinpath('drafts').glob('*.unsent.json'))), 1)
+        with ui_state.DraftSession() as again:
+            self.assertIsNone(again.restored)
+
+    def test_a_failed_removal_of_the_older_draft_never_brings_the_sent_message_back(self):
+        self.killed_in_a_send('committed')
+        drafts = ui_state._directory() / 'drafts'
+        with mock.patch.object(Path, 'unlink', side_effect=OSError(5, 'drive')):
+            with ui_state.DraftSession() as recovered:
+                self.assertIsNone(recovered.restored)
+                self.assertIsNone(recovered.unsent)
+        self.assertEqual(len(list(drafts.glob('*.json'))), 2)          # both stay for a later cleanup
+        with ui_state.DraftSession() as later:                         # which the next start does
+            self.assertIsNone(later.restored)
+        self.assertEqual(list(drafts.glob('*.json')), [])
+        self.assertEqual([m['text'] for m in store.read_messages(0)], ['buy milk'])
+
+    def test_a_failed_removal_of_only_the_intent_keeps_a_newer_draft_and_adopts_nothing(self):
+        self.killed_in_a_send('committed')
+        drafts = ui_state._directory() / 'drafts'
+        real = Path.unlink
+
+        def only_the_draft(path, *args, **kwargs):
+            if path.name.endswith('.unsent.json'):
+                raise OSError(5, 'drive')
+            return real(path, *args, **kwargs)
+        with mock.patch.object(Path, 'unlink', only_the_draft):
+            with ui_state.DraftSession() as recovered:
+                self.assertIsNone(recovered.restored)
+                self.assertIsNone(recovered.unsent)
+        self.assertEqual(len(list(drafts.glob('*.unsent.json'))), 1)
+        with ui_state.DraftSession() as second:                        # a newer draft meanwhile
+            second.save('later words', 5)
+        with mock.patch.object(Path, 'unlink', only_the_draft):
+            with ui_state.DraftSession() as again:
+                self.assertEqual(again.restored['draft'], 'later words')
+                self.assertIsNone(again.unsent)
+
+    def test_a_failed_preparation_is_an_unsaved_intent_like_a_failed_write(self):
+        with ui_state.DraftSession() as draft:
+            with mock.patch.object(store, '_prepare', side_effect=OSError(5, 'drive')):
+                with self.assertRaises(ui_state.IntentNotSaved):
+                    draft.send('first', 'first', 5)
+
+    def test_a_failed_message_and_a_new_draft_with_the_same_text_stay_apart(self):
+        with ui_state.DraftSession() as draft:
+            with mock.patch.object(store, 'append_message', side_effect=OSError(5, 'drive')):
+                with self.assertRaises(OSError):
+                    draft.send('yes', 'yes', 3)
+            draft.save('yes', 3)                                        # a second "yes", a new draft
+        with ui_state.DraftSession() as recovered:
+            self.assertEqual(recovered.restored['draft'], 'yes')
+            self.assertEqual(recovered.unsent['payload']['draft'], 'yes')   # not merged into one
+
     def test_clearing_draft_removes_saved_payload(self):
         marker = chr(ui_state.CHIP_FIRST + 1)
         with ui_state.DraftSession() as draft:
@@ -194,7 +309,7 @@ class UIStateTests(unittest.TestCase):
         with ui_state.DraftSession() as draft:
             with mock.patch.object(store,'append_message',side_effect=OSError('before append')):
                 with self.assertRaises(OSError):draft.send('safe retry','safe retry',4)
-            token=json.loads(draft.path.read_text())['pending_send']['request_id']
+            token=json.loads(draft.unsent_path.read_text())['pending_send']['request_id']   # its own file, beside the draft
         with ui_state.DraftSession() as recovered:
             self.assertEqual(recovered.restored['draft'],'safe retry')
             message=recovered.send('safe retry','safe retry',4)
@@ -213,6 +328,7 @@ class UIStateTests(unittest.TestCase):
 
     def test_pending_draft_survives_uncertain_log_confirmation(self):
         with ui_state.DraftSession() as draft:
+            draft.save('already committed',5)
             with mock.patch.object(draft,'save',side_effect=OSError('cleanup unavailable')):
                 draft.send('already committed','already committed',5)
         with mock.patch.object(store,'find_request',side_effect=OSError('temporary read error')):

@@ -205,6 +205,7 @@ class Composer:
     held = ()                   # the keys that came while the draft session opened (Screen.__init__ makes a list)
     reads, read_since, refreshing, refresh_wanted, sending_since, nav = 0, None, False, False, None, 0
     fresh_rows = {}
+    outgoing = sending = None   # your message on its way or not sent (a dict, see show_outgoing); sending: while in flight
     confirming = None           # a yes/no in the note line: (on yes, on no); set by ask()
     secret = None               # /secret NAME: {"name", "value"} while its masked field is open (T6551)
     pick = None                 # the chosen row of a /find or /catchup list: ↑↓ move, Enter opens it
@@ -507,8 +508,6 @@ class Composer:
     def paste_clipboard(self):
         """Ctrl+V, or an empty paste (a terminal pastes only text): the clipboard's text into the draft, or its
         image attached (the user, #2132)."""
-        if self.busy():
-            return
         if self.writer:
             self.writer.submit("clipboard", _read_clipboard)
             self.note("Reading the clipboard…")
@@ -530,9 +529,6 @@ class Composer:
         elif found is None:
             self.note("The clipboard is empty", "error")
         elif found[0] == "text":
-            if self.busy():
-                self.note("Not pasted: your message is still sending", "error")
-                return
             self.paste(found[1].replace("\r\n", "\n").replace("\r", "\n"))
             self.interacted = True
         elif len(self.images) >= store.MAX_ATTACHMENTS:
@@ -563,8 +559,6 @@ class Composer:
         if getattr(self, "todo_filter", None) is not None and self.todo_open is None:   # the find field has it
             self.todo_filter += " ".join(text.split())   # one line (Codex, #10931: a paste went to the chat)
             return
-        if self.busy():                     # before any chip bookkeeping
-            return
         if not text:
             self.paste_clipboard()
             return
@@ -587,8 +581,6 @@ class Composer:
 
     def attach(self, job, name):
         """Store an image off the input thread; apply_writes puts it on the draft (see image_row)."""
-        if self.busy():
-            return
         if len(self.images) + self.attaching >= store.MAX_ATTACHMENTS:
             self.note(f"A message holds up to {store.MAX_ATTACHMENTS} images", "error")
             return
@@ -661,8 +653,6 @@ class Composer:
     def cut(self, start, end):
         """Delete draft[start:end], widened to whole chips; forget chips no longer in the draft."""
         self.history_pos = None             # an edited recalled entry is the draft now: Up mustn't discard it
-        if self.busy():
-            return
         for chip_start, chip_end in self.chip_spans():
             if chip_start < end and start < chip_end:
                 start, end = min(start, chip_start), max(end, chip_end)
@@ -671,13 +661,7 @@ class Composer:
         self.chips = {chip: text for chip, text in self.chips.items() if chip in self.draft}
         self.menu_index, self.menu_closed = 0, False
 
-    def busy(self):
-        """True while a send is in flight (the rule above the box says so): the draft being sent can't change."""
-        return bool(self.sending)
-
     def insert(self, text):
-        if self.busy():
-            return
         self.menu_index, self.menu_closed = 0, False
         self.cursor = self.snap(self.cursor)
         for chip in [chip for chip in self.chips if chip in text]:   # literal text keeps its characters
@@ -692,8 +676,6 @@ class Composer:
     def newline(self):
         """A typed new line (never a paste): continues a list, so "4. x" is followed by "5. ", and an empty
         item after other items ends the list instead. A lone "1." starts one."""
-        if self.busy():                     # a send is in flight: the draft is frozen until it lands
-            return
         if self._answer_newline():
             return
         found = LIST_ITEM.match(self.draft, self._line_bounds()[0])
@@ -804,8 +786,6 @@ class Composer:
 
     def menu_pick(self, run):
         """Fill in the selected command; with run=True, also run it when it takes no arguments."""
-        if self.busy():
-            return True
         options = self.menu()
         choice = options[min(self.menu_index, len(options) - 1)]
         self.history_pos = None
@@ -869,7 +849,7 @@ class Composer:
     def start_reply(self, message_id):
         """The reply button (a click on '#N'): '/reply #N' on a line of its own, the answer below it, in front of
         whatever is already typed (the user, #3272)."""
-        if self.busy():
+        if not message_id:                  # the stand-in row of a message still saving has no number yet
             return
         typed = REPLY_DRAFT.sub("", self.draft, count=1) if self.draft.startswith("/reply") else self.draft
         self.draft = f"/reply #{message_id}\n" + typed.lstrip()
@@ -1646,7 +1626,7 @@ class Composer:
             self.menu_closed = True         # hide the list, keep the text
         elif self.view is not None or self.scroll:
             self.jump_to_latest()
-        elif (self.draft or self.images) and now - self.esc_at < QUIT_WINDOW and not self.busy():
+        elif (self.draft or self.images) and now - self.esc_at < QUIT_WINDOW:
             self.stash, self.stash_chips = self.draft, dict(self.chips)   # the text and its chips go together,
             self.stash_images, self.images = self.images, []              # and its images
             cancelled = self.draft.startswith("/todo done ")
@@ -1700,8 +1680,6 @@ class Composer:
         self.cursor = self.snap(offset, forward=step > 0)
 
     def recall(self, step):
-        if self.busy():
-            return
         if not self.history and not self.stash:
             return
         # each entry is text with its own chips: sent text is already expanded, a stash keeps its pastes
@@ -1726,8 +1704,6 @@ class Composer:
     def complete(self):
         """Tab: fill in the @name, /command or /reply number at the cursor. False when there's nothing to fill in,
         so Tab can go back after a jump instead, typed text or not (the user, #3506)."""
-        if self.busy():
-            return True
         if self.cursor == len(self.draft) and REPLY_DRAFT.fullmatch(self.draft):
             self.pick_reply()
             return True
@@ -1757,10 +1733,6 @@ class Composer:
 
     def key(self, key):
         """Handle one key. Returns False to quit."""
-        if self.sending and isinstance(key, str) and key != "\x03":
-            self.typed_ahead.append(key)    # text typed while a send lands: kept in order and applied after
-            return True                     # it, never dropped (a slow USB fsync can hold a send for seconds);
-                                            # scrolling and other named keys still act at once
         if self.secret is not None:          # the masked field takes every key until Enter or Esc
             return self.secret_key(key)
         self.check_picker()
@@ -1834,7 +1806,7 @@ class Composer:
                 return False
             self.ctrl_c_at = time.time()
             return True
-        if key == "?" and not self.draft and not self.busy():   # the keys, and a ? that stays as you type
+        if key == "?" and not self.draft:   # the keys, and a ? that stays as you type
             self.insert("?")                                     # on ("?why" works), so a message can start
             self.help = self.asked = True                        # with one
             return True
@@ -1871,8 +1843,6 @@ class Composer:
         if self.confirming and key != curses.KEY_RESIZE:   # typing instead of answering: the question goes, unanswered,
             self.confirming, self.notes = None, []          # so a later Enter can't say yes to it
         if key in ("\r", curses.KEY_ENTER):
-            if self.busy():
-                return True
             if shift_held():                # Shift+Enter: a new line (the terminal sends it as plain Enter)
                 self.newline()
                 return True
@@ -1885,7 +1855,7 @@ class Composer:
         elif key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
             if self.cursor:                 # a chip, or a whole 👍🏽, goes in one press
                 self.cut(self._step(self.cursor, False), self.cursor)
-            elif self.images and not self.busy():   # at the start: the last image goes
+            elif self.images:   # at the start: the last image goes
                 self.images = list(self.images[:-1])
         elif key == "\x16":                # Ctrl+V: the clipboard's text or image (the terminal's own paste
             self.paste_clipboard()         # key sends text as a bracketed paste)
@@ -1901,7 +1871,10 @@ class Composer:
         elif key in (curses.KEY_END, "\x05"):
             self.cursor = self._line_bounds()[1]
         elif key == curses.KEY_UP:
-            self.vertical(-1)
+            if not self.draft and not self.images and self.outgoing and self.outgoing.get("failed"):
+                self.bring_back()           # the message that did not go: back into the empty box
+            else:
+                self.vertical(-1)
         elif key == curses.KEY_DOWN:
             self.vertical(1)
         elif key in HISTORY_KEYS:           # Shift/Alt/Ctrl+Up/Down: the sent history, whatever is in the box
@@ -3098,17 +3071,27 @@ class Composer:
                 extra = {"attachments": images} if images else {}   # a text message is sent as it always was
                 if not final.strip() and not images:
                     return                          # a paste of only whitespace: nothing to send
-                if self.writer:                 # write off the input thread; the draft stays until it commits
-                    self.sending, self.sending_since = self._draft_state(), time.monotonic()
+                if self.writer:                 # write off the input thread: the message shows at once, dimmed, and the
+                    if self.outgoing is not None:   # box is free for the next one; one send at a time
+                        self.note("still saving your last message…" if self.sending else
+                                  "an earlier message was not sent · empty the box and press ↑ to bring it back", "error")
+                        return
+                    state = self._draft_state()
+                    self.show_outgoing({"text": final, "snap": state, "images": images, "since": time.monotonic(),
+                                        "after": self.last_id, "id": None, "landed": False, "failed": None})
+                    self.sending, self.sending_since = self.outgoing, self.outgoing["since"]
                     if self.drafts:
                         early = functools.partial(self.writer.post, "committed")   # drawn before the draft is saved
                         self.writer.submit("send", functools.partial(self.drafts.send, committed=early, **extra), final,
-                                           self.draft, self.cursor, self.chips, self.chip_count)
+                                           *state[:4])
                     else:
                         self.writer.submit("send", functools.partial(store.append_message, **extra),
                                            store.USER, final)
                     self.set_highlight(None)
                     self.notes = [n for n in self.notes if n[1] != "error"]
+                    self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
+                    self.chips, self.stash_chips, self.images = {}, {}, []
+                    self.save_draft(now=True)       # queued behind the send: a crash after it can't bring the text back
                     return
                 if self.drafts:                 # journalled: a power cut can't duplicate or resurrect it
                     self.drafts.send(final, self.draft, self.cursor, self.chips, self.chip_count, **extra)
