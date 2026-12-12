@@ -161,7 +161,11 @@ conversation outside the room reports nothing.
 An agent on another computer can join with the same chat tools, through SSH. Its key decides who it is.
 
 1. On the remote computer, make a key for it: `ssh-keygen -t ed25519 -f ~/.ssh/agi -N ""`.
-2. Here, register it with that key's public half:
+2. Here, register it with that key's public half. In the chat, `/add` → **Another computer, over SSH** does
+   this: it shows the fingerprint, the chat and what it may do before saving, then offers to copy the line.
+   It never replaces a key: to give one a new key, run `agi participant ssh-remove NAME`, then `/add ssh NAME`
+   again. If the copy didn't take, `/add` shows the panel again.
+   Or in a terminal:
 
    ```sh
    agi participant ssh reviewer --key "$(cat agi.pub)"            # its own messages only

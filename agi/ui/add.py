@@ -3,7 +3,7 @@ import argparse
 import shlex
 import textwrap
 
-from agi import onboarding, store
+from agi import onboarding, ssh_participants, store
 
 
 class Parser(argparse.ArgumentParser):
@@ -13,6 +13,8 @@ class Parser(argparse.ArgumentParser):
 
 def open_add(screen, argument="", *, quiet=False):
     """Ignore a late discovery result if the person moved on to another command or started typing."""
+    if argument.split()[:1] == ["ssh"]:
+        return open_ssh(screen, argument)
     if not quiet and not argument and getattr(screen, "setup_result", None):
         result, screen.setup_result = screen.setup_result, None
         result()
@@ -55,6 +57,8 @@ def show_choices(screen, choices, logins, problem, *, first):
         screen.draft, screen.cursor = command, len(command)
         if command.endswith(" --session "):
             screen.note("Paste the ID from agy conversations list", sticky=True)
+        elif command == "/add ssh ":
+            screen.note("Type a name for it, then --key and the other computer's .pub line", sticky=True)
 
     for login in logins:
         actions[len(rows)] = (login, lambda item: confirm_sign_in(screen, item))
@@ -71,6 +75,8 @@ def show_choices(screen, choices, logins, problem, *, first):
         else:
             actions[len(rows)] = (f"/add {key} --executable ", edit)
         rows.append((f"{spec.label} · {item.state}", "panel"))
+    actions[len(rows)] = ("/add ssh ", edit)
+    rows.append(("Another computer, over SSH", "panel"))
     actions[len(rows)] = ("/add ", edit)
     rows.extend([("Use this file…", "panel"), ("/add PROVIDER --executable FILE", "dim"),
                  ("Add --workspace DIR, --name NAME or --session ID.", "dim")])
@@ -154,3 +160,65 @@ def choose_model(screen, models, rows):
     if current in screen.panel_state.choices():
         screen.panel_state.chosen = current
         screen.sync_panel()
+
+
+def open_ssh(screen, argument):
+    """/add ssh NAME --key KEY [--scope all] (T23531): preview what the key would be, then on Apply register it and
+    copy its authorized_keys line, which is too long to read off a panel. Nothing is saved before Apply."""
+    parser = Parser(prog="/add ssh", add_help=False, allow_abbrev=False)
+    parser.add_argument("name")
+    parser.add_argument("--key", nargs="+", required=True)
+    parser.add_argument("--scope", choices=tuple(ssh_participants.SCOPES), default="relay")
+    try:
+        args = parser.parse_args(shlex.split(argument)[1:])
+        key = " ".join(args.key)
+        taken = screen.off_thread(_taken, args.name)
+        if taken:                           # never a silent replacement (Codex, #24119, #24133)
+            raise ValueError(taken)
+        shown = screen.off_thread(ssh_participants.preview, args.name, key, args.scope)
+    except (ValueError, OSError) as error:
+        screen.setup_problem(f"{error}\nUse: /add ssh NAME --key ssh-ed25519 AAAA… (the other computer's .pub line)")
+        return
+
+    def finished(value):
+        if isinstance(value, Exception):
+            screen.setup_problem(f"Not added · {value}")
+            return
+        line = value["line"]
+        # copied on Enter, never promised: copy_text's own note says whether the clipboard took it, and a note
+        # replaces this panel, so the instructions come first (Codex, #24119)
+        rows = [(f"{value['agent']} is registered, waiting for its first connection. /add shows this again.", "panel"),
+                (f"Key {value['fingerprint']}: check it matches ssh-keygen -lf on the other computer.", "dim"),
+                ("Then point that computer's agent at: ssh -T -i KEY you@this-computer", "dim"),
+                ("Add the line below to ~/.ssh/authorized_keys on this computer:", "panel"),
+                (line, "dim"),
+                ("Copy the line · the note after it says whether your clipboard took it", "panel")]
+        def copy(item):                     # copy_text's note replaces this panel; /add brings it back for another try
+            screen.setup_result = lambda: screen.show_read("add", "Added over SSH", rows, {5: ("copy", copy)})
+            screen.copy_text(line)
+        screen.show_read("add", "Added over SSH", rows, {5: ("copy", copy)})
+        screen.setup_result = lambda: screen.show_read("add", "Added over SSH", rows, {5: ("copy", copy)})
+
+    def save():
+        screen.note("Registering…", until_key=True)
+        screen.setup_background(lambda: ssh_participants.register(args.name, key, scope=args.scope, new_only=True),
+                                finished, applied=True)
+
+    screen.panel_state, screen.pick = None, None
+    screen.ask(f"Add {args.name} from another computer?\nKey {shown['fingerprint']}\nChat {shown['room']}\n"
+               f"It may use {shown['scope_words']}. No files or commands on this computer.", save, action="Add",
+               danger=True)
+
+
+def _taken(name):
+    """Why /add can't use this name, or None. A name already in the room is refused, except an SSH participant
+    whose key was removed (ssh-remove keeps its profile and history), which /add can give a new key (Codex, #24133)."""
+    profile = store.agent_profiles().get(name)
+    if profile is None:
+        return None
+    if profile["provider"] != "ssh":
+        return f"{name} is already a {profile['provider']} participant. Choose a new name."
+    if name in ssh_participants._read():
+        return (f"{name} already has a key. To give it a new one, run agi participant ssh-remove {name}, "
+                f"then /add ssh {name} again.")
+    return None

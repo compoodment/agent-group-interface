@@ -128,7 +128,7 @@ def preview(agent, key, scope="relay"):
                 room=str(store.DATA_DIR))
 
 
-def register(agent, key, *, scope="relay", label=None, colour="cyan"):
+def register(agent, key, *, scope="relay", label=None, colour="cyan", new_only=False):
     """Register NAME for this key: its profile (provider ssh), a fresh registration ID, state pending. Returns the
     authorized_keys line to add on this machine, with the fingerprint to check it against."""
     shown = preview(agent, key, scope)
@@ -140,6 +140,9 @@ def register(agent, key, *, scope="relay", label=None, colour="cyan"):
                  state="pending")
     with _lock():                           # the key's uniqueness decided and published under one lock (#24007)
         participants = _read()
+        if new_only and agent in participants:  # /add never replaces a registration (Codex, #24119)
+            raise ValueError(f"{agent} is already a participant on another computer. Choose a new name, or "
+                             f"remove it first with agi participant ssh-remove {agent}.")
         taken = {name for name, saved in participants.items() if saved["key"].split()[1] == blob and name != agent}
         if taken:
             raise ValueError(f"That key is already {', '.join(sorted(taken))}'s. Each remote participant needs its own.")

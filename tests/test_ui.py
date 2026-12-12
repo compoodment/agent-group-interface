@@ -2683,6 +2683,75 @@ class SetupTests(unittest.TestCase):
             self.assertIn("Check sign-in first", screen.notes[-1][0])
             participant.return_value.models.assert_called_once()
 
+    def test_add_over_ssh_previews_then_registers_and_copies_the_key_line(self):
+        # T23531.7: the /add path for another computer; nothing saved before Apply, the long line to the clipboard
+        from agi import ssh_participants
+        from agi.ui import add
+        from unittest.mock import patch
+        screen = self.screen()
+        add.show_choices(screen, [], [], None, first=False)
+        screen.panel_state.open_chosen()                          # the first row offered: another computer
+        self.assertEqual(screen.draft, "/add ssh ")
+        self.assertIn("--key", screen.notes[0][0])
+        screen.draft = ""
+        copied, registered = [], []
+        shown = dict(agent="far", fingerprint="SHA256:abc", scope="relay", scope_words="its own messages only",
+                     room="/data")
+        with patch.object(ssh_participants, "preview", lambda *a: shown), \
+                patch.object(ssh_participants, "register",
+                             lambda name, key, scope, new_only: registered.append((name, key, scope, new_only)) or
+                             dict(shown, line='restrict,command="x" ssh-ed25519 AAAA agi-far')), \
+                patch.object(type(screen), "copy_text", lambda self, text: copied.append(text) or True):
+            add.open_ssh(screen, "ssh far --key ssh-ed25519 AAAA comment")
+            self.assertTrue(screen.confirming)
+            asked = " ".join(note[0] for note in screen.notes)
+            self.assertIn("SHA256:abc", asked)
+            self.assertIn("its own messages only", asked)
+            self.assertEqual(registered, [])                      # nothing before Apply
+            screen.answer(True)
+            UpdateAndBackupTests.settle(self, screen)
+            self.assertEqual(registered, [("far", "ssh-ed25519 AAAA comment", "relay", True)])
+            shown = " ".join(note[0] for note in screen.notes)
+            self.assertIn("waiting for its first connection", shown)
+            self.assertNotIn("on your clipboard", shown)          # never promised (Codex, #24119)
+            self.assertEqual(copied, [])                          # copied on Enter, so the panel stays readable
+            self.assertEqual(screen.panel_state.chosen, "copy")
+            screen.panel_state.open_chosen()
+            screen.panel_state = None                             # the copy's note replaced the panel
+            add.open_add(screen)                                  # /add brings it back (Codex, #24133)
+            self.assertEqual(screen.panel_state.chosen, "copy")
+            screen.panel_state.open_chosen()
+        self.assertEqual(copied, ['restrict,command="x" ssh-ed25519 AAAA agi-far'] * 2)
+
+    def test_add_over_ssh_never_replaces_an_existing_name(self):
+        from agi import ssh_participants, store
+        from agi.ui import add
+        from unittest.mock import patch
+        screen = self.screen()
+        with patch.object(store, "agent_profiles", lambda: {"far": {"provider": "ssh"}, "codex": {"provider": "codex"}}), \
+                patch.object(ssh_participants, "_read", lambda: {"far": {}}), \
+                patch.object(ssh_participants, "register") as register:
+            add.open_ssh(screen, "ssh far --key ssh-ed25519 AAAA")
+            self.assertFalse(screen.confirming)
+            self.assertIn("ssh-remove far, then /add ssh far again", " ".join(note[0] for note in screen.notes))
+            add.open_ssh(screen, "ssh codex --key ssh-ed25519 AAAA")
+            self.assertIn("already a codex participant", " ".join(note[0] for note in screen.notes))
+        register.assert_not_called()
+        # Codex, #24133: after ssh-remove the profile stays, and /add can give it a new key
+        with patch.object(store, "agent_profiles", lambda: {"far": {"provider": "ssh"}}), \
+                patch.object(ssh_participants, "_read", lambda: {}), \
+                patch.object(ssh_participants, "preview", lambda *a: dict(fingerprint="SHA256:x", room="/d",
+                                                                          scope_words="its own messages only")):
+            add.open_ssh(screen, "ssh far --key ssh-ed25519 AAAA")
+        self.assertTrue(screen.confirming)
+
+    def test_add_over_ssh_explains_a_bad_key_and_saves_nothing(self):
+        from agi.ui import add
+        screen = self.screen()
+        add.open_ssh(screen, "ssh far --key not-a-key")
+        self.assertFalse(screen.confirming)
+        self.assertIn("ssh-ed25519", " ".join(note[0] for note in screen.notes))
+
     def test_model_picker_keeps_the_selected_id_and_saves_only_on_enter(self):
         from agi.ui.add import choose_model
         from unittest.mock import Mock

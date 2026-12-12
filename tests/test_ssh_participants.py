@@ -60,6 +60,11 @@ class SshParticipantTests(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(ValueError):
                 ssh_participants.parse_key(bad)
 
+    def test_new_only_refuses_an_existing_registration(self):
+        self.register()
+        with self.assertRaisesRegex(ValueError, "already a participant on another computer"):
+            ssh_participants.register("remote", KEY, new_only=True)
+
     def test_an_unsafe_install_path_prints_no_line(self):
         with mock.patch.dict(os.environ, AGI_SSH_LAUNCHER='/opt/agi" evil/bin/agi-mcp-ssh'), \
                 self.assertRaisesRegex(ValueError, "can't carry safely"):
