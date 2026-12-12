@@ -17,6 +17,7 @@ import re
 import shutil
 import select
 import stat
+import sqlite3
 import struct
 import tempfile
 import threading
@@ -27,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
+from agi.journal_index import InvalidIndex, Journal, Store
 from agi import png_attachment
 from agi import gate_reminders
 from agi import related_search
@@ -318,6 +320,24 @@ def delivery_message(message, *, compact=False):
             row.append(images)
         return row
     return dict(message, attachments=images) if images else message
+
+
+# Small journals already fit the in-process cache. Avoid a database open for every poll there.
+_INDEX_BYTES = 1024 * 1024
+_UNAVAILABLE = object()
+
+
+def _indexed(query):
+    """Run a read under the caller's journal lock. Keep all durable mutations outside this fallback."""
+    if (CHAT_DIR / _REMOVAL_INTENT).exists():
+        return _UNAVAILABLE
+    if sum(path.stat().st_size for path in CHAT_DIR.glob("*.jsonl")) < _INDEX_BYTES:
+        return _UNAVAILABLE
+    try:
+        with Store(DATA_DIR).indexed() as rows:
+            return query(rows)
+    except (InvalidIndex, sqlite3.Error, OSError, OverflowError, UnicodeError):
+        return _UNAVAILABLE
 
 
 def _records():
@@ -834,154 +854,160 @@ def _repair_tails():
 def _summary(messages):
     """Reuse derived state; fold only appended records when the prefix survives."""
     global _summary_cache
+    if isinstance(messages, Journal):
+        return messages.summary(_fold_summary)
     with _cache_lock:
         if _summary_cache is not None and _summary_cache[0] is messages:
             return _summary_cache[1]
         previous = _summary_cache
         incremental = (previous is not None and len(messages) >= len(previous[0])
                        and all(a is b for a, b in zip(messages, previous[0])))
-        if incremental:
-            old = previous[1]
-            result = dict(old, claims=dict(old["claims"]), tasks=dict(old["tasks"]), times=list(old["times"]),
-                          rate_notices=list(old["rate_notices"]), reminders=dict(old["reminders"]),
-                          reminded=set(old["reminded"]), todos=dict(old["todos"]), todo_checks=dict(old["todo_checks"]),
-                          task_helpers=dict(old["task_helpers"]), task_actions=dict(old["task_actions"]),
-                          next_todos=dict(old["next_todos"]), decisions=dict(old["decisions"]),
-                          todo_answers=dict(old["todo_answers"]), task_names=dict(old["task_names"]),
-                          todo_pauses=dict(old["todo_pauses"]), resumed_checks=dict(old["resumed_checks"]),
-                          resumed_triage=dict(old["resumed_triage"]))
-            tail = messages[len(previous[0]):]
-        else:
-            result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
-                      "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
-                      "todo_checks": {}, "task_helpers": {}, "task_actions": {}, "next_todos": {}, "decisions": {},
-                      "todo_answers": {}, "task_names": {}, "todo_pauses": {}, "resumed_checks": {}, "resumed_triage": {}}
-            tail = messages
-        now = time.time()
-        helpers = result["task_helpers"]
-        actions = result["task_actions"]
-        next_todos = result["next_todos"]
-        items = result["todos"]
-        todo_checks = result["todo_checks"]
-        todo_answers = result["todo_answers"]
-        resumed_checks = result["resumed_checks"]
-        for message in tail:
-            sender, kind, text = message["sender"], message["kind"], message["text"]
-            reminder = message.get("task_reminder")
-            if reminder is not None:
-                result["reminders"][reminder["id"]] = dict(reminder, event_id=message["id"],
-                                                              event_ts=message["ts"])
-            result["reminded"].update(message.get("task_reminder_ids", ()))
-            if "todo_event" in message:
-                prior_due = items.get(message["todo_event"]["id"], {}).get("due_at")
-                item = todo.apply_event(items, message)
-                todo_answers.pop(item["id"], None)
-                result["resumed_triage"].pop(item["id"], None)
-                if "item_move" in message["todo_event"]["changes"]:
-                    todo_answers.pop(message["todo_event"]["changes"]["item_move"]["to"], None)
-                if item["due_at"] is None or item["result"] is not None:
-                    todo_checks.pop(item["id"], None)
-                    resumed_checks.pop(item["id"], None)
-                elif item["due_at"] != prior_due:
-                    todo_checks[item["id"]] = item["revision"]
-                    resumed_checks.pop(item["id"], None)
-                for owner, choice in tuple(next_todos.items()):
-                    if choice == item["id"] and (owner != item["owner"] or item["result"] is not None):
-                        del next_todos[owner]
-                if item["result"] is not None:
-                    _finish_deferred_tasks(result, item, message)
-            if "todo_pause" in message:
-                _apply_todo_pause(result, message)
-            for check in _todo_check_entries(message):
-                item_id = check["id"]
-                schedule_revision = todo_checks.get(item_id)
-                if schedule_revision is None or check != todo.check_receipt(items[item_id], schedule_revision):
-                    raise ValueError(f"Invalid timed check for T{item_id}")
-                if "checks" in message["todo_check"] and resumed_checks.get(item_id) != schedule_revision:
-                    raise ValueError(f"Timed check for T{item_id} was not released from a hold")
-                del todo_checks[item_id]
-                resumed_checks.pop(item_id, None)
-            for target in message.get("todo_answer_targets", ()):
-                item = items.get(target["id"])
-                if (item is not None and item["revision"] == target["revision"]
-                        and todo.is_answer_to(item, message["reply_to"])
-                        and item["owner"] == target["owner"]):
-                    todo_answers[item["id"]] = dict(target, answer=message["id"])
-            if (cue := message.get("todo_answer")) is not None and todo_answers.get(cue["id"]) == cue:
-                del todo_answers[cue["id"]]
-            selection = message.get("todo_next")
-            if selection is not None:
-                if selection["todo_id"] is None:
-                    next_todos.pop(selection["owner"], None)
-                else:
-                    next_todos[selection["owner"]] = selection["todo_id"]
-            helper = message.get("task_helper")
-            if helper is not None:
-                role = (helper["task_id"], helper["agent"])
-                if helper["action"] == "join":
-                    helpers[role] = message
-                else:
-                    helpers.pop(role, None)
-            if "decision_prompt" in message:
-                result["decisions"][message["id"]] = dict(message["decision_prompt"], question_id=message["id"],
-                                                          selections={}, review_answer_id=None)
-            if kind == "msg" and sender == USER:
-                result["streak"], result["noticed"] = 0, False
-                question_id = message.get("reply_to") or _reply_id(text)
-                question = result["decisions"].get(question_id)
-                if question is not None and not message.get("removed"):
-                    body = _REPLY_PREFIX.sub("", text, count=1)
-                    result["decisions"][question_id] = decisions.apply_reply(question, body, message["id"])
-            elif kind == "msg" and sender != "system":
-                result["streak"] += 1
-                result["times"].append(_timestamp(message, now))
-            elif kind == "system" and sender == "system":
-                if text.startswith(_GUARD_NOTICE):
-                    result["noticed"] = True
-                elif text.startswith(_RATE_NOTICE):
-                    result["rate_notices"].append(_timestamp(message, 0))
-            if (revoked := message.get("task_revocation")) is not None:
-                key = f"task:{revoked['task_id']}"
-                prior = result["tasks"].get(key, {})
-                if (prior.get("id") != revoked["claim_id"]
-                        or result["claims"].get(key) != revoked["owner"]):
-                    raise ValueError(f"Task claim changed before release: {key}")
-                del result["claims"][key]
-                actions.pop(key, None)
-                result["tasks"][key] = dict(message, kind="release", text=key)
-            elif kind in ("claim", "release"):
-                claims, tasks = result["claims"], result["tasks"]
-                task = TASK_KEY.fullmatch(text) is not None
-                if message.get("doing_update"):
-                    if claims.get(text) == sender:
-                        actions[text] = message
-                    continue
-                if kind == "claim":
-                    if task and tasks.get(text, {}).get("done"):
-                        continue
-                    claims[text] = sender
-                elif claims.get(text) == sender:
-                    del claims[text]
-                else:
-                    continue
-                if task:
-                    tasks[text] = message
-                    if "task_name" in message:
-                        result["task_names"][text] = message["task_name"]
-                    if "doing" in message:
-                        actions[text] = message
-                    else:
-                        actions.pop(text, None)
-                    task_id = int(text[5:])
-                    _refresh_following_todos(result, task_id, message)
-                    if message.get("done"):
-                        _clear_task_helpers(helpers, task_id)
-                    elif kind == "claim":
-                        helpers.pop((task_id, sender), None)
-        result["times"].sort()
-        result["rate_notices"].sort()
+        result = (_fold_summary(previous[1], messages[len(previous[0]):]) if incremental
+                  else _fold_summary(None, messages))
         _summary_cache = (messages, result)
         return result
+
+
+def _fold_summary(old, tail):
+    """Apply the same events to a fresh journal, an in-memory prefix or a verified checkpoint."""
+    if old is not None:
+        result = dict(old, claims=dict(old["claims"]), tasks=dict(old["tasks"]), times=list(old["times"]),
+                      rate_notices=list(old["rate_notices"]), reminders=dict(old["reminders"]),
+                      reminded=set(old["reminded"]), todos=dict(old["todos"]), todo_checks=dict(old["todo_checks"]),
+                      task_helpers=dict(old["task_helpers"]), task_actions=dict(old["task_actions"]),
+                      next_todos=dict(old["next_todos"]), decisions=dict(old["decisions"]),
+                      todo_answers=dict(old["todo_answers"]), task_names=dict(old["task_names"]),
+                      todo_pauses=dict(old["todo_pauses"]), resumed_checks=dict(old["resumed_checks"]),
+                      resumed_triage=dict(old["resumed_triage"]))
+    else:
+        result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
+                  "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
+                  "todo_checks": {}, "task_helpers": {}, "task_actions": {}, "next_todos": {}, "decisions": {},
+                  "todo_answers": {}, "task_names": {}, "todo_pauses": {}, "resumed_checks": {}, "resumed_triage": {}}
+    now = time.time()
+    helpers = result["task_helpers"]
+    actions = result["task_actions"]
+    next_todos = result["next_todos"]
+    items = result["todos"]
+    todo_checks = result["todo_checks"]
+    todo_answers = result["todo_answers"]
+    resumed_checks = result["resumed_checks"]
+    for message in tail:
+        sender, kind, text = message["sender"], message["kind"], message["text"]
+        reminder = message.get("task_reminder")
+        if reminder is not None:
+            result["reminders"][reminder["id"]] = dict(reminder, event_id=message["id"],
+                                                          event_ts=message["ts"])
+        result["reminded"].update(message.get("task_reminder_ids", ()))
+        if "todo_event" in message:
+            prior_due = items.get(message["todo_event"]["id"], {}).get("due_at")
+            item = todo.apply_event(items, message)
+            todo_answers.pop(item["id"], None)
+            result["resumed_triage"].pop(item["id"], None)
+            if "item_move" in message["todo_event"]["changes"]:
+                todo_answers.pop(message["todo_event"]["changes"]["item_move"]["to"], None)
+            if item["due_at"] is None or item["result"] is not None:
+                todo_checks.pop(item["id"], None)
+                resumed_checks.pop(item["id"], None)
+            elif item["due_at"] != prior_due:
+                todo_checks[item["id"]] = item["revision"]
+                resumed_checks.pop(item["id"], None)
+            for owner, choice in tuple(next_todos.items()):
+                if choice == item["id"] and (owner != item["owner"] or item["result"] is not None):
+                    del next_todos[owner]
+            if item["result"] is not None:
+                _finish_deferred_tasks(result, item, message)
+        if "todo_pause" in message:
+            _apply_todo_pause(result, message)
+        for check in _todo_check_entries(message):
+            item_id = check["id"]
+            schedule_revision = todo_checks.get(item_id)
+            if schedule_revision is None or check != todo.check_receipt(items[item_id], schedule_revision):
+                raise ValueError(f"Invalid timed check for T{item_id}")
+            if "checks" in message["todo_check"] and resumed_checks.get(item_id) != schedule_revision:
+                raise ValueError(f"Timed check for T{item_id} was not released from a hold")
+            del todo_checks[item_id]
+            resumed_checks.pop(item_id, None)
+        for target in message.get("todo_answer_targets", ()):
+            item = items.get(target["id"])
+            if (item is not None and item["revision"] == target["revision"]
+                    and todo.is_answer_to(item, message["reply_to"])
+                    and item["owner"] == target["owner"]):
+                todo_answers[item["id"]] = dict(target, answer=message["id"])
+        if (cue := message.get("todo_answer")) is not None and todo_answers.get(cue["id"]) == cue:
+            del todo_answers[cue["id"]]
+        selection = message.get("todo_next")
+        if selection is not None:
+            if selection["todo_id"] is None:
+                next_todos.pop(selection["owner"], None)
+            else:
+                next_todos[selection["owner"]] = selection["todo_id"]
+        helper = message.get("task_helper")
+        if helper is not None:
+            role = (helper["task_id"], helper["agent"])
+            if helper["action"] == "join":
+                helpers[role] = message
+            else:
+                helpers.pop(role, None)
+        if "decision_prompt" in message:
+            result["decisions"][message["id"]] = dict(message["decision_prompt"], question_id=message["id"],
+                                                      selections={}, review_answer_id=None)
+        if kind == "msg" and sender == USER:
+            result["streak"], result["noticed"] = 0, False
+            question_id = message.get("reply_to") or _reply_id(text)
+            question = result["decisions"].get(question_id)
+            if question is not None and not message.get("removed"):
+                body = _REPLY_PREFIX.sub("", text, count=1)
+                result["decisions"][question_id] = decisions.apply_reply(question, body, message["id"])
+        elif kind == "msg" and sender != "system":
+            result["streak"] += 1
+            result["times"].append(_timestamp(message, now))
+        elif kind == "system" and sender == "system":
+            if text.startswith(_GUARD_NOTICE):
+                result["noticed"] = True
+            elif text.startswith(_RATE_NOTICE):
+                result["rate_notices"].append(_timestamp(message, 0))
+        if (revoked := message.get("task_revocation")) is not None:
+            key = f"task:{revoked['task_id']}"
+            prior = result["tasks"].get(key, {})
+            if (prior.get("id") != revoked["claim_id"]
+                    or result["claims"].get(key) != revoked["owner"]):
+                raise ValueError(f"Task claim changed before release: {key}")
+            del result["claims"][key]
+            actions.pop(key, None)
+            result["tasks"][key] = dict(message, kind="release", text=key)
+        elif kind in ("claim", "release"):
+            claims, tasks = result["claims"], result["tasks"]
+            task = TASK_KEY.fullmatch(text) is not None
+            if message.get("doing_update"):
+                if claims.get(text) == sender:
+                    actions[text] = message
+                continue
+            if kind == "claim":
+                if task and tasks.get(text, {}).get("done"):
+                    continue
+                claims[text] = sender
+            elif claims.get(text) == sender:
+                del claims[text]
+            else:
+                continue
+            if task:
+                tasks[text] = message
+                if "task_name" in message:
+                    result["task_names"][text] = message["task_name"]
+                if "doing" in message:
+                    actions[text] = message
+                else:
+                    actions.pop(text, None)
+                task_id = int(text[5:])
+                _refresh_following_todos(result, task_id, message)
+                if message.get("done"):
+                    _clear_task_helpers(helpers, task_id)
+                elif kind == "claim":
+                    helpers.pop((task_id, sender), None)
+    result["times"].sort()
+    result["rate_notices"].sort()
+    return result
 
 
 def _hold_matches(hold, item):
@@ -1139,11 +1165,18 @@ def _current_policy(now):
     return value
 
 
-def _guard_state(messages, now=None):
+def _latest(messages):
+    if isinstance(messages, Journal):
+        return messages.latest
+    return messages[-1]["id"] if messages else 0
+
+
+def _guard_state(messages, now=None, *, summary=None):
     now = time.time() if now is None else now
-    summary = _summary(messages)
+    if summary is None:
+        summary = _summary(messages)
     policy = _current_policy(now)
-    if policy['start_after_id'] > (messages[-1]['id'] if messages else 0):
+    if policy['start_after_id'] > _latest(messages):
         policy = _policy('wait')
     mode, limit, window, expires = (policy[k] for k in ('mode', 'limit', 'window_s', 'expires_at'))
     result = dict(mode=mode, blocked=False, used=0, limit=limit, message_limit=limit,
@@ -1292,12 +1325,12 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
                   check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, idle_triage=None, until_done=None,
-                  primary_answer=None, removal_of=None, task_name=None, todo_name=None, todo_pause=None):
+                  primary_answer=None, removal_of=None, task_name=None, todo_name=None, todo_pause=None, latest=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
-    last = messages[-1]["id"] if messages else 0
+    last = _latest(messages) if latest is None else latest
     now = datetime.now().astimezone()
     message = {"id": max(seq, last) + 1, "ts": now.isoformat(),
                "sender": sender, "kind": kind, "text": text}
@@ -1500,7 +1533,9 @@ def recover_message_removal():
 def find_request(request_id):
     _request_id(request_id)
     with _locked():
-        message = next((m for m in _records() if m.get("request_id") == request_id), None)
+        message = _indexed(lambda rows: rows.receipt(request_id))
+        if message is _UNAVAILABLE:
+            message = next((m for m in _records() if m.get("request_id") == request_id), None)
         if message is not None:
             _sync_committed_logs()
             return _copy_message(message)
@@ -1537,6 +1572,8 @@ def remove_message(message_id):
             for index, record in enumerate(rows):
                 if record["id"] == message_id:
                     try:
+                        # Never leave a second searchable copy of removed text.
+                        Store(DATA_DIR).discard()
                         with _atomic_output(CHAT_DIR / _REMOVAL_INTENT, _REMOVAL_TEMP) as out:
                             out.write((json.dumps(intent) + "\n").encode())
                         with _atomic_output(CHAT_DIR / _REMOVAL_GENERATION, _REMOVAL_TEMP) as out:
@@ -1620,6 +1657,8 @@ def _reply_id(text):
 
 
 def _record_at(records, msg_id):
+    if isinstance(records, Journal):
+        return records.get(msg_id)
     index = bisect_left(records, msg_id, key=lambda message: message["id"])
     if index < len(records) and records[index]["id"] == msg_id:
         return records[index]
@@ -1839,11 +1878,21 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         if sender not in SENDERS:
             raise ValueError(f"Unknown sender: {sender}")
         _repair_tails()
-        messages = _records()
+        # User sends never consume the agent rate limit. An ordinary non-reply only needs
+        # the high-water mark and an optional durable retry lookup, not the whole board.
+        plain = sender == USER and kind == "msg" and reply_to is None and _reply_id(text) is None
+        lookup = (_indexed(lambda rows: (rows.latest, rows.receipt(request_id) if request_id else None))
+                  if plain else _UNAVAILABLE)
+        if lookup is _UNAVAILABLE:
+            messages = _records()
+        else:
+            latest, existing = lookup
+            messages = None
         if seen_through is not None and seen_through > (messages[-1]["id"] if messages else 0):
             raise ValueError("Seen-through ID is beyond the latest message")
         if request_id is not None:
-            existing = next((m for m in messages if m.get("request_id") == request_id), None)
+            if messages is not None:
+                existing = next((m for m in messages if m.get("request_id") == request_id), None)
             if existing is not None:
                 if existing.get("removed") and (existing["sender"], existing["kind"]) == (sender, kind):
                     _sync_committed_logs()
@@ -1858,6 +1907,10 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 _sync_committed_logs()
                 receipt = _copy_message(existing)
                 return _with_receipt_hints(receipt, messages, seen_through) if with_hints else receipt
+        if messages is None:
+            for ref in images:
+                _check_attachment_file(ref)
+            return _write_record(sender, text, kind, (), request_id, attachments=images, latest=latest)
         if reply_to is not None:
             target = _record_at(messages, reply_to)
             if target is None or target["kind"] != "msg" or target.get("removed"):
@@ -2130,8 +2183,7 @@ def _task_rows(messages, summary):
     rows = []
     for key, event in summary["tasks"].items():
         msg_id = int(key[5:])
-        end = bisect_right(messages, msg_id, key=lambda message: message["id"])
-        source = messages[end-1] if end else None
+        source = _record_at(messages, msg_id)
         if source is None or source["id"] != msg_id or source["sender"] != USER or source["kind"] != "msg":
             continue
         state = "done" if event.get("done") else {"claim": "claimed", "release": "released"}[event["kind"]]
@@ -3328,6 +3380,9 @@ def read_messages(after_id=None, limit=None):
             rows = [message for message in tail if message["id"] > after_id]
             return rows if limit is None else rows[:limit]
     with _locked():
+        page = _indexed(lambda rows: list(rows.after(after_id, limit)))
+        if page is not _UNAVAILABLE:
+            return page
         records = _records()
         start = bisect_right(records, after_id, key=lambda message: message["id"])
         messages = records[start:] if limit is None else records[start:start + limit]
@@ -3337,8 +3392,8 @@ def read_messages(after_id=None, limit=None):
 def last_id():
     """Latest committed id; sequence metadata can lag the durable log."""
     with _locked():
-        messages = _records()
-        return messages[-1]["id"] if messages else 0
+        latest = _indexed(lambda rows: rows.latest)
+        return _latest(_records()) if latest is _UNAVAILABLE else latest
 
 
 def read_tail(limit=1000):
@@ -3608,14 +3663,18 @@ def window_status(previous_board=None):
     The caller can keep the read-only board and pass it back on the next read.
     Its revision follows the parsed record cache, including same-id removals.
     """
-    with _locked():
-        messages = _records()
-        latest = messages[-1]["id"] if messages else 0
+    def project(messages, revision):
+        summary = _summary(messages)
         board = previous_board
-        if board is None or board.revision is not _record_revision:
-            summary = _summary(messages)
-            board = WindowBoard(_record_revision, _task_rows(messages, summary), _todo_rows(summary, True))
-        return _guard_state(messages)[0], _claims(messages), latest, board
+        if board is None or board.revision != revision:
+            board = WindowBoard(revision, _task_rows(messages, summary), _todo_rows(summary, True))
+        return _guard_state(messages, summary=summary)[0], dict(summary["claims"]), _latest(messages), board
+
+    with _locked():
+        result = _indexed(lambda rows: project(rows, rows.revision))
+        if result is not _UNAVAILABLE:
+            return result
+        return project(_records(), _record_revision)
 
 
 def _agent(agent):
@@ -3649,8 +3708,9 @@ def set_ack(agent, msg_id):
     _integer(msg_id, "message id")
     with _locked(exclusive=True):
         _agent(agent)
-        messages = _records()
-        last = messages[-1]["id"] if messages else 0
+        last = _indexed(lambda rows: rows.latest)
+        if last is _UNAVAILABLE:
+            last = _latest(_records())
         if msg_id > last:
             raise ValueError(f"Cannot acknowledge {msg_id}; last message is {last}")
         cursor = _cursor(agent)

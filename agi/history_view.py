@@ -28,7 +28,15 @@ def find(query, *, before=None, limit=30):
     if before is not None:
         store._integer(before, "before")
 
+    def indexed(rows):
+        if sender is not None and sender not in store.SENDERS and not rows.has_sender(sender):
+            raise ValueError("Unknown sender. Use from: with a participant in this chat or system.")
+        return rows.find(query, sender, before, limit)
+
     with store._locked():
+        result = store._indexed(indexed)
+        if result is not store._UNAVAILABLE:
+            return result
         rows = store._records()
         if sender is not None and sender not in store.SENDERS and not any(row["sender"] == sender for row in rows):
             raise ValueError("Unknown sender. Use from: with a participant in this chat or system.")

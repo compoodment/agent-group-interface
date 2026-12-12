@@ -1,0 +1,235 @@
+"""Rebuildable per-conversation lookup tables over committed JSONL byte ranges."""
+
+from contextlib import closing, contextmanager, ExitStack
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+
+# Only disposable tables live here. A full rebuild also discards board checkpoints.
+VERSION = 1
+MAX_ID = (1 << 63) - 1
+
+
+class InvalidIndex(Exception):
+    pass
+
+
+class Store:
+    def __init__(self, data_dir):
+        self.root = Path(data_dir).absolute()
+        self.chat = self.root / "chat"
+        self.cache = self.root / ".index"
+        self.path = self.cache / "journal.sqlite"
+
+    def discard(self):
+        """Under the exclusive journal or index lock, with all SQLite handles closed."""
+        for suffix in ("-shm", "-wal", "-journal", ""):
+            self.path.with_name(self.path.name + suffix).unlink(missing_ok=True)
+
+    @contextmanager
+    def read(self):
+        """Hold this conversation's journal stable, including against a concurrent removal."""
+        from agi.store import _file_lock
+        with _file_lock(self.root / "lock", exclusive=False), self.indexed() as rows:
+            yield rows
+
+    @contextmanager
+    def indexed(self):
+        """Caller holds the journal lock. Serialize WAL writers, readers and checkpoints."""
+        from agi.store import _file_lock, _parse_record
+        self.cache.mkdir(mode=0o700, exist_ok=True)
+        with _file_lock(self.cache / "lock"):
+            for attempt in range(2):
+                with ExitStack() as stack:
+                    try:
+                        db = stack.enter_context(closing(sqlite3.connect(self.path, timeout=0)))
+                        db.execute("PRAGMA trusted_schema=OFF")
+                        db.execute("PRAGMA temp_store=MEMORY")
+                        db.execute("PRAGMA cache_size=-1024")
+                        if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                            raise InvalidIndex()
+                        db.execute("PRAGMA synchronous=NORMAL")
+                        rows = Journal(db, self.chat, _parse_record, stack)
+                        with db:
+                            rows.refresh()
+                    except (sqlite3.DatabaseError, InvalidIndex):
+                        if attempt:
+                            raise
+                    else:
+                        # Never catch an error from a caller here. In particular, never repeat a send.
+                        yield rows
+                        return
+                self.discard()
+
+
+class Journal:
+    def __init__(self, db, chat, parse, stack):
+        self.db = db
+        self.chat = chat
+        self.parse = parse
+        self.stack = stack
+        self.streams = {}
+        self.files = {}
+        self.latest = 0
+
+    def refresh(self):
+        version = self.db.execute("PRAGMA user_version").fetchone()[0]
+        if version != VERSION:
+            if version:
+                raise InvalidIndex()
+            self.db.executescript("""
+                CREATE TABLE file(day TEXT PRIMARY KEY, device INTEGER, inode INTEGER, size INTEGER,
+                    modified INTEGER, changed INTEGER, offset INTEGER, lines INTEGER);
+                CREATE TABLE record(id INTEGER PRIMARY KEY, day TEXT, offset INTEGER, request TEXT, sender TEXT,
+                    kind TEXT, folded BLOB);
+                CREATE UNIQUE INDEX receipt ON record(request) WHERE request IS NOT NULL;
+                CREATE TABLE meta(generation BLOB, last_id INTEGER, count INTEGER);
+                CREATE TABLE board(last_id INTEGER, payload BLOB, digest BLOB);
+            """)
+            self.db.execute(f"PRAGMA user_version={VERSION}")
+        try:
+            generation = (self.chat / ".message-removal-generation").read_bytes()
+        except FileNotFoundError:
+            generation = None
+        previous = self.db.execute("SELECT generation,last_id,count FROM meta").fetchone()
+        stamps = {}
+        for path in sorted(self.chat.glob("*.jsonl")):
+            stat = path.stat()
+            stamps[path.name] = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        prior = {day: tuple(values) for day, *values in self.db.execute("SELECT * FROM file")}
+        if previous:
+            if previous[0] != generation or not prior.keys() <= stamps.keys():
+                raise InvalidIndex()
+            for day, old in prior.items():
+                current = stamps[day]
+                if old[:5] != current and (current[:2] != old[:2] or current[2] <= old[2]):
+                    raise InvalidIndex()
+            self.latest, count = previous[1:]
+            if self.db.execute("SELECT coalesce(max(id),0) FROM record").fetchone()[0] != self.latest:
+                raise InvalidIndex()
+            if sum(old[6] for old in prior.values()) != count:
+                raise InvalidIndex()
+        else:
+            count = 0
+        self.files = stamps
+        self.revision = (generation, tuple(stamps.items()))
+        dirty = previous is None
+        for day, stamp in stamps.items():
+            old = prior.get(day)
+            if old and stamp == old[:5]:
+                continue
+            dirty = True
+            offset, lines = old[5:] if old else (0, 0)
+            with (self.chat / day).open("rb") as stream:
+                stream.seek(offset)
+                for line in stream:
+                    if not line.endswith(b"\n"):
+                        break
+                    lines += 1
+                    row = self.parse(line, f"{day}:{lines}")
+                    if previous and row["id"] <= previous[1]:
+                        raise InvalidIndex()
+                    self.latest = max(self.latest, row["id"])
+                    try:
+                        self.db.execute("INSERT INTO record VALUES (?,?,?,?,?,?,?)", (
+                            row["id"], day, offset, row.get("request_id"), row["sender"], row["kind"],
+                            row["text"].casefold().encode()))
+                    except sqlite3.IntegrityError as error:
+                        field = "request" if "record.request" in str(error) else "message"
+                        raise ValueError(f"Invalid log record at {day}: duplicate {field} id") from None
+                    offset += len(line)
+                    count += 1
+            self.db.execute("INSERT OR REPLACE INTO file VALUES (?,?,?,?,?,?,?,?)", (day, *stamp, offset, lines))
+        if dirty:
+            self.db.execute("DELETE FROM meta")
+            self.db.execute("INSERT INTO meta VALUES (?,?,?)", (generation, self.latest, count))
+
+    def _row(self, entry):
+        if entry is None:
+            return None
+        number, day, offset = entry
+        if day not in self.files or not 0 <= offset < self.files[day][2]:
+            raise InvalidIndex()
+        if day not in self.streams:
+            self.streams[day] = self.stack.enter_context((self.chat / day).open("rb"))
+        stream = self.streams[day]
+        stream.seek(offset)
+        line = stream.readline()
+        if not line.endswith(b"\n"):
+            raise InvalidIndex()
+        row = self.parse(line, day)
+        if row["id"] != number:
+            raise InvalidIndex()
+        return row
+
+    def get(self, number):
+        if number > MAX_ID:
+            return None
+        return self._row(self.db.execute("SELECT id,day,offset FROM record WHERE id=?", (number,)).fetchone())
+
+    def receipt(self, request):
+        row = self._row(self.db.execute("SELECT id,day,offset FROM record WHERE request=?", (request,)).fetchone())
+        if row is not None and row.get("request_id") != request:
+            raise InvalidIndex()
+        return row
+
+    def __reversed__(self):
+        return map(self._row, self.db.execute("SELECT id,day,offset FROM record ORDER BY id DESC"))
+
+    def after(self, number, limit=None):
+        rows = self.db.execute("SELECT id,day,offset FROM record WHERE id>? ORDER BY id LIMIT ?",
+                               (min(MAX_ID, number), -1 if limit is None else min(MAX_ID, limit)))
+        return map(self._row, rows)
+
+    def has_sender(self, sender):
+        return self.db.execute("SELECT 1 FROM record WHERE sender=? LIMIT 1", (sender,)).fetchone() is not None
+
+    def find(self, query, sender, before, limit):
+        last = self.latest if before is None else min(self.latest, before - 1)
+        rows = self.db.execute("""SELECT id,day,offset FROM record
+            WHERE id<=? AND kind IN ('msg','system') AND (? IS NULL OR sender=?)
+            AND instr(folded,?)>0 ORDER BY id DESC LIMIT ?""",
+            (last, sender, sender, query.casefold().encode(), min(MAX_ID, limit + 1)))
+        found = [self._row(entry) for entry in rows]
+        return dict(messages=found[:limit], more=len(found) > limit)
+
+    def summary(self, fold):
+        """A checkpoint can lag the index. Replay only its missing suffix in ID order."""
+        saved = self.db.execute("SELECT last_id,payload,digest FROM board").fetchone()
+        old, last = None, 0
+        if saved:
+            number, payload, digest = saved
+            if (type(number) is int and 0 <= number <= self.latest and isinstance(payload, bytes)
+                    and _digest(number, payload) == digest):
+                old, last = _decode(payload), number
+                if last == self.latest:
+                    return old
+        result = fold(old, self.after(last))
+        # Amortize the checkpoint over multiple sends. The log is always authoritative.
+        if old is None or self.latest - last >= 128:
+            payload = _encode(result)
+            with self.db:
+                self.db.execute("DELETE FROM board")
+                self.db.execute("INSERT INTO board VALUES (?,?,?)", (self.latest, payload, _digest(self.latest, payload)))
+        return result
+
+
+def _digest(number, payload):
+    h = hashlib.sha256(str(number).encode())
+    h.update(payload)
+    return h.digest()
+
+
+def _encode(summary):
+    packed = dict(summary, reminded=sorted(summary["reminded"]), task_helpers=list(summary["task_helpers"].items()))
+    return json.dumps(packed, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _decode(payload):
+    summary = json.loads(payload)
+    summary["reminded"] = set(summary["reminded"])
+    summary["task_helpers"] = {tuple(key): value for key, value in summary["task_helpers"]}
+    for name in ("todos", "todo_checks", "decisions", "todo_answers", "todo_pauses", "resumed_checks", "resumed_triage"):
+        summary[name] = {int(key): value for key, value in summary[name].items()}
+    return summary
