@@ -242,7 +242,9 @@ def request_test(agent):
 
 
 def test_status(agent):
-    """sent, confirmed (it acknowledged the marker), expired, cancelled (its key was replaced) or idle."""
+    """sent, confirmed (it acknowledged the marker in time), expired, cancelled (its key was replaced) or idle.
+    The first outcome is final and written once: a late ack never turns an expired test green, and confirmed_at
+    stays the moment it was first seen (Codex, #24133)."""
     try:
         test = json.loads(_test_path(agent).read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
@@ -250,8 +252,22 @@ def test_status(agent):
     entry = _read().get(agent)
     if entry is None or entry["registration"] != test.get("registration"):
         return dict(test, state="cancelled")
-    if store.get_ack(agent) >= test["through"]:
-        return dict(test, state="confirmed", confirmed_at=test.get("confirmed_at") or time.time())
-    if time.time() >= test["expires_at"]:
-        return dict(test, state="expired")
-    return dict(test, state="sent")
+    if test.get("state") in ("confirmed", "expired"):
+        return test
+    now = time.time()
+    if now < test["expires_at"] and store.get_ack(agent) >= test["through"]:
+        settled = dict(test, state="confirmed", confirmed_at=now)
+    elif now >= test["expires_at"]:
+        settled = dict(test, state="expired")
+    else:
+        return dict(test, state="sent")
+    with _lock():                           # settle once; another reader may have done it already
+        try:
+            saved = json.loads(_test_path(agent).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            saved = {}
+        if saved.get("state") in ("confirmed", "expired") and saved.get("through") == test["through"]:
+            return saved
+        if saved.get("through") == test["through"]:
+            store._atomic_json(_test_path(agent), settled)
+    return settled

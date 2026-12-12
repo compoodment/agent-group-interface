@@ -277,12 +277,13 @@ class OnboardingTests(unittest.TestCase):
             self.assertEqual(cli.main(["delivery-test", "reviewer"]), 1)
         self.assertIn("Join reviewer", error.getvalue())
 
-    def test_ssh_delivery_names_the_actual_limit(self):
+    def test_ssh_delivery_needs_a_registration_that_has_connected(self):
+        # T23531.8 replaced "unavailable for SSH": a test goes to an active registration only
         from agi import delivery_probe
         store.configure_agent("remote", "Remote", "blue", provider="ssh")
-        for operation in (delivery_probe.request, delivery_probe.status):
-            with self.assertRaisesRegex(ValueError, "unavailable for SSH"):
-                operation("remote")
+        with self.assertRaisesRegex(ValueError, "no SSH registration"):
+            delivery_probe.request("remote")
+        self.assertEqual(delivery_probe.status("remote"), {"state": "idle"})
 
     def test_task_errors_in_custom_only_room(self):
         from agi import todo

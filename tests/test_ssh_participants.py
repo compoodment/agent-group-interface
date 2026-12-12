@@ -206,10 +206,14 @@ class SshParticipantTests(unittest.TestCase):
         self.assertEqual(server.call("chat_read", {})["messages"][-1][0], marker["id"])   # it reaches the relay
         server.call("chat_ack", {"id": marker["id"]})
         self.assertEqual(delivery_probe.status("remote")["state"], "confirmed")
+        first = delivery_probe.status("remote")["confirmed_at"]
+        self.assertEqual(delivery_probe.status("remote")["confirmed_at"], first)   # recorded once (Codex, #24133)
         with mock.patch.object(ssh_participants.time, "time", return_value=time.time() + 700):
-            delivery_probe.request("remote")
-            self.assertEqual(delivery_probe.status("remote")["state"], "sent")
+            later = delivery_probe.request("remote")
+            self.assertEqual(later["state"], "sent")
         with mock.patch.object(ssh_participants.time, "time", return_value=time.time() + 2000):
+            self.assertEqual(delivery_probe.status("remote")["state"], "expired")
+            server.call("chat_ack", {"id": later["through"]})     # a late ack can't turn it green
             self.assertEqual(delivery_probe.status("remote")["state"], "expired")
         ssh_participants.remove("remote")
         self.register()                                            # a new key: the old test doesn't count

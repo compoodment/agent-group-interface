@@ -126,10 +126,11 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
             self.assertTrue(participants.has_delivery_test("claude"))
             self.assertTrue(participants.has_delivery_test("gemini"))
 
-    def test_remote_participant_has_no_local_test(self):
+    def test_remote_participant_is_tested_by_its_own_ack(self):
+        # T23531.8: offered for SSH participants too; confirmed by that computer's acknowledgment
         with registry({"remote": {"label": "Remote", "provider": "ssh", "colour": "blue"}}):
-            self.assertFalse(participants.has_delivery_test("remote"))
-            self.assertNotIn("/who test remote", [c.draft for c in plain_screen()._argument_menu("/who", "")])
+            self.assertTrue(participants.has_delivery_test("remote"))
+            self.assertIn("/who test remote", [c.draft for c in plain_screen()._argument_menu("/who", "")])
 
     def test_delivery_needs_confirmation_and_is_bound_to_the_selected_session(self):
         with registry(), mock.patch.object(composer.delivery_probe, "request") as request, \
