@@ -48,6 +48,7 @@ COMMAND_HELP = {            # the / menu: command -> (argument hint, what it doe
     "/unclaim": ("#N", "take an agent's claim off request N"),
     "/remove": ("#N", "remove message N for good: it stays as (removed)"),
     "/secret": ("NAME", "type a password or key into your login keyring, never into the chat"),
+    "/secrets": ("", "your saved password and key names: Enter replaces one, Delete removes it"),
     "/todo": ("[add what when | #N 30m | #N gate PROJECT SHA | #N off]",
               "to-dos, one of your own, or a check on a request"),
     "/gates": ("", "integration locks and waiting branches"),
@@ -1533,6 +1534,62 @@ class Composer:
         self.secret = {"name": words[0], "value": ""}
         self.notes = [("Type it: saved to your login keyring, never posted · Enter saves · Esc cancels", "key", None)]
         return True
+
+    def show_secrets(self, note=""):
+        """/secrets (T23745, the user's #23739): the saved names on the shared panel, read off the input thread; the
+        values are never read or shown. Enter replaces the chosen one in the masked field, Delete asks, then forgets."""
+        try:
+            names = self.off_thread(secrets.names)
+        except (ValueError, OSError) as error:
+            self.note(f"Keyring: {error}", "error")
+            return False
+        # the keyring can hold names AGI would never save ("a --forget", "two words"): shown, never acted on, so no
+        # name is ever read back as a command (Codex, #23930)
+        names = [name for name in names if isinstance(name, str)]
+        rows = [panel_state.Row(f"  {name}", "user", ("secret", name), self.secret_replace)
+                if self.SECRET_NAME.fullmatch(name) else
+                panel_state.Row(f"  {name} · not a name AGI saves; manage it in your keyring app", "dim")
+                for name in names]
+        if not rows:
+            rows = [panel_state.Row("  No saved secrets yet · /secret NAME adds one", "dim")]
+        panel = self.panel_state = panel_state.Panel("secrets", "Secrets", rows)
+        panel.choose_first()
+        panel.note = note
+        if any(row.item for row in rows):
+            panel.actions = [panel_state.Action("Esc closes", (), None, 0),
+                             panel_state.Action("Enter replaces", ("\r", curses.KEY_ENTER), self.secret_replace, 1),
+                             panel_state.Action("Delete removes", (curses.KEY_DC,), self.secret_forget, 1),
+                             panel_state.Action("/secret NAME adds", (), None, 3),
+                             panel_state.Action("↑↓ choose", (), None, 2)]
+        else:
+            panel.actions = [panel_state.Action("Esc closes", (), None, 0)]
+        self.sync_panel()
+        return True
+
+    def secret_replace(self, item):
+        """Enter on a saved name: the masked field for its new value, as /secret NAME opens it."""
+        if item and self.SECRET_NAME.fullmatch(item[1]):
+            self.panel_state = None         # the masked field opened directly, never through the command parser
+            self.secret = {"name": item[1], "value": ""}
+            self.notes = [("Type it: saved to your login keyring, never posted · Enter saves · Esc cancels", "key",
+                           None)]
+
+    def secret_forget(self, item):
+        """Delete on a saved name: asked first, Cancel focused, as every removal is."""
+        if not item or not self.SECRET_NAME.fullmatch(item[1]):
+            return
+        name = item[1]
+
+        def forget():
+            try:
+                self.off_thread(secrets.forget, name)
+            except (ValueError, OSError) as error:
+                self.show_secrets(f"Not removed: {error}")
+                return
+            self.show_secrets(f"Removed {name} from your keyring")
+        self.panel_state = None
+        self.ask(f"Remove {name} from your login keyring? Anything that reads it stops working until it is saved "
+                 "again.", forget, lambda: self.show_secrets(), action=f"Remove {name}", danger=True)
 
     def secret_key(self, key):
         if key == curses.KEY_MOUSE:         # ignored here, but its packet is taken, so it can't act after the field
@@ -3249,6 +3306,9 @@ class Composer:
                     self.note(f"There is no delivery test for {participants.label(argument[5:].strip())}", "error")
                     return
                 if not self.delivery_test(argument[5:].strip()):
+                    return
+            elif command == "/secrets":
+                if not self.show_secrets():
                     return
             elif command == "/who":
                 self.show_who()                     # ↑↓ choose, Enter changes a switch, c a colour, Esc closes

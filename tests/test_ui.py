@@ -1590,6 +1590,61 @@ class JoinLeaveTests(unittest.TestCase):
             self.run_command(screen, "/secret bad name")
             self.assertIn("Usage: /secret NAME", screen.notes[0][0])
 
+    def test_secrets_lists_names_only_replaces_on_enter_and_removes_after_asking(self):
+        # T23745, the user's #23739: a safer way to see and manage saved secrets, values never shown
+        import curses
+        from unittest import mock
+        from agi.ui import secrets
+        saved, read = {"github": "hunter2", "ollama": "sk-1234"}, []
+        screen = self.screen()
+        with mock.patch.object(secrets, "names", lambda: sorted(saved)), \
+                mock.patch.object(secrets, "store", lambda name, value: saved.__setitem__(name, value)), \
+                mock.patch.object(secrets, "forget", lambda name: saved.pop(name)):
+            self.run_command(screen, "/secrets")
+            text = " ".join(note[0] for note in screen.notes)
+            self.assertIn("github", text)
+            self.assertIn("ollama", text)
+            self.assertNotIn("hunter2", text)
+            self.assertNotIn("sk-1234", text)
+            self.assertEqual(screen.panel_state.chosen, ("secret", "github"))
+            screen.key(curses.KEY_DOWN)
+            self.assertEqual(screen.panel_state.chosen, ("secret", "ollama"))
+            screen.key("\r")                                       # Enter: the masked field for its new value
+            self.assertEqual(screen.secret, {"name": "ollama", "value": ""})
+            for ch in "sk-5678":
+                screen.key(ch)
+            screen.key("\r")
+            self.assertEqual(saved["ollama"], "sk-5678")
+            self.run_command(screen, "/secrets")
+            screen.key(curses.KEY_DC)                               # Delete asks first, Cancel focused
+            self.assertTrue(screen.confirming)
+            self.assertIn("Remove github", " ".join(note[0] for note in screen.notes))
+            screen.key("\r")                                       # Enter on Cancel: kept
+            self.assertIn("github", saved)
+            self.assertEqual(screen.panel_state.kind, "secrets")
+            screen.key(curses.KEY_DC)
+            screen.answer(True)
+            self.assertNotIn("github", saved)
+            self.assertEqual(screen.panel_state.kind, "secrets")
+            self.assertIn("Removed github", screen.panel_state.note)
+            saved.clear()
+            self.run_command(screen, "/secrets")
+            self.assertIn("No saved secrets yet", " ".join(note[0] for note in screen.notes))
+            # Codex, #23930: names AGI never saves, put there by another program, are listed but never acted on
+            saved.update({"example --forget": "x", "two words": "y"})
+            self.run_command(screen, "/secrets")
+            self.assertIn("not a name AGI saves", " ".join(note[0] for note in screen.notes))
+            self.assertIsNone(screen.panel_state.chosen)
+            for key in ("\r", curses.KEY_DC):
+                screen.key(key)
+                self.assertIsNone(screen.secret)
+                self.assertFalse(screen.confirming)
+            self.assertEqual(sorted(saved), ["example --forget", "two words"])
+            screen.secret_replace(("secret", "two words"))
+            screen.secret_forget(("secret", "example --forget"))
+            self.assertIsNone(screen.secret)
+            self.assertEqual(sorted(saved), ["example --forget", "two words"])
+
     def test_the_sidebar_says_left_apart_from_away_and_shows_a_waiting_session(self):
         import sys
         sys.path.insert(0, str(ROOT))

@@ -5,6 +5,7 @@
 ### Added
 
 - Say "Indexing the chat…" while a large chat is indexed for the first time.
+- See your saved secrets' names with `/secrets`, and replace or remove one there. Values are never shown.
 - Withdraw a question or link an answer from elsewhere without losing earlier choices.
 - Give separate Claude Code or Codex conversations their own names, inboxes and delivery settings.
 - Ask which participant a conversation is bound to with `agi participant resolve`, for hooks that run in every conversation.
