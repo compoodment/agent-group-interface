@@ -22,6 +22,11 @@ assert sys.argv[1:] == ["acp"]               # what OpenCode's acp command accep
 mode = os.environ.get("TEST_MODE", "")
 session = "saved session"
 
+def effort_options(model, level):
+    return [{"id":"model", "currentValue":model, "options":[{"value":"demo"}, {"value":"small"}]},
+            {"id":"vendor/depth", "type":"select", "category":"thought_level", "currentValue":level,
+             "options":[{"group":"levels", "options":[{"value":"low"}, {"value":"high" if model=="demo" else "mid"}]}]}]
+
 def write(**fields):
     print(json.dumps(dict(jsonrpc="2.0", **fields)), flush=True)
 
@@ -78,6 +83,8 @@ for line in sys.stdin:
                 continue
             write(method="session/update", params={"sessionId":"another" if mode=="wrong_session" else session,
                                                    "update":{"sessionUpdate":"agent_message_chunk"}})
+        if mode.startswith("effort"):
+            result["configOptions"] = effort_options("small", "low")
         if mode == "catalog":
             result["configOptions"] = [
                 {"id":"model","currentValue":"one","options":[
@@ -86,6 +93,14 @@ for line in sys.stdin:
                 {"id":"other","options":[{"value":"excluded"}]}]
     elif method == "session/set_config_option":
         result = {"configOptions":[{"id":"model","currentValue":"other" if mode=="model" else params["value"]}]}
+        if mode.startswith("effort"):
+            if params["configId"] == "model":
+                assert params["value"] == "demo"
+                result["configOptions"] = effort_options("demo", "low")
+            else:
+                assert params["configId"] == "vendor/depth" and params["value"] == "high"
+                result["configOptions"] = effort_options("small" if mode == "effort-model" else "demo",
+                                                        "low" if mode == "effort-refused" else "high")
     elif method == "session/prompt":
         assert params["sessionId"] == session
         assert params["prompt"] == [{"type":"text","text":"read as codex"}]
@@ -120,6 +135,26 @@ class ACPTests(unittest.TestCase):
     def turn(self, **kwargs):
         return on_demand.ADAPTERS["acp"].run_turn(
             self.work, "saved session", "read as codex", executable=str(self.command), model="demo", **kwargs)
+
+    def test_effort_uses_the_advertised_id_after_selecting_the_model(self):
+        store.append_message("user", "Read the fixture")
+        with patch.dict(os.environ, TEST_MODE="effort"):
+            self.turn(effort="high")
+        self.assertEqual((self.work / "calls").read_text().splitlines(),
+                         ["initialize", "session/load", "session/set_config_option",
+                          "session/set_config_option", "session/prompt"])
+
+    def test_effort_never_silently_downgrades_or_changes_model(self):
+        for mode, value, changes in (("catalog", "high", 1), ("effort", "mid", 1),
+                                     ("effort-refused", "high", 2), ("effort-model", "high", 2)):
+            with self.subTest(mode=mode), patch.dict(os.environ, TEST_MODE=mode):
+                calls = self.work / "calls"
+                calls.unlink(missing_ok=True)
+                with self.assertRaises(ProviderError) as error:
+                    self.turn(effort=value)
+                self.assertEqual(error.exception.kind, "effort_unavailable")
+                self.assertEqual(calls.read_text().splitlines(),
+                                 ["initialize", "session/load"] + changes * ["session/set_config_option"])
 
     def test_catalog_cannot_load_the_session_while_a_turn_owns_it(self):
         def competing_query(*args, **kwargs):
