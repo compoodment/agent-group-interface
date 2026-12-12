@@ -88,7 +88,20 @@ class BoardDataTests(StoreFixture):
             store.update_todo("reviewer", item["id"], item["revision"], title="Detached edit")
         with self.assertRaisesRegex(ValueError, "Unknown agent"):
             store.set_ack("reviewer", answer["id"])
+        with self.assertRaisesRegex(ValueError, "already has history"):
+            store.configure_agent("reviewer", "A different reviewer", "violet")
         self.assertEqual(store.last_id(), latest)
+
+    def test_removed_registration_reserves_an_id_that_only_owned_a_todo(self):
+        store.configure_agent("reviewer", "Reviewer", "violet")
+        request = self.user("Please check the fixture")
+        item = store.add_todo("codex", request["id"], "AGI", "Review", "reviewer", "Record the results")
+        store.update_todo("user", item["id"], item["revision"], owner="codex")
+        with store._locked(exclusive=True):
+            store._atomic_json(store.DATA_DIR / "participants.json", {})
+        with self.assertRaisesRegex(ValueError, "already has history"):
+            store.configure_agent("reviewer", "A different reviewer", "violet")
+        self.assertEqual(store.configure_agent("new-reviewer", "New reviewer", "violet")["label"], "New reviewer")
 
     def test_completed_task_drops_historical_helpers(self):
         store.configure_agent("reviewer", "Reviewer", "violet")

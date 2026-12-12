@@ -110,6 +110,22 @@ def agent_profiles():
     return {agent: dict(profile) for agent, profile in profiles.items()}
 
 
+def _recorded_agent(agent, record):
+    if agent in (record["sender"], record.get("handoff_to")):
+        return True
+    change = record.get("todo_event", {})
+    payload = change.get("changes", {})
+    if agent in (change.get("actor"), payload.get("owner"), payload.get("next_actor")):
+        return True
+    if any(agent in (event.get("owner"), event.get("recipient"), event.get("agent"))
+           for key in ("todo_next", "task_helper", "task_revocation", "idle_nudge", "idle_triage", "todo_answer")
+           if (event := record.get(key)) is not None):
+        return True
+    checks = _todo_check_entries(record)
+    return (any(agent in (receipt["owner"], receipt.get("recipient")) for receipt in checks)
+            or any(target["owner"] == agent for target in record.get("todo_answer_targets", ())))
+
+
 def configure_agent(agent, label, colour):
     """Register an on-demand identity or update a participant's display settings."""
     with _locked(exclusive=True):
@@ -119,9 +135,12 @@ def configure_agent(agent, label, colour):
         except FileNotFoundError:
             saved = {}
         provider = participant_registry.NATIVE.get(agent, {"provider": "on-demand"})["provider"]
-        saved = dict(saved, **{agent: dict(label=label, colour=colour, provider=provider)})
-        participant_registry.validate(saved)
-        _atomic_json(path, saved)
+        profiles = dict(saved, **{agent: dict(label=label, colour=colour, provider=provider)})
+        participant_registry.validate(profiles)
+        if agent not in AGENTS and ((CURSOR_DIR / f"{agent}.json").exists()
+                                    or any(_recorded_agent(agent, record) for record in _records())):
+            raise ValueError(f"{agent} already has history in this conversation. Choose a new participant ID.")
+        _atomic_json(path, profiles)
         _refresh_participants()
         return agent_profiles()[agent]
 
