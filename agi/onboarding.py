@@ -473,5 +473,5 @@ def _on_demand_setup(plan):
         elif session not in command_v1.list_sessions(workspace, executable=executable)["conversation_ids"]:
             raise ValueError("No matching saved session. Check the session ID.")
     state = participant.start(workspace, session, adapter=adapter, executable=executable, prepare_only=True)
-    models = on_demand.ModelChoices.from_state(plan.agent, state, opened["models"]) if adapter == "acp" else None
+    models = on_demand.ModelChoices.from_catalog(plan.agent, state, opened) if adapter == "acp" else None
     return f"Saved session {session}. Use /join {plan.agent} to start receiving messages. Replies may use your quota.", models

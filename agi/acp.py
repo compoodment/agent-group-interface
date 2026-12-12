@@ -37,22 +37,38 @@ def _error(method, error):
     return ProviderError("failed")
 
 
-def model_ids(result):
-    """Only IDs selectable by session/set_config_option, including grouped choices."""
-    def rows(data):
-        if isinstance(data, list):
-            yield from (row for row in data if isinstance(row, dict))
+def _rows(data):
+    if isinstance(data, list):
+        yield from (row for row in data if isinstance(row, dict))
 
-    models = {}
-    for option in rows(result.get("configOptions")):
-        if option.get("id") != "model":
+
+def _valid(value):
+    return isinstance(value, str) and value.strip() and len(value) <= 256 and value.isprintable()
+
+
+def _choices(option):
+    values = {}
+    for group in _rows(option.get("options")):
+        for entry in _rows(group.get("options", [group])):
+            if _valid(value := entry.get("value")):
+                values[value] = None
+    return tuple(values)
+
+
+def _option(result, category):
+    """ACP categories describe placement. Only the advertised ID addresses a control."""
+    rows = list(_rows(result.get("configOptions")))
+    for option in rows:
+        key = option.get("id")
+        if not _valid(key) or option.get("type", "select") != "select":
             continue
-        for group in rows(option.get("options")):
-            for entry in rows(group.get("options", [group])):
-                value = entry.get("value")
-                if isinstance(value, str) and value.strip() and len(value) <= 256 and value.isprintable():
-                    models[value] = None
-    return tuple(models)
+        if option.get("category", key) == category and sum(row.get("id") == key for row in rows) == 1:
+            return option
+    return {}
+
+
+def model_ids(result):
+    return _choices(_option(result, "model"))
 
 
 class Client:
@@ -130,17 +146,32 @@ class Client:
             result = self.request("session/load", sessionId=self.session, **params)
             if result.get("sessionId", self.session) != self.session:
                 raise ProviderError("wrong_session")
+        self.configuration = result
         return result
 
-    def prompt(self, text, model):
+    def select_model(self, model):
+        option = _option(self.configuration, "model")
+        key = option.get("id", "model")
+        result = self.request("session/set_config_option", sessionId=self.session, configId=key, value=model)
+        confirmed = _option(result, "model")
+        if confirmed.get("id") != key or confirmed.get("currentValue") != model:
+            raise ProviderError("model_unavailable")
+        self.configuration = result
+
+    def prompt(self, text, model, effort=None):
         if model is not None:
-            selected = self.request("session/set_config_option", sessionId=self.session,
-                                    configId="model", value=model)
-            options = selected.get("configOptions")
-            if not isinstance(options, list) or not any(
-                    isinstance(option, dict) and option.get("id") == "model" and option.get("currentValue") == model
-                    for option in options):
-                raise ProviderError("model_unavailable")
+            self.select_model(model)
+        if effort is not None:
+            option = _option(self.configuration, "thought_level")
+            if effort not in _choices(option):
+                raise ProviderError("effort_unavailable")
+            current = _option(self.configuration, "model").get("currentValue")
+            result = self.request("session/set_config_option", sessionId=self.session,
+                                  configId=option["id"], value=effort)
+            confirmed = _option(result, "thought_level")
+            if (confirmed.get("id") != option["id"] or confirmed.get("currentValue") != effort
+                    or _option(result, "model").get("currentValue") != current):
+                raise ProviderError("effort_unavailable")
         result = self.request("session/prompt", sessionId=self.session, prompt=[dict(type="text", text=text)])
         if result.get("sessionId", self.session) != self.session:
             raise ProviderError("wrong_session")
@@ -170,7 +201,7 @@ def _paths(call):
     return found
 
 
-def trial(workspace, executable, timeout, prompt, *, access=None, model=None):
+def trial(workspace, executable, timeout, prompt, *, access=None, model=None, effort=None):
     """One turn in a new session with no chat tools at all, for the access check: returns the provider's own tool
     events. Nothing is loaded or saved in any conversation of the room."""
     resolved = resolve_executable(executable)
@@ -180,7 +211,7 @@ def trial(workspace, executable, timeout, prompt, *, access=None, model=None):
         client = Client(io)
         client.tool_events = []
         client.open(str(Path(workspace).resolve(strict=True)), [], None)
-        client.prompt(prompt, model)
+        client.prompt(prompt, model, effort)
         return client.tool_events
 
 
@@ -195,7 +226,7 @@ def _session_lock(conversation, *, query):
         raise ValueError("Session in use. Try the model list again after the turn finishes.") from None
 
 
-def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=None, model=None, access=None):
+def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=None, model=None, effort=None, access=None):
     if store.agent_profiles().get(agent, {}).get("provider") != "on-demand":
         raise ValueError("ACP needs a registered on-demand participant")
     cwd = str(Path(workspace).resolve(strict=True))
@@ -211,10 +242,15 @@ def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=Non
         client = Client(io)
         opened = client.open(cwd, [server], conversation)
         if prompt is not None:
-            client.prompt(prompt, model)
+            client.prompt(prompt, model, effort)
         receipt = dict(conversation_id=client.session, status="SUCCESS")
         if prompt is None:
+            if model is not None:
+                client.select_model(model)
+                opened = client.configuration
             receipt["models"] = model_ids(opened)
+            receipt["current_model"] = _option(opened, "model").get("currentValue")
+            receipt["efforts"] = _choices(_option(opened, "thought_level"))
         return receipt
 
 
@@ -222,7 +258,7 @@ def new_session(workspace, agent, *, executable=None, timeout=60):
     return _run(workspace, agent, executable, timeout)
 
 
-def run_turn(workspace, conversation, prompt, *, executable, model=None, timeout=300, access=None, tools=()):
+def run_turn(workspace, conversation, prompt, *, executable, model=None, effort=None, timeout=300, access=None, tools=()):
     validate_settings(tools)
     return _run(workspace, os.environ.get("AGI_PARTICIPANT"), executable, timeout,
-                conversation=conversation_id(conversation), prompt=prompt, model=model, access=access)
+                conversation=conversation_id(conversation), prompt=prompt, model=model, effort=effort, access=access)

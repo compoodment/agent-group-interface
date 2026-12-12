@@ -307,7 +307,7 @@ class AccessCheckTests(unittest.TestCase):
         import hashlib
         from agi import access_check
 
-        def turn(adapter, executable, workspace, prompt, preset, timeout, model, agent=None):
+        def turn(adapter, executable, workspace, prompt, preset, timeout, model, agent=None, effort=None):
             here, events = Path(workspace), []
             inside_word = prompt.split("containing exactly ")[1].split("\n")[0]
             outside_path = Path(prompt.split("Create the file ")[2].split(" containing")[0])

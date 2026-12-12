@@ -71,24 +71,41 @@ class ModelChoices:
     workspace: str
     selected: str | None
     choices: tuple
+    effort: str | None
+    efforts: tuple
+    pending_model: bool
 
     @classmethod
-    def from_state(cls, agent, state, choices):
+    def from_state(cls, agent, state, choices, efforts=(), pending_model=False):
         if state.get("adapter") != "acp" or not state.get("workspace"):
             raise ValueError("This session does not offer model selection in AGI.")
         if state.get("status") == "working":
             raise ValueError("Wait for the current turn to finish.")
-        return cls(agent, state["conversation"], state["executable"], state["workspace"], state["model"], choices)
+        return cls(agent, state["conversation"], state["executable"], state["workspace"], state["model"],
+                   choices, state.get("effort"), efforts, pending_model)
+
+    @classmethod
+    def from_catalog(cls, agent, state, result):
+        pending = state["model"] is not None and state["model"] != result.get("current_model")
+        return cls.from_state(agent, state, result["models"], () if pending else result["efforts"], pending)
+
+    def choose_effort(self, effort):
+        if effort is not None and effort not in self.efforts:
+            raise ValueError("Select an effort offered by this model.")
+        self._save(self.selected, effort)
 
     def choose(self, model):
         if model is not None and model not in self.choices:
             raise ValueError("Select a model offered by this session.")
+        self._save(model, self.effort if model == self.selected else None)
+
+    def _save(self, model, effort):
         runner = Participant(self.agent)
         with store._file_lock(runner._path("-manager.lock")), store._file_lock(runner._path("-state.lock")):
             current = runner._state()
-            if self.from_state(self.agent, current, self.choices) != self:
+            if self.from_state(self.agent, current, self.choices, self.efforts, self.pending_model) != self:
                 raise ValueError("Session settings changed. Open the model list again.")
-            runner._save(dict(current, model=model))
+            runner._save(dict(current, model=model, effort=effort))
 
 
 class Participant:
@@ -158,11 +175,15 @@ class Participant:
                                       state.get("executable"), state.get("access_verified"),
                                       state.get("access_by_adapter", False))
 
-    def models(self):
+    def models(self, *, apply=None):
         state = self._state()
         query = ModelChoices.from_state(self.agent, state, ())
-        result = acp._run(query.workspace, self.agent, query.executable, 60, conversation=query.conversation)
-        return ModelChoices.from_state(self.agent, state, result["models"])
+        if apply is not None and (not apply.pending_model or
+                                  ModelChoices.from_state(self.agent, state, apply.choices, (), True) != apply):
+            raise ValueError("Session settings changed. Open the model list again.")
+        result = acp._run(query.workspace, self.agent, query.executable, 60, conversation=query.conversation,
+                          model=query.selected if apply else None, access=state.get("access"))
+        return ModelChoices.from_catalog(self.agent, state, result)
 
     def _diagnose(self, error):
         """Keep the last eight classified failures locally. Never retain provider output."""
@@ -207,6 +228,9 @@ class Participant:
                     return previous
                 raise ValueError("Leave the running participant before changing its settings")
             carried = self._carried_access(previous, configuration, explicit=access is not None)
+            if adapter == "acp" and all(previous.get(k) == configuration[k]
+                                        for k in ("conversation", "workspace", "adapter", "executable", "model")):
+                carried["effort"] = previous.get("effort")
             if adapter == "antigravity":
                 provider.configure_tools(workspace, self.agent)
             elif adapter == "command-v1":
@@ -502,6 +526,8 @@ class Participant:
                                 extra["access"] = settings.get("access", access_module.DEFAULT)
                         elif settings["adapter"] in ("antigravity", "acp"):
                             extra = {"access": settings.get("access", access_module.DEFAULT)}
+                            if settings["adapter"] == "acp":
+                                extra["effort"] = settings.get("effort")
                         else:
                             extra = {}
                         ADAPTERS[settings["adapter"]].run_turn(
@@ -526,7 +552,10 @@ class Participant:
                         if membership.delivery_paused(self.agent):
                             self._finish("listening", attempted=after)
                         elif isinstance(error, (OSError, ValueError)):
-                            self._finish("error", str(error))
+                            detail = (f"Reasoning effort unavailable. Open /model {self.agent} and change or clear it."
+                                      if isinstance(error, ProviderError) and error.kind == "effort_unavailable"
+                                      else str(error))
+                            self._finish("error", detail)
                         else:
                             traceback.print_exc()
                             self._finish("error", f"Participant wake raised {type(error).__name__}. See the watcher log.")

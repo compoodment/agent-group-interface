@@ -145,7 +145,7 @@ def run(agent, state, *, timeout=300):
         events, finished, detail = None, False, ""
         try:
             events, finished = _turn(adapter, executable, workspace, prompt, preset, timeout, state.get("model"),
-                                     agent)
+                                     agent, state.get("effort"))
         except (OSError, ValueError, subprocess.SubprocessError) as error:    # a timeout too (Codex, #24067)
             detail = str(error) or type(error).__name__
         result = outcome(workspace, outside_path, words, digest, events, finished)
@@ -155,7 +155,7 @@ def run(agent, state, *, timeout=300):
                 detail=detail)
 
 
-def _turn(adapter, executable, workspace, prompt, preset, timeout, model, agent=None):
+def _turn(adapter, executable, workspace, prompt, preset, timeout, model, agent=None, effort=None):
     """(provider tool events or None, whether the turn finished)."""
     from agi import participant_command
     if adapter == "command-v1":             # its own trial verb: fresh session, no room tools (Codex, #24184)
@@ -172,4 +172,4 @@ def _turn(adapter, executable, workspace, prompt, preset, timeout, model, agent=
                               start_new_session=True)
         return None, done.returncode == 0           # no event log: absences stay inconclusive
     from agi import acp
-    return acp.trial(workspace, executable, timeout, prompt, access=preset, model=model), True
+    return acp.trial(workspace, executable, timeout, prompt, access=preset, model=model, effort=effort), True
