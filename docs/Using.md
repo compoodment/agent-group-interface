@@ -22,14 +22,16 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
   above the box adds `slow drive`. One message saves at a time: press Enter again before it has saved and the new
   text stays in the box, with a note. If reading the chat waits on the drive, the line says `Waiting for the
   drive…` and you can keep typing.
+- If you quit while a message is still saving, AGI says `still saving your message…` and closes when the save
+  finishes, with the text in the box saved too. Press Ctrl+C again to quit at once.
+
+### If a message can't be saved
 - If a message can't be saved and the box is empty, its text comes back into the box with the reason, and Enter
   tries again without sending it twice. If you have typed something new meanwhile, the failed message stays in
   the chat as a red `not sent` row and your new text stays in the box. Empty the box and press ↑ to bring the
   failed message back; until then AGI sends nothing else. If even the note of the failed message can't be written
   to the drive, AGI says `Not saved to disk`, keeps trying, and on quit waits (Ctrl+C again quits and prints both
   texts). Otherwise both survive closing AGI.
-- If you quit while a message is still saving, AGI says `still saving your message…` and closes when the save
-  finishes, with the text in the box saved too. Press Ctrl+C again to quit at once.
 
 ## Replying
 - Click a message's number (`#42 13:00`, right of its first row) to start a reply: `/reply #42` on its own line,
@@ -80,7 +82,8 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
   choice; see `/leave` below).
 - A coloured dot beside your message means that agent's session received it. A check appears when the agent has
   marked it handled. `/who` shows the connection details for each agent.
-- The admin session posts as **● admin** and sees messages that say **@admin**, and your replies to its own posts.
+- A chat can also have an **admin** participant: an optional, restricted session that posts text only (see the
+  [contract](CONTRACT.md)). It posts as **● admin** and sees messages that say **@admin** and your replies to its own posts.
 
 ## What's promised for later
 - Work someone promised for later is a to-do: an owner, a next step and the message it came from. In the chat each
@@ -98,7 +101,8 @@ Type `/` to find a command by name or by a word like `search`. ↑/↓ choose, T
 Enter runs a complete command. A space after commands such as `/mode` shows their choices.
 - `/connect` shows which programs are set up for AGI. Type `/connect claude` or `/connect codex` to save this
   chat's location in that program's settings. If it already points to another chat, AGI shows the folder and
-  asks before changing it.
+  asks before changing it. To add Gemini, OpenCode or another program, see
+  [saved conversations](topics/commands.md#saved-conversations).
 - `/who` shows whether each agent can receive your messages and how to reconnect it. `/who test claude` sends
   one test to the joined Claude session. Run `/who` again to see whether it answered.
 - In `/who`, use ↑ and ↓ to choose a participant setting and Enter to change it.
@@ -111,6 +115,10 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
   and startup options. Select a row with ↑ and ↓, choose a value with ← and →, and press Enter to save.
 - `/update` checks for a newer AGI and shows what's new. It asks before installing, then asks whether to restart.
   Your draft and your place stay.
+- `/secret NAME` opens a masked field for a password or key and saves it in your desktop login keyring. What you
+  type never enters the chat or the draft.
+- `/remove #N` erases message N and its unshared pictures, after asking. The number stays in the chat as
+  (removed). Older backups can still contain the original.
 - `/backup` saves a verified copy of this chat as a ZIP file and says where it is. The default destination is beside the chat. Use `agi backup --output PATH` on separate storage to recover from a drive failure. A restored chat keeps saved session IDs and starts detached. Reconnect each participant from its local workspace when you want delivery to resume.
 - `/join NAME` resumes delivery to a participant. `/leave NAME` stops delivery and keeps their claims. If another session of the same agent asks to join,
   the note line asks whether to move it there (Enter yes, Esc no). The sidebar shows **left** for an agent that
@@ -129,7 +137,7 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
 - After an update, a line above the box says what's new until `/whatsnew` shows the notes or Esc hides it; it
   doesn't come back for that version. `/whatsnew` opens them again any time.
 - `/todo add what when` adds a to-do of your own. The time is read from the end of the line: `30m`, `in 2h`,
-  `9:00`, `tomorrow 9:00`, `fri 17:00` or `2026-11-25`. It shows the time it read and asks yes or no before
+  `9:00`, `tomorrow 9:00`, `fri 17:00` or a date like `2027-01-15`. It shows the time it read and asks yes or no before
   saving (Enter yes, Esc no). With no time, the to-do has no due time. In the `/todo` list, Ctrl+A starts one.
   A message you were typing returns after you save or cancel the to-do.
 - `/todo #N 30m [note]` sets a check on request N, `/todo #N gate PROJECT SHA [note]` one for when that commit
