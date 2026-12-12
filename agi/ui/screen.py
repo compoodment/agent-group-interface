@@ -14,6 +14,7 @@ from agi import gates, store, ui_state, updates
 from agi.ui import colours, composer, agents
 from agi.ui.colours import NAMED_COLOURS, colour_rgb, luminance, nearest_8, nearest_256   # noqa: F401 (re-exported)
 from agi.ui.composer import QUIT_WINDOW, Composer
+from agi.ui.who_panel import WhoPanel
 from agi.ui import panel_style, pixbuf, sound
 from agi.ui.desktop import Desktop
 from agi.ui.render import RAIL_WIDTH, Renderer
@@ -111,7 +112,7 @@ class Writer(threading.Thread):
         return not self.jobs.unfinished_tasks
 
 
-class Screen(Renderer, Composer):
+class Screen(Renderer, WhoPanel, Composer):
     image_note_shown = frozenset()   # which missing-GTK notes appeared this run: "attach", "clipboard"
     preview = None                   # (who, colour) a picker shows before it is saved
     look = None                      # the profiles and your colour the colour pairs were last defined from
