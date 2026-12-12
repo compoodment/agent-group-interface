@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 
+from agi import access as access_module
 from agi import acp, antigravity, command_v1, membership, participant_command, schedules, store
 from agi.provider_stdio import ProviderError
 
@@ -144,6 +145,18 @@ class Participant:
             return state.get("model") or "provider default"
         return None
 
+    def displayed_access(self):
+        """The /who line for its access preset, or None before it has a session (a read, never a write)."""
+        path = store.DATA_DIR / "bridge" / f"participant-{self.agent}.json"
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        if not state.get("adapter"):
+            return None
+        return access_module.describe(state.get("access", access_module.DEFAULT), state["adapter"],
+                                      state.get("executable"), state.get("access_verified"))
+
     def models(self):
         state = self._state()
         query = ModelChoices.from_state(self.agent, state, ())
@@ -164,7 +177,7 @@ class Participant:
             store._atomic_json(path, entries[-8:])
 
     def start(self, workspace, conversation, *, adapter, executable=None, model=None,
-              timeout=300, sandbox=None, tools=(), prepare_only=False):
+              timeout=300, access=None, tools=(), prepare_only=False):
         workspace = Path(workspace).resolve(strict=True)
         if not workspace.is_dir():
             raise ValueError("Give an existing participant workspace")
@@ -172,18 +185,18 @@ class Participant:
             raise ValueError("Choose a supported participant adapter")
         if type(timeout) is not int or not 1 <= timeout <= 3600:
             raise ValueError("Participant timeout must be between 1 and 3600 seconds")
-        if (sandbox is not None and type(sandbox) is not bool) or not isinstance(tools, (list, tuple)) or any(
+        if not isinstance(tools, (list, tuple)) or any(
                 not isinstance(tool, str) or not tool.strip() or not tool.isprintable() for tool in tools):
-            raise ValueError("Give valid participant sandbox and tool settings")
+            raise ValueError("Give valid participant tool settings")
+        access_preset = access_module.check(access_module.DEFAULT if access is None else access)
         provider = ADAPTERS[adapter]
         if adapter != "antigravity":
-            provider.validate_settings(sandbox, tools)
-        elif sandbox is None:
-            sandbox = True
+            provider.validate_settings(tools)
         executable = provider.resolve_executable(executable)
         conversation = provider.conversation_id(conversation)
         configuration = dict(conversation=conversation, workspace=str(workspace), adapter=adapter,
-                             executable=executable, model=model, timeout=timeout, sandbox=sandbox, tools=list(tools))
+                             executable=executable, model=model, timeout=timeout, access=access_preset,
+                             tools=list(tools))
         with store._file_lock(self._path("-manager.lock")):
             previous = self.status()
             if prepare_only and (previous["running"] or previous["enabled"] or previous["conversation"]):
@@ -217,6 +230,34 @@ class Participant:
             threading.Thread(target=process.wait, daemon=True).start()
             return self.status()
 
+    ACCESS_BASIS = ("conversation", "workspace", "adapter", "executable", "access")
+
+    def access_basis(self):
+        """What an Access choice is made about: shown with the choice and compared again when it is saved."""
+        state = self._state()
+        return {key: state.get(key, access_module.DEFAULT if key == "access" else None) for key in self.ACCESS_BASIS}
+
+    def set_access(self, preset, expected=None):
+        """The preset for this participant's next turn, never the running one (T23777): saved between turns under
+        the same locks a wake takes, refused while a turn runs, and refused when `expected` (what was on screen)
+        no longer matches, as another window may have replaced the session meanwhile (Codex, #24049). A change
+        clears an earlier verification."""
+        access_module.check(preset)
+        with store._file_lock(self._path("-manager.lock")), store._file_lock(self._path("-state.lock")):
+            state = self._state()
+            if not state.get("adapter"):
+                raise ValueError("Set this participant up first: it has no saved session.")
+            if state.get("status") == "working":
+                raise ValueError("Wait for the current turn to finish.")
+            if expected is not None and self.access_basis() != expected:
+                raise ValueError("Its session changed since you looked. Open Access again.")
+            state = {key: value for key, value in state.items() if key != "access_verified"} \
+                if state.get("access", access_module.DEFAULT) != preset else state
+            self._save(dict(state, access=preset))
+        return dict(access=preset, enforced=access_module.enforced(state["adapter"], state.get("executable")),
+                    describe=access_module.describe(preset, state["adapter"], state.get("executable"),
+                                                    state.get("access_verified")))
+
     def resume(self):
         state = self.status()
         if state["conversation"] is None:
@@ -225,7 +266,7 @@ class Participant:
             raise ValueError("Use agi participant start to reconnect this recovered binding from a local workspace.")
         return self.start(state["workspace"], state["conversation"], adapter=state["adapter"],
                           executable=state["executable"], model=state["model"], timeout=state["timeout"],
-                          sandbox=state["sandbox"], tools=state["tools"])
+                          access=state.get("access", access_module.DEFAULT), tools=state["tools"])
 
     def stop(self):
         with store._file_lock(self._path("-manager.lock")):
@@ -316,11 +357,16 @@ class Participant:
                         store.set_presence(self.agent, "working", ttl=settings["timeout"] + 35)
                         store.woke(self.agent, through, first_id=first, queued_at=time.time())
                     try:
-                        identity = {"agent": self.agent} if settings["adapter"] == "command-v1" else {}
+                        if settings["adapter"] == "command-v1":     # its adapter decides access (T23777.2)
+                            extra = {"agent": self.agent}
+                        elif settings["adapter"] in ("antigravity", "acp"):
+                            extra = {"access": settings.get("access", access_module.DEFAULT)}
+                        else:
+                            extra = {}
                         ADAPTERS[settings["adapter"]].run_turn(
                             settings["workspace"], conversation, turn_prompt(self.agent, after, through),
                             executable=settings["executable"], model=settings["model"], timeout=settings["timeout"],
-                            sandbox=settings["sandbox"], tools=settings["tools"], **identity,
+                            tools=settings["tools"], **extra,
                         )
                         if store.get_ack(self.agent) < through:
                             raise OSError(f"{self.agent} ended before acknowledging message #{through}")

@@ -47,7 +47,8 @@ Sign in through the provider in another terminal. Keep credentials out of
 chat. Review the program path, workspace, participant, tools and settings
 before applying. Claude Code and Codex registration can change which room
 the client connects to. AGI creates a short `AGENTS.md` only if absent.
-A terminal sandbox alone does not restrict every file edit.
+A terminal sandbox alone does not restrict every file edit. What each participant may do is its access
+preset (read-only, worktree or full); see [the commands](topics/commands.md).
 
 Use `--session ID` to attach an exact saved session. Antigravity and named
 Claude Code or Codex participants require one. OpenCode and command-v1 can

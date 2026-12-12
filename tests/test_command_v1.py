@@ -148,7 +148,7 @@ class CommandV1Tests(unittest.TestCase):
             command_v1.transport_check(self.workspace, executable=None)
         with self.assertRaisesRegex(ValueError, "registered on-demand participant"):
             command_v1.configure_tools(self.workspace, "other", executable=self.executable)
-        for settings in (dict(sandbox=False), dict(tools=["example"])):
+        for settings in (dict(tools=["example"]),):
             with self.subTest(settings=settings):
                 with self.assertRaisesRegex(ValueError, "manages its own sandbox and tools"):
                     self.turn(**settings)

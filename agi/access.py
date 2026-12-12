@@ -1,0 +1,79 @@
+"""What an on-demand participant may do on this machine (T23777; settled in #23768, the user's picks in #23782).
+
+Three presets, one per participant, saved in its runner state and applied from its next turn:
+
+    read-only   reads files; no edits, no terminal (the default)
+    worktree    edits inside its own workspace only; no terminal
+    full        the same reach as you: edits anywhere and a terminal
+
+Each adapter enforces them its own way, and a screen says plainly where AGI can't:
+
+    antigravity   --sandbox (terminal restrictions) for read-only and worktree, edits accepted for worktree; full runs
+                  without the sandbox and approves its own tool requests
+    acp/opencode  OpenCode's permissions, passed inline (OPENCODE_CONFIG_CONTENT) to its own private server
+                  (--standalone: the shared background service ignores them): edit, shell, web fetch and directories
+                  outside the workspace each allowed or denied. Any request it still sends is cancelled.
+    other ACP     the agent's own settings: AGI can't enforce a preset
+    command-v1    its adapter decides; not passed until that adapter says it supports presets
+
+What the screen shows is the preset *requested*. Whether the agent is really held to it is a separate fact, "verified",
+recorded only by a check that tries an edit inside and outside its workspace and a terminal command (T23777;
+Codex, #24046): a sandbox flag or a resolved configuration is a setting, not an outcome.
+
+Nothing here starts a process or changes a running turn. The 800 MiB memory scope (AGI_PROVIDER_MEMORY_MIB) applies
+whatever the preset, and full doesn't make a shell tamper-proof: it is your access, given to an agent.
+"""
+
+import json
+import os
+
+PRESETS = ("read-only", "worktree", "full")
+DEFAULT = "read-only"
+WORDS = {"read-only": "files: read · terminal: off",
+         "worktree": "files: its workspace · terminal: off",
+         "full": "files: all · terminal: on"}
+OPENCODE = {
+    "read-only": {"edit": "deny", "bash": "deny", "webfetch": "deny", "external_directory": "deny"},
+    "worktree": {"edit": "allow", "bash": "deny", "webfetch": "allow", "external_directory": "deny"},
+    "full": {"edit": "allow", "bash": "allow", "webfetch": "allow", "external_directory": "allow"},
+}
+
+
+def check(preset):
+    if preset not in PRESETS:
+        raise ValueError("Choose read-only, worktree or full.")
+    return preset
+
+
+def is_opencode(executable):
+    return bool(executable) and os.path.basename(str(executable)) == "opencode"
+
+
+def enforced(adapter, executable=None):
+    """Whether AGI applies the preset for this runner (else the screen says the agent's own settings decide)."""
+    return adapter == "antigravity" or (adapter == "acp" and is_opencode(executable))
+
+
+def antigravity_flags(preset):
+    """(sandbox, extra arguments) for agy."""
+    check(preset)
+    if preset == "full":
+        return False, ["--dangerously-skip-permissions"]
+    return True, (["--mode", "accept-edits"] if preset == "worktree" else ["--mode", "auto"])
+
+
+def acp_environment(preset, executable):
+    """The environment for an ACP provider process: OpenCode gets its permissions inline; others are unchanged."""
+    check(preset)
+    if not is_opencode(executable):
+        return None
+    return dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps({"permission": OPENCODE[preset]}))
+
+
+def describe(preset, adapter, executable=None, verified=None):
+    """One line for /who: the preset requested, and whether it was checked. `verified` is the preset a check last
+    confirmed, or None."""
+    if not enforced(adapter, executable):
+        return f"{preset} requested · not enforced: its own settings decide"
+    checked = "checked" if verified == check(preset) else "not checked yet"
+    return f"{preset} requested ({WORDS[preset]}) · {checked}"

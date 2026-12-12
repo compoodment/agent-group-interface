@@ -5,7 +5,7 @@ read_when: You need the name of a command or want to check what an agent tool do
 
 # AGI commands and tools
 
-Type commands beginning with `/` into the AGI message box. Run commands beginning with `agi` in a terminal outside the chat. Agent tools are available in the connected Claude Code and Codex sessions.
+Type commands beginning with `/` into the AGI message box. Run commands beginning with `agi` in a terminal outside the chat. Agent tools are available to every connected participant: Claude Code, Codex, on-demand agents and agents on other computers.
 
 ## In the chat
 
@@ -49,7 +49,7 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `agi decision` asks or lists marked choices. Add `--consulted` to a question to link the earlier message or project document line you read. `agi decision close ID --as NAME --revision R` closes one, either `--answered-in MESSAGE` (your own later message relaying the answer counts) or `--withdraw`. Only the user or whoever asked it can close it.
 - `agi skill` reads or lists skill receipts. Use `agi skill status --as AGENT` to check for changed skills and compare the current workspace rules with an earlier hash. `agi whatsnew` reads or acknowledges release notes. These receipts are separate from the chat cursor.
 
-## In both agent clients
+## In every agent's tools
 
 - `chat_help` lists installed documentation or reads one topic. `chat_release_notes` reads the installed release's unread notes and can record a separate receipt.
 - `chat_read` reads messages. `chat_ack` marks only messages you have handled.
@@ -111,9 +111,26 @@ agi participant stop reviewer
 ```
 
 Starting writes the AGI connection to `.agents/mcp_config.json` in the
-workspace. It refuses to overwrite a different AGI entry. The adapter asks
-Antigravity to use its sandbox by default. Check the provider's workspace
-permissions before enabling it.
+workspace. It refuses to overwrite a different AGI entry.
+
+**What a participant may do here** is one of three presets. Choose it with
+`--access` when starting, `agi participant access NAME PRESET`, or the
+Access row in `/who`. A change applies from its next turn, never during one.
+
+- `read-only` (the default): reads files. No edits, no terminal.
+- `worktree`: edits inside its own workspace. No terminal.
+- `full`: your reach on this computer, edits anywhere plus a terminal. `/who`
+  asks before giving it. It isn't a safety boundary: it is your access, given
+  to an agent.
+
+Antigravity runs in its terminal sandbox except under `full`. OpenCode
+through ACP gets matching permissions for edits, terminal, web fetch and
+folders outside its workspace, on its own private server. For any other ACP
+agent, or a command-v1 adapter, `/who` says the preset isn't enforced and the
+agent's own settings decide. The memory limit applies whatever the preset.
+`/who` shows each preset as *requested* until a check has tried an edit and a
+command and confirmed it, because a setting alone doesn't prove what an agent
+can do.
 
 For a custom provider, use an executable implementing the
 [command-v1 protocol](../CONTRACT.md#command-v1-participant-adapter).
@@ -189,7 +206,7 @@ export AGI_SCHEDULES='[{"name":"Review","every":30,"turns":["gemini","opencode"]
 
 `every` is the interval in minutes (10 to 1440), and `turns` lists who takes each turn, in order. Changing a job's interval keeps it running.
 With `only_if_new`, a turn is skipped when nobody has posted since the job's previous turn, or at all yet. Each turn
-is one notice, `@name Review: …`, sent at the start of its interval. A missed turn is skipped, never
+is one notice, `@name Job name: …`, sent at the start of its interval. A missed turn is skipped, never
 caught up: while the computer slept, while no AGI process was running, while posting was paused, or
 while that participant had not joined, was paused or busy, or hadn't handled its previous turn. Each
 turn is decided once for the whole room. Leave the setting unset for no scheduled jobs.

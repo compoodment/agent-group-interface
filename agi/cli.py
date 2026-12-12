@@ -371,6 +371,9 @@ def _parser():
     ssh.add_argument("--colour", default="cyan")
     ssh_remove = actions.add_parser("ssh-remove", help="Forget an SSH participant's key: its line stops working")
     ssh_remove.add_argument("agent")
+    access = actions.add_parser("access", help="Set what an on-demand participant may do here, from its next turn")
+    access.add_argument("agent", choices=store.AGENTS)
+    access.add_argument("preset", choices=("read-only", "worktree", "full"))
     which = actions.add_parser("resolve", help="Print the participant a native session is bound to, or null")
     which.add_argument("provider", choices=("claude", "codex"))
     which.add_argument("session", help="Exact session ID of the conversation")
@@ -388,8 +391,8 @@ def _parser():
     start.add_argument("--executable")
     start.add_argument("--model")
     start.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
-    start.add_argument("--sandbox", action=argparse.BooleanOptionalAction,
-                       help="Antigravity sandbox, enabled by default")
+    start.add_argument("--access", choices=("read-only", "worktree", "full"),
+                       help="What it may do here: read-only (default), worktree or full")
     start.add_argument("--allow-tool", action="append", default=[], metavar="RULE",
                        help="Allow a tool in the Antigravity adapter")
     for action in ("status", "stop", "retry"):
@@ -527,6 +530,8 @@ def main(argv=None):
                 from agi import ssh_participants
                 ssh_participants.remove(args.agent)
                 value = {"removed": args.agent, "note": "Delete its line from authorized_keys too."}
+            elif args.action == "access":
+                value = on_demand.Participant(args.agent).set_access(args.preset)
             elif args.action == "resolve":
                 from agi import membership
                 value = {"agent": membership.bound_agent(args.provider, args.session)}
@@ -540,7 +545,7 @@ def main(argv=None):
                 if args.action == "start":
                     value = participant.start(args.workspace, args.conversation, adapter=args.adapter,
                                               executable=args.executable, model=args.model, timeout=args.timeout,
-                                              sandbox=args.sandbox, tools=args.allow_tool)
+                                              access=args.access, tools=args.allow_tool)
                 else:
                     value = {"status": participant.status, "stop": participant.stop,
                              "retry": participant.retry}[args.action]()

@@ -25,8 +25,8 @@ def resolve_executable(executable):
         raise ProviderError("unavailable") from None
 
 
-def validate_settings(sandbox, tools):
-    if sandbox is not None or tools:
+def validate_settings(tools):
+    if tools:
         raise ValueError("The command-v1 adapter manages its own sandbox and tools. Omit AGI sandbox and tool settings.")
 
 
@@ -149,8 +149,8 @@ def list_sessions(workspace, *, executable, timeout=15):
     return result
 
 
-def run_turn(workspace, conversation, prompt, *, executable, agent, model=None, timeout=300, sandbox=None, tools=()):
-    validate_settings(sandbox, tools)
+def run_turn(workspace, conversation, prompt, *, executable, agent, model=None, timeout=300, tools=()):
+    validate_settings(tools)
     conversation = conversation_id(conversation)
     if not isinstance(prompt, str) or (model is not None and not isinstance(model, str)):
         raise ValueError("Give valid command-v1 prompt and model settings")

@@ -2094,14 +2094,15 @@ class Composer:
                 switches = membership.delivery_settings(agent)
             except (OSError, ValueError):
                 switches = {"all_user_messages": None, "delivery_paused": None}
-            model = None
+            model = access = None
             if participants.provider(agent) == "on-demand":
                 from agi.on_demand import Participant
                 try:
                     model = Participant(agent).displayed_model()
+                    access = Participant(agent).displayed_access()
                 except (ValueError, OSError):
                     pass
-            facts[agent] = {"model": model, "acked": store.get_ack(agent), "timing": timing, "connection": self.connection_row(agent),
+            facts[agent] = {"model": model, "access": access, "acked": store.get_ack(agent), "timing": timing, "connection": self.connection_row(agent),
                             "switches": switches}
         return facts
 
@@ -2135,6 +2136,8 @@ class Composer:
                 rows.append(panel_state.Row(*fact["connection"]))
             if fact.get("model"):
                 rows.append(panel_state.Row(f"  Model\t{fact['model']}", "dim", (agent, "model"), self.who_open))
+            if fact.get("access"):
+                rows.append(panel_state.Row(f"  Access\t{fact['access']}", "dim", (agent, "access"), self.who_open))
             settings = fact["switches"]
             everything = settings["all_user_messages"]
             paused = settings["delivery_paused"]
@@ -2204,10 +2207,53 @@ class Composer:
         if field == "model":
             from agi.ui.add import open_models
             open_models(self, agent)
+        elif field == "access":
+            self.choose_access(agent)
         elif field == "colour":
             self.open_picker(agent, "who")
         else:
             self.who_toggle(agent, field)
+
+    def choose_access(self, agent):
+        """/who → Access (T23777): the three presets; full is asked once in plain words, the others apply from the
+        next turn at once. Never during a turn: set_access refuses that."""
+        from agi import access
+        from agi.on_demand import Participant
+
+        try:
+            basis = self.off_thread(Participant(agent).access_basis)    # what this choice is about (#24049)
+        except (OSError, ValueError) as error:
+            self.note(f"Access: {error}", "error", sticky=True)
+            return
+
+        def apply(preset):
+            try:
+                result = self.off_thread(Participant(agent).set_access, preset, basis)
+            except (OSError, ValueError) as error:
+                self.note(f"Access not changed: {error}", "error", sticky=True)
+                return
+            self.show_who((agent, "access"), fresh=False)
+            self.panel_state.note = f"{participants.label(agent)} · {result['describe']} · from its next turn"
+            self.sync_panel()
+
+        def pick(item):
+            preset = item[1]
+            self.panel_state = None
+            if preset != "full":
+                apply(preset)
+                return
+            self.ask(f"Give {participants.label(agent)} full access? From its next turn it can edit any of your files "
+                     "and run commands as you on this computer, within the memory limit. You can set it back here.",
+                     lambda: apply("full"), lambda: self.show_who((agent, "access")), action="Give full access",
+                     danger=True)
+        rows = [panel_state.Row(f"  {preset}\t{access.WORDS[preset]}", "user", ("access", preset), pick)
+                for preset in access.PRESETS]
+        panel = self.panel_state = panel_state.Panel("access", f"Access · {participants.label(agent)}", rows)
+        panel.choose_first()
+        panel.actions = [panel_state.Action("Esc closes", (), None, 0),
+                         panel_state.Action("Enter chooses", ("\r", curses.KEY_ENTER), pick, 1),
+                         panel_state.Action("↑↓ choose", (), None, 2)]
+        self.sync_panel()
 
     def who_colour(self, item):
         if item:

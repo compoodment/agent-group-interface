@@ -131,7 +131,7 @@ class ParticipantTests(unittest.TestCase):
     def test_command_adapter_rejects_antigravity_settings_before_launch(self):
         workspace = Path(self.directory.name)
         provider = on_demand.ADAPTERS["command"]
-        for settings in (dict(sandbox=True), dict(sandbox=False), dict(tools=["example"])):
+        for settings in (dict(tools=["example"]),):
             with self.subTest(settings=settings):
                 with self.assertRaisesRegex(ValueError, "manages its own sandbox and tools"):
                     self.participant.start(workspace, "saved:test", adapter="command", **settings)

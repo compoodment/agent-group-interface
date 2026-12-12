@@ -18,7 +18,7 @@ from agi.provider_stdio import ProviderError
 FAKE = r"""
 import json, os, subprocess, sys
 from pathlib import Path
-assert sys.argv[1:] == ["acp"]
+assert sys.argv[1:] in (["acp"], ["--standalone", "acp"])   # OpenCode gets its own server (T23777)
 mode = os.environ.get("TEST_MODE", "")
 session = "saved session"
 
@@ -220,7 +220,7 @@ class ACPTests(unittest.TestCase):
         with patch.dict(os.environ, AGI_PARTICIPANT="codex"), self.assertRaises(ValueError):
             self.turn()
         with self.assertRaises(ValueError):
-            self.turn(sandbox=True)
+            self.turn(tools=["example"])
         self.assertFalse((self.work / "calls").exists())
 
 

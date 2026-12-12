@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 
+from agi import access as access_module
 from agi import connect, store
 from agi.participant_command import conversation_id, find_executable, provider_command
 from agi.provider_stdio import ProviderError, channel
@@ -14,8 +15,8 @@ def resolve_executable(executable):
     return find_executable(executable or "opencode")
 
 
-def validate_settings(sandbox, tools):
-    if sandbox is not None or tools:
+def validate_settings(tools):
+    if tools:
         raise ValueError("ACP manages its own sandbox and tools. Omit AGI sandbox and tool settings.")
 
 
@@ -139,14 +140,18 @@ def _session_lock(conversation, *, query):
         raise ValueError("Session in use. Try the model list again after the turn finishes.") from None
 
 
-def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=None, model=None):
+def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=None, model=None, access=None):
     if store.agent_profiles().get(agent, {}).get("provider") != "on-demand":
         raise ValueError("ACP needs a registered on-demand participant")
     cwd = str(Path(workspace).resolve(strict=True))
     server = dict(name="agi", command=str(connect.stable_root() / "bin" / "agi-mcp"),
                   args=["--as", agent], env=[dict(name="AGI_DATA", value=str(store.DATA_DIR.absolute()))])
-    argv = provider_command([resolve_executable(executable), "acp"])
-    with _session_lock(conversation, query=prompt is None), channel(argv, cwd, timeout) as io:
+    resolved = resolve_executable(executable)
+    # OpenCode commands use a shared background service unless --standalone, and that service ignores the inline
+    # permissions a preset sets (T23777): its own private server, inside the memory scope, honours them
+    argv = provider_command([resolved, "--standalone", "acp"] if access_module.is_opencode(resolved) else [resolved, "acp"])
+    env = access_module.acp_environment(access or access_module.DEFAULT, resolved)   # T23777: OpenCode's permissions
+    with _session_lock(conversation, query=prompt is None), channel(argv, cwd, timeout, env=env) as io:
         client = Client(io)
         opened = client.open(cwd, [server], conversation)
         if prompt is not None:
@@ -161,7 +166,7 @@ def new_session(workspace, agent, *, executable=None, timeout=60):
     return _run(workspace, agent, executable, timeout)
 
 
-def run_turn(workspace, conversation, prompt, *, executable, model=None, timeout=300, sandbox=None, tools=()):
-    validate_settings(sandbox, tools)
+def run_turn(workspace, conversation, prompt, *, executable, model=None, timeout=300, access=None, tools=()):
+    validate_settings(tools)
     return _run(workspace, os.environ.get("AGI_PARTICIPANT"), executable, timeout,
-                conversation=conversation_id(conversation), prompt=prompt, model=model)
+                conversation=conversation_id(conversation), prompt=prompt, model=model, access=access)

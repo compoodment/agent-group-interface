@@ -4,6 +4,7 @@ import json
 import subprocess
 import uuid
 
+from agi import access as access_module
 from agi import connect, participant_command, store
 
 
@@ -33,7 +34,7 @@ def _check_saved_conversation(executable, workspace, conversation):
 
 
 def run_turn(workspace, conversation, prompt, *, executable=None, model=None,
-             timeout=300, sandbox=True, tools=()):
+             timeout=300, access=None, tools=()):
     """Resume one conversation and check its result. Only the MCP acknowledgment handles inbox records."""
     conversation = conversation_id(conversation)
     executable = executable or connect.find("agy")
@@ -41,9 +42,10 @@ def run_turn(workspace, conversation, prompt, *, executable=None, model=None,
         raise OSError("Antigravity CLI (agy) is not installed")
     _check_saved_conversation(executable, workspace, conversation)
     settings = json.dumps({"permissions": {"allow": list(dict.fromkeys(("mcp(agi/*)", *tools)))}})
+    sandbox, extra = access_module.antigravity_flags(access or access_module.DEFAULT)   # T23777's preset
     command = [
-        executable, "-p", prompt, "--conversation", conversation,
-        "--mode", "auto", "--disable-slash-commands", "--settings", settings,
+        executable, "-p", prompt, "--conversation", conversation, *extra,
+        "--disable-slash-commands", "--settings", settings,
         "--output-format", "json", "--print-timeout", f"{timeout}s",
     ]
     if sandbox:
