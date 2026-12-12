@@ -89,9 +89,23 @@ def problems(now=None):
     return found
 
 
+def _posted_since(agent, when):
+    """Whether the agent posted a message after `when` (wall-clock seconds)."""
+    for message in reversed(store.read_messages(max(0, store.last_id() - RECENT))):
+        stamp = _seconds(message.get("ts"))
+        if stamp is not None and stamp <= when:
+            return False
+        if message.get("sender") == agent and message.get("kind") == "msg":
+            return True
+    return False
+
+
 def since_last(agent, now=None):
     """The problems new since this agent's previous call, plus how many it has already seen and still stand.
-    The record of keys seen is the caller's own, in the chat folder's bridge directory."""
+
+    A call's new problems are only pending until the agent posts afterwards: a Watch turn that dies after reading
+    gets the same problems as new next time, instead of consuming them (OpenCode, #24635). The record is the
+    caller's own, in the chat folder's bridge directory; anything unreadable counts as nothing seen."""
     current = problems(now)
     path = store.bridge_directory() / f"watch-{agent}.json"
     keys = [problem["key"] for problem in current]
@@ -99,9 +113,14 @@ def since_last(agent, now=None):
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
-            loaded = []
-        # anything but a list of keys reads as nothing seen yet, never a crash
-        seen = set(loaded) if isinstance(loaded, list) and all(isinstance(key, str) for key in loaded) else set()
-        store._atomic_json(path, keys)
-    return dict(new=[problem for problem in current if problem["key"] not in seen],
-                still=sum(1 for key in keys if key in seen), solved=len(seen - set(keys)))
+            loaded = {}
+        valid = (isinstance(loaded, dict) and all(isinstance(loaded.get(name, []), list) for name in ("seen", "pending"))
+                 and all(isinstance(key, str) for name in ("seen", "pending") for key in loaded.get(name, []))
+                 and type(loaded.get("reported_at", 0)) in (int, float))
+        seen = set(loaded.get("seen", [])) if valid else set()
+        if valid and loaded.get("pending") and _posted_since(agent, loaded.get("reported_at", 0)):
+            seen |= set(loaded["pending"])          # it reported them: now they're seen
+        new = [problem for problem in current if problem["key"] not in seen]
+        store._atomic_json(path, dict(seen=[key for key in keys if key in seen], pending=[p["key"] for p in new],
+                                      reported_at=time.time()))
+    return dict(new=new, still=sum(1 for key in keys if key in seen), solved=len(seen - set(keys)))

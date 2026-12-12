@@ -93,20 +93,34 @@ class WatchTests(unittest.TestCase):
         store.add_todo("claude", source["id"], "AGI", "Overdue", "claude", "do it", next_actor="claude",
                        due_at=time.time() - 60)
         for damaged in ("null", '{"a": 1}', "[1, 2]", "not json"):
-            (store.bridge_directory() / "watch-gemini.json").write_text(damaged)
-            self.assertEqual(len(watch.since_last("gemini")["new"]), 1, damaged)
+            (store.bridge_directory() / "watch-codex.json").write_text(damaged)
+            self.assertEqual(len(watch.since_last("codex")["new"]), 1, damaged)
+
+    def test_a_watch_that_dies_before_posting_gets_the_same_problems_again(self):
+        # OpenCode, #24635: reading consumed the findings, so a turn that died after it lost them
+        source = store.append_message("user", "Please fix the thing")
+        overdue = store.add_todo("claude", source["id"], "AGI", "Overdue", "claude", "do it", next_actor="claude",
+                                 due_at=time.time() - 60)
+        key = f"todo:{overdue['id']}:overdue"
+        self.assertEqual([p["key"] for p in watch.since_last("codex")["new"]], [key])
+        self.assertEqual([p["key"] for p in watch.since_last("codex")["new"]], [key])   # no post: still new
+        store.append_message("codex", "T is overdue")                                  # it reported them
+        again = watch.since_last("codex")
+        self.assertEqual((again["new"], again["still"]), ([], 1))
 
     def test_only_whats_new_since_the_callers_own_last_look(self):
         source = store.append_message("user", "Please fix the thing")
         overdue = store.add_todo("claude", source["id"], "AGI", "Overdue", "claude", "do it",
                                  next_actor="claude", due_at=time.time() - 60)
-        first = watch.since_last("gemini")
+        first = watch.since_last("codex")
         self.assertEqual([p["key"] for p in first["new"]], [f"todo:{overdue['id']}:overdue"])
-        second = watch.since_last("gemini")
+        store.append_message("codex", "Watch: T overdue")      # the Watch reported it
+        second = watch.since_last("codex")
         self.assertEqual((second["new"], second["still"], second["solved"]), ([], 1, 0))
-        self.assertEqual(len(watch.since_last("codex")["new"]), 1)    # each caller keeps its own record
+        self.assertEqual(len(watch.since_last("claude")["new"]), 1)   # each caller keeps its own record
         store.complete_todo("claude", overdue["id"], store.get_todo(overdue["id"])["revision"], "done")
-        third = watch.since_last("gemini")
+        store.append_message("codex", "Watch: nothing new")
+        third = watch.since_last("codex")
         self.assertEqual((third["new"], third["still"], third["solved"]), ([], 0, 1))
 
 
