@@ -769,6 +769,25 @@ class SelectionTests(unittest.TestCase):
         screen.selection = ((3, last, 39), (1, first, 0))       # dragged upwards: the same text
         self.assertIn("short one", screen.selected_text())
 
+    def test_a_failed_copy_keeps_the_selection_and_a_good_one_clears_it(self):
+        # #22905, T22907: a refused clipboard lost the selection, so trying again meant selecting it again
+        from unittest import mock
+        from agi.ui import clipboard
+        screen = self.screen(("user", "copy this line"))
+        screen.writer = None
+        rows = self.rows(screen)
+        first = next(n for n, _, source in rows[1] if source)
+        chosen = ((1, first, 0), (1, first, 10))
+        screen.selection = chosen
+        with mock.patch.object(clipboard, "over_ssh", lambda: False), \
+                mock.patch.object(clipboard, "copy", side_effect=ValueError("no clipboard")):
+            self.assertTrue(screen.copy_selection())
+        self.assertEqual(screen.selection, chosen)
+        self.assertIn("Not copied: no clipboard", screen.notes[-1][0])
+        with mock.patch.object(clipboard, "over_ssh", lambda: False), mock.patch.object(clipboard, "copy"):
+            self.assertTrue(screen.copy_selection())
+        self.assertIsNone(screen.selection)
+
     def test_a_selection_is_one_colour_even_over_coloured_words(self):
         # the user's screen (#5491): a selected `code` span kept its blue, so it read as not selected
         import curses

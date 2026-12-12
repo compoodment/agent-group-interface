@@ -472,6 +472,7 @@ class Composer:
         """Ctrl+C with a selection: its text onto the clipboard, the selection gone so the next Ctrl+C counts
         towards quitting again. False when nothing is selected, or only what the screen adds."""
         text = self.selected_text()
+        self.copy_kept = self.selection     # back if the copy fails, so it can be tried again (#22905, T22907)
         self.selection = self.press = None
         return self.copy_text(text)
 
@@ -499,7 +500,10 @@ class Composer:
         return True
 
     def copied(self, said, error, sent=None):
+        kept, self.copy_kept = getattr(self, "copy_kept", None), None
         if error:
+            if kept is not None and self.selection is None:     # nothing newer selected meanwhile
+                self.selection = kept
             self.note(f"Not copied: {error}", "error")
         elif sent:                          # OSC 52: the terminal may refuse it, so say only what AGI did (#10515)
             self.note(f"Sent {sent} to your terminal's clipboard")
