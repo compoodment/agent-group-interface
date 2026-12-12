@@ -3330,7 +3330,9 @@ class TaskTests(unittest.TestCase):
         screen.gate_board = screen.notes = [("Checking integration gates…", "dim", None)]
         screen.gate_receipts = [{"project": "AGI", "id": "r1", "outcome": "integrated", "branch": "codex/x",
                                  "commit": "ff2b4ae680ca", "finished_at": 1795957168.0, "duration": 299.0}]
-        screen.apply_gates((("AGI", "Idle", (), ()), ("Artlab", "Merging", ("claude/y", "abc1234"), ("codex/z",))))
+        from agi.gates import Row
+        screen.apply_gates((Row("AGI", "Idle", (), (), project="AGI"),
+                            Row("Artlab", "Merging", ("claude/y", "abc1234"), ("codex/z",), project="ArtLab")))
         self.assertEqual(screen.notes[screen.pick][0].split("\t")[0], "AGI")
         self.assertTrue(screen.pick_key(curses.KEY_DOWN))
         self.assertEqual(screen.notes[screen.pick][0].split("\t")[0], "Artlab")
@@ -3354,24 +3356,32 @@ class TaskTests(unittest.TestCase):
         screen.gate_board = screen.notes = [("Checking integration gates…", "dim", None)]
         screen.gate_receipts = []
         since = time.time() - 600
-        running = (("AGI", "Idle", (), ()), ("Artlab", "Idle", (), ()),
-                   ("Laptop", "Running", ("claude/ruler-guides", "pixel_workspace", "claude", since), ("codex/x", "claude/y")))
+        from agi.gates import Row
+        queued = (("codex/x", "ArtLab"), ("claude/y", "ArtLab"))
+        running = (Row("AGI", "Idle", (), (), project="AGI"), Row("Artlab", "Idle", (), (), project="ArtLab"),
+                   Row("Laptop", "Running", ("claude/ruler-guides", "pixel_workspace", "claude", since),
+                       ("codex/x", "claude/y"), True, "ArtLab", queued))
         screen.gate_snapshot = running
-        # the user (#20274, #20277): the laptop's tests sit in Artlab's rows, every row fits the rail's 25 characters
+        # the user (#20274, #20277): a runner's tests sit in the rows of the project they're for (any runner since
+        # T23801), every row fits the rail's 25 characters
         self.assertEqual([text for text, _, _ in screen.rail_gates()],
                          ["gates", "AGI: idle", "Artlab: testing", "  ruler-guides", "  2 waiting"])
-        screen.gate_snapshot = (("Laptop", "Idle", (), ()),)
+        screen.gate_snapshot = (Row("Laptop", "Idle", (), (), True),)
         self.assertEqual([text for text, _, _ in screen.rail_gates()], ["gates"])
-        merging = (("Artlab", "Laptop checks", ("claude/hints-dialogs", "8c81135"), ("codex/effect-registry",)),
-                   ("Laptop", "Running", ("claude/two-lanes", "workspace", "claude", since), ("claude/hints-dialogs",)))
+        merging = (Row("Artlab", "Checking on a runner", ("claude/hints-dialogs", "8c81135"), ("codex/effect-registry",),
+                       project="ArtLab"),
+                   Row("Laptop", "Running", ("claude/two-lanes", "workspace", "claude", since), ("claude/hints-dialogs",),
+                       True, "ArtLab", (("claude/hints-dialogs", "ArtLab"),)))
         screen.gate_snapshot = merging
         rows = [text for text, _, _ in screen.rail_gates()]
         self.assertEqual(rows, ["gates", "Artlab: testing", "  hints-dialogs", "  test two-lanes", "  1 waiting"])
         self.assertTrue(all(len(row) <= 25 for row in rows))
         from agi.ui.text import text_width
         # merging only for the merge itself; a long or wide name keeps its start and its distinguishing end (#20284)
-        screen.gate_snapshot = (("Artlab", "Merging", ("codex/artwork-coverage-reference-check", "84d49f9"), ()),
-                                ("Laptop", "Running", ("claude/图层-history-step-key-測試", "", "claude", since), ()))
+        screen.gate_snapshot = (Row("Artlab", "Merging", ("codex/artwork-coverage-reference-check", "84d49f9"), (),
+                                    project="ArtLab"),
+                                Row("Laptop", "Running", ("claude/图层-history-step-key-測試", "", "claude", since), (),
+                                    True, "ArtLab"))
         rows = [text for text, _, _ in screen.rail_gates()]
         self.assertEqual(rows[1:3], ["Artlab: merging", "  artwork-cov…rence-check"])
         self.assertTrue(rows[3].startswith("  test 图层") and rows[3].endswith("測試"), rows[3])
@@ -4705,7 +4715,7 @@ class ChatScreenTests(ScreenCase):
         git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "next")
         sha = git("rev-parse", "HEAD")
         git("checkout", "-q", "main")
-        screen = self.open(AGI_GATE_REPO=str(repo))
+        screen = self.open(AGI_PROJECTS=json.dumps({"projects": [{"id": "AGI", "label": "AGI", "repo": str(repo)}]}))
         screen.chat("say", "--from", "user", "please look at the build")                 # 1
         screen.chat("take", "--as", "claude", "1")
         screen.type("/todo #1 30m look again\r")

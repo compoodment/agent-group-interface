@@ -1183,10 +1183,11 @@ class Screen(Renderer, Composer):
         if not self.gates_visible():
             return rail
         rows = [("── Gates · ↑↓ choose · Enter opens · Esc closes ", "rule", composer.UNTIL_KEY)]   # title, keys (T6712)
-        for project, stage, owner, queued in snapshot or ():
+        for row in snapshot or ():
+            project, stage, queued = row.label, row.stage, row.queued
             # a word per state; the branch and receipt are in the opened detail (Codex, #10970)
             what = ("– Idle" if stage == "Idle" else "? Unknown" if stage == "Status unavailable"
-                    else "● Running" if project == gates.LAPTOP else f"● Running · {stage.lower()}")
+                    else "● Running" if row.runner else f"● Running · {stage.lower()}")
             line = f"{project}\t{what}"
             rows.append((line, "panel" if stage == "Idle" else "key", composer.UNTIL_KEY))
             if queued:
@@ -1205,7 +1206,7 @@ class Screen(Renderer, Composer):
             rows.append(("Integration status unavailable", "dim", composer.UNTIL_KEY))
         changed = rows != self.gate_board
         self.notes = self.gate_board = rows
-        projects = {project: (stage, owner, queued) for project, stage, owner, queued in snapshot or ()}
+        projects = {row.label: row for row in snapshot or ()}
         live_end = next((at for at, row in enumerate(rows) if row[0] == "Last runs"), len(rows))   # live rows only
         self.row_actions = {index: functools.partial(self.open_gate, text.split("\t", 1)[0], projects[text.split("\t", 1)[0]], last.get(text.split("\t", 1)[0]))
                             for index, (text, kind, _) in enumerate(rows[:live_end])
@@ -1215,9 +1216,10 @@ class Screen(Renderer, Composer):
         return changed
 
     def open_gate(self, project, live, run):
-        """One project's gate in a box: now, the branch in it, who's next, and its last run (T6712, Codex #10922)."""
-        stage, owner, queued = live
-        laptop = project == gates.LAPTOP        # its detail is (branch, filter, agent, since), not (branch, revision)
+        """One project's gate, or a runner, in a box: now, the branch in it, who's next, and its last run (T6712,
+        Codex #10922)."""
+        stage, owner, queued = live.stage, live.detail, live.queued
+        laptop = live.runner                    # a runner's detail is (branch, filter, agent, since), not (branch, revision)
         branch, revision = (tuple(owner) + ("", "", "", None))[:2]
         lines = [("Idle" if stage == "Idle" else "Running" if laptop else f"Running · {stage}", "dim"), ("", "panel")]
         fields = [("Now", stage)]
@@ -1236,7 +1238,7 @@ class Screen(Renderer, Composer):
         for label, text in fields:
             lines += panel_style.field_rows(label, text, self.chat_width() - 6)
         self.pick, self.row_actions = None, {}   # a board to read: PgDn scrolls the receipt, Esc closes (#11008)
-        self.show_read("gate", "Laptop checks" if laptop else f"{project} gate", lines)
+        self.show_read("gate", f"{project} checks" if laptop else f"{project} gate", lines)
 
     def set_guard(self, guard):
         """Store a guard status. A blocked rate mode with a positive retry gets a deadline to count down to;

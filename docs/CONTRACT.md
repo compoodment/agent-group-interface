@@ -228,9 +228,20 @@ release ships these same public files. Both integrations point to `chat_help` in
 an agent first checks unread release notes for a version, the notes response also includes the topic list
 as `docs`. Acknowledging those notes keeps the existing release receipt and leaves the chat cursor alone.
 
-The gate board reads the AGI checkout and any additional repository explicitly
-configured for gate reminders. Set `ARTLAB_GATE_REPO` to the checkout to include
-its gate and laptop receipts. Adjacent directories are never inferred.
+The checks-and-merges board, exact-commit reminders and decision sources read the projects and runners in
+the machine-local `AGI_PROJECTS` setting, never in the chat folder, so a restored chat opens no paths:
+
+```json
+{"projects": [{"id": "AGI", "label": "AGI", "repo": "/path/to/checkout", "runners": ["laptop"]}],
+ "runners": [{"id": "laptop", "label": "Laptop", "status": "/path/to/status-directory"}]}
+```
+
+A project's `id` is stored in reminders and never changes; its `label` is what people read and type. Its
+gate records live in `gate-status/` of its common Git directory, so a linked worktree works too, and its
+lock is `<id lowercased>-integration.lock` unless `lock` names another. A runner's status directory holds
+its check records; a record names the `project` it checked, and one that doesn't belongs to the runner's
+only project, or to none when the runner serves several. Unset, there are no projects and no board. A
+mistake in the setting is refused whole.
 
 ## Task reminders
 
@@ -239,10 +250,9 @@ deadline. A CLI retry with the same request ID keeps the original deadline. The 
 limited to 500 characters. `/tasks` shows pending deadlines and exact revisions, including after a handoff.
 
 In the chat screen, use `/todo #N gate PROJECT SHA [note]` for a check that follows the request.
-Give `AGI` or `Artlab` and the full tested commit SHA. It fires once that exact commit is
+Give a configured project's id or label and the full tested commit SHA. It fires once that exact commit is
 in the project's local main history, including after newer integrations. A rebase gives the
 candidate a new SHA. Update the reminder to the revision the gate is actually testing.
-Set `AGI_GATE_REPO` to select a different AGI checkout for the exact-commit check.
 
 Due reminders post a single system message per current owner, using an explicit mention. A released
 task waits for a new owner, a completed task is skipped, and paused or blocked posting delays delivery.

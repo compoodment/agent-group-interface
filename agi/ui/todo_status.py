@@ -76,15 +76,18 @@ class Collector:
     """Every open to-do's line, read in the status thread while /todo is shown. Commit subjects and messages don't
     change, so each is looked up once."""
 
-    def __init__(self, main):
-        self.main = main
+    def __init__(self):
         self.subjects, self.messages, self.retry_after = {}, {}, {}
 
     def subject(self, project, sha):
         key = (project, sha)
         if key not in self.subjects:
             import subprocess
-            repo = self.main if project == "AGI" else self.main.parents[1] / "Artlab" / "repo"
+            from agi import projects
+            found = projects.find(project)          # a record names its project by label (gates.recent)
+            if found is None:
+                return None
+            repo = found.repo
             import time
             if time.monotonic() < self.retry_after.get(project, 0):
                 return None
@@ -107,7 +110,7 @@ class Collector:
 
     def lines(self, todos, now=None):
         from agi import gates, store, todo as todo_state
-        records = gates.recent(self.main)
+        records = gates.recent()
         gate = gates_by_todo(records, lambda sha: next(
             (self.subject(row["project"], sha) for row in records if row["candidate"] == sha), None))
         text = lambda number: (self.message(number) or {}).get("text")

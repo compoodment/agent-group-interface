@@ -1,42 +1,38 @@
-"""Exact-commit checks for the two local integration gates."""
+"""Exact-commit checks for the configured projects' local integration gates (agi.projects)."""
 
 from functools import lru_cache
-import os
 import re
 import subprocess
-from pathlib import Path
+
+from agi import projects
 
 
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
-REPOSITORIES = {
-    "AGI": Path(os.environ.get("AGI_GATE_REPO") or Path(__file__).resolve().parents[1]).expanduser(),
-    # The key is embedded in immutable reminder events.
-    "ArtLab": Path(os.environ["ARTLAB_GATE_REPO"]).expanduser() if os.environ.get("ARTLAB_GATE_REPO") else None,
-}
 
 
 def display_name(project):
-    return "Artlab" if project == "ArtLab" else project
+    return projects.label(project)
 
 
 def project_id(label):
-    if isinstance(label, str):
-        for project in REPOSITORIES:
-            if label.casefold() == project.casefold():
-                return project
-    raise ValueError("Project must be AGI or Artlab")
+    """The stored id for a project's id or label, ignoring case."""
+    found = projects.find(label)
+    if found is None:
+        raise ValueError(f"Project must be {projects.names()}")
+    return found.id
 
 
 def _project_name(project):
-    if not isinstance(project, str) or project not in REPOSITORIES:
-        raise ValueError("Project must be AGI or Artlab")
+    found = projects.find(project)
+    if found is None or found.id != project:
+        raise ValueError(f"Project must be {projects.names()}")
     return project
 
 
 def _repository(project):
     _project_name(project)
-    repo = REPOSITORIES[project]
-    if repo is None or not repo.is_dir():
+    repo = projects.find(project).repo
+    if not repo.is_dir():
         raise ValueError(f"The local {display_name(project)} repository is unavailable")
     return repo
 
@@ -67,9 +63,9 @@ def main_head(project):
     """Read the loose main ref cheaply and let Git handle alternate ref storage."""
     repo = _repository(project)
     try:
-        with (repo / ".git/refs/heads/main").open("rb") as ref:
+        with (projects.common_dir(repo) / "refs/heads/main").open("rb") as ref:   # a linked worktree too
             direct = ref.read(64).strip().decode("ascii")
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, ValueError):
         direct = ""
     if FULL_COMMIT.fullmatch(direct):
         return direct

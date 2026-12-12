@@ -1834,21 +1834,24 @@ class Renderer:
 
     def rail_gates(self):
         """Each project's gate in a few short rows that fit the rail (25 characters): what it's doing, the branch, how
-        many wait. The laptop runs Artlab's checks, so its tests sit in Artlab's rows, not a row of their own
-        (the user, #20274, #20277). Nothing until the first look."""
+        many wait. A runner's checks sit in the rows of the project they're for, not a row of their own (the user,
+        #20274, #20277; any runner and project since T23801). Nothing until the first look."""
         if not self.gate_snapshot:
             return []
         dim = self.attr["dim"]
         rows = [("gates", dim, ("gates",))]
-        laptop = next((row for row in self.gate_snapshot if row[0] == gates.LAPTOP), None)
-        for project, stage, detail, queued in self.gate_snapshot:
-            if project == gates.LAPTOP:
+        runners = [row for row in self.gate_snapshot if row.runner]
+        for row in self.gate_snapshot:
+            if row.runner:
                 continue
+            project, stage, detail, queued = row.label, row.stage, row.detail, row.queued
             active = stage not in ("Idle", "Status unavailable")
             merging = stage == "Merging"        # only the merge itself; checking, here or on a runner, is testing
             branch = detail[0] if active and detail else None
-            testing = laptop[2][0] if project == "Artlab" and laptop and laptop[1] != "Idle" and laptop[2] else None
-            waiting = set(queued) | (set(laptop[3]) if project == "Artlab" and laptop else set())
+            testing = next((runner.detail[0] for runner in runners if runner.stage != "Idle" and runner.detail
+                            and runner.project == row.project), None)
+            waiting = set(queued) | {branch for runner in runners for branch, wanted in runner.waiting
+                                     if wanted == row.project}
             waiting.discard(branch)
             state = ("merging" if merging else "testing" if active or testing
                      else "unknown" if stage == "Status unavailable" else "idle")

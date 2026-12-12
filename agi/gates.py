@@ -1,4 +1,5 @@
-"""Local integration observations shared with the Artlab gate (version 1)."""
+"""Local integration observations (version 1) for the projects and runners in agi.projects: each project's gate
+records in its common Git directory, each runner's check records in its status directory."""
 
 from contextlib import suppress
 import json
@@ -8,28 +9,42 @@ import re
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 import uuid
 
-from agi import gate_reminders
+from agi import projects
 
 
 GATE_STATUS_HISTORY = 12
 GATE_STATUS_RECORD_LIMIT = 64 * 1024
 RUN_ID = re.compile(r"[0-9a-f]{32}")
 CANDIDATE = re.compile(r"[0-9a-f]{40,64}")
-ACTIVE = {
+ACTIVE = {                                      # a gate record's state: its writer's words, our labels
     "waiting": "Starting",
     "rebasing": "Preparing",
-    "mini_requested": "Mini requested",
-    "checking_local": "Local checks",
-    "checking_laptop": "Laptop checks",
+    "mini_requested": "Checks requested",
+    "checking_local": "Checking here",
+    "checking_laptop": "Checking on a runner",
     "merging": "Merging",
 }
 FINISHED = ("integrated", "failed")
-LAPTOP = "Laptop"                               # the shared Windows laptop's row, beside the projects (T16084)
-LAPTOP_ACTIVE = ("waiting", "running")          # a laptop check queued for the slot, and one holding it
-LAPTOP_OUTCOMES = ("passed", "failed", "busy")  # a laptop check's own words, never the gate's "integrated"
+RUNNER_ACTIVE = ("waiting", "running")          # a runner check queued for the slot, and one holding it
+RUNNER_OUTCOMES = ("passed", "failed", "busy")  # a runner check's own words, never the gate's "integrated"
 SHOWN_TEXT = 60
+
+
+class Row(NamedTuple):
+    """One line of the checks-and-merges board: a project's gate, or a runner (`runner` True). A runner's detail is
+    (branch, filter, agent, since); a project's (branch, revision). `project` is the project id a runner is
+    checking now; `waiting` pairs each queued branch with the project it's for (None when its record doesn't say and
+    the runner serves several)."""
+    label: str
+    stage: str
+    detail: tuple
+    queued: tuple
+    runner: bool = False
+    project: object = None
+    waiting: tuple = ()
 
 
 def _boot_id():
@@ -154,21 +169,36 @@ def _live_status(directory, boot_id, active=ACTIVE):
     return [record for record in _status_records(directory) if _status_is_live(record, boot_id, active)]
 
 
-def _projects(main):
-    yield "AGI", main / ".git", "agi-integration.lock"
-    for project, root in gate_reminders.REPOSITORIES.items():
-        if project != "AGI" and root is not None:
-            yield gate_reminders.display_name(project), root / ".git", f"{project.lower()}-integration.lock"
+def _projects():
+    """(project, its common Git directory or None when unreadable), in the setting's order."""
+    for project in projects.all_projects():
+        try:
+            common = project.common()
+        except (OSError, ValueError):
+            common = None
+        yield project, common
 
 
-def recent(main):
+def _record_project(record, runner):
+    """The project a runner's record is about: the one it names, if that project uses this runner; else the only
+    project the runner serves; else None (Codex, #24392: one runner's pass mustn't show under two projects)."""
+    served = [project.id for project in projects.all_projects() if runner.id in project.runners]
+    named = record.get("project")
+    if isinstance(named, str):
+        return named if named in served else None
+    return served[0] if len(served) == 1 else None
+
+
+def recent():
     """Read current and retained finished gate receipts without acquiring any locks."""
     try:
         boot_id = _boot_id()
     except OSError:
         boot_id = None
     result = []
-    for project, common, _ in _projects(main):
+    for project, common in _projects():
+        if common is None:
+            continue
         for record in _status_records(common / "gate-status"):
             state = record["state"]
             live = _status_is_live(record, boot_id)
@@ -182,7 +212,7 @@ def recent(main):
                 continue
             if not (isinstance(candidate, str) and CANDIDATE.fullmatch(candidate)):
                 candidate = None            # the outcome still counts for /gates; /todo needs a commit to name one
-            result.append(dict(project=project, state=state, branch=record["branch"], candidate=candidate,
+            result.append(dict(project=project.label, state=state, branch=record["branch"], candidate=candidate,
                                started_at=started, updated_at=updated, live=live, run_id=record["run_id"]))
     return sorted(result, key=lambda row: (row["updated_at"], row["run_id"]), reverse=True)
 
@@ -203,12 +233,12 @@ def _lock_holder(path, locks):
     return None
 
 
-def receipts(main):
-    """The recent finished runs for the Gates board, newest first, at most GATE_STATUS_HISTORY per project: the
-    finished rows of recent(), the one reader of gate records (T9729), then the laptop's latest check, whose outcome
-    is passed, failed or busy and says nothing about main."""
+def receipts():
+    """The recent finished runs for the board, newest first, at most GATE_STATUS_HISTORY per project: the finished
+    rows of recent(), the one reader of gate records (T9729), then each runner's latest check, whose outcome is
+    passed, failed or busy and says nothing about main."""
     result, kept = [], {}
-    for row in recent(main):
+    for row in recent():
         if row["live"] or row["state"] not in FINISHED:
             continue
         if kept.setdefault(row["project"], 0) >= GATE_STATUS_HISTORY:
@@ -217,9 +247,9 @@ def receipts(main):
         result.append(dict(project=row["project"], id=row["run_id"], outcome=row["state"], branch=row["branch"],
                            commit=row["candidate"], finished_at=row["updated_at"],
                            duration=row["updated_at"] - row["started_at"]))
-    for label, common, _ in _projects(main):
-        if label == "Artlab" and (laptop := _laptop_last(common)):
-            result.append(laptop)
+    for runner in projects.runners():
+        if last := _runner_last(runner):
+            result.append(last)
     return result
 
 
@@ -232,62 +262,65 @@ def _moment(value):
     return float(value) if type(value) in (int, float) and 0 <= value <= 253402300799 else None
 
 
-def _laptop_started(record):
-    """When this check took the laptop's lock: `running_at`, which bin/check sets at the waiting-to-running step
+def _runner_started(record):
+    """When this check took the runner: `running_at`, which its writer sets at the waiting-to-running step
     (updated_at is that same moment while a record is running; started_at is only when it queued)."""
     return _moment(record.get("running_at")) or _moment(record.get("updated_at")) or _moment(record.get("started_at")) or 0
 
 
-def _laptop_row(common, boot_id):
-    """The laptop's row from the live `bin/check --host laptop` records in <repo>/.git/laptop-status. They are written
-    by the check's own process and read here without a lock: "running" means wsl-check.sh holds the laptop's lock,
-    "waiting" that a check is queued for it. In a handoff the older check may still be finishing its record while the
-    next one holds the lock, so the row shows the running record that took the lock last; the queue counts only
-    waiting records. Detail is (branch, filter, agent, since); nothing running reads Idle."""
-    records = _live_status(common / "laptop-status", boot_id, LAPTOP_ACTIVE)
+def _runner_row(runner, boot_id):
+    """A runner's row from its live check records, written by the check's own process and read here without a
+    lock: "running" holds the runner, "waiting" is queued for it. In a handoff the older check may still be
+    finishing its record while the next one runs, so the row shows the running record that started last; the
+    queue counts only waiting records. Nothing running reads Idle."""
+    records = _live_status(runner.status, boot_id, RUNNER_ACTIVE)
     running = [record for record in records if record["state"] == "running"]
-    active = max(running, key=lambda record: (_laptop_started(record), record["run_id"]), default=None)
-    detail, stage = (), "Idle"
+    active = max(running, key=lambda record: (_runner_started(record), record["run_id"]), default=None)
+    detail, stage, project = (), "Idle", None
     if active is not None:
         detail = (_shown(active["branch"]), _shown(active.get("filter")), _shown(active.get("agent")),
-                  _laptop_started(active) or None)
-        stage = "Running"
-    queued = tuple(sorted(_shown(record["branch"]) for record in records if record["state"] == "waiting"))
-    return (LAPTOP, stage, detail, queued)
+                  _runner_started(active) or None)
+        stage, project = "Running", _record_project(active, runner)
+    waiting = tuple(sorted(((_shown(record["branch"]), _record_project(record, runner)) for record in records
+                            if record["state"] == "waiting"), key=lambda pair: (pair[0], pair[1] or "")))
+    return Row(runner.label, stage, detail, tuple(branch for branch, _ in waiting), True, project, waiting)
 
 
-def _laptop_last(common):
-    """The latest finished laptop check, shaped like a gate receipt, or None."""
+def _runner_last(runner):
+    """A runner's latest finished check, shaped like a gate receipt and filed under the runner, or None."""
     best = None
-    for record in _status_records(common / "laptop-status"):
+    for record in _status_records(runner.status):
         started, updated = _moment(record.get("running_at") or record.get("started_at")), _moment(record.get("updated_at"))
-        if (record["state"] != "finished" or record.get("outcome") not in LAPTOP_OUTCOMES
+        if (record["state"] != "finished" or record.get("outcome") not in RUNNER_OUTCOMES
                 or started is None or updated is None or started > updated):
             continue
         candidate = record.get("candidate")
-        run = dict(project=LAPTOP, id=record["run_id"], outcome=record["outcome"], branch=_shown(record["branch"]),
+        run = dict(project=runner.label, id=record["run_id"], outcome=record["outcome"], branch=_shown(record["branch"]),
                    commit=candidate if isinstance(candidate, str) and CANDIDATE.fullmatch(candidate) else None,
                    finished_at=updated, duration=updated - started)
         if best is None or (run["finished_at"], run["id"]) > (best["finished_at"], best["id"]):
             best = run
     return best
 
-def snapshot(main):
-    """Read the actual lock holder and live waiting requests without acquiring any locks."""
+
+def snapshot():
+    """Each project's gate (the actual lock holder and live waiting requests), then each runner, without acquiring
+    any locks."""
     try:
         boot_id = _boot_id()
         locks = Path("/proc/locks").read_text().splitlines()
     except OSError:
         return None
     result = []
-    for label, common, lock in _projects(main):
-        if not common.is_dir():
+    for project, common in _projects():
+        if common is None or not common.is_dir():
             continue
+        label = project.label
         records = _live_status(common / "gate-status", boot_id)
         try:
-            holder = _lock_holder(common / lock, locks)
+            holder = _lock_holder(common / project.lock, locks)
         except OSError:
-            result.append((label, "Status unavailable", (), ()))
+            result.append(Row(label, "Status unavailable", (), ()))
             continue
         active = next((record for record in records if record["pid"] == holder), None)
         if active is not None:
@@ -300,7 +333,7 @@ def snapshot(main):
             detail = ()
         queued = tuple(sorted(record["branch"] for record in records
                               if record["state"] == "waiting" and record["pid"] != holder))
-        result.append((label, stage, detail, queued))
-        if label == "Artlab":               # the laptop runs Artlab's checks, so its records live in Artlab's repo
-            result.append(_laptop_row(common, boot_id))
+        result.append(Row(label, stage, detail, queued, project=project.id))
+    for runner in projects.runners():
+        result.append(_runner_row(runner, boot_id))
     return tuple(result)

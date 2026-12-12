@@ -165,14 +165,14 @@ class StatusThread(threading.Thread):
                     # tests: never the live gates of the repository they run beside, which changed under them
                     # whenever one of our merges ran (a rail that "moved" in a flicker test, #5537)
                     live = os.environ.get("AGI_GATES") != "0"
-                    self.gate_result = gates.snapshot(store._main_root()) if live else []
-                    self.gate_receipts = gates.receipts(store._main_root()) if live else []   # /gates' last runs
+                    self.gate_result = gates.snapshot() if live else []
+                    self.gate_receipts = gates.receipts() if live else []   # /gates' last runs
                 except (OSError, ValueError):
                     self.gate_result = self.gate_receipts = None
             if self.todo_visible() and not isinstance(self.result, Exception) and os.environ.get("AGI_GATES") != "0":
                 try:
                     from agi.ui import todo_status
-                    self.todo_collector = self.todo_collector or todo_status.Collector(store._main_root())
+                    self.todo_collector = self.todo_collector or todo_status.Collector()
                     self.todo_lines = self.todo_collector.lines(self.result[5])
                 except Exception:           # noqa: BLE001 - a status line must never stop the status thread (Opus F1)
                     self.todo_lines = {}

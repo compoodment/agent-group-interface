@@ -3,7 +3,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from agi import gate_reminders, gates, skills, store
+from agi import gate_reminders, projects, gates, skills, store
 
 
 def _time(value):
@@ -34,7 +34,7 @@ def _skill_names(agent, since):
 def _gate_check(project, commit):
     project = gate_reminders.project_id(project)
     gate_reminders.validate_target_format(project, commit)
-    directory = gate_reminders._repository(project) / ".git" / "gate-status"
+    directory = projects.common_dir(gate_reminders._repository(project)) / "gate-status"   # a linked worktree too
     for path in sorted(directory.glob("*.json")):
         try:
             receipt = gates._read_status(path)

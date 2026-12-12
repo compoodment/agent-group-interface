@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import sys
@@ -69,11 +70,15 @@ class TaskEvidenceTests(unittest.TestCase):
 
     def test_gate_board_only_follows_configured_projects(self):
         main = self.root / "source"
-        with mock.patch.dict(gate_reminders.REPOSITORIES, {"AGI": main, "ArtLab": None}, clear=True):
-            self.assertEqual(list(gates._projects(main)), [("AGI", main / ".git", "agi-integration.lock")])
-            self.assertEqual(gates.receipts(main), [])
-            gate_reminders.REPOSITORIES["ArtLab"] = self.root / "other"
-            self.assertIn(("Artlab", self.root / "other/.git", "artlab-integration.lock"), gates._projects(main))
+        agi = {"id": "AGI", "label": "AGI", "repo": str(main)}
+        with mock.patch.dict(os.environ, AGI_PROJECTS=json.dumps({"projects": [agi]})):
+            self.assertEqual([(project.label, common, project.lock) for project, common in gates._projects()],
+                             [("AGI", main / ".git", "agi-integration.lock")])
+            self.assertEqual(gates.receipts(), [])
+        other = {"id": "ArtLab", "label": "Artlab", "repo": str(self.root / "other")}
+        with mock.patch.dict(os.environ, AGI_PROJECTS=json.dumps({"projects": [agi, other]})):
+            self.assertIn(("Artlab", self.root / "other/.git", "artlab-integration.lock"),
+                          [(project.label, common, project.lock) for project, common in gates._projects()])
 
     def test_only_the_explicit_exact_integrated_gate_is_suggested(self):
         self.claim()
@@ -83,7 +88,8 @@ class TaskEvidenceTests(unittest.TestCase):
         failed = "b" * 40
         wrong = gates.GateStatus(common, "wrong-candidate")
         wrong.update("failed", candidate=failed)
-        with mock.patch.dict(gate_reminders.REPOSITORIES, AGI=self.root):
+        setting = {"projects": [{"id": "AGI", "label": "AGI", "repo": str(self.root)}]}
+        with mock.patch.dict(os.environ, AGI_PROJECTS=json.dumps(setting)):
             with self.assertRaisesRegex(ValueError, "No local integration receipt"):
                 evidence.suggest("codex", self.task, gate_commit=failed)
             selected = gates.GateStatus(common, "correct-candidate")

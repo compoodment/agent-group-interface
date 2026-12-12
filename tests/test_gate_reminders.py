@@ -27,11 +27,12 @@ class GateReminderTests(unittest.TestCase):
                        capture_output=True, text=True)
         subprocess.run(['git', '-C', str(self.repo), 'config', 'user.name', 'AGI test'], check=True)
         subprocess.run(['git', '-C', str(self.repo), 'config', 'user.email', 'agi-test@example.invalid'], check=True)
-        self.previous = gate_reminders.REPOSITORIES['AGI']
-        gate_reminders.REPOSITORIES['AGI'] = self.repo
+        setting = {"projects": [{"id": "AGI", "label": "AGI", "repo": str(self.repo)}]}   # agi.projects (T23801)
+        patcher = mock.patch.dict(os.environ, AGI_PROJECTS=json.dumps(setting))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
-        gate_reminders.REPOSITORIES['AGI'] = self.previous
         self.temporary.cleanup()
 
     def git(self, *arguments):

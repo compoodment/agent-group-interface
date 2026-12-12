@@ -21,6 +21,16 @@ from agi import membership, store
 SCRATCH = os.environ.get("AGI_SCRATCH")
 
 
+def setUpModule():
+    # Exact-commit reminders and decisions name configured projects (agi.projects, T23801): AGI at this checkout,
+    # and a stored "ArtLab" id with its label, whose repository these tests never open.
+    setting = {"projects": [{"id": "AGI", "label": "AGI", "repo": str(Path(__file__).resolve().parents[1])},
+                            {"id": "ArtLab", "label": "Artlab", "repo": "/nonexistent/artlab"}]}
+    patcher = mock.patch.dict(os.environ, AGI_PROJECTS=json.dumps(setting))
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 TASK_RESULT = "Reviewed the fixture"
 TASK_CHECK = "Replayed the fixture"
 TASK_SKILLS = "none, because this is a synthetic fixture"
@@ -1525,7 +1535,8 @@ class DecisionTests(StoreFixture):
         launcher = Path(store.__file__).resolve().parents[1] / "bin/agi"
         base = [str(launcher), "decision", "ask", "--as", "codex", "--project", "AGI",
                 "--choice", "1a", "--choice", "1b", "--request-id", "a" * 32]
-        environment = dict(os.environ, AGI_GATE_REPO=str(repo))
+        environment = dict(os.environ, AGI_PROJECTS=json.dumps({"projects": [{"id": "AGI", "label": "AGI",
+                                                                                 "repo": str(repo)}]}))
         question = "Which review timing?"
         rejected = subprocess.run([*base, "--consulted", "AGENTS.md:2", question], env=environment,
                                   text=True, capture_output=True)

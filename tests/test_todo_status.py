@@ -72,7 +72,7 @@ class Collecting(unittest.TestCase):
         from pathlib import Path
         from unittest import mock
         from agi import gates, store
-        collector = status.Collector(Path("/nonexistent"))
+        collector = status.Collector()
         subjects = subjects or {}
         collector.subject = lambda project, sha: subjects.get(sha)
         with mock.patch.object(gates, "recent", side_effect=fail, return_value=list(records)), \
