@@ -1121,10 +1121,16 @@ class Renderer:
         compact = body < 7                  # a very short window: no borders, so rows and keys still fit (#10957)
         titled = compact and body >= 4
         asking = bool(getattr(self, "confirming", None))
+        panel = getattr(self, "panel_state", None)
+        reading = panel is not None and self.pick is None and self.notes == getattr(self, "panel_notes", None)
         if asking:                          # a question: all of its words and its item, wrapped; the buttons are
             inner = (width - 2) if compact else (box_width - 4)   # its keys, so its key row goes first (#10977)
             rows = [(line, kind) for text, kind in rows
                     for line in (textwrap.wrap(text, max(10, inner)) if kind == "user" else [text]) or [""]]
+        elif reading and panel.kind == "setup-error":
+            inner = max(2, width - 2 if compact else box_width - 4)
+            rows = [("".join(part for part, _ in line), kind) for text, kind in rows
+                    for line in wrap([], "", [(text, 0)], inner)]
         keys_row = True                     # a question keeps its key row too: its warnings and "more" go there (#10999)
         room = max(0, body - (1 + titled) if compact else body - 3)
         lead = getattr(self, "panel_lead", 0)
@@ -1148,8 +1154,7 @@ class Renderer:
                 self.confirm_warning, said = None, []
             keys = " · ".join(said + ([f"↓ {more} more"] if more > 0 else []) + [keys])
             first, chosen = 0, 0
-        panel = getattr(self, "panel_state", None)
-        if panel is not None and self.pick is None and self.notes == getattr(self, "panel_notes", None):
+        if reading:
             panel.offset = max(0, min(panel.offset, len(rows) - room))   # a board to read: where it's scrolled to
             first = panel.offset
         rows = panel_style.lay(rows[first:first + room], box_width - 4)

@@ -2543,6 +2543,45 @@ class SetupTests(unittest.TestCase):
             screen.answer(False)
             self.assertFalse(screen.confirming)
 
+    def test_failed_setup_keeps_the_recovery_step_readable_after_resize(self):
+        import curses
+        from agi.ui import panel_style
+        screen = self.screen()
+        screen.draft = ""
+        text = "Client refused. " + "長い名前 " * 22 + "Your earlier registration is unchanged."
+        screen.connected("writer", 1, [text])
+        self.assertEqual(screen.panel_state.kind, "setup-error")
+        screen.attr = {"key": 0, "rule": 0, "dim": 0, "error": 0}
+        screen.notes_first, screen.panel_lead = 0, 1
+        screen.panel = panel_style.shape([(line, kind) for line, kind, _ in screen.notes])
+        drawn = []
+        screen._put = lambda y, x, line, attr: drawn.append(line.strip()) if x == 2 else None
+        for width in (38, 72):
+            drawn.clear()
+            for _ in range(10):
+                screen.panel_state.key(curses.KEY_NPAGE)
+            screen._draw_box(8, width)
+            self.assertIn("Your earlier registration is unchanged.", " ".join(drawn))
+            self.assertNotIn("…", "".join(line for line in drawn if "長" in line))
+
+    def test_invalid_add_and_late_connect_results(self):
+        from unittest.mock import patch
+        from agi import connect
+        screen = self.screen()
+        screen.submit("/add --unknown-option")
+        UpdateAndBackupTests.settle(self, screen)
+        self.assertEqual(screen.panel_state.kind, "setup-error")
+        self.assertIn("--unknown-option", screen.notes[1][0])
+        screen.escape()
+        self.assertEqual(screen.notes, [])
+        with patch.object(connect, "state", return_value=("custom", "Review it first.")):
+            screen.submit("/connect codex")
+            screen.draft = "still typing"
+            UpdateAndBackupTests.settle(self, screen)
+        self.assertEqual(screen.draft, "still typing")
+        self.assertNotEqual(screen.notes, screen.panel_notes)
+        self.assertNotIn("Review it first.", str(screen.notes))
+
     def test_model_picker_keeps_the_selected_id_and_saves_only_on_enter(self):
         from agi.ui.add import choose_model
         from unittest.mock import Mock
@@ -2659,7 +2698,7 @@ class SetupTests(unittest.TestCase):
             screen.key("\r")
             UpdateAndBackupTests.settle(self, screen)
         self.assertEqual(connected, [])
-        self.assertIn("setup changed since you looked, so nothing was written", screen.notes[0][0])
+        self.assertIn("setup changed since you looked, so nothing was written", screen.notes[-1][0])
 
 
 class EscHintTests(unittest.TestCase):

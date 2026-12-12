@@ -2567,6 +2567,20 @@ class Composer:
             rows.append((line, "dim"))
         self.notes = [(text, kind, UNTIL_KEY) for text, kind in rows]
 
+    def setup_background(self, work, show):
+        """A late setup result must not replace a new command, draft or confirmation."""
+        before = self.notes
+
+        def finished(value):
+            if self.notes == before and not self.draft and not self.confirming:
+                show(value)
+
+        self.in_background(work, finished)
+
+    def setup_problem(self, reason):
+        """Keep the recovery instructions available to scroll and reflow at the current width."""
+        self.show_read("setup-error", "Agent setup", [(reason.expandtabs(), "error")])
+
     def connect_client(self, client):
         """/connect CLIENT: the registration this chat needs, through the client's own command; replacing one
         that points at another chat asks first (#6027)."""
@@ -2575,13 +2589,13 @@ class Composer:
 
         def checked(result):
             if isinstance(result, Exception):
-                self.note(f"Couldn't read {client}'s setup: {result}", "error")
+                self.setup_problem(f"Couldn't read {client}'s setup: {result}")
                 return
             kind, folder = result
             if kind == "missing":
-                self.note(f"{client} isn't installed here, or not on your PATH", "error")
+                self.setup_problem(f"{client} isn't installed here, or not on your PATH")
             elif kind in ("unreadable", "custom"):     # never moved or replaced from here
-                self.note(folder, "error")
+                self.setup_problem(folder)
             elif kind == "other":
                 self.ask(f"{client} is set up for another chat ({folder}). Point it at this one instead?",
                          lambda: run(result), action="Point it here", danger=True)
@@ -2595,17 +2609,17 @@ class Composer:
                 if connect.state(client) != seen:
                     return "changed"
                 return connect.connect_default(client, out=lines.append)
-            self.note(f"Connecting {client}…", sticky=True)
-            self.in_background(write, lambda code: self.connected(client, code, lines))
-        self.in_background(check, checked)
+            self.note(f"Connecting {client}…", until_key=True)
+            self.setup_background(write, lambda code: self.connected(client, code, lines))
+        self.note(f"Checking {client}…", until_key=True)
+        self.setup_background(check, checked)
 
     def connected(self, client, code, lines):
         if code == "changed":
-            self.note(f"{client}'s setup changed since you looked, so nothing was written · /connect shows it now",
-                      "error", sticky=True)
+            self.setup_problem(f"{client}'s setup changed since you looked, so nothing was written · /connect shows it now")
             return
         if isinstance(code, Exception) or code != 0:
-            self.note(" ".join(lines) or f"Not connected: {code}", "error", sticky=True)
+            self.setup_problem("\n".join(lines) or f"Not connected: {code}")
             return
         text = "\n".join(lines)
         rows = [(piece, "key" if n == 0 else "dim") for n, line in enumerate(text.splitlines())

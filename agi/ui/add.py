@@ -15,7 +15,6 @@ def open_add(screen, argument="", *, quiet=False):
     """Ignore a late discovery result if the person moved on to another command or started typing."""
     if not quiet:
         screen.note("Finding agent clients…", until_key=True)
-    before = screen.notes
 
     def read():
         if quiet and store.agent_profiles():
@@ -25,16 +24,16 @@ def open_add(screen, argument="", *, quiet=False):
         return onboarding.select(parser.parse_args(shlex.split(argument)))
 
     def show(value):
-        if screen.notes != before or screen.draft or screen.confirming or value is None:
+        if value is None:
             return
         if isinstance(value, Exception):
-            screen.note(str(value), "error", sticky=True)
+            screen.setup_problem(str(value))
         elif isinstance(value, list):
             show_choices(screen, value, quiet)
         else:
             confirm(screen, value)
 
-    screen.in_background(read, show)
+    screen.setup_background(read, show)
 
 
 def show_choices(screen, choices, first):
@@ -64,7 +63,7 @@ def show_choices(screen, choices, first):
 def confirm(screen, plan):
     def finished(value):
         if isinstance(value, Exception):
-            screen.note(f"Setup stopped · {value}", "error", sticky=True)
+            screen.setup_problem(f"Setup stopped · {value}")
             return
         rows = [(piece, "panel") for line in value.message.splitlines() for piece in textwrap.wrap(line, 44)]
         if value.models and value.models.choices:
@@ -73,8 +72,8 @@ def confirm(screen, plan):
             screen.show_read("add", "Agent setup", rows)
 
     def save():
-        screen.note("Saving settings and checking AGI tools…", sticky=True)
-        screen.in_background(lambda: onboarding.apply(plan), finished)
+        screen.note("Saving settings and checking AGI tools…", until_key=True)
+        screen.setup_background(lambda: onboarding.apply(plan), finished)
 
     screen.panel_state, screen.pick = None, None
     screen.ask(plan.describe() + "\nSigned in and ready to apply?", save, action="Apply", danger=True)
@@ -85,17 +84,14 @@ def open_models(screen, agent):
     from agi.on_demand import Participant
     screen.panel_state, screen.pick = None, None
     screen.note("Reading available models…", until_key=True)
-    before = screen.notes
 
     def loaded(result):
-        if screen.notes != before or screen.confirming or screen.draft:
-            return
         if isinstance(result, Exception):
-            screen.note(str(result), "error", sticky=True)
+            screen.setup_problem(str(result))
         else:
             choose_model(screen, result, [])
 
-    screen.in_background(lambda: Participant(agent).models(), loaded)
+    screen.setup_background(lambda: Participant(agent).models(), loaded)
 
 
 def choose_model(screen, models, rows):
@@ -105,7 +101,7 @@ def choose_model(screen, models, rows):
         try:
             screen.off_thread(models.choose, model)
         except (OSError, ValueError) as error:
-            screen.note(str(error), "error", sticky=True)
+            screen.setup_problem(str(error))
             return
         screen.note(f"Model for {models.agent} · {model or 'provider default'} · applies on the next turn",
                     sticky=True)
