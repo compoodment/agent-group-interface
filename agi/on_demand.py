@@ -10,10 +10,10 @@ import threading
 import time
 import traceback
 
-from agi import antigravity, membership, participant_command, store
+from agi import acp, antigravity, membership, participant_command, store
 
 
-ADAPTERS = {"antigravity": antigravity, "command": participant_command}
+ADAPTERS = {"acp": acp, "antigravity": antigravity, "command": participant_command}
 
 
 def wakes(agent, message, *, all_user_messages):
@@ -92,11 +92,11 @@ class Participant:
         if (sandbox is not None and type(sandbox) is not bool) or not isinstance(tools, (list, tuple)) or any(
                 not isinstance(tool, str) or not tool.strip() or not tool.isprintable() for tool in tools):
             raise ValueError("Give valid participant sandbox and tool settings")
-        if adapter == "command":
-            participant_command.validate_settings(sandbox, tools)
+        provider = ADAPTERS[adapter]
+        if adapter != "antigravity":
+            provider.validate_settings(sandbox, tools)
         elif sandbox is None:
             sandbox = True
-        provider = ADAPTERS[adapter]
         executable = provider.resolve_executable(executable)
         conversation = provider.conversation_id(conversation)
         configuration = dict(conversation=conversation, workspace=str(workspace), adapter=adapter,
@@ -136,7 +136,7 @@ class Participant:
             raise ValueError("Use agi participant start to reconnect this recovered binding from a local workspace.")
         return self.start(state["workspace"], state["conversation"], adapter=state["adapter"],
                           executable=state["executable"], model=state["model"], timeout=state["timeout"],
-                          sandbox=None if state["adapter"] == "command" else state["sandbox"], tools=state["tools"])
+                          sandbox=state["sandbox"], tools=state["tools"])
 
     def stop(self):
         with store._file_lock(self._path("-manager.lock")):

@@ -348,6 +348,11 @@ def _parser():
     register.add_argument("agent")
     register.add_argument("--label", required=True)
     register.add_argument("--colour", required=True)
+    create = actions.add_parser("acp-new", help="Create an ACP session without a prompt or watcher")
+    create.add_argument("agent", choices=store.AGENTS)
+    create.add_argument("--workspace", required=True)
+    create.add_argument("--executable")
+    create.add_argument("--timeout", type=int, default=60, metavar="SECONDS")
     start = actions.add_parser("start", help="Join with an existing on-demand conversation")
     start.add_argument("agent", choices=store.AGENTS)
     from agi import on_demand
@@ -469,6 +474,9 @@ def main(argv=None):
                 value = store.agent_profiles()
             elif args.action == "register":
                 value = store.configure_agent(args.agent, args.label, args.colour)
+            elif args.action == "acp-new":
+                from agi import acp
+                value = acp.new_session(args.workspace, args.agent, executable=args.executable, timeout=args.timeout)
             elif args.action == "login-start":
                 value = on_demand.login_start()
             else:

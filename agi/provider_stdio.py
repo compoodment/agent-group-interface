@@ -1,0 +1,83 @@
+"""One local provider process per operation, with bounded JSON lines and a shared deadline."""
+
+from contextlib import contextmanager, suppress
+import json
+import os
+import selectors
+import signal
+import subprocess
+import time
+
+
+MAX_LINE = 4 * 1024 * 1024
+
+
+class ProviderError(OSError):
+    """Only locally defined classifications reach the chat. Provider output can contain secrets."""
+
+    def __init__(self, kind):
+        self.kind = kind
+        super().__init__(f"Participant provider: {kind}")
+
+
+class Channel:
+    def __init__(self, process, deadline):
+        self.process = process
+        self.deadline = deadline
+        self.buffer = bytearray()
+        for pipe in (process.stdin, process.stdout):
+            os.set_blocking(pipe.fileno(), False)
+
+    def _wait(self, pipe, event):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProviderError("timeout")
+        with selectors.DefaultSelector() as selector:
+            selector.register(pipe, event)
+            if not selector.select(remaining):
+                raise ProviderError("timeout")
+
+    def send(self, value):
+        data = memoryview((json.dumps(value, ensure_ascii=False) + "\n").encode())
+        if len(data) > MAX_LINE:
+            raise ProviderError("too_large")
+        while data:
+            self._wait(self.process.stdin, selectors.EVENT_WRITE)
+            data = data[os.write(self.process.stdin.fileno(), data):]
+
+    def receive(self):
+        while b"\n" not in self.buffer:
+            if len(self.buffer) >= MAX_LINE:
+                raise ProviderError("too_large")
+            self._wait(self.process.stdout, selectors.EVENT_READ)
+            chunk = os.read(self.process.stdout.fileno(), 65536)
+            if not chunk:
+                raise ProviderError("disconnected")
+            self.buffer.extend(chunk)
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        if len(line) >= MAX_LINE:
+            raise ProviderError("too_large")
+        try:
+            result = json.loads(line.decode())
+        except (ValueError, RecursionError):
+            raise ProviderError("invalid_response") from None
+        if not isinstance(result, dict):
+            raise ProviderError("invalid_response")
+        return result
+
+
+@contextmanager
+def channel(argv, workspace, timeout, *, env=None):
+    if type(timeout) is not int or not 1 <= timeout <= 3600:
+        raise ValueError("Participant timeout must be between 1 and 3600 seconds")
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(argv, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True, bufsize=0) as process:
+        try:
+            yield Channel(process, deadline)
+        finally:
+            process.stdin.close()
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=max(0, min(1, deadline - time.monotonic())))
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)

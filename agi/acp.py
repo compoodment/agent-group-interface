@@ -1,0 +1,131 @@
+"""Explicit ACP v1 stdio sessions. Replayed messages and model output never become chat posts."""
+
+import os
+from pathlib import Path
+
+from agi import connect, store
+from agi.participant_command import conversation_id, find_executable
+from agi.provider_stdio import ProviderError, channel
+
+
+def resolve_executable(executable):
+    return find_executable(executable or "opencode")
+
+
+def validate_settings(sandbox, tools):
+    if sandbox is not None or tools:
+        raise ValueError("ACP manages its own sandbox and tools. Omit AGI sandbox and tool settings.")
+
+
+def _error(method, error):
+    if not isinstance(error, dict) or type(error.get("code")) is not int:
+        return ProviderError("invalid_response")
+    code = error["code"]
+    if code == -32000:
+        return ProviderError("signed_out")
+    if code == -32002 and method == "session/load":
+        return ProviderError("missing_session")
+    if code == -32601:
+        return ProviderError("unsupported")
+    data = error.get("data")
+    if isinstance(data, dict) and data.get("type") == "quota":
+        return ProviderError("quota")
+    return ProviderError("failed")
+
+
+class Client:
+    def __init__(self, io):
+        self.io = io
+        self.sequence = 0
+        self.session = None
+
+    def request(self, method, **params):
+        self.sequence += 1
+        self.io.send(dict(jsonrpc="2.0", id=self.sequence, method=method, params=params))
+        while True:
+            frame = self.io.receive()
+            if frame.get("jsonrpc") != "2.0":
+                raise ProviderError("invalid_response")
+            if "method" in frame:
+                self.incoming(frame)
+                continue
+            if type(frame.get("id")) is not int or frame["id"] != self.sequence:
+                raise ProviderError("wrong_request")
+            if "error" in frame and "result" not in frame:
+                raise _error(method, frame["error"])
+            if "error" in frame or not isinstance(frame.get("result"), dict):
+                raise ProviderError("invalid_response")
+            return frame["result"]
+
+    def incoming(self, frame):
+        method = frame["method"]
+        params = frame.get("params", {})
+        if not isinstance(method, str) or not isinstance(params, dict) or "result" in frame or "error" in frame:
+            raise ProviderError("invalid_response")
+        if method in ("session/update", "session/request_permission"):
+            if not self.session or params.get("sessionId") != self.session:
+                raise ProviderError("wrong_session")
+        if "id" not in frame:
+            return
+        response = dict(jsonrpc="2.0", id=frame["id"])
+        if method == "session/request_permission":
+            response["result"] = {"outcome": {"outcome": "cancelled"}}
+        else:
+            response["error"] = {"code": -32601, "message": "Method not found"}
+        self.io.send(response)
+
+    def open(self, cwd, servers, conversation):
+        result = self.request("initialize", protocolVersion=1, clientCapabilities={})
+        caps = result.get("agentCapabilities")
+        if (type(result.get("protocolVersion")) is not int or result["protocolVersion"] != 1
+                or not isinstance(caps, dict) or caps.get("loadSession") is not True):
+            raise ProviderError("unsupported")
+        params = dict(cwd=cwd, mcpServers=servers)
+        if conversation is None:
+            result = self.request("session/new", **params)
+            self.session = conversation_id(result.get("sessionId"))
+        else:
+            self.session = conversation_id(conversation)
+            result = self.request("session/load", sessionId=self.session, **params)
+            if result.get("sessionId", self.session) != self.session:
+                raise ProviderError("wrong_session")
+        return result
+
+    def prompt(self, text, model):
+        if model is not None:
+            selected = self.request("session/set_config_option", sessionId=self.session,
+                                    configId="model", value=model)
+            options = selected.get("configOptions")
+            if not isinstance(options, list) or not any(
+                    isinstance(option, dict) and option.get("id") == "model" and option.get("currentValue") == model
+                    for option in options):
+                raise ProviderError("model_unavailable")
+        result = self.request("session/prompt", sessionId=self.session, prompt=[dict(type="text", text=text)])
+        if result.get("sessionId", self.session) != self.session:
+            raise ProviderError("wrong_session")
+        if result.get("stopReason") != "end_turn":
+            raise ProviderError("incomplete")
+
+
+def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=None, model=None):
+    if store.agent_profiles().get(agent, {}).get("provider") != "on-demand":
+        raise ValueError("ACP needs a registered on-demand participant")
+    cwd = str(Path(workspace).resolve(strict=True))
+    server = dict(name="agi", command=str(connect.stable_root() / "bin" / "agi-mcp"),
+                  args=["--as", agent], env=[dict(name="AGI_DATA", value=str(store.DATA_DIR.absolute()))])
+    with channel([resolve_executable(executable), "acp"], cwd, timeout) as io:
+        client = Client(io)
+        client.open(cwd, [server], conversation)
+        if prompt is not None:
+            client.prompt(prompt, model)
+        return dict(conversation_id=client.session, status="SUCCESS")
+
+
+def new_session(workspace, agent, *, executable=None, timeout=60):
+    return _run(workspace, agent, executable, timeout)
+
+
+def run_turn(workspace, conversation, prompt, *, executable, model=None, timeout=300, sandbox=None, tools=()):
+    validate_settings(sandbox, tools)
+    return _run(workspace, os.environ.get("AGI_PARTICIPANT"), executable, timeout,
+                conversation=conversation_id(conversation), prompt=prompt, model=model)

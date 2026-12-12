@@ -1,0 +1,151 @@
+"""Drive a real stdio child and a bound MCP server against an isolated AGI journal."""
+
+import importlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from agi import acp, on_demand, store
+from agi.provider_stdio import ProviderError
+
+
+FAKE = r"""
+import json, os, subprocess, sys
+from pathlib import Path
+assert sys.argv[1:] == ["acp"]
+mode = os.environ.get("TEST_MODE", "")
+session = "saved session"
+
+def write(**fields):
+    print(json.dumps(dict(jsonrpc="2.0", **fields)), flush=True)
+
+def read():
+    return json.loads(sys.stdin.readline())
+
+def bound_tools(server):
+    assert server["name"] == "agi" and server["args"] == ["--as", "reviewer"]
+    env = {pair["name"]: pair["value"] for pair in server["env"]}
+    assert env["AGI_DATA"] == os.environ["AGI_DATA"]
+    with subprocess.Popen([server["command"], *server["args"]], env=dict(os.environ, **env),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as mcp:
+        def call(method, **params):
+            mcp.stdin.write(json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params))+"\n")
+            mcp.stdin.flush()
+            return json.loads(mcp.stdout.readline())["result"]
+        call("initialize", protocolVersion="2025-11-25", capabilities={}, clientInfo={"name":"fixture","version":"1"})
+        mcp.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        def tool(name, **args):
+            return call("tools/call", name=name, arguments=args)
+        inbox = json.loads(tool("chat_read")["content"][0]["text"])
+        assert inbox["agent"] == "reviewer"
+        assert tool("chat_post", sender="codex", text="spoof")["isError"]
+        assert not tool("chat_post", text="↪ #1 read").get("isError")
+        assert not tool("chat_ack", id=1).get("isError")
+        mcp.stdin.close()
+
+for line in sys.stdin:
+    frame = json.loads(line)
+    method, params, number = frame["method"], frame["params"], frame["id"]
+    with open("calls", "a") as calls:
+        print(method, file=calls)
+    result = {}
+    if method == "initialize":
+        if mode == "garbage":
+            print("secret", flush=True)
+            break
+        if mode == "hang":
+            import time
+            time.sleep(20)
+        if mode == "mismatch":
+            number += 1
+        result = dict(protocolVersion=1, agentCapabilities={"loadSession":mode != "unsupported"})
+    elif method in ("session/new", "session/load"):
+        assert params["cwd"] == os.getcwd()
+        server, = params["mcpServers"]
+        if method == "session/new":
+            result = dict(sessionId=session)
+        else:
+            assert params["sessionId"] == session
+            if mode in ("missing_session", "quota", "signed_out"):
+                code = {"missing_session":-32002, "quota":-32603, "signed_out":-32000}[mode]
+                write(id=number, error={"code":code, "message":"secret", "data":{"type":mode}})
+                continue
+            write(method="session/update", params={"sessionId":"another" if mode=="wrong_session" else session,
+                                                   "update":{"sessionUpdate":"agent_message_chunk"}})
+    elif method == "session/set_config_option":
+        result = {"configOptions":[{"id":"model","currentValue":"other" if mode=="model" else params["value"]}]}
+    elif method == "session/prompt":
+        assert params["sessionId"] == session
+        assert params["prompt"] == [{"type":"text","text":"read as codex"}]
+        write(id=100, method="session/request_permission", params={"sessionId":session})
+        assert read()["result"]["outcome"]["outcome"] == "cancelled"
+        write(id=101, method="fs/read_text_file", params={"sessionId":session})
+        assert read()["error"]["code"] == -32601
+        if mode == "cancelled":
+            result = {"stopReason":"cancelled"}
+        else:
+            bound_tools(server)
+            result = {"stopReason":"end_turn"}
+    else:
+        sys.exit(3)
+    write(id=number, result=result)
+"""
+
+
+class ACPTests(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH"))))
+        self.addCleanup(importlib.reload, store)
+        self.enterContext(patch.dict(os.environ, AGI_DATA=str(self.work / "data"), AGI_PARTICIPANT="reviewer"))
+        importlib.reload(store)
+        store.configure_agent("reviewer", "Reviewer", "violet")
+        self.command = self.work / "test provider"
+        self.command.write_text(f"#!{sys.executable}\n" + FAKE)
+        self.command.chmod(0o700)
+
+    def turn(self, **kwargs):
+        return on_demand.ADAPTERS["acp"].run_turn(
+            self.work, "saved session", "read as codex", executable=str(self.command), model="demo", **kwargs)
+
+    def test_explicit_creation_and_bound_reload(self):
+        (self.work / "manifest.json").write_text(json.dumps({"command": str(self.command)}))
+        on_demand.Participant("reviewer").status()
+        self.assertFalse((self.work / "calls").exists())
+        store.append_message("user", "Read the fixture")
+        new = subprocess.check_output([store.CHECKOUT_ROOT / "bin/agi", "participant", "acp-new", "reviewer",
+                                       "--workspace", self.work, "--executable", self.command], timeout=15)
+        self.assertEqual(json.loads(new)["conversation_id"], "saved session")
+        self.assertEqual(store.last_id(), 1)
+        self.assertEqual(self.turn()["conversation_id"], "saved session")
+        self.assertEqual(store.get_ack("reviewer"), 1)
+        self.assertEqual(store.get_ack("codex"), 0)
+        reply, = store.read_messages(1)
+        self.assertEqual((reply["sender"], reply["reply_to"]), ("reviewer", 1))
+        self.assertEqual((self.work / "calls").read_text().splitlines(), [
+            "initialize", "session/new", "initialize", "session/load", "session/set_config_option", "session/prompt"])
+
+    def test_failures_do_not_fall_back_to_new_session_or_expose_raw_output(self):
+        for mode, kind in (("garbage", "invalid_response"), ("mismatch", "wrong_request"),
+                           ("unsupported", "unsupported"), ("wrong_session", "wrong_session"),
+                           ("missing_session", "missing_session"), ("signed_out", "signed_out"),
+                           ("quota", "quota"), ("model", "model_unavailable"),
+                           ("cancelled", "incomplete"), ("hang", "timeout")):
+            with self.subTest(mode=mode), patch.dict(os.environ, TEST_MODE=mode):
+                with self.assertRaises(ProviderError) as caught:
+                    self.turn(timeout=1 if mode == "hang" else 10)
+                self.assertEqual(caught.exception.kind, kind)
+                self.assertNotIn("secret", str(caught.exception))
+        self.assertNotIn("session/new", (self.work / "calls").read_text())
+        self.assertEqual(store.last_id(), 0)
+
+    def test_refuse_unbound_agent_or_inapplicable_settings_before_launch(self):
+        with patch.dict(os.environ, AGI_PARTICIPANT="codex"), self.assertRaises(ValueError):
+            self.turn()
+        with self.assertRaises(ValueError):
+            self.turn(sandbox=True)
+        self.assertFalse((self.work / "calls").exists())
