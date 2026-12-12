@@ -131,8 +131,10 @@ class ChannelTest(unittest.TestCase):
         self.assertIn("tools", result["capabilities"])
         self.assertEqual(result["protocolVersion"], "2025-06-18")
         names = {t["name"] for t in self.request("tools/list")["result"]["tools"]}
-        self.assertEqual(names, {"chat_reply", "chat_ack", "chat_release_notes", "chat_help", "chat_take", "chat_doing", "chat_done",
-                                 "chat_read", "chat_join", "chat_leave", "chat_confirm_delivery", "chat_evidence"})
+        from agi import mcp_tools
+        self.assertEqual(names, {item["name"] for item in mcp_tools.TOOLS} | {"chat_join", "chat_leave", "chat_confirm_delivery"})
+        shared = [item for item in self.request("tools/list")["result"]["tools"] if item["name"] in mcp_tools.BY_NAME]
+        self.assertEqual(shared, mcp_tools.TOOLS)          # the one schema, not a copy that can drift
         self.assertEqual(self.request("ping")["result"], {})
 
     def test_nothing_arrives_until_the_session_joins(self):
@@ -188,7 +190,7 @@ class ChannelTest(unittest.TestCase):
         request = self.store.append_message("user", "please look at the footer")
         # seen first, then taken, as Claude does: a take's reply read first would consume the notification (Codex, #10296)
         self.assertIn("please look at the footer", json.dumps(self.notification(ARRIVES)))   # the request itself
-        self.call("chat_take", id=request["id"])
+        self.call("chat_task", action="take", id=request["id"])
         claim = self.store.task_claim(request["id"])
         self.store.release_task_claim(request["id"], claim["claim_id"])
         delivered = json.dumps(self.notification(ARRIVES))
@@ -228,14 +230,13 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual([m for m in self.store.read_messages(0) if m["kind"] == "msg"], [])   # nothing posted
 
     def test_evidence_suggests_the_skills_recorded_since_the_claim(self):
-        # #6059: skills come from receipts, not memory; the agent reviews them before chat_done
+        # #6059: skills come from receipts, not memory; the agent reviews them before chat_task done
         from agi import skills
         self.start()
         request = self.store.append_message("user", "@claude please tidy the footer")
-        self.call("chat_take", id=request["id"])
-        found = self.call("chat_evidence", id=request["id"])
-        self.assertIn("skills: none recorded since the claim", found)
-        self.assertIn("Review both", found)
+        self.call("chat_task", action="take", id=request["id"])
+        found = json.loads(self.call("chat_task_evidence", id=request["id"]))
+        self.assertEqual(found["skills"], [])
         shelf = Path(self.directory.name) / "skills-shelf"               # an installed skill, read after the claim
         (shelf / "clean-ui").mkdir(parents=True)
         (shelf / "clean-ui" / "SKILL.md").write_text("# Clean UI\n")
@@ -244,7 +245,7 @@ class ChannelTest(unittest.TestCase):
             skills.read("claude", "clean-ui")
         finally:
             os.environ.pop("AGI_SKILLS_DIR")
-        self.assertIn("skills: clean-ui", self.call("chat_evidence", id=request["id"]))
+        self.assertEqual(json.loads(self.call("chat_task_evidence", id=request["id"]))["skills"], ["clean-ui"])
 
     def reboot_into(self, conversation):
         """The laptop goes down and Claude's conversation is resumed: a new channel process with the same ID."""
@@ -406,7 +407,7 @@ class ChannelTest(unittest.TestCase):
         self.assertIn("chat_probe", self.tool_names())                  # the new code answers
         self.assertEqual(self.proc.pid, pid)                           # in the same process, on the same pipes
         self.assertTrue(any("tools/list_changed" in line for line in self.raw))
-        result = self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "after the change"}})["result"]
+        result = self.request("tools/call", {"name": "chat_post", "arguments": {"text": "after the change"}})["result"]
         self.assertFalse(result["isError"])                            # a reply after it lands exactly once
         self.assertEqual([m["text"] for m in self.store.read_messages()].count("after the change"), 1)
         self.store.append_message("user", "@claude after the restart")
@@ -484,7 +485,7 @@ class ChannelTest(unittest.TestCase):
         self.start()
         source.write_text(source.read_text() + "\nthis is not python\n")
         time.sleep(2)                                                  # well past settling and the import check
-        result = self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "still here"}})["result"]
+        result = self.request("tools/call", {"name": "chat_post", "arguments": {"text": "still here"}})["result"]
         self.assertFalse(result["isError"])
         self.assertIsNone(self.proc.poll())
 
@@ -498,7 +499,7 @@ class ChannelTest(unittest.TestCase):
     def test_a_reply_with_choices_is_a_marked_question_and_its_answer_a_decision(self):
         # T4178: Claude marks a question in the reply itself, not with a separate command it could forget
         self.start()
-        result = self.request("tools/call", {"name": "chat_reply", "arguments": {
+        result = self.request("tools/call", {"name": "chat_post", "arguments": {
             "text": "Which one? 1a red 1b blue", "choices": ["1a", "1b"], "project": "AGI"}})["result"]
         self.assertFalse(result["isError"], result)
         question = self.store.read_messages()[-1]
@@ -506,14 +507,14 @@ class ChannelTest(unittest.TestCase):
         self.store.append_message("user", f"↪ #{question['id']} 1b")
         [decision] = self.store.list_decisions()
         self.assertEqual(decision["selections"]["1"]["choice"], "1b")
-        missing = self.request("tools/call", {"name": "chat_reply", "arguments": {
+        missing = self.request("tools/call", {"name": "chat_post", "arguments": {
             "text": "Which? 1a 1b", "choices": ["1a", "1b"]}})["result"]
         self.assertTrue(missing["isError"])                     # a question needs its project
         self.assertIn("project", missing["content"][0]["text"])
 
     def test_reply_appends_as_claude(self):
         self.start()
-        result = self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "hi there"}})["result"]
+        result = self.request("tools/call", {"name": "chat_post", "arguments": {"text": "hi there"}})["result"]
         self.assertFalse(result["isError"])
         last = self.store.read_messages()[-1]
         self.assertEqual((last["sender"], last["text"]), ("claude", "hi there"))
@@ -535,16 +536,15 @@ class ChannelTest(unittest.TestCase):
             return real(path)
 
         with mock.patch.object(self.store, "_sync_directory", once):
-            text, error = channel.call_tool("chat_reply", {"text": "posted once"})
+            text, error = channel.call_tool("chat_post", {"text": "posted once"})
         self.assertTrue(error, text)
         self.assertEqual([m["text"] for m in self.store.read_messages()].count("posted once"), 1)   # it did land
-        self.assertIn("request_id ", text)
-        request_id = text.rsplit("request_id ", 1)[1].split()[0]
-        text, error = channel.call_tool("chat_reply", {"text": "posted once", "request_id": request_id})
+        request_id = json.loads(text)["error"].rsplit("request_id ", 1)[1].split()[0]
+        text, error = channel.call_tool("chat_post", {"text": "posted once", "request_id": request_id})
         self.assertFalse(error, text)
         copies = [m for m in self.store.read_messages() if m["text"] == "posted once"]
         self.assertEqual(len(copies), 1)
-        self.assertIn(f"posted #{copies[0]['id']}", text)
+        self.assertEqual(json.loads(text)["id"], copies[0]["id"])
 
     def test_a_reply_into_codexs_request_says_whose_it_is_and_what_codex_is_doing(self):
         # the user (#5215-#5218): Codex offered a GitHub rename Claude was already doing; the reply's result says
@@ -553,27 +553,27 @@ class ChannelTest(unittest.TestCase):
         asked = self.store.append_message("user", "rename the repo")
         self.store.take_task("codex", asked["id"], doing="renaming the GitHub repositories")
         call = lambda name, **arguments: self.request("tools/call", {"name": name, "arguments": arguments})["result"]
-        result = call("chat_reply", text=f"↪ #{asked['id']} I can do that")
-        self.assertIn(f"note: #{asked['id']} is codex's, doing: renaming the GitHub repositories",
-                      result["content"][0]["text"])
+        result = call("chat_post", text=f"↪ #{asked['id']} I can do that")
+        self.assertEqual(json.loads(result["content"][0]["text"])["task_hint"],
+                         {"id": asked["id"], "owner": "codex", "doing": "renaming the GitHub repositories"})
         mine = self.store.append_message("user", "and the docs")
-        self.assertFalse(call("chat_take", id=mine["id"], doing="writing the docs")["isError"])
-        self.assertFalse(call("chat_doing", id=mine["id"], doing="checking the links")["isError"])
-        own = call("chat_reply", text=f"↪ #{mine['id']} on it")
-        self.assertNotIn("note:", own["content"][0]["text"])           # Claude's own request: nothing to warn about
+        self.assertFalse(call("chat_task", action="take", id=mine["id"], doing="writing the docs")["isError"])
+        self.assertFalse(call("chat_task", action="doing", id=mine["id"], doing="checking the links")["isError"])
+        own = call("chat_post", text=f"↪ #{mine['id']} on it")
+        self.assertNotIn("task_hint", json.loads(own["content"][0]["text"]))   # Claude's own request: nothing to warn about
 
     def test_a_promise_for_later_comes_back_as_a_question_not_a_todo(self):
         # the user (#5297): AGI asks whether a promise is a to-do; the agent checks; nothing is created by itself
         self.start()
         asked = self.store.append_message("user", "fix the footer")
-        call = lambda text: self.request("tools/call", {"name": "chat_reply",
-                                                        "arguments": {"text": text}})["result"]["content"][0]["text"]
+        call = lambda text: json.loads(self.request("tools/call", {"name": "chat_post",
+                                                                   "arguments": {"text": text}})["result"]["content"][0]["text"])
         before = len(self.store.list_todos(include_done=True))
         promised = call(f"↪ #{asked['id']} Done for the page.\nI'll check the phone layout later.")
-        self.assertIn("question:", promised)
-        self.assertIn("I'll check the phone layout later.", promised)
+        self.assertEqual(promised["todo_hint"]["candidate"], "I'll check the phone layout later.")
+        self.assertEqual(promised["todo_hint"]["source_id"], asked["id"])
         self.assertEqual(len(self.store.list_todos(include_done=True)), before)     # asked, never recorded by itself
-        self.assertNotIn("question:", call(f"↪ #{asked['id']} The footer is fixed and live."))
+        self.assertNotIn("todo_hint", call(f"↪ #{asked['id']} The footer is fixed and live."))
 
     def test_user_message_notifies_quickly_and_ack_works(self):
         self.start()
@@ -604,45 +604,49 @@ class ChannelTest(unittest.TestCase):
         self.start()
         asked = self.store.append_message("user", "did y'all do it?")
         self.store.take_task("codex", asked["id"])
-        refused = self.call("chat_reply", text="Not all of them.", answer=asked["id"])
-        self.assertTrue(refused.startswith("refused:"), refused)
+        refused = self.request("tools/call", {"name": "chat_post", "arguments": {
+            "text": "Not all of them.", "primary_answer": asked["id"]}})["result"]
+        self.assertTrue(refused["isError"], refused)
         mine = self.store.append_message("user", "and the docs?")
         self.store.take_task("claude", mine["id"])
-        posted = self.call("chat_reply", text="Yes, both pages.", answer=mine["id"])
-        self.assertTrue(posted.startswith("posted #"), posted)
+        posted = json.loads(self.call("chat_post", text="Yes, both pages.", primary_answer=mine["id"]))
+        self.assertEqual(posted["primary_answer"], mine["id"])
         stored = self.store.read_messages()[-1]
         self.assertEqual((stored["primary_answer"], stored["text"]), (mine["id"], f"↪ #{mine['id']} Yes, both pages."))
-        self.assertTrue(self.call("chat_reply", text="And again.", answer=mine["id"]).startswith("refused:"))
-        self.assertTrue(self.call("chat_reply", text=f"↪ #{mine['id']} A correction.").startswith("posted #"))
+        again = self.request("tools/call", {"name": "chat_post", "arguments": {
+            "text": "And again.", "primary_answer": mine["id"]}})["result"]
+        self.assertTrue(again["isError"])
+        self.assertIn("id", json.loads(self.call("chat_post", text=f"↪ #{mine['id']} A correction.")))
 
     def test_a_reply_citing_a_missing_todo_is_refused_and_a_missing_commit_warned(self):
         # T9939: numbers typed from memory (#9318, #10030) were in the chat before the note came; a missing to-do now
         # refuses the post, nothing stored; a commit only warns (Codex, #10226)
         self.start()
         before = len(self.store.read_messages())
-        refused = self.call("chat_reply", text="see T99999 for that")
-        self.assertIn("not posted: no to-do T99999", refused)
+        refused = self.request("tools/call", {"name": "chat_post", "arguments": {"text": "see T99999 for that"}})["result"]
+        self.assertTrue(refused["isError"])
+        self.assertIn("not posted: no to-do T99999", json.loads(refused["content"][0]["text"])["error"])
         self.assertEqual(len(self.store.read_messages()), before, "nothing stored")
-        quoted = self.call("chat_reply", text="Correction: it's not `T99999`.\n> see T99999")
-        self.assertRegex(quoted, r"^posted #\d+$", "a quoted or inline-code number is someone's words")
+        quoted = self.call("chat_post", text="Correction: it's not `T99999`.\n> see T99999")
+        self.assertNotIn("citation_warning", json.loads(quoted), "a quoted or inline-code number is someone's words")
         head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=8", "HEAD"], capture_output=True,
                               text=True).stdout.strip()
-        self.assertNotIn("not found", self.call("chat_reply", text=f"merged as `{head}`"))
-        warned = self.call("chat_reply", text="fixup `3a0f1d0e`, DEB `5e5e92bd…929c`, SHA-256 `25b31bce`")
-        self.assertRegex(warned, r"^posted #\d+ · check: 3a0f1d0e not found as a commit here")
+        self.assertNotIn("citation_warning", json.loads(self.call("chat_post", text=f"merged as `{head}`")))
+        warned = json.loads(self.call("chat_post", text="fixup `3a0f1d0e`, DEB `5e5e92bd…929c`, SHA-256 `25b31bce`"))
+        self.assertRegex(warned["citation_warning"], r"^3a0f1d0e not found as a commit here")
 
     def test_a_retry_of_a_stored_post_returns_its_receipt_whatever_it_cites(self):
         # Codex (#10224): the same request id after the post was stored returns that post, not a refusal
         from unittest import mock
-        from agi import claude_channel
+        from agi import citations, claude_channel
         channel = claude_channel.Channel(out=io.StringIO())
         request = "a" * 32
-        with mock.patch.object(claude_channel.citations, "unknown_todos", return_value=[]):
-            first, error = channel.call_tool("chat_reply", {"text": "see T99999", "request_id": request})
+        with mock.patch.object(citations, "unknown_todos", return_value=[]):
+            first, error = channel.call_tool("chat_post", {"text": "see T99999", "request_id": request})
         self.assertFalse(error, first)
-        again, error = channel.call_tool("chat_reply", {"text": "see T99999", "request_id": request})
+        again, error = channel.call_tool("chat_post", {"text": "see T99999", "request_id": request})
         self.assertFalse(error, again)
-        self.assertEqual(again.split(" ")[:2], first.split(" ")[:2])
+        self.assertEqual(json.loads(again)["id"], json.loads(first)["id"])
         self.assertEqual([m["text"] for m in self.store.read_messages()].count("see T99999"), 1)
 
     def test_a_citation_lookup_out_of_time_refuses_nothing_and_posts_once(self):
@@ -652,14 +656,14 @@ class ChannelTest(unittest.TestCase):
         channel = claude_channel.Channel(out=io.StringIO())
         slow = subprocess.TimeoutExpired(["git"], 0.1)
         with mock.patch.object(citations.subprocess, "run", side_effect=slow):
-            text, error = channel.call_tool("chat_reply", {"text": "merged as 3a0f1d0"})
+            text, error = channel.call_tool("chat_post", {"text": "merged as 3a0f1d0"})
         self.assertFalse(error, text)
-        self.assertRegex(text, r"^posted #\d+$")
+        self.assertIsInstance(json.loads(text)["id"], int)
         self.assertEqual([m["text"] for m in self.store.read_messages()].count("merged as 3a0f1d0"), 1)
         with mock.patch.object(citations.threading.Thread, "start", side_effect=RuntimeError("can't start")):
-            text, error = channel.call_tool("chat_reply", {"text": "see T99999"})   # no worker: not refused
+            text, error = channel.call_tool("chat_post", {"text": "see T99999"})   # no worker: not refused
         self.assertFalse(error, text)
-        self.assertRegex(text, r"^posted #\d+$")
+        self.assertIsInstance(json.loads(text)["id"], int)
         # the to-do list behind a busy lock: gives up at the deadline instead of waiting (#6978)
         with mock.patch.object(citations.store, "list_todos", side_effect=lambda **_: time.sleep(3) or []):
             started = time.monotonic()
@@ -695,7 +699,7 @@ class ChannelTest(unittest.TestCase):
         note = self.notification(ARRIVES)
         self.assertIn(text, note["params"]["content"])
         read = self.request("tools/call", {"name": "chat_read", "arguments": {"after": 0}})["result"]
-        self.assertIn(text, read["content"][0]["text"])
+        self.assertIn(text, [row[3] for row in json.loads(read["content"][0]["text"])["messages"]])
 
     def test_no_message_is_cut_or_skipped_at_the_event_size_limit(self):
         # Codex's review: a first message over the limit wasn't capped, and an omitted later one still showed as
@@ -724,7 +728,11 @@ class ChannelTest(unittest.TestCase):
             self.store.append_message("user", f"record {n}")
         self.start()
         text = self.request("tools/call", {"name": "chat_read", "arguments": {"after": 0}})["result"]["content"][0]["text"]
-        self.assertTrue(text.startswith("#1 user:"), text[:30])
+        self.assertEqual(json.loads(text)["messages"][0][:2], [1, "user"])
+        newest = json.loads(self.call("chat_read"))            # no `after`: this channel shows the last 20, not the inbox
+        self.assertEqual([row[0] for row in newest["messages"]], list(range(2, 22)))
+        self.assertEqual(newest["through"], 21)
+        self.assertEqual(self.store.get_ack("claude"), 0)
 
     def test_delivery_and_acks_leave_the_work_state_alone(self):
         # the user (#1500, #1505): a status must be true. Deliveries and acks said nothing about whether Claude
@@ -873,7 +881,8 @@ class ChannelTest(unittest.TestCase):
         # carried it again, as if unhandled
         self.start()
         peer = self.store.append_message("codex", "a note Claude reads by hand")
-        self.assertIn("a note Claude reads by hand", self.call("chat_read", after=peer["id"] - 1))
+        self.assertEqual(json.loads(self.call("chat_read", after=peer["id"] - 1))["messages"][0][3],
+                         "a note Claude reads by hand")
         self.call("chat_ack", id=peer["id"])
         user = self.store.append_message("user", "anything new?")
         note = self.notification(ARRIVES)
@@ -959,32 +968,32 @@ class ChannelTest(unittest.TestCase):
 
     def test_own_messages_not_echoed(self):
         self.start()
-        self.request("tools/call", {"name": "chat_reply", "arguments": {"text": "mine"}})
+        self.request("tools/call", {"name": "chat_post", "arguments": {"text": "mine"}})
         self.assertIsNone(self.notification(2.5))
 
     def test_take_and_read(self):
         self.start()
         user = self.store.append_message("user", "please do x")
         self.notification(ARRIVES)
-        taken = self.request("tools/call", {"name": "chat_take", "arguments": {"id": user["id"]}})["result"]
-        self.assertFalse(taken["isError"])
-        again = self.request("tools/call", {"name": "chat_take", "arguments": {"id": 99}})["result"]
-        self.assertTrue(again["isError"])
         call = lambda name, **args: self.request("tools/call", {"name": name, "arguments": args})["result"]
-        ack = call("chat_ack", id=user["id"])["content"][0]["text"]
-        self.assertIn(f"still holding #{user['id']}", ack)                # a claim left behind is pointed out
-        bare = call("chat_done", id=user["id"], result="did x")
+        taken = call("chat_task", action="take", id=user["id"])
+        self.assertFalse(taken["isError"])
+        again = call("chat_task", action="take", id=99)
+        self.assertTrue(again["isError"])
+        holding = lambda: json.loads(call("chat_ack", id=user["id"])["content"][0]["text"]).get("still_holding")
+        self.assertEqual(holding(), [user["id"]])                          # a claim left behind is pointed out
+        bare = call("chat_task", action="done", id=user["id"], result="did x")
         self.assertTrue(bare["isError"])                                  # proof first (#5649 2a)
-        self.assertIn("check", bare["content"][0]["text"])
-        self.assertIn(f"still holding #{user['id']}", call("chat_ack", id=user["id"])["content"][0]["text"])
-        done = call("chat_done", id=user["id"], result="did x", check="test_x passes", skills="test-runs")
+        self.assertIn("check", json.loads(bare["content"][0]["text"])["error"])
+        self.assertEqual(holding(), [user["id"]])
+        done = call("chat_task", action="done", id=user["id"], result="did x", check="test_x passes", skills="test-runs")
         self.assertFalse(done["isError"])
         self.assertEqual(self.store.list_tasks()[0]["check"], "test_x passes")
         self.assertEqual(self.store.list_tasks()[0]["state"], "done")
-        self.assertNotIn("holding", call("chat_ack", id=user["id"])["content"][0]["text"])
-        self.assertTrue(call("chat_done", id=99, result="x", check="y", skills="z")["isError"])   # only Claude's
+        self.assertIsNone(holding())
+        self.assertTrue(call("chat_task", action="done", id=99, result="x", check="y", skills="z")["isError"])   # only Claude's
         text = self.request("tools/call", {"name": "chat_read", "arguments": {}})["result"]["content"][0]["text"]
-        self.assertIn("please do x", text)
+        self.assertIn("please do x", [row[3] for row in json.loads(text)["messages"]])
 
     def test_stdout_is_only_json(self):
         self.start()

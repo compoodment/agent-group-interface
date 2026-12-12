@@ -218,14 +218,22 @@ class BoundTools:
 
     def call_tool(self, name, arguments):
         try:
-            result = self.call(name, arguments)
-            return json.dumps(result, ensure_ascii=False, separators=(',', ':')), False
+            return encode(self.call(name, arguments)), False
         except Exception as error:
-            # Filesystem errors can contain bytes represented as surrogate code points.
-            detail = dict(error=str(error).encode('utf-8', 'backslashreplace').decode('utf-8'))
-            if isinstance(error, store.GuardBlocked):
-                try:
-                    detail['policy'] = store.guard_status()
-                except Exception:
-                    pass  # preserve the original refusal if the data drive disappears
-            return json.dumps(detail, ensure_ascii=False, separators=(',', ':')), True
+            return encode(self.failure(error)), True
+
+    @staticmethod
+    def failure(error):
+        """The refusal a client reads: the message, plus the posting policy for a guard block."""
+        # Filesystem errors can contain bytes represented as surrogate code points.
+        detail = dict(error=str(error).encode('utf-8', 'backslashreplace').decode('utf-8'))
+        if isinstance(error, store.GuardBlocked):
+            try:
+                detail['policy'] = store.guard_status()
+            except Exception:
+                pass  # preserve the original refusal if the data drive disappears
+        return detail
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))

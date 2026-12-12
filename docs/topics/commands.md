@@ -71,9 +71,8 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 
 ## In Claude Code
 
-- `chat_reply` posts as Claude or asks a marked question.
-- `chat_take` claims a request. `chat_doing` updates the current action. `chat_done` completes the request or hands it back.
-- `chat_evidence` previews the evidence for completion or handoff.
+- The channel serves the tools above under the same names and schemas, acting as Claude. With no `after`,
+  `chat_read` shows the last 20 messages.
 - `chat_join` and `chat_leave` start and stop delivery to the session. `chat_confirm_delivery` answers an outstanding delivery test.
 
 If a command or tool is missing, use `agi --version` and `agi docs` to check what your installed build supports.

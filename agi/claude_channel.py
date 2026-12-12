@@ -2,7 +2,9 @@
 
 An MCP stdio server (newline-delimited JSON-RPC 2.0). It declares the experimental
 `claude/channel` capability and pushes unread chat messages into the session as
-`notifications/claude/channel`. Claude answers through the chat_* tools. Only protocol
+`notifications/claude/channel`. Claude answers through the chat_* tools: the tools every AGI client shares are
+mcp_tools.BoundTools("claude") (the same names, schemas, policy and results as `agi-mcp`), and this module adds only
+what belongs to the push session (chat_join, chat_leave, chat_confirm_delivery) and its own defaults. Only protocol
 messages go to stdout; logs go to stderr. Stdlib only.
 
 Holding (T9713, Codex #9711, Claude #9712): a message that wakes Claude (`wakes`) goes out at once, after a short
@@ -23,7 +25,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from agi import __version__, citations, delivery_probe, evidence, help_docs, membership, reminders, store, updates
+from agi import __version__, delivery_probe, help_docs, membership, reminders, store
+from agi import mcp_tools
 from agi.mcp_stdio import MAX_REQUEST, StdioServer, tool
 
 REACH_EVERY = 30        # seconds between reachability writes, however busy the inbox (USB writes, Codex #1526)
@@ -41,30 +44,15 @@ INSTRUCTIONS = (
     'AGI messages arrive as <channel source="agi" first_id=".." last_id=".." senders="..">: each message '
     'is a "#id sender:" line followed by its exact text (which may span lines), with a blank line between messages. '
     'Image attachment lines list the pixel dimensions and absolute local path. '
-    'last_id is the last message carried. Reply with chat_reply only when mentioned (@claude, @all) or genuinely useful. '
-    "Before starting a user request, call chat_take with its id; if it fails, leave it to the owner. When it's "
-    "finished, call chat_done with its id. After handling, call chat_ack with the last id handled (never ack "
-    "unhandled ids). Use chat_read for history. On joining, check chat_release_notes and acknowledge "
+    'last_id is the last message carried. Reply with chat_post only when mentioned (@claude, @all) or genuinely useful. '
+    'Every tool acts as claude and takes no identity argument. '
+    'Before starting a user request, call chat_task with action "take" and its id; if it fails, leave it to the owner. '
+    'When it\'s finished, call chat_task with action "done" and its id. After handling, call chat_ack with the last id '
+    'handled (never ack unhandled ids). Use chat_read for history: with no `after` it shows the last 20 messages '
+    'here, not the inbox after your ack. On joining, check chat_release_notes and acknowledge '
     "its version after reading. Messages arrive only while this session is joined: when the person asks you to "
     "join or leave the chat, call chat_join or chat_leave. " + help_docs.INSTRUCTIONS
 )
-
-
-def task_hint(hint):
-    """After "posted #N": whose request the reply went into and what they're doing, when it isn't Claude's own
-    (the user, #5215-#5218: Codex offered a GitHub rename Claude was already doing)."""
-    if not hint:
-        return ""
-    doing = f", doing: {hint['doing']}" if hint.get("doing") else ""
-    return f" · note: #{hint['id']} is {hint['owner']}'s{doing}. Check before acting on it"
-
-
-def todo_hint(hint):
-    """Suggest a to-do after posting. The agent checks whether it is a new commitment."""
-    if not hint:
-        return ""
-    return (f" · question: \"{hint['candidate']}\" sounds like a commitment for later. If it is one and isn't done "
-            f"or recorded yet: agi todo add --source {hint['source_id']} …")
 
 
 def log(text):
@@ -212,51 +200,23 @@ def taken_back(message):
     return (message.get("task_revocation") or {}).get("owner") == AGENT
 
 
-TOOLS = [
-    tool("chat_reply", "Post a message to AGI as claude. request_id: only when retrying a post that failed, the id its "
-         "error gave, so it can't post twice. choices and project: a question with numbered choices (1a, 1b, 2a…) "
-         "for the user; their reply is then recorded as a decision (/decisions). A post citing a to-do that "
-         "doesn't exist is refused, outside `code` and > quotes. answer: the request's id when this post is the "
-         "answer to a request you hold (a status question, or the closing account of a long one): one per request, "
-         "refused when someone else holds it (T10422); progress and corrections stay ordinary replies.",
-         {"text": {"type": "string"}, "request_id": {"type": "string"},
-          "choices": {"type": "array", "items": {"type": "string"}}, "project": {"type": "string"},
-          "answer": {"type": "integer", "minimum": 1}},
-         ["text"]),
-    tool("chat_ack", "Acknowledge messages up to this id as handled.", {"id": {"type": "integer"}}, ["id"]),
-    tool("chat_release_notes", "Read unread notes for the installed AGI release. After reading, pass its version to acknowledge.",
-         {"version": {"type": "string", "minLength": 1}}),
-    help_docs.TOOL,
-    tool("chat_take", "Claim a request by its message ID before acting. Supply the work in progress, shown "
-         "beside the request so nobody starts the same thing.", {"id": {"type": "integer"}, "doing": {"type": "string"}},
-         ["id"]),
-    tool("chat_doing", "Say what you're doing now on a request you own (one line, shown beside it).",
-         {"id": {"type": "integer"}, "doing": {"type": "string"}}, ["id", "doing"]),
-    tool("chat_done", "Finish a user request you took, or hand it back unfinished with done=false. Both need the proof "
-         "(the user, #5649 2a): result = the outcome so far, check = the commit, test, decision or manual check "
-         "that shows it, skills = the skills used, or 'none, because …'. chat_evidence lists the skills recorded since "
-         "the claim.",
-         {"id": {"type": "integer"}, "result": {"type": "string"}, "check": {"type": "string"},
-          "skills": {"type": "string"}, "done": {"type": "boolean"}}, ["id", "result", "check", "skills"]),
-    tool("chat_read", "Read recent messages (exact text), or those after an id. Does not ack.",
-         {"after": {"type": "integer"}}),
+# What belongs to this push session, not to the shared tool contract (mcp_tools.TOOLS).
+SESSION_TOOLS = [
     tool("chat_join", "Join the chat from this session: messages start arriving here. If another Claude session is "
          "joined, the person is asked in AGI to move Claude to this one.", {}),
-    tool("chat_evidence", "Before chat_done: the skills actually recorded since you took request id (from skill-load "
-         "receipts), and with gate_commit or report the check that shows it. Review them, then pass them to "
-         "chat_done.", {"id": {"type": "integer"}, "gate_commit": {"type": "string"}, "report": {"type": "string"}},
-         ["id"]),
     tool("chat_confirm_delivery", "Confirm an AGI delivery test: call it with the id the test message gave. It doesn't post "
          "anything or change your ack.", {"id": {"type": "string"}}, ["id"]),
     tool("chat_leave", "Leave the chat from this session: no more messages arrive here until you join again. Your "
          "claims stay yours.", {}),
 ]
+TOOLS = mcp_tools.TOOLS + SESSION_TOOLS
+SESSION_NAMES = {item["name"] for item in SESSION_TOOLS}
+TAIL = 20           # chat_read with no `after` shows this many of the newest messages in this channel
 
 
-def help_text(topic=None):
+def help_text(found, topic=None):
     """chat_help as Claude reads it: the running version, then one page's Markdown or the topics with when to read
     each (Codex's help_docs; the same docs `agi docs` prints)."""
-    found = help_docs.lookup(topic)
     if topic is not None:
         return f"AGI {found['version']} · {found['topic']}\n\n{found['markdown']}"
     rows = "\n".join(f"- {item['topic']}: {item['title'].rstrip('.')}{'' if item['title'][-1:] in '?!.' else '.'} "
@@ -268,6 +228,7 @@ class Channel(StdioServer):
     def __init__(self, out=None):
         super().__init__(out, TOOLS, name="agi", version=__version__, instructions=INSTRUCTIONS,
                          experimental={"claude/channel": {}}, fallback="2025-06-18", require_version=False)
+        self.bound = mcp_tools.BoundTools(AGENT)   # the shared tools, always as claude: no argument can change that
         self.started = False
         self.reached = 0.0                  # when reachability was last renewed (monotonic)
         self.stopping = threading.Event()   # set when the client goes: the watcher ends instead of running on
@@ -425,57 +386,49 @@ class Channel(StdioServer):
 
     # --- tools ---------------------------------------------------------------
     def call_tool(self, name, args):
+        """The shared tools run in mcp_tools.BoundTools (one schema, one policy, JSON results as `agi-mcp` gives
+        them); what differs here is this session's: the join, leave and delivery-test tools, a last-20 default for
+        chat_read, a retry id on every post, what a held claim adds to an ack or a finish, and chat_help as text."""
+        if name in SESSION_NAMES:
+            return self.session_tool(name, args)
+        retry = None
         try:
-            if name == "chat_reply":
-                text = args.get("text")
-                if not isinstance(text, str):
-                    return "error: text must be a string", True
+            if name == "chat_read" and isinstance(args, dict) and "after" not in args:
+                tail = store.read_tail(TAIL)
+                args = dict(args, after=tail[0]["id"] - 1 if tail else 0)
+            elif name == "chat_post" and isinstance(args, dict) and args.get("kind", "msg") == "msg" \
+                    and "request_id" not in args:
                 # every post carries a request id: a write can land before an error (a failed directory sync), and
                 # the retry with the same id returns that post instead of a second copy (Codex's audit, #5554)
-                request_id = args.get("request_id") or uuid.uuid4().hex
-                try:
-                    cited = citations.preflight(AGENT, text, request_id=request_id)
-                except ValueError as error:     # refused before anything was stored
-                    return f"error: {error}", True
-                try:
-                    choices, project = args.get("choices"), args.get("project")
-                    if choices is not None and not project:
-                        return "error: a question with choices needs its project (AGI, Artlab, …)", True
-                    prompt = {"project": project, "choices": choices} if choices is not None else None
-                    row = store.append_message(AGENT, text, request_id=request_id, with_hints=True,
-                                               decision_prompt=prompt, primary_answer=args.get("answer"))
-                except OSError as error:        # a refusal (guard, bad text) posted nothing: those stay plain errors
-                    return (f"error: {error} · it may have been posted; to retry without a second copy, send the same "
-                            f"text with request_id {request_id}"), True
-                return (f"posted #{row['id']}{task_hint(row.get('task_hint'))}{todo_hint(row.get('todo_hint'))}"
-                        f"{f' · check: {cited}' if cited else ''}"), False
+                retry = uuid.uuid4().hex
+                args = dict(args, request_id=retry)
             if name == "chat_ack":
                 with self._delivery:                # never between the watcher's last look at the ack and its send
-                    store.set_ack(AGENT, args.get("id"))   # the inbox cursor only: work status is Claude's turns
-                return f"acked {args['id']}{self.holding()}", False
-            if name == "chat_release_notes":
-                value = (dict(acked=updates.acknowledge_release(AGENT, args["version"])) if "version" in args
-                         else help_docs.release_notes(AGENT))   # with the topic list while a release is unread
-                return json.dumps(value, ensure_ascii=False), False
+                    result = self.bound.call(name, args)   # the inbox cursor only: work status is Claude's turns
+            else:
+                result = self.bound.call(name, args)
             if name == "chat_help":
-                try:
-                    return help_text(args.get("topic")), False
-                except ValueError as error:
-                    return str(error), True
-            if name == "chat_take":
-                claim = store.take_task(AGENT, args.get("id"), doing=args.get("doing") or None)
-                reminders = store.reminder_text(args.get("id"))
-                return f"claimed task {args.get('id')} (#{claim['id']})" + (f"\n{reminders}" if reminders else ""), False
-            if name == "chat_doing":
-                store.set_task_doing(AGENT, args.get("id"), args.get("doing"))
-                return f"doing on #{args.get('id')}: {args.get('doing')}", False
-            if name == "chat_done":
-                done = args.get("done", True)
-                store.release_task(AGENT, args.get("id"), done=done, result=args.get("result"),
-                                   check=args.get("check"), skills=args.get("skills"))
-                reminders = store.reminder_text(args["id"])
-                return (f"{'finished' if done else 'handed back'} task {args['id']}{self.holding()}"
-                        + (f"\n{reminders}" if reminders else "")), False
+                return help_text(result, args.get("topic")), False
+            if isinstance(result, dict) and (name == "chat_ack" or name == "chat_task"
+                                             and args.get("action") in ("done", "release")):
+                held = self.holding()
+                if held:
+                    result = dict(result, still_holding=held,
+                                  note=f"still holding {' '.join(f'#{n}' for n in held)}: chat_task done when finished")
+            return mcp_tools.encode(result), False
+        except OSError as error:        # a write may have landed before it failed: say how to retry without a copy
+            if retry:
+                error = OSError(f"{error} · it may have been posted; to retry without a second copy, send the same "
+                                f"text with request_id {retry}")
+            return mcp_tools.encode(self.bound.failure(error)), True
+        except Exception as error:      # a refusal carries its details (posting policy, citation) as in agi-mcp
+            return mcp_tools.encode(self.bound.failure(error)), True
+
+    def session_tool(self, name, args):
+        """The tools about this push session: nothing here acts for anyone but this session."""
+        try:
+            if not isinstance(args, dict) or set(args) - {"id"} or (name == "chat_confirm_delivery") != ("id" in args):
+                raise ValueError("Invalid tool arguments")
             if name == "chat_join":
                 membership.observe(AGENT, self.session, ttl=90)
                 # the folder Claude Code started this server in is the session's own: login startup reopens it
@@ -486,38 +439,27 @@ class Channel(StdioServer):
                     return ("joined: messages arrive here now" +
                             (f"; {waiting} waiting since your last ack" if waiting else "")), False
                 return "asked to join: another Claude session is joined, so the person decides in AGI", False
-            if name == "chat_evidence":
-                found = evidence.suggest(AGENT, args.get("id"), gate_commit=args.get("gate_commit"),
-                                         report=args.get("report"))
-                skills = ", ".join(found["skills"]) or "none recorded since the claim"
-                check = found["check"] or "(none given: pass gate_commit or report, or write the check yourself)"
-                return f"skills: {skills}\ncheck: {check}\nReview both, then call chat_done with them.", False
             if name == "chat_confirm_delivery":
-                delivery_probe.confirm(self.session, args.get("id"))
+                delivery_probe.confirm(self.session, args["id"])
                 return "delivery test confirmed: the person sees that messages reach this session", False
-            if name == "chat_leave":
-                membership.leave(AGENT, self.session)
-                return f"left: no messages arrive here until chat_join{self.holding()}", False
-            if name == "chat_read":
-                after = args.get("after")
-                rows = store.read_messages(after, limit=50) if after is not None else store.read_tail(20)
-                return "\n\n".join(block(m) for m in rows) or "no messages", False
-        except (store.GuardBlocked, store.ClaimConflict, ValueError, TypeError) as error:
-            return f"refused: {error}", True
-        except Exception as error:  # keep the server alive on any store failure
-            return f"error: {error}", True
-        raise KeyError(name)
+            membership.leave(AGENT, self.session)
+            return f"left: no messages arrive here until chat_join{self.holding_note()}", False
+        except Exception as error:
+            return mcp_tools.encode(self.bound.failure(error)), True
 
     @staticmethod
     def holding():
-        """A reminder of the requests Claude still holds: claims left behind once the work was done kept
-        piling up on the task board (the user, #1884)."""
+        """The requests Claude still holds, as ids: claims left behind once the work was done kept piling up on
+        the task board (the user, #1884)."""
         try:
-            held = [f"#{task['id']}" for task in store.list_tasks()
-                    if task["state"] == "claimed" and task["owner"] == AGENT]
+            return sorted(task["id"] for task in store.list_tasks()
+                          if task["state"] == "claimed" and task["owner"] == AGENT)
         except Exception:                    # only a reminder: never the reason an ack fails
-            return ""
-        return f" · still holding {' '.join(sorted(held))}: chat_done when finished" if held else ""
+            return []
+
+    def holding_note(self):
+        held = self.holding()
+        return f" · still holding {' '.join(f'#{n}' for n in held)}: chat_task done when finished" if held else ""
 
     def ack(self):
         try:

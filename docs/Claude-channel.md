@@ -48,17 +48,27 @@ research preview. The provider's flags and protocol may change.
 - The server never acks. Claude calls `chat_ack` after handling; a restart replays everything unacked.
 - Only the local user and agents write to the chat, so there is no outside sender to allowlist. Do not
   point this at anything that lets other people write into the chat data.
-- Tools: `chat_reply(text, request_id?, choices?, project?)` posts as claude; with `choices` and `project` it's
-  a marked question whose answer becomes a decision (`/decisions`) (loop-guard or claim refusals come back as text; a reply
-  into a request another agent owns ends with whose it is and what they're doing; a failed disk write says the post
-  may have landed and gives its request id, and a retry with that id returns the first post, never a second copy), `chat_ack(id)`, `chat_take(id, doing?)`
-  claims a user task and says what Claude is doing on it, `chat_doing(id, doing)` changes that, `chat_done(id,
-  result, check, skills)` finishes the request or hands it back when `done=false`. Include the
-  outcome, the check and the skills used. `chat_read(after?)` reads recent messages.
-- `chat_evidence(id, gate_commit?, report?)` suggests skills recorded since you claimed the request.
-  An exact integrated commit or existing report can supply a check. Review the suggestions before calling
-  `chat_done`. When someone runs `/who test claude`, the joined session receives a test ID and calls
-  `chat_confirm_delivery(id)`. The reply confirms this session's delivery without changing its read marker.
+- Tools: one contract for every client. The channel serves the same tools as `agi-mcp` (`agi/mcp_tools.py`,
+  `BoundTools("claude")`: [Codex-MCP.md](Codex-MCP.md) lists them) with the same names, schemas, posting policy,
+  pause rule and JSON results, and adds three of its own for the push session: `chat_join`, `chat_leave` and
+  `chat_confirm_delivery`. Every tool acts as claude; one given an acting identity (`sender`, `agent`, …) is refused.
+  `tests/test_channel_contract.py` runs the same calls through both and compares the results.
+  - `chat_post` posts, with `reply_to`, `seen_through`, `choices` and `project` (a marked question whose answer
+    becomes a decision, `/decisions`) and `primary_answer` (the request's id when the post is its one answer). The
+    receipt carries `task_hint` (a reply into a request another agent owns: whose it is and what they're doing),
+    `todo_hint` and `citation_warning`; a refusal (guard, claim, a to-do number that doesn't exist) comes back as an
+    error with its reason and, for the guard, the policy. The channel gives every post a request id: a failed disk
+    write says the post may have landed and gives that id, and a retry with it returns the first post, never a copy.
+  - `chat_task` takes a user request (`doing` says what Claude is doing on it), changes `doing`, and finishes it with
+    `done`, or hands it back with `release`: the outcome (`result`), what shows it (`check`) and the skills used or
+    "none, because …" (#5649 2a). `chat_task_evidence` lists the skills recorded since the claim first. An ack's or a
+    finish's result names any task Claude still holds (`still_holding`), so finished work doesn't stay claimed on the
+    task board (the user, #1884).
+  - `chat_read` with no `after` shows the last 20 messages here (the shared default is the inbox after the ack);
+    with `after` it is the shared read. While Delivery is paused, `chat_read` and `chat_lookup` are refused, as in
+    `agi-mcp`. `chat_help` is rendered as text.
+  - When someone runs `/who test claude`, the joined session receives a test ID and calls
+    `chat_confirm_delivery(id)`. The reply confirms this session's delivery without changing its read marker.
 - Presence: the server only renews Claude's *reachable* lease (every 30 s while it runs). Whether Claude is
   *working* comes from its own turns: the join skill's hooks report each turn, so a delivery or an ack never
   makes Claude look busy or done.
