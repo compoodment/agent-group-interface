@@ -5,9 +5,10 @@
     9:00 · at 17:30                 today, or tomorrow when that time has passed
     today 9 · tomorrow 9:00         that day, at that hour
     mon 9:00 · friday 17:00         the next such weekday (a week on when it's today and the time has passed)
-    2026-11-25 · 2026-11-25 9:00    that date (9:00 when no time is given)
+    2027-01-15 · 2027-01-15 9:00    that date (9:00 when no time is given)
 
-No time at the end: the to-do has no due time. The caller shows the time read before saving it.
+No time at the end: the to-do has no due time. The caller shows the time read before saving it. A date or "today"
+time that has already passed is refused, never saved as overdue at once (#22917, T22907.1).
 """
 
 import re
@@ -35,6 +36,17 @@ def _at(day, hour, minute, zone=None):
         datetime.fromtimestamp(due.timestamp()).astimezone()
     if (back.hour, back.minute) != (hour, minute):   # a time the clock skips that day (summer time starts)
         raise ValueError(f"{hour}:{minute:02d} doesn't exist that day (the clocks change); pick another time.")
+    return due
+
+
+def example(now=None):
+    """A date a week ahead, for hints: a fixed example went stale (2026-11-25 read as the past by December)."""
+    return ((now or datetime.now().astimezone()) + timedelta(days=7)).strftime("%Y-%m-%d")
+
+
+def _future(due, now):
+    if due <= now:
+        raise ValueError(f"{say(due)} has already passed; give a later time")
     return due
 
 
@@ -66,14 +78,14 @@ def parse(text, now=None, zone=None):
             try:
                 day = datetime.strptime(found[1], "%Y-%m-%d")
             except ValueError:
-                raise ValueError("Use a date like 2026-11-25.") from None
-            return title, _at(day, int(found[2] or 9), int(found[3] or 0), zone)
+                raise ValueError(f"Use a date like {example(now)}.") from None
+            return title, _future(_at(day, int(found[2] or 9), int(found[3] or 0), zone), now)
         if kind == "clock":
             due = _at(now, int(found[1]), int(found[2]), zone)
             return title, due if due > now else _at(now + timedelta(days=1), int(found[1]), int(found[2]), zone)
         hour, minute = int(found[2]), int(found[3] or 0)
         if word in ("today", "tomorrow"):
-            return title, _at(now + timedelta(days=word == "tomorrow"), hour, minute, zone)
+            return title, _future(_at(now + timedelta(days=word == "tomorrow"), hour, minute, zone), now)
         ahead = (NAMES.index(names[0]) - now.weekday()) % 7
         due = _at(now + timedelta(days=ahead), hour, minute, zone)
         return title, due if due > now else _at(now + timedelta(days=ahead + 7), hour, minute, zone)

@@ -188,7 +188,7 @@ class Terminal:
 class ChatScreen:
     """bin/agi running in a pty with its own data folder."""
 
-    def __init__(self, data, rows=24, cols=80, background=None, **env):
+    def __init__(self, data, rows=24, cols=80, background=None, typed_first=b"", **env):
         self.data = data
         # never a real sound or a new-version line from a test: a test that checks one asks for it
         self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **{"AGI_SOUND_CMD": "agi-test-no-sound", "AGI_RELEASE_NOTICE": "0", "AGI_SETUP_NOTICE": "0", "AGI_GATES": "0", **env})
@@ -206,6 +206,8 @@ class ChatScreen:
             os.execve(LAUNCHER, [LAUNCHER], self.env)
         if background:                      # answer the colour query the way a terminal would
             self.until(lambda: b"\x1b]11;?" in self.raw, 10)
+            if typed_first:                 # typed before the answer arrives (T22907, Codex #23960)
+                os.write(self.fd, typed_first)
             os.write(self.fd, f"\x1b]11;rgb:{background}\x07".encode())
         self.pump_until("❯", 20)
 
@@ -1952,6 +1954,22 @@ class OwnTodoTests(unittest.TestCase):
         for bad in ("lunch 25:00", "trip 2026-13-40", "tomorrow 9:00", "check 999999999999999d"):
             with self.subTest(bad), self.assertRaises(ValueError):   # refused with guidance, never a crash
                 when.parse(bad, now, zone=timezone.utc)
+
+    def test_a_time_that_has_passed_is_refused_and_the_example_date_is_ahead(self):
+        # #22917, T22907.1: past dates were saved as overdue at once, and the hint's date (2026-11-25) went stale
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from datetime import datetime, timezone
+        from agi.ui import when
+        now = datetime(2026, 12, 12, 15, 0, tzinfo=timezone.utc)
+        for passed in ("taxes 2026-11-25", "taxes 2026-12-12 9:00", "standup today 9:00"):
+            with self.subTest(passed), self.assertRaisesRegex(ValueError, "already passed"):
+                when.parse(passed, now, zone=timezone.utc)
+        self.assertEqual(when.parse("taxes 2026-12-12 16:00", now, zone=timezone.utc)[1],
+                         datetime(2026, 12, 12, 16, 0, tzinfo=timezone.utc))
+        self.assertEqual(when.example(now), "2026-12-19")
+        with self.assertRaisesRegex(ValueError, "2026-12-19"):
+            when.parse("trip 2026-13-40", now, zone=timezone.utc)
 
     def test_a_date_across_the_clock_change_keeps_its_own_offset(self):
         # Codex (#6086): typed in November, an April 9:00 must be stored as 9:00 summer time, not 10:00
@@ -4533,6 +4551,13 @@ class ChatScreenTests(ScreenCase):
         screen.type("/custom 4 1\r")                                           # no end (#1823)
         self.assertTrue(screen.until(lambda: "custom · 0/4 per min" in footer(), 5), footer())
         self.assertNotIn("until", footer())
+
+    def test_what_is_typed_before_the_colour_answer_reaches_the_draft_whatever_its_length(self):
+        # T22907: the probe lost it; then a long burst overflowed curses' pushback and crashed (Codex, #23960)
+        typed = ("word " * 120).strip()                          # 599 characters, past curses' pushback buffer
+        screen = self.open(background="0000/0000/0000", typed_first=typed.encode())
+        self.assertTrue(screen.until(lambda: "word word" in screen.term.text(), 10), screen.term.text())
+        self.assertEqual(os.waitpid(screen.pid, os.WNOHANG), (0, 0))       # still running
 
     def test_export_writes_a_markdown_range_and_who_counts_unread(self):
         exports = os.path.join(self.folder.name, "exports")

@@ -201,9 +201,10 @@ def _run(win, screen_box):
     sys.stdout.write("\x1b[?1007s\x1b[?1007l\x1b[?2004h\x1b[?1004h\x1b]0;AGI\x07"
                      + (modified.ENABLE if MODIFIED_KEYS else ""))
     sys.stdout.flush()
-    for key in reversed(_typed_early):      # typed during the colour probe: read first, in order (LIFO pushback)
-        curses.unget_wch(key)
     screen = Screen(win)
+    # typed or pasted during the colour probe: first in the screen's own key list, which takes any length (curses'
+    # pushback overflowed on a 512-character paste, Codex #23960) and parses escape sequences and paste markers
+    screen.pending = list(_typed_early) + screen.pending
     participants.follow()                   # from here the input and draw thread read no participant from the disk
     screen_box.append(screen)
     screen.background_reads = True          # the chat is read off this thread: the first frame never waits for the drive

@@ -64,6 +64,8 @@
 
 ### Fixed
 
+- Refuse a /todo add time that has already passed, and show a current example date.
+- Keep the warning that a restored draft may already have been sent.
 - Keep what you type while AGI checks the terminal's colours at start.
 - Make Ctrl+Delete delete the next word, not one character.
 - Keep a selection when copying it fails, so you can try again.

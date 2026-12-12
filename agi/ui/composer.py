@@ -1342,7 +1342,7 @@ class Composer:
         try:
             title, due = when.parse(text)
         except ValueError as error:
-            self.note(f"{error} · e.g. 30m · 2h · tomorrow 9:00 · fri 17:00 · 2026-11-25", "error")
+            self.note(f"{error} · e.g. 30m · 2h · tomorrow 9:00 · fri 17:00 · {when.example()}", "error")
             return False
 
         name, separator, details = title.partition(" | ")
