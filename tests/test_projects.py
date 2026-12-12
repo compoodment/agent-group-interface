@@ -126,6 +126,11 @@ class ProjectsTests(unittest.TestCase):
         self.record("south", "finished", project="Two", outcome="passed")
         self.assertEqual([(run["project"], run["outcome"]) for run in gates.receipts()], [("South", "passed")])
 
+    def test_a_configured_project_whose_repository_is_missing_still_has_a_row(self):
+        # Codex, #24548: an empty board read as "no projects set up" though one was configured
+        self.use({"projects": [{"id": "Gone", "label": "Gone", "repo": str(self.root / "missing")}]})
+        self.assertEqual([(row.label, row.stage) for row in gates.snapshot()], [("Gone", "Status unavailable")])
+
     def test_unset_means_no_projects_no_board_and_a_plain_refusal(self):
         self.use(None)
         self.assertEqual((projects.all_projects(), projects.runners(), gates.snapshot(), gates.receipts()),

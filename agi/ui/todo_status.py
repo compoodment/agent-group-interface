@@ -1,12 +1,13 @@
 """/todo's status line: one fact AGI already recorded about each to-do, never a guess (T9729; the user's 22a, #10348).
 
 Checked in this order, the first that holds wins (Codex, #10384):
-1. a gate running now on a candidate whose commit subject names the to-do: "gate running · Mini requested · 4 min";
+1. a gate running now on a candidate whose commit subject names the to-do: "checking · on another computer · 4 min",
+   or "merging · 4 min" for the merge itself (T24270: "checks" while tests run, "merging" only for the merge);
 2. a recorded wait: "waiting for T10141" (the store's own wording);
 3. an unanswered choice that names the to-do: "needs your pick: 25a/25b"; any other to-do waiting on the user:
    "waiting on you";
-4. the most recent finished gate among the kept records: "candidate passed 03:05" or "candidate failed 03:05" (a commit
-   that names a to-do proves it mentions it, not that all of it passed);
+4. the most recent finished gate among the kept records: "merged 03:05" or "checks failed 03:05" (a commit that names a
+   to-do proves it mentions it, not that all of it passed);
 Otherwise nothing: the row's own age ("3d, still 1d") already says when it last moved. Who changed it last shows
 when the to-do is opened ("last changed by codex"), under the key "by:" in the collected lines.
 """
@@ -15,8 +16,8 @@ import time
 from datetime import datetime
 
 T_NUMBER = re.compile(r"(?<![\w/#=.-])T(\d{3,6})\b")
-STAGES = {"waiting": "starting", "rebasing": "preparing", "mini_requested": "Mini requested",
-          "checking_local": "local checks", "merging": "merging"}
+STAGES = {"waiting": "starting", "rebasing": "preparing", "mini_requested": "on another computer",
+          "checking_local": "here", "merging": "merging"}
 
 
 def clock(when):
@@ -61,14 +62,16 @@ def line(todo, *, gate=None, choices=None, wait_label=None, now=None):
     now = time.time() if now is None else now
     if gate and gate.get("live") and gate.get("state") in STAGES:
         minutes = max(0, int((now - (gate.get("started_at") or now)) // 60))
-        return f"gate running · {STAGES[gate['state']]} · {minutes} min"
+        if gate["state"] == "merging":
+            return f"merging · {minutes} min"
+        return f"checking · {STAGES[gate['state']]} · {minutes} min"
     if todo.get("wait_for") and wait_label:
         return f"waiting for {wait_label}"
     if todo.get("next_actor") == "user":
         return f"needs your pick: {'/'.join(choices)}" if choices else "waiting on you"
     if gate and gate.get("state") in ("integrated", "failed") and gate.get("updated_at"):
-        verdict = "passed" if gate["state"] == "integrated" else "failed"
-        return f"candidate {verdict} {clock(gate['updated_at'])}"
+        verdict = "merged" if gate["state"] == "integrated" else "checks failed"
+        return f"{verdict} {clock(gate['updated_at'])}"
     return ""
 
 

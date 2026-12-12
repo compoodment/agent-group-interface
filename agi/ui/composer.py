@@ -2970,8 +2970,8 @@ class Composer:
             when = since_days(todo["created_at"])
         up = " · next" if todo.get("is_next") else ""
         fact = self.todo_lines.get(todo["id"], "")
-        if fact.startswith("gate running"):    # the one status worth a row: it's moving now (T9729)
-            when = "gate running"
+        if fact.startswith(("checking · ", "merging · ")):   # the one status worth a row: it's moving now (T9729)
+            when = fact.split(" · ")[0]
         count = item_count(todo)               # 11a (the user, #16072): "3/8 left" ends the row; none without items
         return f"  {name}\t{who}{up} · {when}" + (f"\t{count[0]}/{count[1]} left" if count else "")
 

@@ -313,9 +313,10 @@ def snapshot():
         return None
     result = []
     for project, common in _projects():
-        if common is None or not common.is_dir():
-            continue
         label = project.label
+        if common is None or not common.is_dir():   # configured but unreadable: say so, never "none set up"
+            result.append(Row(label, "Status unavailable", (), (), project=project.id))
+            continue
         records = _live_status(common / "gate-status", boot_id)
         try:
             holder = _lock_holder(common / project.lock, locks)

@@ -26,7 +26,7 @@ NOTE_SECONDS = 20           # transient notes clear after this, or on the next k
 
 
 # a finished run's word and row style: the gate says integrated or failed, a laptop check passed, failed or busy
-GATE_OUTCOMES = {"integrated": ("✓ Passed", "panel"), "passed": ("✓ Passed", "panel"),
+GATE_OUTCOMES = {"integrated": ("✓ Merged", "panel"), "passed": ("✓ Passed", "panel"),
                  "failed": ("✗ Failed", "error"), "busy": ("– Busy", "dim")}
 
 PARTICIPANT_FIRST = 50      # the first colour pair of a participant; each takes two (its name, its @mention)
@@ -1174,7 +1174,7 @@ class Screen(Renderer, Composer):
         self.start_pick()
 
     def show_gates(self):
-        self.notes = self.gate_board = [("Checking integration gates…", "dim", composer.UNTIL_KEY)]
+        self.notes = self.gate_board = [("Reading checks and merges…", "dim", composer.UNTIL_KEY)]
         self.request_status()
 
     def apply_gates(self, snapshot):
@@ -1182,7 +1182,7 @@ class Screen(Renderer, Composer):
         self.gate_snapshot = snapshot
         if not self.gates_visible():
             return rail
-        rows = [("── Gates · ↑↓ choose · Enter opens · Esc closes ", "rule", composer.UNTIL_KEY)]   # title, keys (T6712)
+        rows = [("── Checks and merges · ↑↓ choose · Enter opens · Esc closes ", "rule", composer.UNTIL_KEY)]   # title, keys (T6712)
         for row in snapshot or ():
             project, stage, queued = row.label, row.stage, row.queued
             # a word per state; the branch and receipt are in the opened detail (Codex, #10970)
@@ -1202,8 +1202,9 @@ class Screen(Renderer, Composer):
                 word, kind = GATE_OUTCOMES.get(run["outcome"], GATE_OUTCOMES["failed"])
                 when = panel_style.friendly(run["finished_at"])
                 rows.append((f"{project}\t{word} · {when}", kind, composer.UNTIL_KEY))
-        if len(rows) == 1:
-            rows.append(("Integration status unavailable", "dim", composer.UNTIL_KEY))
+        if len(rows) == 1:                  # none set up (AGI_PROJECTS unset) is not the same as unreadable
+            rows.append(("No projects are set up on this computer" if snapshot == () else
+                         "Checks and merges can't be read right now", "dim", composer.UNTIL_KEY))
         changed = rows != self.gate_board
         self.notes = self.gate_board = rows
         projects = {row.label: row for row in snapshot or ()}
@@ -1238,7 +1239,7 @@ class Screen(Renderer, Composer):
         for label, text in fields:
             lines += panel_style.field_rows(label, text, self.chat_width() - 6)
         self.pick, self.row_actions = None, {}   # a board to read: PgDn scrolls the receipt, Esc closes (#11008)
-        self.show_read("gate", f"{project} checks" if laptop else f"{project} gate", lines)
+        self.show_read("gate", f"{project} checks" if laptop else f"{project} checks and merges", lines)
 
     def set_guard(self, guard):
         """Store a guard status. A blocked rate mode with a positive retry gets a deadline to count down to;

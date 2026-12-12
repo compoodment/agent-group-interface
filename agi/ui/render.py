@@ -1626,7 +1626,7 @@ class Renderer:
         for y, (text, attr, action) in enumerate(rows[:height]):
             if band:
                 self._put(y, 0, " " * RAIL_WIDTH, self.attr["raised"])
-            if text in ("agents", "tasks", "to-do", "gates"):
+            if text in ("agents", "tasks", "to-do", "checks"):
                 heading = text.upper() + " "
                 if band:
                     self._put(y, 0, heading, self.attr["raised"] | curses.A_BOLD)
@@ -1857,7 +1857,7 @@ class Renderer:
         if not self.gate_snapshot:
             return []
         dim = self.attr["dim"]
-        rows = [("gates", dim, ("gates",))]
+        rows = [("checks", dim, ("gates",))]
         runners = [row for row in self.gate_snapshot if row.runner]
         for row in self.gate_snapshot:
             if row.runner:

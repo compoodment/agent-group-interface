@@ -56,6 +56,7 @@
 
 ### Changed
 
+- Call the integration board "Checks and merges": "checking" while tests run, "merging" and "merged" only for the merge itself, and say when no projects are set up.
 - Show `/who` as one line per agent (state, model, access); Enter opens its settings. States read listening, not running, last seen … ago or not joined instead of idle, away or stopped.
 - Clarify agent setup, sign-in and command-line help, including how to recover from a failed connection.
 - Press Enter to see your message in the chat immediately. It shows `sending…` until the save finishes.

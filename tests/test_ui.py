@@ -3093,14 +3093,14 @@ class TaskTests(unittest.TestCase):
         self.assertIn("No next step yet · ArtLab", [text for text, _ in screen.todo_detail(screen.todo_list[2], 60)])
         # T9729 (the user's 22a): what AGI recorded about it, never a guess. A running gate shows in the row;
         # the rest only when opened, and a wait or "waiting on you" isn't said twice
-        screen.todo_lines = {3: "gate running · Mini requested · 4 min", 2: "needs your pick: 25a/25b",
-                             1: "candidate passed 03:05", "by:2": "codex"}
-        self.assertEqual(screen.todo_rows()[3], ("  Properties test\tclaude · gate running", "dim"))
+        screen.todo_lines = {3: "checking · on another computer · 4 min", 2: "needs your pick: 25a/25b",
+                             1: "merged 03:05", "by:2": "codex"}
+        self.assertEqual(screen.todo_rows()[3], ("  Properties test\tclaude · checking", "dim"))
         self.assertEqual(screen.todo_rows()[1], ("  Second copy of live data\tyou · 3d", "dim"))
         detail = [text for text, _ in screen.todo_detail(screen.todo_list[1], 60)]
         self.assertIn("Status  Needs your pick: 25a/25b", detail)
         self.assertRegex(" ".join(" ".join(detail).split()), r"changed .* by Codex")
-        self.assertIn("Status  Candidate passed 03:05",
+        self.assertIn("Status  Merged 03:05",
                       [text for text, _ in screen.todo_detail(screen.todo_list[2], 60)])
         screen.todo_lines = {2: "waiting on you"}
         self.assertFalse(any(text.startswith("Status") for text, _ in screen.todo_detail(screen.todo_list[1], 60)))
@@ -3399,7 +3399,7 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(screen.notes[0][0].startswith("── Docs pass · #9 · Esc closes"))   # the chosen one, by name
         screen.rail_shown, screen.gate_snapshot, screen.notes = False, None, []
         screen.show_gates = lambda: None
-        screen.gate_board = screen.notes = [("Checking integration gates…", "dim", None)]
+        screen.gate_board = screen.notes = [("Reading checks and merges…", "dim", None)]
         screen.gate_receipts = [{"project": "AGI", "id": "r1", "outcome": "integrated", "branch": "codex/x",
                                  "commit": "ff2b4ae680ca", "finished_at": 1795957168.0, "duration": 299.0}]
         from agi.gates import Row
@@ -3412,11 +3412,25 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(screen.notes[screen.pick][0].split("\t")[0], "Artlab")
         self.assertTrue(screen.pick_key("\r"))
         shown = [text for text, _, _ in screen.notes]
-        self.assertTrue(shown[0].startswith("── Artlab gate · Esc closes · ↑↓ scroll"))   # scrolls (#11008)
+        self.assertTrue(shown[0].startswith("── Artlab checks and merges · Esc closes · ↑↓ scroll"))   # scrolls (#11008)
         self.assertIn("Branch  claude/y abc1234", shown)
         self.assertIn("Next    codex/z", shown)
         self.assertTrue(screen.panel_state.key(curses.KEY_NPAGE))   # PgDn scrolls the receipt, never closes it
         self.assertEqual(screen.panel_state.kind, "gate")           # (Codex, #11008)
+
+    def test_no_projects_and_an_unreadable_project_read_differently(self):
+        # Codex, #24548: zero projects and one configured project with a missing repository both gave ()
+        from agi.gates import Row
+        screen = self.screen()
+        screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "key": 7}
+        screen.rail_shown, screen.notes, screen.gate_receipts = False, [], []
+        screen.show_gates = lambda: None
+        for snapshot, expected in (((), "No projects are set up on this computer"),
+                                   ((Row("Gone", "Status unavailable", (), (), project="Gone"),), "Gone\t? Unknown")):
+            screen.gate_snapshot = None
+            screen.gate_board = screen.notes = [("Reading checks and merges…", "dim", None)]
+            screen.apply_gates(snapshot)
+            self.assertIn(expected, [text for text, _, _ in screen.notes])
 
     def test_the_laptop_has_a_row_on_the_rail_and_the_gates_board(self):
         import curses
@@ -3425,7 +3439,7 @@ class TaskTests(unittest.TestCase):
         screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4, "menu_on": 5, "rule": 6, "key": 7}
         screen.rail_shown, screen.notes = False, []
         screen.show_gates = lambda: None
-        screen.gate_board = screen.notes = [("Checking integration gates…", "dim", None)]
+        screen.gate_board = screen.notes = [("Reading checks and merges…", "dim", None)]
         screen.gate_receipts = []
         since = time.time() - 600
         from agi.gates import Row
@@ -3437,16 +3451,16 @@ class TaskTests(unittest.TestCase):
         # the user (#20274, #20277): a runner's tests sit in the rows of the project they're for (any runner since
         # T23801), every row fits the rail's 25 characters
         self.assertEqual([text for text, _, _ in screen.rail_gates()],
-                         ["gates", "AGI: idle", "Artlab: testing", "  ruler-guides", "  2 waiting"])
+                         ["checks", "AGI: idle", "Artlab: testing", "  ruler-guides", "  2 waiting"])
         screen.gate_snapshot = (Row("Laptop", "Idle", (), (), True),)
-        self.assertEqual([text for text, _, _ in screen.rail_gates()], ["gates"])
+        self.assertEqual([text for text, _, _ in screen.rail_gates()], ["checks"])
         merging = (Row("Artlab", "Checking on a runner", ("claude/hints-dialogs", "8c81135"), ("codex/effect-registry",),
                        project="ArtLab"),
                    Row("Laptop", "Running", ("claude/two-lanes", "workspace", "claude", since), ("claude/hints-dialogs",),
                        True, "ArtLab", (("claude/hints-dialogs", "ArtLab"),)))
         screen.gate_snapshot = merging
         rows = [text for text, _, _ in screen.rail_gates()]
-        self.assertEqual(rows, ["gates", "Artlab: testing", "  hints-dialogs", "  test two-lanes", "  1 waiting"])
+        self.assertEqual(rows, ["checks", "Artlab: testing", "  hints-dialogs", "  test two-lanes", "  1 waiting"])
         self.assertTrue(all(len(row) <= 25 for row in rows))
         from agi.ui.text import text_width
         # merging only for the merge itself; a long or wide name keeps its start and its distinguishing end (#20284)
@@ -3476,7 +3490,7 @@ class TaskTests(unittest.TestCase):
                                    ("busy", "busy", "Laptop\t– Busy · ")):
             screen.gate_receipts = [{"project": "Laptop", "id": "r", "outcome": outcome, "branch": "claude/ruler-guides",
                                      "commit": "ff2b4ae680ca0123", "finished_at": time.time() - 90, "duration": 75.0}]
-            screen.notes = screen.gate_board = [("Checking integration gates…", "dim", None)]
+            screen.notes = screen.gate_board = [("Reading checks and merges…", "dim", None)]
             screen.panel_state = None
             screen.apply_gates(running)
             shown = [text for text, _, _ in screen.notes]
@@ -4419,17 +4433,17 @@ class ChatScreenTests(ScreenCase):
         screen = self.open(rows=8, cols=30, AGI_GATES="1")          # the one test that reads this machine's gates
         screen.type("/gates\r")
         # the board's answer, whatever this machine's gates are: a project's row from a git checkout, or
-        # "Integration status unavailable" (cut short at 30 columns) from a copy without .git; T5066: the sweep's
-        # git-archive copy waited 15 s for "AGI ·". gates.snapshot's rows themselves are tested in test_integrate
-        answered = lambda text: "Checking" not in text and "Esc closes" in text and (   # its keys row (T6712)
-            "AGI" in text or "Integration status" in text)
+        # "No projects are set up" or "… can't be read" (cut short at 30 columns) without AGI_PROJECTS or a readable
+        # .git; T5066: the sweep's git-archive copy waited 15 s for "AGI ·". The rows are tested in test_projects
+        answered = lambda text: "Reading" not in text and "Esc closes" in text and (   # its keys row (T6712)
+            "AGI" in text or "No projects" in text or "can't be" in text)
         self.assertTrue(screen.until(lambda: answered(screen.term.text())))
         self.assertIn("❯", screen.term.text())
         self.assertEqual(screen.messages(), [])
         screen.type("x")
         self.assertTrue(screen.until(lambda: "❯ x" in screen.term.text()))
         self.assertNotIn("Esc closes", screen.term.text())
-        self.assertNotIn("Integration status", screen.term.text())
+        self.assertNotIn("No projects", screen.term.text())
 
     def test_a_dropped_image_is_attached_sent_and_shown_as_a_link(self):
         # the user (#2132): images in the chat; a file dropped on the terminal pastes its path

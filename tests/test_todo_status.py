@@ -22,7 +22,7 @@ class StatusLine(unittest.TestCase):
     def test_a_running_gate_comes_first(self):
         gate = {"state": "mini_requested", "live": True, "started_at": NOW - 240}
         self.assertEqual(status.line(todo(wait_for="todo:1"), gate=gate, wait_label="T1", now=NOW),
-                         "gate running · Mini requested · 4 min")
+                         "checking · on another computer · 4 min")
 
     def test_a_wait_or_a_choice_outranks_a_finished_gate(self):
         gate = {"state": "integrated", "live": False, "updated_at": NOW - 60}
@@ -34,9 +34,9 @@ class StatusLine(unittest.TestCase):
 
     def test_a_finished_gate_speaks_for_its_candidate(self):
         passed = {"state": "integrated", "updated_at": NOW}
-        self.assertTrue(status.line(todo(), gate=passed).startswith("candidate passed "))
+        self.assertTrue(status.line(todo(), gate=passed).startswith("merged "))
         failed = dict(passed, state="failed")
-        self.assertTrue(status.line(todo(), gate=failed).startswith("candidate failed "))
+        self.assertTrue(status.line(todo(), gate=failed).startswith("checks failed "))
 
     def test_otherwise_nothing_the_row_already_says(self):
         self.assertEqual(status.line(todo()), "")
@@ -88,7 +88,7 @@ class Collecting(unittest.TestCase):
                     {"id": 12, "todo_event": {"actor": "claude"}, "todo_ready": True}]   # AGI ended its wait
         records = [{"project": "AGI", "state": "integrated", "candidate": "c" * 40, "updated_at": NOW, "live": False}]
         found = self.collect(todos, messages, records, subjects={"c" * 40: "Fix it (T1001)"})
-        self.assertTrue(found[1001].startswith("candidate passed "))
+        self.assertTrue(found[1001].startswith("merged "))
         self.assertEqual(found["by:1001"], "codex")
         self.assertNotIn("by:1002", found)                       # nobody did that: AGI did
         self.assertNotIn(1003, found)                             # done: no line

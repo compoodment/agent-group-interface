@@ -59,7 +59,7 @@ def _keys_part(part):
 
 
 NAMES = {"/todo": ("To-do", "to-do"), "/tasks": ("Tasks", "tasks"), "/who": ("Who's here", "who"),
-         "/decisions": ("Decisions", "decisions"), "/gates": ("Gates", "tasks"), "/whatsnew": ("What's new", "help"),
+         "/decisions": ("Decisions", "decisions"), "/gates": ("Checks and merges", "tasks"), "/whatsnew": ("What's new", "help"),
          "/find": ("Find", "chat"), "/catchup": ("Catch up", "chat"), "/settings": ("Settings", "settings"),
          "/secrets": ("Secrets", "settings")}
 
