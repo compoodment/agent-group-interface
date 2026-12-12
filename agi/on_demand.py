@@ -10,7 +10,7 @@ import threading
 import time
 import traceback
 
-from agi import acp, antigravity, command_v1, membership, participant_command, review_rota, store
+from agi import acp, antigravity, command_v1, membership, participant_command, schedules, store
 from agi.provider_stdio import ProviderError
 
 
@@ -252,7 +252,7 @@ class Participant:
                     latest = store.last_id()
                     delivery = membership.delivery_settings(self.agent)
                     with suppress(OSError, ValueError):
-                        review_rota.dispatch()      # a room with only runners still keeps its rota (T23684)
+                        schedules.dispatch()        # a room with only runners still keeps its schedules (T23684)
                     wake = self._claim_wake()
                     if wake is None:
                         store.wait_for_change(latest, timeout=20, wake_when=lambda: (

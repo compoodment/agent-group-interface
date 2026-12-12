@@ -122,7 +122,7 @@ def _recorded_agent(agent, record):
         return True
     if any(agent in (event.get("owner"), event.get("recipient"), event.get("agent"))
            for key in ("todo_next", "task_helper", "task_revocation", "idle_nudge", "idle_triage", "todo_answer",
-                       "review_shift")
+                       "schedule_turn")
            if (event := record.get(key)) is not None):
         return True
     checks = _todo_check_entries(record)
@@ -298,8 +298,8 @@ def _copy_message(message):
         copied["idle_nudge"] = dict(message["idle_nudge"])
     if "idle_triage" in copied:
         copied["idle_triage"] = dict(message["idle_triage"])
-    if "review_shift" in copied:
-        copied["review_shift"] = dict(message["review_shift"])
+    if "schedule_turn" in copied:
+        copied["schedule_turn"] = dict(message["schedule_turn"])
     if "todo_answer_targets" in copied:
         copied["todo_answer_targets"] = [dict(target) for target in message["todo_answer_targets"]]
     if "todo_answer" in copied:
@@ -722,14 +722,16 @@ def _parse_record(line, location):
                     or (explicit and receipt["todo_id"] == receipt[basis])
                     or not message["text"].startswith(f"@{receipt['owner']} T{receipt['todo_id']} is {word}.\n")):
                 raise ValueError("Idle nudge must identify earlier work")
-        if "review_shift" in message:              # the room's review rota (agi/review_rota.py, T23684)
-            receipt = message["review_shift"]
+        if "schedule_turn" in message:             # a scheduled job's turn (agi/schedules.py, T23684)
+            receipt = message["schedule_turn"]
             if (message["kind"] != "msg" or message["sender"] != "system"
-                    or not isinstance(receipt, dict) or receipt.keys() != {"owner", "window"}
+                    or not isinstance(receipt, dict) or receipt.keys() != {"schedule", "owner", "start"}
                     or not participant_registry.valid_id(receipt["owner"])
-                    or type(receipt["window"]) is not int or receipt["window"] < 0
-                    or not message["text"].startswith(f"@{receipt['owner']} Review shift: ")):
-                raise ValueError("Invalid review shift")
+                    or not isinstance(receipt["schedule"], str) or not receipt["schedule"].strip()
+                    or ":" in receipt["schedule"] or not receipt["schedule"].isprintable()
+                    or type(receipt["start"]) is not int or receipt["start"] < 0
+                    or not message["text"].startswith(f"@{receipt['owner']} {receipt['schedule']}: ")):
+                raise ValueError("Invalid scheduled turn")
         if "idle_triage" in message:
             receipt = message["idle_triage"]
             if (message["kind"] != "msg" or message["sender"] != "system" or "idle_nudge" in message
@@ -1364,7 +1366,7 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
                   check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, idle_triage=None,
-                  review_shift=None, decision_closure=None, until_done=None,
+                  schedule_turn=None, decision_closure=None, until_done=None,
                   primary_answer=None, removal_of=None, task_name=None, todo_name=None, todo_pause=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
@@ -1438,8 +1440,8 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
         message["idle_nudge"] = idle_nudge
     if idle_triage is not None:
         message["idle_triage"] = idle_triage
-    if review_shift is not None:
-        message["review_shift"] = review_shift
+    if schedule_turn is not None:
+        message["schedule_turn"] = schedule_turn
     if decision_closure is not None:
         message["decision_closure"] = decision_closure
     if decision_prompt is not None:
@@ -1780,8 +1782,8 @@ def addressed_to(message, recipient, *, lookup=None):
         return message["idle_nudge"]["owner"] == recipient
     if "idle_triage" in message:
         return message["idle_triage"]["owner"] == recipient
-    if "review_shift" in message:
-        return message["review_shift"]["owner"] == recipient
+    if "schedule_turn" in message:
+        return message["schedule_turn"]["owner"] == recipient
     names = USER_ALIASES if recipient == USER else (recipient, "all")
     if mentioned(message["text"], names):
         return True

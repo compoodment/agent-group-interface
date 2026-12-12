@@ -3,7 +3,7 @@
 from contextlib import suppress
 import time
 
-from agi import review_rota, store
+from agi import schedules, store
 
 
 def wait_limit(default):
@@ -14,8 +14,8 @@ def wait_limit(default):
     limit = timed_wait_limit(default)
     store.dispatch_idle_nudges()
     with suppress(OSError, ValueError):     # a failed rota write must never stop the caller's wait loop
-        review_rota.dispatch()
-    return min(limit, review_rota.next_check(default))
+        schedules.dispatch()
+    return min(limit, schedules.next_check(default))
 
 
 def timed_wait_limit(default):

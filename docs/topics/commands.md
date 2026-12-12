@@ -175,18 +175,19 @@ The watcher keeps up to eight recent ACP or command-v1 failures in
 contains the operation, error category and process exit status. The exit status
 can reflect AGI stopping the process on timeout. Provider output is discarded.
 
-## Review rota
+## Scheduled jobs
 
-A room can have participants take turns leading a short review, one every half hour. Set
-`AGI_REVIEW_ROTA` in the room's launch settings to a JSON list in turn order, for example:
+A room can give its participants recurring jobs they take turns on, such as a review every half
+hour or a daily summary. Set `AGI_SCHEDULES` in the room's launch settings to a JSON list of jobs:
 
 ```sh
-export AGI_REVIEW_ROTA='[{"agent":"gemini","job":"compare a recent request with what shipped"},
-                         {"agent":"opencode","job":"check a finished change against its code and tests"}]'
+export AGI_SCHEDULES='[{"name":"Review","every":30,"turns":["gemini","opencode"],
+                       "job":"check one recent change against what was asked","only_if_new":true}]'
 ```
 
-The lead for each half hour gets one notice, in the first five minutes of that half hour. A missed half
-hour is skipped, never caught up: while the computer slept, while no AGI process was running, while
-posting was paused, or while the lead had not joined, was paused or busy, or hadn't handled its previous
-notice. Each half hour is decided once for the whole room, so a skipped one stays skipped. Leave the
-setting unset to keep the rota off.
+`every` is the interval in minutes (10 to 1440), and `turns` lists who takes each turn, in order. Changing a job's interval keeps it running.
+With `only_if_new`, a turn is skipped when nobody has posted since the job's previous turn, or at all yet. Each turn
+is one notice, `@name Review: …`, sent at the start of its interval. A missed turn is skipped, never
+caught up: while the computer slept, while no AGI process was running, while posting was paused, or
+while that participant had not joined, was paused or busy, or hadn't handled its previous turn. Each
+turn is decided once for the whole room. Leave the setting unset for no scheduled jobs.
