@@ -599,6 +599,13 @@ syncing. The journal's own syncs never change.
 The initial build reads all committed lines. The first screen can read a
 bounded tail independently.
 
+The index also keeps SQLite triggers that mark its metadata invalid when an
+indexed row is updated or deleted, or an insert would replace an existing ID
+or request receipt. This catches cache edits even when filesystem timestamps
+collide. A database without these guards is rebuilt once to install them.
+Ordinary append-only inserts leave the marker valid; row counts and the latest
+ID still detect an unexpected extra insert.
+
 Writers hold the journal lock through validation, append and sync. Reads and
 checkpoints take a separate exclusive index lock inside the journal lock.
 The index can lag a successful send. Retries verify their request ID against

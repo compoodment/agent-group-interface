@@ -53,27 +53,84 @@ class IndexFaultTests(unittest.TestCase):
         with closing(sqlite3.connect(self.index.path)) as db, db:
             db.execute(sql, params)
 
+    def alter_index_without_guards(self, sql, *params):
+        with closing(sqlite3.connect(self.index.path)) as db, db:
+            guards = dict(db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"))
+            self.assertEqual(set(guards), journal_index.GUARD_NAMES)
+            for name in guards:
+                db.execute(f'DROP TRIGGER "{name}"')
+            db.execute(sql, params)
+            for name in sorted(guards):
+                db.execute(guards[name])
+
+    def drop_index_guards(self):
+        with closing(sqlite3.connect(self.index.path)) as db, db:
+            for name in journal_index.GUARD_NAMES:
+                db.execute(f'DROP TRIGGER "{name}"')
+
     def test_corrupt_index_row_cannot_hide_committed_history(self):
         first = store.append_message("user", "First message")
         second = store.append_message("user", "Second message")
         self.assertEqual(store.read_messages(), [first, second])
-        with self.subTest("incorrect search text"):
-            self.alter_index("UPDATE record SET folded=? WHERE id=?", b"unrelated", first["id"])
-            self.assertEqual(history_view.find("first message"), {"messages": [first], "more": False})
-            self.assertEqual(history_view.find("unrelated"), {"messages": [], "more": False})
-        with self.subTest("missing row"):
-            self.alter_index("DELETE FROM record WHERE id=?", first["id"])
-            self.assertEqual(store.read_messages(), [first, second])
+        stamp = self.index._stamp()
+        with patch.object(Store, "_stamp", return_value=stamp):
+            with self.subTest("incorrect search text at a fixed stat stamp"):
+                self.alter_index("UPDATE record SET folded=? WHERE id=?", b"unrelated", first["id"])
+                self.assertEqual(history_view.find("first message"), {"messages": [first], "more": False})
+                self.assertEqual(history_view.find("unrelated"), {"messages": [], "more": False})
+            with self.subTest("missing row at a fixed stat stamp"):
+                self.alter_index("DELETE FROM record WHERE id=?", first["id"])
+                self.assertEqual(store.read_messages(), [first, second])
 
     def test_missing_index_receipt_cannot_duplicate_a_send(self):
         request = "1" * 32
         first = store.append_message("user", "Send once", request_id=request)
         self.assertEqual(store.find_request(request), first)
-        self.alter_index("UPDATE record SET request=NULL WHERE id=?", first["id"])
-        self.assertEqual(store.append_message("user", "Send once", request_id=request), first)
+        stamp = self.index._stamp()
+        with patch.object(Store, "_stamp", return_value=stamp):
+            self.alter_index("UPDATE record SET request=NULL WHERE id=?", first["id"])
+            self.assertEqual(store.append_message("user", "Send once", request_id=request), first)
+            self.assertEqual(store.find_request(request), first)
+            with patch.object(store, "_INDEX_BYTES", sys.maxsize):
+                self.assertEqual(store.read_messages(), [first])
+
+    def test_same_stamp_replace_conflicts_cannot_hide_search_or_a_receipt(self):
+        request = "4" * 32
+        first = store.append_message("user", "Replace once", request_id=request)
         self.assertEqual(store.find_request(request), first)
-        with patch.object(store, "_INDEX_BYTES", sys.maxsize):
+        stamp = self.index._stamp()
+        with patch.object(Store, "_stamp", return_value=stamp):
+            for replacement_id in (first["id"], first["id"] + 100):
+                with self.subTest(replacement_id=replacement_id):
+                    with closing(sqlite3.connect(self.index.path)) as db:
+                        current = db.execute("SELECT * FROM record WHERE id=?", (first["id"],)).fetchone()
+                    replacement = (replacement_id, current[1], current[2], request, current[4], current[5],
+                                   b"x" * len(current[6]), current[7])
+                    self.alter_index("INSERT OR REPLACE INTO record VALUES (?,?,?,?,?,?,?,?)", *replacement)
+                    self.assertEqual(history_view.find("replace once"), {"messages": [first], "more": False})
+                    self.assertEqual(store.find_request(request), first)
+                    self.assertEqual(store.append_message("user", "Replace once", request_id=request), first)
+
+    def test_old_index_without_guards_is_rebuilt_once(self):
+        first = store.append_message("user", "Install missing guards")
+        self.assertEqual(store.read_messages(), [first])
+        self.drop_index_guards()
+        (self.index.cache / "lock").write_bytes(self.index._stamp())
+        discard = Store.discard
+        discarded = []
+
+        def watched(instance):
+            discarded.append(instance.path.exists())
+            return discard(instance)
+
+        with patch.object(Store, "discard", watched):
             self.assertEqual(store.read_messages(), [first])
+            self.assertEqual(len(discarded), 1)
+            with closing(sqlite3.connect(self.index.path)) as db:
+                self.assertEqual({name for name, in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='trigger'")}, journal_index.GUARD_NAMES)
+            self.assertEqual(store.read_messages(), [first])
+            self.assertEqual(len(discarded), 1)
 
     def index_row(self, number):
         with closing(sqlite3.connect(self.index.path)) as db:
@@ -113,7 +170,8 @@ class IndexFaultTests(unittest.TestCase):
               patch.object(journal_index, "mount_id", lambda path: start[1])):
             first = store.append_message("user", f"Send once {change}", request_id=request)
             status = store.window_status()
-            self.alter_index("UPDATE record SET request=NULL, folded=? WHERE id=?", b"unrelated", first["id"])
+            self.alter_index_without_guards(
+                "UPDATE record SET request=NULL, folded=? WHERE id=?", b"unrelated", first["id"])
             (self.index.cache / "lock").write_bytes(self.index._stamp())   # the metadata survived the cut
             self.assertEqual(store.read_messages(), [*before, first])
             self.assertEqual(self.index_row(first["id"]), (None, b"unrelated"))   # trusted within this boot

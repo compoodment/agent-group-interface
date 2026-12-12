@@ -12,6 +12,18 @@ import sqlite3
 # Only disposable tables live here. A full rebuild also discards board checkpoints.
 VERSION = 4
 MAX_ID = (1 << 63) - 1
+INVALID_COUNT = -1
+GUARD_SQL = (
+    "CREATE TRIGGER record_update_guard AFTER UPDATE ON record "
+    "BEGIN UPDATE meta SET count=-1; END",
+    "CREATE TRIGGER record_delete_guard AFTER DELETE ON record "
+    "BEGIN UPDATE meta SET count=-1; END",
+    "CREATE TRIGGER record_replace_guard BEFORE INSERT ON record "
+    "WHEN EXISTS (SELECT 1 FROM record WHERE id=NEW.id OR "
+    "(NEW.request IS NOT NULL AND request=NEW.request)) "
+    "BEGIN UPDATE meta SET count=-1; END",
+)
+GUARD_NAMES = frozenset(("record_update_guard", "record_delete_guard", "record_replace_guard"))
 
 
 class InvalidIndex(Exception):
@@ -172,7 +184,14 @@ class Journal:
                 CREATE TABLE meta(generation BLOB, last_id INTEGER, count INTEGER);
                 CREATE TABLE board(last_id INTEGER, payload BLOB, digest BLOB);
             """)
+            for statement in GUARD_SQL:
+                self.db.execute(statement)
             self.db.execute(f"PRAGMA user_version={VERSION}")
+        elif not GUARD_NAMES <= {name for name, in self.db.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger'")}:
+            # Databases built before these transaction-local guards cannot reveal an edit
+            # made while the old stat stamp stayed the same. Rebuild once to install them.
+            raise InvalidIndex()
         try:
             generation = (self.chat / ".message-removal-generation").read_bytes()
         except FileNotFoundError:
@@ -184,6 +203,8 @@ class Journal:
             stamps[path.name] = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         prior = {day: tuple(values) for day, *values in self.db.execute("SELECT * FROM file")}
         if previous:
+            if previous[2] == INVALID_COUNT:
+                raise InvalidIndex()
             if previous[0] != generation or not prior.keys() <= stamps.keys():
                 raise InvalidIndex()
             for day, old in prior.items():
