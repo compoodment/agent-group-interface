@@ -778,6 +778,14 @@ class TodoColourTests(unittest.TestCase):
                 x += cell_width(ch)
         return shown
 
+    def test_every_cell_of_the_box_frame_is_drawn_alike(self):
+        # the user, #24269: the ║ sides were drawn dim ("rule") while the top and bottom were bold ("key")
+        screen = self.screen([(4, "Ship the release", [self.item(1, "open")], {})])
+        shown = self.cells(self.draw(screen))
+        self.assertTrue(set("╔╗╚╝║═") <= {ch for ch, _ in shown.values()})   # every glyph drawn (Codex, #24288)
+        frame = {attr for ch, attr in shown.values() if ch in "╔╗╚╝║═"}
+        self.assertEqual(frame, {screen.attr["key"]}, sorted(frame))
+
     def where(self, calls, needle):
         """(row, first cell, last cell + 1) of the last row drawn holding `needle`, by terminal cells."""
         from agi.ui.text import cell_width

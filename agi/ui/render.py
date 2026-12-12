@@ -1190,8 +1190,8 @@ class Renderer:
         for number, (line, (_, kind)) in enumerate(zip(lines, rows)):
             chosen = kind == "menu_on" or (self.pick is not None   # a board's chosen row (/settings, /tasks, /gates)
                                            and self.pick == self.notes_first + first + number + lead)
-            self._put(y + 1 + number, x, line, self.attr["rule"])
-            if kind != "keys":
+            self._put(y + 1 + number, x, line, self.attr["key"])   # the sides as the top and bottom: drawn "rule"
+            if kind != "keys":                                      # they were dim beside a bold frame (#24269)
                 self.box_rows[y + 1 + number] = ("buttons", (x + 2, line[2:-2])) if kind == "buttons" else (
                     ("todo", panel_style.todo_of(kind)) if panel_style.todo_of(kind) is not None else
                     ("row", self.notes_first + first + number + lead))

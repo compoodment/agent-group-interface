@@ -75,6 +75,7 @@
 
 ### Fixed
 
+- Draw a panel's side borders as bright as its top and bottom.
 - Show long gaps in days, not thousands of hours, and keep empty-list notes short enough to read beside the side panel.
 - Show pictures and use the clipboard when AGI runs under a lower memory limit than its helpers ask for.
 - Give Antigravity 45 seconds to list its conversations before a wake, so a busy computer doesn't fail it.
