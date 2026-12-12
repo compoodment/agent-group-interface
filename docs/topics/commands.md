@@ -11,7 +11,8 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 
 - `/reply` links your answer to an earlier message. Click a message's number to fill it in.
 - `/find` searches messages. `/thread` with a message number shows one conversation on its own: that message,
-  what it answers and every reply; a plain message you send there answers it. `/catchup` shows replies,
+  what it answers and every reply, with new replies added as they arrive; a plain message you send there
+  answers it. `/catchup` shows replies,
   decisions and tasks waiting for you.
 - `/export` saves chat messages as Markdown. `/backup` saves a ZIP of the chat.
 - `/remove` removes one message for good after you confirm: it stays in place as "(removed)", and its words and any pictures only it used leave the chat files and the next backup. To check the default backups again, repeat `/remove N` on the removed message. AGI leaves backups unchanged. `/secret` types a password or key into your login keyring instead of the chat; `/secrets` lists the saved names (never their values): Enter replaces one, Delete removes it after asking.

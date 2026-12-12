@@ -786,8 +786,10 @@ class Renderer:
         """Your message not yet shown as saved, as a stand-in at the foot of the live chat (never in a history
         view); None when there is none."""
         out = self.outgoing
-        if out is None or out.get("landed") or self.view is not None:
+        if out is None or out.get("landed"):
             return None
+        if self.view is not None and not (hasattr(self, "thread_shows_outgoing") and self.thread_shows_outgoing(out["text"])):
+            return None                     # a history view never shows it; a thread only when it answers that thread
         return {"id": 0, "ts": datetime.now().astimezone().isoformat(timespec="seconds"), "sender": store.USER,
                 "kind": "msg", "text": out["text"], "attachments": out["images"], "outgoing": True}
 

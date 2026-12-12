@@ -142,6 +142,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         self.highlight = None       # the /find words shown highlighted, until Esc or a send
         self.view = None            # older messages shown by /find; None means the live transcript
         self.thread_pending = None  # (nav, place) of a /thread still being read (T22885)
+        self.thread_removed = {}    # messages removed while that thread is read: their replacements (Codex, #24819)
         self.thread_targets = {}    # id(view): (root, picked, complete, messages) for each /thread view (T22885)
         self.new_after = None       # the user's read marker at startup: a "new" rule goes after it
         self.marked = 0             # the read marker as last written
@@ -453,6 +454,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         anchor = self._view_anchor() if not initial and new and self.scroll and self.view is None else None
         for message in new:
             self._add(message)
+            self.thread_arrival(message)    # a reply to the open thread joins it (T22885.2)
             self._landed(message)
             if "removal_of" in message:     # housekeeping, not news: no unread mark, no bell (Codex, #10642)
                 continue
@@ -526,6 +528,8 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
                     view[index] = fresh or dict(message, text="(removed)", attachments=[])
         if old is not None:
             self.by_id[number] = fresh or dict(old, text="(removed)", attachments=[])
+        if getattr(self, "thread_pending", None) is not None:   # a thread being read holds the old words
+            self.thread_removed[number] = fresh                 # (Codex, #24819)
         self.cache.pop(number, None)
         for view in views:                  # a reply's preview of it, linked or only by its ↪ prefix, read by the
             for message in view:            # shared rule (↪ #00101 is #101; Codex, #10649)

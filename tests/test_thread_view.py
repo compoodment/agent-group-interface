@@ -141,6 +141,122 @@ class ThreadScreenTests(unittest.TestCase):
         self.assertIn("answers #3", screen.notes[-1][0])
 
 
+class ThreadLiveTests(ThreadScreenTests):
+    """T22885.2 with Codex's cases (#24788): live replies join, your pending reply shows only in its own thread and
+    is replaced by the saved one exactly once, whichever of the receipt and the watcher comes first."""
+
+    def screen(self):
+        screen = super().screen()
+        screen.focused, screen.away, screen.acks, screen.read_marks = True, 0, {}, {}
+        # what an arrival also touches, none of which these tests check
+        screen.update_marks = screen.request_status = screen.desktop_notify = lambda *args, **kwargs: None
+        screen._settle_outgoing = lambda *args, **kwargs: None
+        return screen
+
+    def arrive(self, screen, message):
+        screen._apply_new([dict({"kind": "msg", "ts": "2026-12-12T19:00:00+01:00"}, **message)], False)
+
+    def outgoing(self, screen, text, **more):
+        screen.outgoing = dict({"text": text, "images": [], "after": 2, "id": None}, **more)
+
+    def count(self, screen, text):
+        return sum(1 for m in screen.view if m.get("text") == text) + bool(
+            (row := screen._outgoing_message()) and row["text"] == text)
+
+    def test_a_reply_to_the_open_thread_joins_it_and_others_dont(self):
+        screen = self.screen()
+        rows = self.rows(1, 3)
+        rows[1]["reply_to"] = 1
+        self.open(screen, 3, rows)
+        self.arrive(screen, {"id": 60, "sender": "codex", "text": "↪ #3 agreed"})
+        self.arrive(screen, {"id": 61, "sender": "codex", "text": "elsewhere"})
+        self.assertEqual([m["id"] for m in screen.view], [1, 3, 60])
+        self.assertEqual(screen.thread_target(), 3)          # the same view: its target stays
+
+    def test_receipt_first_or_watcher_first_the_reply_shows_exactly_once(self):
+        for receipt_first in (True, False):
+            screen = self.screen()
+            self.open(screen, 3, self.rows(1, 3))
+            self.outgoing(screen, "↪ #3 done", **({"id": 70} if receipt_first else {}))
+            self.assertEqual(self.count(screen, "↪ #3 done"), 1, receipt_first)   # pending, in its thread
+            self.arrive(screen, {"id": 70, "sender": "user", "text": "↪ #3 done"})
+            self.assertEqual(self.count(screen, "↪ #3 done"), 1, receipt_first)   # saved: replaces it once
+
+    def test_a_reply_saved_while_you_look_at_another_thread_is_there_when_you_tab_back(self):
+        # Codex, #24811: open #3, send "↪ #3 done", open #9, the send settles, Tab back: zero copies
+        import queue
+        from agi.ui.screen import Screen
+        for receipt_first in (True, False):
+            screen = self.screen()
+            screen._settle_outgoing = Screen._settle_outgoing.__get__(screen)      # the real settlement
+            screen.refresh_data = lambda *args: None
+            screen.loaded, screen.background_reads, screen.send_queued, screen.notes = True, True, None, []
+            first = self.rows(1, 3)
+            self.open(screen, 3, first)
+            back = (screen.view, 0)
+            out = {"text": "↪ #3 done", "images": [], "after": 50, "id": None}
+            screen.outgoing = screen.sending = out
+            self.open(screen, 9, self.rows(7, 9))
+            screen.jumped_from = [back]
+            record = {"id": 51, "sender": "user", "kind": "msg", "text": "↪ #3 done", "ts": "2026-12-12T19:00:00+01:00"}
+            screen.writer = type("Writer", (), {"done": queue.Queue()})()
+            if not receipt_first:
+                screen._apply_new([dict(record)], False)                         # the watcher delivers it first
+            screen.writer.done.put(("committed", dict(record), None))
+            screen.writer.done.put(("send", dict(record), None))
+            screen.apply_writes()
+            self.assertIsNone(screen._outgoing_message(), receipt_first)        # #9 shows nothing
+            screen.view, screen.scroll = back                                   # Tab back to #3
+            self.assertEqual(self.count(screen, "↪ #3 done"), 1, receipt_first)
+
+    def test_replies_that_arrive_while_a_thread_is_read_are_in_it_when_it_opens(self):
+        # Codex, #24811: the read held [1, 3]; #51 answered #3 and #52 answered #51 meanwhile
+        screen = self.screen()
+        held = []
+        screen.read_store = lambda work, then: held.append(then)
+        screen.show_thread("3")
+        for record in ({"id": 51, "sender": "codex", "text": "↪ #3 yes"},
+                       {"id": 52, "sender": "claude", "text": "↪ #51 agreed"},
+                       {"id": 53, "sender": "codex", "text": "unrelated"}):
+            screen.by_id[record["id"]] = dict(record, kind="msg", ts="x")
+        rows = self.rows(1, 3)
+        rows[1]["reply_to"] = 1
+        held[0]((1, rows, True))
+        self.assertEqual([m["id"] for m in screen.view], [1, 3, 51, 52])
+
+    def test_a_message_removed_while_its_thread_is_read_shows_removed(self):
+        # Codex, #24819: the read held [1, 2]; #2 was removed meanwhile; the thread showed its old words again
+        screen = self.screen()
+        screen.fresh_rows, screen.posted, screen.cache = {}, {}, {}
+        held = []
+        screen.read_store = lambda work, then: held.append(then)
+        screen.show_thread("2")
+        rows = [dict(id=1, sender="user", kind="msg", text="hello", ts="x"),
+                dict(id=2, sender="user", kind="msg", text="↪ #1 erasethis", ts="x")]
+        screen.fresh_rows[2] = dict(rows[1], text="(removed)", attachments=[])   # as the store now has it
+        screen._forget(2)
+        held[0]((1, [dict(row) for row in rows], True))
+        self.assertEqual([m["text"] for m in screen.view], ["hello", "(removed)"])
+        self.assertNotIn("erasethis", str(screen.view))
+
+    def test_another_thread_or_history_never_shows_it(self):
+        screen = self.screen()
+        self.open(screen, 3, self.rows(1, 3))
+        self.open(screen, 9, self.rows(7, 9))                # switched threads mid-send
+        self.outgoing(screen, "↪ #3 done")
+        self.assertIsNone(screen._outgoing_message())
+        screen.view = self.rows(1, 2)                          # a plain history view
+        self.assertIsNone(screen._outgoing_message())
+
+    def test_a_failed_send_shows_in_its_thread_and_the_next_draft_survives(self):
+        screen = self.screen()
+        self.open(screen, 3, self.rows(1, 3))
+        self.outgoing(screen, "↪ #3 done", failed="the disk is full")
+        screen.draft = "second thought"
+        self.assertEqual(self.count(screen, "↪ #3 done"), 1)
+        self.assertEqual(screen.draft, "second thought")
+
+
 class ThreadPtyTests(test_ui.ScreenCase):
     """One fresh screen per send: in a thread the outgoing row is hidden, so a second send typed straight after
     could meet "still saving your last message" and look like a lost Enter (Codex, #24785)."""
@@ -175,6 +291,14 @@ class ThreadPtyTests(test_ui.ScreenCase):
         self.assertNotIn("Something else entirely", screen.term.text())    # only the conversation
         screen.type("\x1b")
         self.assertTrue(screen.until(lambda: "Something else entirely" in screen.term.text()))
+
+    def test_a_reply_arriving_while_open_joins_the_thread(self):
+        from agi import store
+        screen, picked = self.thread_screen()
+        store.append_message("codex", f"↪ #{picked} live answer")
+        store.append_message("codex", "unrelated news")
+        self.assertTrue(screen.until(lambda: "live answer" in screen.term.text()), screen.term.text())
+        self.assertFalse(screen.until(lambda: "unrelated news" in screen.term.text(), 2))
 
     def test_a_plain_message_answers_the_thread(self):
         screen, picked = self.thread_screen()

@@ -49,6 +49,7 @@ class ThreadView:
         # a failed or cancelled one leaves no return point behind (Codex, #24780)
         back, self.command_place = self.command_place or self.here(), None
         self.nav += 1
+        self.thread_removed = {}             # removals that land while it is read, applied before it shows
         asked = self.thread_pending = (self.nav, self.here(), back)
         self.read_store(lambda: thread(int(target)),
                         lambda result: self.thread_read(int(target), asked, result))
@@ -74,6 +75,13 @@ class ThreadView:
             self.note(f"Thread #{picked} couldn't be shown · {reason(result)}", "error")
             return
         root, messages, complete = result
+        removed = getattr(self, "thread_removed", {})
+        messages[:] = [(removed[m["id"]] or dict(m, text="(removed)", attachments=[])) if m["id"] in removed else m
+                       for m in messages]       # removed while it was read: never its old words (Codex, #24819)
+        self.thread_removed = {}
+        newest = max((message["id"] for message in messages), default=0)
+        for number in sorted(n for n in getattr(self, "by_id", {}) if n > newest):
+            self._join_thread(messages, self.by_id[number])   # arrived while it was read (Codex, #24811)
         back = asked[2]
         if not self.jumped_from or self.jumped_from[-1] != back:
             self.jumped_from = (self.jumped_from + [back])[-20:]
@@ -100,3 +108,29 @@ class ThreadView:
         start = "" if complete else " · its start isn't in the log"
         return (f"Thread #{root} · {replies} repl{'y' if replies == 1 else 'ies'}{start} · what you send answers "
                 f"#{picked} · Tab goes back · Esc to where you were")
+
+    def thread_members(self):
+        """The ids in the thread being shown, or an empty set when none is."""
+        found = getattr(self, "thread_targets", {}).get(id(self.view)) if self.view is not None else None
+        return {message["id"] for message in found[3]} if found is not None and found[3] is self.view else set()
+
+    @staticmethod
+    def _join_thread(messages, message):
+        """Add `message` to the thread list `messages` if it answers one of them; in id order, so a reply to a
+        reply joins too."""
+        members = {item["id"] for item in messages}
+        if message.get("kind") == "msg" and parent(message) in members and message["id"] not in members:
+            messages.append(message)
+
+    def thread_arrival(self, message):
+        """A new message that answers one in a thread joins it as it arrives: the open one and every one Tab can
+        go back to, so a reply saved while you looked elsewhere is there when you return (T22885.2; Codex, #24811).
+        The lists are the views themselves, so the target and the hint stay with them."""
+        for root, picked, complete, messages in list(getattr(self, "thread_targets", {}).values()):
+            self._join_thread(messages, message)
+
+    def thread_shows_outgoing(self, text):
+        """Whether your unsaved message belongs in the open thread: only when it answers one of its messages, so
+        another thread or the history never shows it (Codex, #24788)."""
+        members = self.thread_members()
+        return bool(members) and addressing.reply_id(text) in members
