@@ -43,7 +43,9 @@ def jobs():
         return []
     if not isinstance(entries, list):
         return []
-    known, names, result = set(store.AGENTS), set(), []
+    # the room's registered participants, read now: store.AGENTS holds only the native ones until the process
+    # first reads the chat, which silently dropped every job naming Gemini or OpenCode
+    known, names, result = set(store.agent_profiles()), set(), []
     for entry in entries:
         if not isinstance(entry, dict) or set(entry) - {"name", "every", "turns", "job", "only_if_new"}:
             return []

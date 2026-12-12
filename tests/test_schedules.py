@@ -57,6 +57,12 @@ class ScheduleTests(unittest.TestCase):
                 self.assertEqual(self.awake(START), [])
         self.assertEqual(self.turns(), [])
 
+    def test_a_fresh_process_knows_every_registered_participant(self):
+        store.configure_agent("reviewer", "Reviewer", "cyan", provider="claude")
+        importlib.reload(store)                         # a newly started dispatcher, before it reads the chat
+        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["reviewer", "claude"])])):
+            self.assertEqual(schedules.jobs()[0]["turns"], ["reviewer", "claude"])
+
     def test_one_turn_per_window_for_its_owner_and_owners_take_turns(self):
         notice, = self.awake(START)
         self.assertEqual(notice["schedule_turn"], {"schedule": "Review", "owner": "claude", "start": START})
