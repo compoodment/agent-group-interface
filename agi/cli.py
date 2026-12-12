@@ -192,6 +192,7 @@ def _parser():
     parser.add_argument("--version", action="version", version=version_display(store.CHECKOUT_ROOT, __version__))
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("processes", help="List running chat processes and the revisions they loaded")
+    commands.add_parser("schedules", help="List scheduled jobs, their latest notice and notices still unanswered")
     settings = commands.add_parser("settings", help="Read or change AGI settings")
     settings.add_argument("--keep-agents-working", choices=("on", "off"),
                           help="Control continuation of a marked request")
@@ -441,6 +442,10 @@ def main(argv=None):
         if args.command == "processes":
             from agi import runtime
             print(json.dumps(runtime.processes()))
+            return 0
+        if args.command == "schedules":
+            from agi import schedules
+            print(json.dumps(schedules.overview(), ensure_ascii=False))
             return 0
         if args.command == "secret":
             from agi import secret_run

@@ -121,6 +121,41 @@ class ScheduleTests(unittest.TestCase):
                              reply_to=notices["Conversation"]["id"])
         self.assertEqual(unanswered(), [])                          # a late answer clears it
 
+    def test_agi_schedules_shows_each_job_its_latest_notice_and_what_waits_for_an_answer(self):
+        import contextlib
+        import io
+        from agi import cli
+        jobs = [dict(REVIEW, name="Watch", turns=["claude"], required_reply=True), dict(REVIEW, name="Quiet")]
+
+        def shown():
+            out = io.StringIO()
+            with patch.dict(os.environ, AGI_SCHEDULES=json.dumps(jobs)), contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["schedules"]), 0)
+            return {job["name"]: job for job in json.loads(out.getvalue())}
+        before = shown()
+        self.assertEqual((before["Watch"]["last"], before["Watch"]["unanswered"]), (None, []))
+        self.assertTrue(before["Watch"]["required_reply"])
+        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps(jobs)):
+            posted = {n["schedule_turn"]["schedule"]: n for n in self.awake(START)}
+        watch = posted["Watch"]
+        after = shown()
+        self.assertEqual(after["Watch"]["last"]["id"], watch["id"])
+        self.assertEqual(after["Watch"]["unanswered"], [dict(id=watch["id"], owner="claude", handled=False)])
+        self.assertEqual(after["Quiet"]["unanswered"], [])           # no reply required there
+        store.set_ack("claude", max(n["id"] for n in posted.values()))
+        self.assertTrue(shown()["Watch"]["unanswered"][0]["handled"])
+        self.assertIsNone(shown()["Watch"]["last_answer"])
+        # an answer is kept as evidence, even after a newer turn goes unanswered (Codex, #25147)
+        self.enterContext(patch.object(store, "_guard_state", lambda messages, now=None, **kw: ({"blocked": False}, True)))
+        reply = store.append_message("claude", f"↪ #{watch['id']} checked: nothing new", reply_to=watch["id"])
+        self.assertEqual(shown()["Watch"]["last_answer"], dict(notice=watch["id"], reply=reply["id"], ts=reply["ts"]))
+        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps(jobs)):
+            newer = {n["schedule_turn"]["schedule"]: n for n in self.awake(START + LENGTH)}["Watch"]
+        latest = shown()["Watch"]
+        self.assertEqual(latest["last"]["id"], newer["id"])
+        self.assertEqual([n["id"] for n in latest["unanswered"]], [newer["id"]])
+        self.assertEqual(latest["last_answer"]["reply"], reply["id"])
+
     def test_jobs_run_independently(self):
         standup = {"name": "Standup", "every": 60, "turns": ["codex"], "job": "say what you are on"}
         with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([REVIEW, standup])):

@@ -5,6 +5,7 @@
 ### Added
 
 - Codex's AGI tool server follows main by itself when idle, as Claude's channel does, keeping its connection.
+- `agi schedules` lists scheduled jobs, their latest notice and notices still waiting for a reply.
 - A scheduled job can require its owner to answer each notice; Watch lists one handled without an answer.
 - `agi agent retire` stops an agent for good, hands its work on and keeps its name in the history.
 - Alt+T shows a message's thread and Alt+Y copies it, or its one code block.

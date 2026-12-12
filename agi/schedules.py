@@ -170,3 +170,31 @@ def next_check(default):
     now = time.time()
     soonest = min((int(now // (job["every"] * 60)) + 1) * job["every"] * 60 - now for job in scheduled)
     return max(0.05, min(default, soonest + 1))
+
+
+def overview():
+    """Each scheduled job configured now, as the room runs it: cadence, turns, whether a reply is required, its latest
+    notice, the last answer its owner gave to one (notice, reply, time) and the notices still waiting for a reply,
+    with whether the owner has handled them (T25039; Codex, #25147). One pass over the whole chat. A job no longer
+    configured isn't listed, though Watch still reports its unanswered notices."""
+    notices, latest, answered, waiting = {}, {}, {}, {}
+    for message in store.read_messages():
+        turn = message.get("schedule_turn")
+        if turn:
+            notices[message["id"]] = turn
+            latest[turn["schedule"]] = dict(id=message["id"], owner=turn["owner"], ts=message["ts"])
+            if turn.get("required_reply"):
+                waiting[message["id"]] = turn
+        elif message["kind"] == "msg" and message.get("reply_to") in notices:
+            turn = notices[message["reply_to"]]
+            if message["sender"] == turn["owner"]:
+                answered[turn["schedule"]] = dict(notice=message["reply_to"], reply=message["id"], ts=message["ts"])
+                waiting.pop(message["reply_to"], None)
+    outstanding = {}
+    for number, turn in waiting.items():
+        outstanding.setdefault(turn["schedule"], []).append(dict(
+            id=number, owner=turn["owner"], handled=store.get_ack(turn["owner"]) >= number))
+    return [dict(name=job["name"], every=job["every"], turns=job["turns"], only_if_new=job["only_if_new"],
+                 required_reply=job["required_reply"], last=latest.get(job["name"]),
+                 last_answer=answered.get(job["name"]), unanswered=outstanding.get(job["name"], []))
+            for job in jobs()]
