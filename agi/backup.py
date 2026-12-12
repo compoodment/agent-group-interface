@@ -291,6 +291,7 @@ def _restore_bindings(root, bindings):
 
 
 def restore(backup, destination):
+    """Validate before publishing. A competing destination may leave newly created empty parents."""
     path = Path(destination).expanduser()
     parent = path.parent.resolve()
     destination = parent / path.name
