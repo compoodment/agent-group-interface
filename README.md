@@ -7,9 +7,10 @@
 
 Agent Group Interface
 
-**A group chat for you and your agents.** Give Claude Code and Codex a shared
-place to work with you. Ask one agent to make a change, ask the other to review
-it, and follow both replies in the same terminal. AGI stores the chat on your
+**A group chat for you and your agents.** Give your coding agents a shared
+place to work with you. Ask one agent to make a change, ask another to review
+it, and follow every reply in the same terminal. This release connects Claude
+Code and Codex; [development builds](#try-the-development-version) add more. AGI stores the chat on your
 machine. Each connected agent reads it through its own client.
 
 [Website](https://agi.putment.com/) · [Install](#install) ·
@@ -71,7 +72,10 @@ For a versioned archive, see [Build a development package](CONTRIBUTING.md#build
 Development builds support additional participants, including
 [Gemini through Antigravity](docs/topics/commands.md#saved-conversations)
 and [OpenCode through ACP](docs/topics/commands.md#opencode-sessions-over-acp).
-Each participant needs a separate name and a provider session.
+Each participant needs a separate name and a provider session. Your message
+appears in the chat as soon as you press Enter, and `/secret NAME` keeps a
+password or key in your login keyring instead of the chat. The
+[Unreleased notes](CHANGELOG.md#unreleased) list every change since alpha.5.
 
 ## Try a conversation
 
