@@ -16,12 +16,13 @@ import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
 
-from agi import __version__, backup, connect, installation, membership, startup, store, ui_state
+from agi import __version__, addressing, backup, connect, installation, membership, startup, store, ui_state
 from agi.ui import clipboard, colours, panel_state, panel_style, agents, pixbuf, secrets, sound, when
 from agi.ui import keys as modified
 from agi.ui.shiftkey import shift_held
 from agi.ui_state import CHIP_FIRST
 from agi.ui.text import REPLY, cell_width, clean, clusters, duration, fit, reason, text_width
+from agi.ui.thread_view import HELP as THREAD_HELP
 from agi.ui.who_panel import HELP as WHO_HELP
 
 
@@ -29,7 +30,7 @@ QUIT_WINDOW = 2             # seconds for the second Ctrl+C
 MENU_ROWS = 6               # commands shown at once in the / menu
 COMMAND_HELP = {            # the / menu: command -> (argument hint, what it does); order is menu order
     "/reply": ("N text", "answer message N · Tab picks a reply"),
-    "/find": ("words [from:{agent}]", "search messages: the newest, and a list of older ones"),
+    "/find": ("words [from:{agent}]", "search messages: the newest, and a list of older ones"), **THREAD_HELP,
     "/catchup": ("", "what's waiting for you since you last read"),
     "/export": ("[A-B]", "save the chat as Markdown"),
     "/custom": ("N M [D]", "set a custom posting rate or reset with off"),
@@ -1548,6 +1549,10 @@ class Composer:
             self.asked = False
         elif self.menu():
             self.menu_closed = True         # hide the list, keep the text
+        elif self.cancel_thread():
+            pass                            # a thread still being read: never opened, nothing read (Codex, #24777)
+        elif self.thread_target() is not None and self.jumped_from:
+            self.go_back()                  # out of a thread: where you were, unread stays unread (Codex, #24775)
         elif self.view is not None or self.scroll:
             self.jump_to_latest()
         elif (self.draft or self.images) and now - self.esc_at < QUIT_WINDOW:
@@ -1820,7 +1825,9 @@ class Composer:
         elif key == "\x17":                 # Ctrl+W
             self.delete_word()
         elif key == "\t":
-            if not self.complete() and self.jumped_from:
+            if self.cancel_thread():
+                pass                        # a thread still being read: cancelled where you are (Codex, #24777)
+            elif not self.complete() and self.jumped_from:
                 self.go_back()
         elif key == curses.KEY_PPAGE:
             self.scroll += max(1, (height - 8) // 2)
@@ -2431,6 +2438,8 @@ class Composer:
                 extra = {"attachments": images} if images else {}   # a text message is sent as it always was
                 if not final.strip() and not images:
                     return                          # a paste of only whitespace: nothing to send
+                if command != "/reply" and addressing.reply_id(final) is None and (target := self.thread_target()):
+                    final = f"↪ #{target} {final}"  # in a thread, a plain message answers the one it was opened on
                 if self.writer:                 # write off the input thread: the message shows at once, dimmed, and the
                     if self.outgoing is not None:   # box is free for the next one; one send at a time
                         if self.sending is self.outgoing and self.sending.get("id") is not None:
@@ -2503,6 +2512,9 @@ class Composer:
                     return
                 self.note({"away": "Sound on while you're away from AGI", "always": "Sound on for every mention",
                            "off": "Sound off"}[argument])
+            elif command == "/thread":
+                if not self.show_thread(argument):
+                    return
             elif command == "/find":
                 if "from:" in argument:              # one sender: the list only (the jump matches words alone)
                     self.show_found(argument)

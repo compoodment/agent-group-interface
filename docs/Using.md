@@ -52,6 +52,9 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
 - `/find words` jumps to the newest message containing them, its words highlighted until Esc, and lists older
   matches under the note. A bare `/find` repeats the search for older ones. `/find from:codex` (or another
   sender's name) lists that sender's messages and doesn't jump.
+- `/thread N` shows one conversation on its own: the message it starts from and every reply that leads back to it,
+  in order. Whatever you type there answers message N. Reading it never marks the rest of the chat as read;
+  Tab or Esc goes back to where you were.
 - In a `/find` or `/catchup` list, ↑ ↓ choose a row and Enter opens it. Tab goes back to where you were before the
   search. Any other key closes the list.
 - A green `── new ──` line marks where you stopped reading. Click it to open `/catchup`.

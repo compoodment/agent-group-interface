@@ -1040,7 +1040,8 @@ class Renderer:
         self.interacted = False             # coming back isn't reading what's there: the read marker stays (#6103)
         if top is None or not self.jump_to(top):
             self.scroll = 0                 # you were at the latest (or that spot is gone): the latest
-        self.note("Back where you were" + (" · Tab again" if self.jumped_from else ""))
+        thread = self.thread_note() if hasattr(self, "thread_note") else None
+        self.note(thread or "Back where you were" + (" · Tab again" if self.jumped_from else ""))
 
     def jump_to(self, message_id, needle=None):
         """Scroll so the message's first row sits at the top of the transcript. False if not on screen.
@@ -1363,6 +1364,10 @@ class Renderer:
         count, senders = len(self.unseen), ", ".join(dict.fromkeys(self.unseen.values()))
         if self.view is not None:
             waiting = f" · {count} new" if count else ""
+            target = self.thread_target() if hasattr(self, "thread_target") else None
+            if target is not None:          # it stays while you type, unlike a note (Codex, #24777)
+                return self._hint(width, f" Thread · answering #{target}{waiting} · Esc goes back ",
+                                  f" Thread · #{target}{waiting} · Esc ")
             return self._hint(width, f" History view{waiting} · Esc returns to latest ", f" History{waiting} · Esc ")
         if self.scroll and self.unseen:
             return self._hint(width, f" ▼ {count} new · {senders} · Esc to jump ",

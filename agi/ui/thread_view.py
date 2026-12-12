@@ -1,0 +1,102 @@
+"""Thread Focus (T22885, settled in #22863): one conversation on its own, the message it starts from and every reply
+that leads back to it, in time order. It is a view like /find's, so Tab goes back, Esc returns to the latest, and
+reading it never moves the chat's read marker past the messages it skips."""
+from agi import addressing, store
+from agi.ui.text import reason
+
+HELP = {"/thread": ("N", "one conversation on its own: message N, what it answers and every reply")}
+
+
+def parent(message):
+    """The message this one answers, by its reply field or its ↪ #N, or None."""
+    if message.get("kind") != "msg":
+        return None
+    return message.get("reply_to") or addressing.reply_id(message.get("text") or "")
+
+
+def thread(message_id, read=None):
+    """(root id, the thread's messages in time order, whether the chain reached a message nothing answers) for
+    message `message_id`; ValueError when it doesn't exist. `read(after, limit)` reads the journal, off the input
+    thread. Each step goes to a lower number, so the walk always ends (Codex, #24775: no fixed cap)."""
+    read = read or (lambda after, limit=None: store.read_messages(after, limit=limit))
+    found = read(message_id - 1, 1)
+    if not found or found[0]["id"] != message_id:
+        raise ValueError(f"There's no message #{message_id}")
+    root, complete = found[0], True
+    while (up := parent(root)) and up < root["id"]:   # up the chain to the message nothing answers
+        above = read(up - 1, 1)
+        if not above or above[0]["id"] != up:
+            complete = False             # the message it answers isn't in the log: start from here, and say so
+            break
+        root = above[0]
+    members, shown = {root["id"]}, [root]
+    for message in read(root["id"]):     # everything after the root, once: a reply joins if its parent did
+        if message["kind"] == "msg" and parent(message) in members:
+            members.add(message["id"])
+            shown.append(message)
+    return root["id"], shown, complete
+
+
+class ThreadView:
+    def show_thread(self, argument):
+        """/thread N: read the thread off the input thread, then show it in place of the chat. A read that comes back
+        after you've moved on (Esc, Tab, another jump) is dropped (Codex, #24775)."""
+        target = argument.strip().removeprefix("#")
+        if not target.isascii() or not target.isdigit() or int(target) < 1:
+            self.note("Usage: /thread N · the number of any message in the conversation", "error")
+            return False
+        # where Tab and Esc come back to, kept with the request and added to the history only if the thread opens:
+        # a failed or cancelled one leaves no return point behind (Codex, #24780)
+        back, self.command_place = self.command_place or self.here(), None
+        self.nav += 1
+        asked = self.thread_pending = (self.nav, self.here(), back)
+        self.read_store(lambda: thread(int(target)),
+                        lambda result: self.thread_read(int(target), asked, result))
+        return True
+
+    def cancel_thread(self):
+        """Esc or Tab while a thread is still being read: drop it before it opens, give back the place it saved,
+        and count the key as no reading (Codex, #24777). True when there was one to cancel."""
+        if getattr(self, "thread_pending", None) is None:
+            return False
+        self.thread_pending = None           # nothing was added to the history for it, so nothing to take back
+        self.interacted = False
+        self.note("Thread not opened")
+        return True
+
+    def thread_read(self, picked, asked, result):
+        if getattr(self, "thread_pending", None) != asked:
+            return                           # cancelled, or a newer request replaced it: leave that one alone
+        self.thread_pending = None           # this request is settled, whatever happens next (Codex, #24780)
+        if (self.nav, self.here()) != asked[:2]:
+            return                           # you moved on while it was read
+        if isinstance(result, Exception):
+            self.note(f"Thread #{picked} couldn't be shown · {reason(result)}", "error")
+            return
+        root, messages, complete = result
+        back = asked[2]
+        if not self.jumped_from or self.jumped_from[-1] != back:
+            self.jumped_from = (self.jumped_from + [back])[-20:]
+        self.view, self.scroll = messages, 0
+        self.thread_targets = {key: value for key, value in getattr(self, "thread_targets", {}).items()
+                               if key in {id(view) for view, _ in self.jumped_from}}   # only views Tab can reach
+        self.thread_targets[id(messages)] = (root, picked, complete, messages)
+        self.interacted = False              # opening it isn't reading the chat: the read marker stays
+        self.note(self.thread_note())
+
+    def thread_target(self):
+        """The message a plain message answers while a thread is shown, or None. Kept per view, so Tab back to an
+        earlier thread answers that one again (Codex, #24775)."""
+        found = getattr(self, "thread_targets", {}).get(id(self.view)) if self.view is not None else None
+        return found[1] if found is not None and found[3] is self.view else None
+
+    def thread_note(self):
+        """The hint that stays while a thread is shown: whose it is and what you're answering."""
+        found = getattr(self, "thread_targets", {}).get(id(self.view)) if self.view is not None else None
+        if found is None or found[3] is not self.view:
+            return None
+        root, picked, complete, messages = found
+        replies = len(messages) - 1
+        start = "" if complete else " · its start isn't in the log"
+        return (f"Thread #{root} · {replies} repl{'y' if replies == 1 else 'ies'}{start} · what you send answers "
+                f"#{picked} · Tab goes back · Esc to where you were")

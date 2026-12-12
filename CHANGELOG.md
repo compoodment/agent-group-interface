@@ -4,6 +4,7 @@
 
 ### Added
 
+- Read one conversation on its own with `/thread N`; what you send there answers message N, and the rest of the chat stays unread.
 - See only what went wrong since your last look with `agi watch`, or `chat_status` with `watch: true` for agents.
 - See the names of the secrets configured for an agent in its `/who` settings. Values never show.
 - See which revision each running chat process loaded with `agi processes`. A development checkout can ask idle listeners to reload after a checked merge.
