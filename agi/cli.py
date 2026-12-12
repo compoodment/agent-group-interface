@@ -373,7 +373,9 @@ def _parser():
     ssh_remove.add_argument("agent")
     access = actions.add_parser("access", help="Set what an on-demand participant may do here, from its next turn")
     access.add_argument("agent", choices=store.AGENTS)
-    access.add_argument("preset", choices=("read-only", "worktree", "full"))
+    access.add_argument("preset", nargs="?", choices=("read-only", "worktree", "full"))
+    access.add_argument("--check", action="store_true",
+                        help="Run one check turn (it uses that agent's model): the saved preset, or PRESET before granting it")
     which = actions.add_parser("resolve", help="Print the participant a native session is bound to, or null")
     which.add_argument("provider", choices=("claude", "codex"))
     which.add_argument("session", help="Exact session ID of the conversation")
@@ -531,7 +533,10 @@ def main(argv=None):
                 ssh_participants.remove(args.agent)
                 value = {"removed": args.agent, "note": "Delete its line from authorized_keys too."}
             elif args.action == "access":
-                value = on_demand.Participant(args.agent).set_access(args.preset)
+                if not args.check and args.preset is None:
+                    raise ValueError("Give a preset to set, or --check (with a preset: try it before granting it).")
+                runner = on_demand.Participant(args.agent)
+                value = runner.check_access(args.preset) if args.check else runner.set_access(args.preset)
             elif args.action == "resolve":
                 from agi import membership
                 value = {"agent": membership.bound_agent(args.provider, args.session)}

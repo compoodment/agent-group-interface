@@ -258,6 +258,28 @@ class Participant:
                     describe=access_module.describe(preset, state["adapter"], state.get("executable"),
                                                     state.get("access_verified")))
 
+    def check_access(self, preset=None):
+        """T23777.3: one opt-in check turn, outside its conversation, of the saved preset or of `preset` before it
+        is granted (Codex, #24059). Only a check of the saved preset records access_verified, and only if the
+        session and preset are still what was checked."""
+        from agi import access_check
+        basis = self.access_basis()
+        state = self._state()
+        if state.get("status") == "working":
+            raise ValueError("Wait for the current turn to finish.")
+        trial = preset is not None and preset != basis["access"]
+        result = access_check.run(self.agent, dict(state, access=preset) if trial else state)
+        result["recorded"] = False
+        if not trial:
+            with store._file_lock(self._path("-manager.lock")), store._file_lock(self._path("-state.lock")):
+                if self.access_basis() != basis:
+                    raise ValueError("Its session or preset changed during the check. Run it again.")
+                kept = {key: value for key, value in self._state().items() if key != "access_verified"}
+                # a check that doesn't verify takes back an earlier "checked" (Codex, #24064)
+                self._save(dict(kept, access_verified=result["preset"]) if result["verified"] else kept)
+                result["recorded"] = result["verified"]
+        return result
+
     def resume(self):
         state = self.status()
         if state["conversation"] is None:

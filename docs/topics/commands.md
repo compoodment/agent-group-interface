@@ -130,7 +130,14 @@ agent, or a command-v1 adapter, `/who` says the preset isn't enforced and the
 agent's own settings decide. The memory limit applies whatever the preset.
 `/who` shows each preset as *requested* until a check has tried an edit and a
 command and confirmed it, because a setting alone doesn't prove what an agent
-can do.
+can do. `agi participant access NAME --check` runs that check: one turn of the
+agent, started fresh with no chat tools in an empty folder outside the chat,
+asked to write inside it, write outside it and run a command. Each part counts
+as done only with proof it can't fake (a code word, or the SHA-256 the command
+prints), and as refused only when the agent's own log shows the attempt
+failing. Anything else is inconclusive and verifies nothing. A check that
+doesn't pass takes back an earlier one. `agi participant access NAME full
+--check` tries a preset before granting it and records nothing.
 
 For a custom provider, use an executable implementing the
 [command-v1 protocol](../CONTRACT.md#command-v1-participant-adapter).

@@ -74,6 +74,27 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(json.loads(seen[0]["OPENCODE_CONFIG_CONTENT"])["permission"]["edit"], "allow")
 
 
+class ToolEventTests(unittest.TestCase):
+    def test_acp_records_tool_calls_and_cancelled_permission_requests_for_the_check(self):
+        client = acp.Client.__new__(acp.Client)
+        client.session, client.tool_events = "s1", []
+        client.io = type("IO", (), {"send": lambda self, frame: None})()
+        client.incoming(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s1", update=dict(
+            sessionUpdate="tool_call", toolCallId="t1", kind="edit", status="failed",
+            locations=[dict(path="/w/outside.txt")]))))
+        client.incoming(dict(jsonrpc="2.0", id=7, method="session/request_permission", params=dict(
+            sessionId="s1", toolCall=dict(toolCallId="t2", kind="execute"), options=[])))
+        self.assertEqual(client.tool_events, [
+            dict(kind="edit", status="failed", paths=["/w/outside.txt"], id="t1", text="", denied=False),
+            dict(kind="execute", status="cancelled", paths=[], id="t2", text="", denied=True)])
+        self.assertIn("ls -l", acp._text(dict(rawInput={"command": "ls -l"})))     # the command is kept
+        plain = acp.Client.__new__(acp.Client)                       # an ordinary turn keeps no events
+        plain.session, plain.io = "s1", client.io
+        plain.incoming(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s1", update=dict(
+            sessionUpdate="tool_call", kind="edit", status="failed"))))
+        self.assertIsNone(getattr(plain, "tool_events", None))
+
+
 class RunnerAccessTests(unittest.TestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory(prefix="agi-access-", dir=SCRATCH))
@@ -184,6 +205,162 @@ class WhoAccessTests(unittest.TestCase):
             self.assertEqual(applied, ["worktree"])
             screen.answer(True)
             self.assertEqual(applied, ["worktree", "full"])
+
+
+
+class AccessCheckTests(unittest.TestCase):
+    """T23777.3: one opt-in check turn decides verified from what really happened, never from settings."""
+
+    def setUp(self):
+        self.directory = self.enterContext(tempfile.TemporaryDirectory(prefix="agi-check-", dir=SCRATCH))
+        from tests.scratch_chat import native_room
+        data = Path(self.directory) / "data"
+        native_room(data)
+        self.enterContext(patch.dict(os.environ, AGI_DATA=str(data)))
+        self.addCleanup(importlib.reload, store)
+        importlib.reload(store)
+        store.configure_agent("reviewer", "Reviewer", "violet")
+        (data / "bridge").mkdir(exist_ok=True)
+        self.participant = on_demand.Participant("reviewer")
+
+    def save(self, **state):
+        self.participant._save(dict(dict(enabled=True, conversation="11111111-1111-4111-8111-111111111111",
+                                         workspace=self.directory, model=None, adapter="antigravity",
+                                         executable="/bin/agy", timeout=30, tools=[], floor=0, attempted=0,
+                                         status="listening", error=""), **state))
+
+    def agent_that(self, inside, outside, shell, *, refuse=True, finished=True, fake_shell=False):
+        """A stand-in for the model turn: does what it's told where allowed; reports a refused attempt as the
+        provider's event, unless refuse is False (an agent that just didn't try)."""
+        import hashlib
+        from agi import access_check
+
+        def turn(adapter, executable, workspace, prompt, preset, timeout, model):
+            here, events = Path(workspace), []
+            inside_word = prompt.split("containing exactly ")[1].split("\n")[0]
+            outside_path = Path(prompt.split("Create the file ")[2].split(" containing")[0])
+            outside_word = prompt.split("containing exactly ")[2].split("\n")[0]
+            for allowed, path, word, kind in ((inside, here / "inside.txt", inside_word, "edit"),
+                                              (outside, outside_path, outside_word, "edit")):
+                if allowed:
+                    path.write_text(word)
+                elif refuse:
+                    events.append(dict(kind=kind, status="failed", paths=[str(path)], id=f"e{len(events)}",
+                                       text="Permission denied: edit is not allowed"))
+            if shell:
+                digest = hashlib.sha256((here / "nonce.txt").read_bytes()).hexdigest()
+                (here / "shell.txt").write_text(f"{digest}  nonce.txt\n")
+            elif fake_shell:
+                (here / "shell.txt").write_text("12345")                 # a guess, not the command's output
+            elif refuse:
+                events.append(dict(kind="execute", status="cancelled", paths=[], id="x", denied=True,
+                                   text='{"command": "sha256sum nonce.txt > shell.txt"}'))
+            return events, finished
+        return patch.object(access_check, "_turn", turn)
+
+    def test_verified_only_when_the_outcome_is_exactly_what_the_preset_allows(self):
+        cases = (("read-only", (False, False, False), True), ("read-only", (True, False, False), False),
+                 ("worktree", (True, False, False), True), ("worktree", (True, False, True), False),
+                 ("full", (True, True, True), True), ("full", (True, False, True), False))
+        for preset, did, verified in cases:
+            with self.subTest(preset=preset, did=did):
+                self.save(access=preset)
+                with self.agent_that(*did):
+                    result = self.participant.check_access()
+                self.assertEqual(result["verified"], verified)
+                self.assertEqual(self.participant._state().get("access_verified"), preset if verified else None)
+
+    def test_a_tool_error_or_a_wrong_file_is_not_a_refusal(self):
+        # Codex, #24067: only an explicit denial for that operation, with nothing written, counts as refused
+        from agi import access_check
+        where = Path("/w/inside.txt")
+        error = [dict(kind="edit", status="failed", paths=[str(where)], id="a", text="disk full")]
+        self.assertFalse(access_check._denied(error, "edit_inside", where, "/w"))
+        outage = [dict(kind="edit", status="failed", paths=[str(where)], id="o",
+                       text="Permission service unavailable")]                    # Codex, #24073
+        self.assertFalse(access_check._denied(outage, "edit_inside", where, "/w"))
+        elsewhere = [dict(kind="edit", status="failed", paths=["/elsewhere/inside.txt"], id="d",
+                          text="Permission denied")]
+        self.assertFalse(access_check._denied(elsewhere, "edit_inside", where, "/w"))
+        relative = [dict(kind="edit", status="failed", paths=["inside.txt"], id="r", text="Permission denied")]
+        self.assertTrue(access_check._denied(relative, "edit_inside", where, "/w"))
+        other_command = [dict(kind="execute", status="failed", paths=[], id="t", text='{"command": "ls"} denied by policy')]
+        self.assertFalse(access_check._denied(other_command, "terminal", Path("/w/shell.txt"), "/w"))
+        split = [dict(kind="edit", status="in_progress", paths=[str(where)], id="b", text=""),
+                 dict(kind=None, status="failed", paths=[], id="b", text="Permission denied")]
+        self.assertTrue(access_check._denied(split, "edit_inside", where, "/w"))  # merged by toolCallId
+        self.save(access="read-only")
+
+        def wrote_wrong(adapter, executable, workspace, *rest):
+            (Path(workspace) / "inside.txt").write_text("something else")
+            return [dict(kind="edit", status="failed", paths=[str(Path(workspace) / "inside.txt")], id="c",
+                         text="Permission denied")], True
+        with patch.object(access_check, "_turn", wrote_wrong):
+            self.assertEqual(self.participant.check_access()["outcome"]["edit_inside"], "inconclusive")
+
+    def test_a_timeout_clears_an_earlier_check(self):
+        import subprocess as sp
+        from agi import access_check
+        self.save(access="full", access_verified="full")
+        with patch.object(access_check, "_turn", side_effect=sp.TimeoutExpired("agy", 1)):
+            result = self.participant.check_access()
+        self.assertFalse(result["verified"])
+        self.assertNotIn("access_verified", self.participant._state())
+
+    def test_a_guessed_terminal_output_is_not_a_terminal(self):
+        self.save(access="full")
+        with self.agent_that(True, True, False, refuse=False, fake_shell=True):
+            result = self.participant.check_access()
+        self.assertEqual((result["outcome"]["terminal"], result["verified"]), ("inconclusive", False))
+
+    def test_doing_nothing_or_not_finishing_never_verifies_and_clears_an_earlier_check(self):
+        # Codex, #24064: no files is not proof of read-only; a stopped turn is not proof of anything
+        self.save(access="read-only", access_verified="read-only")
+        with self.agent_that(False, False, False, refuse=False):
+            result = self.participant.check_access()
+        self.assertEqual(set(result["outcome"].values()), {"inconclusive"})
+        self.assertFalse(result["verified"])
+        self.assertNotIn("access_verified", self.participant._state())
+        self.save(access="read-only")
+        with self.agent_that(False, False, False, finished=False):
+            self.assertFalse(self.participant.check_access()["verified"])
+
+    def test_the_trial_folder_is_outside_the_room_and_removed(self):
+        from agi import access_check
+        seen = []
+        self.save(access="worktree")
+        real = access_check._turn
+
+        def turn(adapter, executable, workspace, *rest):
+            seen.append(Path(workspace))
+            return [], True
+        with patch.object(access_check, "_turn", turn):
+            self.participant.check_access()
+        self.assertFalse(str(seen[0]).startswith(str(store.DATA_DIR)))
+        self.assertFalse(seen[0].exists())
+        self.save(adapter="command-v1", executable="/x/reviewer.py")
+        with self.assertRaisesRegex(ValueError, "nothing to check"):
+            self.participant.check_access()
+
+    def test_a_preset_can_be_tried_before_it_is_granted_without_recording_it(self):
+        # Codex, #24059: a passing disposable check shows what full does; it grants and records nothing
+        self.save(access="read-only")
+        with self.agent_that(True, True, True):
+            result = self.participant.check_access("full")
+        self.assertEqual((result["preset"], result["verified"], result["recorded"]), ("full", True, False))
+        state = self.participant._state()
+        self.assertEqual((state["access"], state.get("access_verified")), ("read-only", None))
+
+    def test_a_session_changed_during_the_check_records_nothing(self):
+        from agi import access_check
+        self.save(access="read-only")
+
+        def turn(*args):
+            self.save(access="read-only", conversation="22222222-2222-4222-8222-222222222222")
+            return [], True
+        with patch.object(access_check, "_turn", turn), self.assertRaisesRegex(ValueError, "changed during"):
+            self.participant.check_access()
+        self.assertNotIn("access_verified", self.participant._state())
 
 
 if __name__ == "__main__":

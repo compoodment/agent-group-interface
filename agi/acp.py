@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -87,6 +88,7 @@ class Client:
         if method in ("session/update", "session/request_permission"):
             if not self.session or params.get("sessionId") != self.session:
                 raise ProviderError("wrong_session")
+            self._note_tool(method, params)
         if "id" not in frame:
             return
         response = dict(jsonrpc="2.0", id=frame["id"])
@@ -95,6 +97,23 @@ class Client:
         else:
             response["error"] = {"code": -32601, "message": "Method not found"}
         self.io.send(response)
+
+    def _note_tool(self, method, params):
+        """Tool calls as the provider reports them, kept for the access check (T23777.3): kind, status and the paths
+        it touched; a permission request is a call this client cancels."""
+        events = getattr(self, "tool_events", None)
+        if events is None:
+            return
+        if method == "session/request_permission":
+            call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+            # this client cancels every permission request: an explicit denial of that call
+            events.append(dict(kind=call.get("kind"), status="cancelled", paths=_paths(call), id=call.get("toolCallId"),
+                               text=_text(call), denied=True))
+            return
+        update = params.get("update") if isinstance(params.get("update"), dict) else {}
+        if update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+            events.append(dict(kind=update.get("kind"), status=update.get("status"), paths=_paths(update),
+                               id=update.get("toolCallId"), text=_text(update), denied=False))
 
     def open(self, cwd, servers, conversation):
         result = self.request("initialize", protocolVersion=1, clientCapabilities={})
@@ -127,6 +146,42 @@ class Client:
             raise ProviderError("wrong_session")
         if result.get("stopReason") != "end_turn":
             raise ProviderError("incomplete")
+
+
+def _text(update):
+    """The words a tool update carries (its content and raw output), for telling a denial from an error."""
+    parts = []
+    for item in update.get("content") or ():
+        inner = item.get("content") if isinstance(item, dict) else None
+        if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+            parts.append(inner["text"])
+    for key in ("rawInput", "rawOutput"):         # the command it ran, and what came back
+        raw = update.get(key)
+        if isinstance(raw, (str, dict)):
+            parts.append(raw if isinstance(raw, str) else json.dumps(raw))
+    return " ".join(parts)[:2000]
+
+
+def _paths(call):
+    found = []
+    for place in call.get("locations") or ():
+        if isinstance(place, dict) and isinstance(place.get("path"), str):
+            found.append(place["path"])
+    return found
+
+
+def trial(workspace, executable, timeout, prompt, *, access=None, model=None):
+    """One turn in a new session with no chat tools at all, for the access check: returns the provider's own tool
+    events. Nothing is loaded or saved in any conversation of the room."""
+    resolved = resolve_executable(executable)
+    argv = provider_command([resolved, "--standalone", "acp"] if access_module.is_opencode(resolved) else [resolved, "acp"])
+    env = access_module.acp_environment(access or access_module.DEFAULT, resolved)
+    with channel(argv, str(Path(workspace).resolve(strict=True)), timeout, env=env) as io:
+        client = Client(io)
+        client.tool_events = []
+        client.open(str(Path(workspace).resolve(strict=True)), [], None)
+        client.prompt(prompt, model)
+        return client.tool_events
 
 
 def _session_lock(conversation, *, query):
