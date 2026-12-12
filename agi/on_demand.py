@@ -498,7 +498,8 @@ class Participant:
             store.wait_for_change(store.last_id(), timeout=remaining, wake_when=lambda: self._state() != state)
 
     def watch(self, *, listener=None, refresh_revision=None):
-        with store._file_lock(self._path("-runner.lock"), nonblocking=True):
+        path = self._path("-runner.lock")
+        with (listener.acquire(path) if listener else store._file_lock(path, nonblocking=True)):
             state = self._state()
             if not state["enabled"]:
                 return
@@ -604,5 +605,5 @@ def login_start():
 
 if __name__ == "__main__":
     from agi.runtime import Listener
-    Participant(sys.argv[1]).watch(listener=Listener("runner", sys.argv[1]),
+    Participant(sys.argv[1]).watch(listener=Listener("runner", sys.argv[1], *sys.argv[3:]),
                                    refresh_revision=sys.argv[2] if len(sys.argv) > 2 else None)

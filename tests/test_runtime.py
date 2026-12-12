@@ -3,6 +3,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,8 +44,34 @@ class Runtime(unittest.TestCase):
         self.replace = self.enterContext(patch.object(runtime.os, "execv", side_effect=OSError("cannot exec")))
 
     def refresh(self):
-        self.listener.refresh(store.bridge_directory(), self.runner._state, self.conversation,
-                              prefix="participant-worker-")
+        with self.listener.acquire(self.runner._path("-runner.lock")) as lease:
+            self.fd = lease.fileno()
+            self.listener.refresh(store.bridge_directory(), self.runner._state, self.conversation,
+                                  prefix="participant-worker-")
+            self.assertFalse(os.get_inheritable(self.fd))
+
+    def test_competing_start_sees_running_during_real_exec_and_after_adoption(self):
+        path = self.runner._path("-runner.lock")
+        child = """
+import os, sys
+from agi import on_demand, runtime
+runner = on_demand.Participant("worker")
+path = runner._path("-runner.lock")
+if len(sys.argv) == 1:
+    first = runtime.Listener("runner", "worker")
+    with first.acquire(path):
+        first._replace([sys.executable, "-B", "-c", os.environ["LEASE_TEST"]])
+assert runner.status()["running"], "competing Start sees an unowned session during exec"
+with runtime.Listener("runner", "worker", sys.argv[1]).acquire(path) as lease:
+    assert not os.get_inheritable(lease.fileno())
+    assert runner.status()["running"]
+"""
+        with subprocess.Popen([sys.executable, "-B", "-c", child], cwd=store.CHECKOUT_ROOT,
+                              env=dict(os.environ, LEASE_TEST=child)) as process:
+            self.assertEqual(process.wait(timeout=20), 0)
+        self.assertFalse(self.runner.status()["running"])
+        with store._file_lock(path) as other, self.assertRaisesRegex(ValueError, "Wrong listener lock"):
+            runtime.Listener("runner", "worker", other.fileno()).acquire(self.runner._path(".json"))
 
     def test_only_live_records_and_loaded_revision(self):
         row, = runtime.processes()
@@ -67,7 +94,7 @@ class Runtime(unittest.TestCase):
         self.refresh()
         self.refresh()
         self.replace.assert_called_once_with(sys.executable, [sys.executable, "-P", "-m", "agi.on_demand",
-                                                            "worker", self.selected["revision"]])
+                                                            "worker", self.selected["revision"], str(self.fd)])
         self.assertEqual(self.runner._state(), before)
         self.assertEqual(store.get_ack("worker"), message)
         self.assertEqual(membership.status("worker")["revision"], self.selected["revision"])

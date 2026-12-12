@@ -1,6 +1,7 @@
 """Diagnostic records for long-running AGI processes. Never use a record to signal a PID."""
 import atexit
 from contextlib import suppress
+import fcntl
 import json
 import os
 import re
@@ -65,10 +66,32 @@ def processes():
 
 class Listener:
     """Only the live listener can replace itself. A checkout marker is never a command or a path."""
-    def __init__(self, role, agent):
+    def __init__(self, role, agent, inherited=None):
+        self.inherited = inherited
         self.role, self.agent = role, agent
         self.loaded = record(role, agent)
         self.attempted = self.checked = None
+
+    def acquire(self, path):
+        """Keep the one-runner lock continuously held across exec, including during imports."""
+        if self.inherited is None:
+            self.lease = store._file_lock(path, nonblocking=True)
+        else:
+            fd = int(self.inherited)
+            if fd < 3 or not os.path.samestat(os.fstat(fd), path.stat()):
+                raise ValueError("Wrong listener lock")
+            os.set_inheritable(fd, False)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.lease = os.fdopen(fd, "r+b")
+        return self.lease
+
+    def _replace(self, args):
+        fd = self.lease.fileno()
+        os.set_inheritable(fd, True)
+        try:
+            os.execv(sys.executable, [*args, str(fd)])
+        finally:
+            os.set_inheritable(fd, False)  # exec failed, keep the current lease private
 
     def refresh(self, directory, read_state, session, *, prefix=""):
         git = ROOT / ".git"
@@ -79,8 +102,8 @@ class Listener:
             if tip in (self.loaded, self.attempted) or not REVISION.fullmatch(tip):
                 return
             module = "agi.bridge" if self.role == "bridge" else "agi.on_demand"
-            # Share the integration lock only while checking and replacing. All lock descriptors,
-            # including the old runner lease, close on successful exec before the new module runs.
+            # Share the integration lock only while checking and replacing. Only the runner
+            # lease survives exec. A competing start must always see a live listener.
             with store._file_lock(git / "agi-integration.lock", exclusive=False, nonblocking=True):
                 if revision(ROOT) != tip:
                     return
@@ -105,7 +128,7 @@ class Listener:
                         args = [sys.executable, "-P", "-m", module, self.agent]
                         if self.role != "bridge":
                             args.append(selected["revision"])
-                        os.execv(sys.executable, args)
+                        self._replace(args)
         except (OSError, ValueError, subprocess.SubprocessError):
             # A failed exec leaves this listener and its lease intact. Never spin on a failed revision.
             return

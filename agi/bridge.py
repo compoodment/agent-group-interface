@@ -230,7 +230,7 @@ class Watcher:
 
     def run(self, listener=None):
         runner = self.directory() / 'runner.lock'
-        with store._file_lock(runner, nonblocking=True) as lease:
+        with (listener.acquire(runner) if listener else store._file_lock(runner, nonblocking=True)) as lease:
             state = self._state()
             if not state['enabled']:
                 return
@@ -660,4 +660,4 @@ class Controller:
 
 if __name__ == '__main__':
     from agi.runtime import Listener
-    Watcher(sys.argv[1]).run(Listener('bridge', sys.argv[1]))
+    Watcher(sys.argv[1]).run(Listener('bridge', sys.argv[1], *sys.argv[2:]))
