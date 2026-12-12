@@ -4699,7 +4699,26 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("\x1b[?1007s\x1b[?1007l", tail)              # the wheel isn't arrows while AGI runs (#11043)
         self.assertIn("\x1b[?1007r", tail.split("\x1b[?1007l", 1)[1])   # and the terminal's own way is back after
         self.assertIn("\x1b[?2004l", tail)
-        self.assertIn("a message to keep", tail.split("AGI · last messages")[-1])
+        plain = re.sub(r"\x1b\[[0-9;<>?=]*[A-Za-z]", "", tail.split("\x1b[?1049l")[-1])   # after the screen closed
+        self.assertRegex(plain, r"●●● AGI closed · last #\d+ · agi to reopen\s*$")   # one line on quit (1c, #23631)
+
+    def test_the_quit_line_says_what_waits_on_you_and_where_you_were(self):
+        import sys
+        from types import SimpleNamespace
+        sys.path.insert(0, str(ROOT))
+        from agi.ui import app
+        screen = SimpleNamespace(todo_list=[{"next_actor": "user"}, {"next_actor": "user"}, {"next_actor": "codex"}],
+                                 messages=[{"id": 41, "kind": "msg"}, {"id": 42, "kind": "msg"},
+                                           {"id": 43, "kind": "claim"}])
+        self.assertEqual(app.goodbye_line(screen, colour=False), "●●● AGI closed · 2 need you · last #42 · agi to reopen")
+        coloured = app.goodbye_line(screen, colour=True)
+        self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", coloured), "●●● AGI closed · 2 need you · last #42 · agi to reopen")
+        self.assertTrue(coloured.endswith("\x1b[0m"))                   # the terminal's own colours come back
+        one = SimpleNamespace(todo_list=[{"next_actor": "user"}], messages=[])
+        self.assertEqual(app.goodbye_line(one, colour=False), "●●● AGI closed · 1 needs you · agi to reopen")
+        self.assertIn("1 needs you", re.sub(r"\x1b\[[0-9;]*m", "", app.goodbye_line(one, colour=True)))
+        empty = SimpleNamespace(todo_list=None, messages=[])
+        self.assertEqual(app.goodbye_line(empty, colour=False), "●●● AGI closed · agi to reopen")
 
 
 

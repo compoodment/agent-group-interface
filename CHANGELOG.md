@@ -54,6 +54,7 @@
 - Run `agi` to open the chat. The `ui` subcommand has been removed.
 - Use `agi pause` and `agi resume` in place of `agi mode paused` and `agi mode resume`.
 - The `heartbeat` command has been removed.
+- When you quit, AGI leaves one line in its logo colours: how many to-dos need you, the last message number and how to reopen it.
 
 ### Fixed
 

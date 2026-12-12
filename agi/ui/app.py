@@ -17,7 +17,6 @@ from agi import admin_view, gates, membership, on_demand, reminders, store, ui_s
 from agi.ui import keys as modified, participants
 from agi.ui.composer import DRAG_OFF, SLOW_SEND, QuitWhileWaiting
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
-from agi.ui.text import clean, fit
 
 
 WATCH_TIMEOUT = 300         # seconds per wait_for_change call; only bounds thread wakeups
@@ -369,21 +368,39 @@ def _loop(win, screen, background_read):
             screen.draw()
 
 
+LOGO = ((163, 240, 184), (238, 105, 44), (106, 134, 242))   # the lockup's three discs: green, orange, blue
+LOGO_256 = (157, 202, 69)                                     # their nearest in 256 colours
+
+
+def goodbye_line(screen, colour=None):
+    """The one line AGI leaves when you quit (the user's pick 1c, #23631): the logo's three dots, then what
+    waits on you and where you were, plain when the terminal shows no colour."""
+    if colour is None:
+        colour = sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
+    needs = sum(1 for todo in screen.todo_list or () if todo.get("next_actor") == store.USER)
+    waiting = f"{needs} {'needs' if needs == 1 else 'need'} you"
+    last = next((m["id"] for m in reversed(list(screen.messages)) if m["kind"] == "msg"), None)
+    if not colour:
+        return " · ".join(["●●● AGI closed"] + [waiting] * bool(needs)
+                          + [f"last #{last}"] * (last is not None) + ["agi to reopen"])
+    truecolor = os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit")
+    dots = "".join((f"\x1b[38;2;{r};{g};{b}m" if truecolor else f"\x1b[38;5;{index}m") + "●"
+                   for (r, g, b), index in zip(LOGO, LOGO_256))
+    dim, plain, bold = "\x1b[2m", "\x1b[22m", "\x1b[1m"
+    parts = [f"{dim}AGI closed"] + [waiting] * bool(needs)
+    if last is not None:
+        parts.append(f"last {plain}#{last}{dim}")
+    parts.append(f"{plain}{bold}agi{plain}{dim} to reopen")
+    return f"{dots}\x1b[39m {f' · '.join(parts)}\x1b[0m"
+
+
 def _goodbye(screen):
-    """Leave the last messages in the terminal's scrollback, and any text that wasn't saved."""
+    """Any text that wasn't saved, in full, then one line: the logo, what waits on you, where you were."""
     if screen.unsaved:
         print("AGI · NOT sent or saved (the disk was still busy when you quit). Your text:")
         print(screen.unsaved)
         print()
-    recent = [m for m in list(screen.messages)[-12:] if m["kind"] == "msg"]
-    if not recent:
-        return
-    print("AGI · last messages")
-    for message in recent:
-        name = "you" if message["sender"] == store.USER else message["sender"]
-        text = " ".join(clean(message["text"]).split())
-        print(f"  #{message['id']} {name}: {fit(text, 100)}")
-    print("Reopen with: agi")
+    print(goodbye_line(screen))
 
 
 def detect_theme(timeout=0.25):
