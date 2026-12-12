@@ -171,6 +171,22 @@ class IndexedJournalTests(unittest.TestCase):
             self.assertEqual([m["id"] for m in store.search_messages("TASK:")], [2, 3])
             self.assertEqual([m["id"] for m in store.search_messages("TASK:", kind="claim")], [2])
 
+    def test_tail_repair_reuses_an_unchanged_prefix_but_rejects_an_edited_one(self):
+        store.append_message("user", "alpha")
+        path, = store.CHAT_DIR.glob("*.jsonl")
+        with path.open("ab") as stream:
+            stream.write(b'{"id":2')
+        self.assertEqual(store.last_id(), 1)
+        with patch.object(Store, "discard", side_effect=AssertionError("rebuilding a verified prefix")):
+            store.append_message("user", "beta")
+            self.assertEqual(store.last_id(), 2)
+        original = path.read_bytes()
+        path.write_bytes(original + b'{"id":3')
+        self.assertEqual(store.last_id(), 2)
+        path.write_bytes(original.replace(b"alpha", b"gamma"))
+        self.assertEqual(history_view.find("gamma")["messages"][0]["id"], 1)
+        self.assertEqual(history_view.find("alpha")["messages"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

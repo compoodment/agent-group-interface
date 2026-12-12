@@ -573,3 +573,24 @@ selection of `command-v1` with a saved session ID.
 ## Admin messages
 
 The screen can display saved text-only admin messages and their read marker.
+
+## Derived journal index
+
+A conversation with at least 1 MiB of journal data can use a disposable
+SQLite index in `.index/`. Its contents include case-folded message text and
+board checkpoints. Keep the directory private. Backups and restores use the
+journal, without this cache. A missing or invalid index is rebuilt on demand.
+The initial build reads all committed lines. The first screen can read a
+bounded tail independently.
+
+Writers hold the journal lock through validation, append and sync. Reads and
+checkpoints take a separate exclusive index lock inside the journal lock.
+The index can lag a successful send. Retries verify their request ID against
+the original journal line. Only newline-terminated records are indexed.
+A partial tail is fingerprinted at its committed boundary so repairing it
+can reuse the verified prefix.
+
+The store assumes a growing file with the same device and inode is an append.
+Do not edit journal files in place. Replacing a file, changing its size without
+appending, or removing a message through AGI invalidates derived data. Message
+removal discards the index before changing the journal.

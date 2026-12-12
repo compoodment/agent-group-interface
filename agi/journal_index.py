@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 
 # Only disposable tables live here. A full rebuild also discards board checkpoints.
-VERSION = 3
+VERSION = 4
 MAX_ID = (1 << 63) - 1
 
 
@@ -104,7 +104,7 @@ class Journal:
                 raise InvalidIndex()
             self.db.executescript("""
                 CREATE TABLE file(day TEXT PRIMARY KEY, device INTEGER, inode INTEGER, size INTEGER,
-                    modified INTEGER, changed INTEGER, offset INTEGER, lines INTEGER);
+                    modified INTEGER, changed INTEGER, offset INTEGER, lines INTEGER, prefix BLOB);
                 CREATE TABLE record(id INTEGER PRIMARY KEY, day TEXT, offset INTEGER, request TEXT, sender TEXT,
                     kind TEXT, folded BLOB, answer INTEGER);
                 CREATE INDEX by_answer ON record(answer) WHERE answer IS NOT NULL;
@@ -129,8 +129,18 @@ class Journal:
                 raise InvalidIndex()
             for day, old in prior.items():
                 current = stamps[day]
-                if old[:5] != current and (current[:2] != old[:2] or current[2] <= old[2]):
+                if old[:5] == current:
+                    continue
+                if current[:2] != old[:2]:
                     raise InvalidIndex()
+                if current[2] <= old[2]:
+                    # A repaired incomplete line can shrink the file without
+                    # changing any committed bytes. Only trust a verified prefix.
+                    if old[7] is None or current[2] < old[5]:
+                        raise InvalidIndex()
+                    with (self.chat / day).open("rb") as stream:
+                        if _prefix_digest(stream, old[5]) != old[7]:
+                            raise InvalidIndex()
             self.latest, count = previous[1:]
             if self.db.execute("SELECT coalesce(max(id),0) FROM record").fetchone()[0] != self.latest:
                 raise InvalidIndex()
@@ -150,11 +160,13 @@ class Journal:
             if old and stamp == old[:5]:
                 continue
             dirty = True
-            offset, lines = old[5:] if old else (0, 0)
+            offset, lines = old[5:7] if old else (0, 0)
+            prefix = None
             with (self.chat / day).open("rb") as stream:
                 stream.seek(offset)
                 for line in stream:
                     if not line.endswith(b"\n"):
+                        prefix = _prefix_digest(stream, offset)
                         break
                     lines += 1
                     row = self.parse(line, f"{day}:{lines}")
@@ -177,7 +189,8 @@ class Journal:
                         raise ValueError(f"Invalid log record at {day}: duplicate {field} id") from None
                     offset += len(line)
                     count += 1
-            self.db.execute("INSERT OR REPLACE INTO file VALUES (?,?,?,?,?,?,?,?)", (day, *stamp, offset, lines))
+            self.db.execute("INSERT OR REPLACE INTO file VALUES (?,?,?,?,?,?,?,?,?)",
+                            (day, *stamp, offset, lines, prefix))
         if dirty:
             self.db.execute("DELETE FROM meta")
             self.db.execute("INSERT INTO meta VALUES (?,?,?)", (generation, self.latest, count))
@@ -293,6 +306,19 @@ class Journal:
         payload = _encode(result)
         self.db.execute("DELETE FROM board")
         self.db.execute("INSERT INTO board VALUES (?,?,?)", (self.latest, payload, _digest(self.latest, payload)))
+
+
+def _prefix_digest(stream, length):
+    """Only incomplete days need a fingerprint for recognizing subsequent repairs."""
+    stream.seek(0)
+    digest = hashlib.sha256()
+    while length:
+        chunk = stream.read(min(length, 128 * 1024))
+        if not chunk:
+            raise InvalidIndex()
+        digest.update(chunk)
+        length -= len(chunk)
+    return digest.digest()
 
 
 def _digest(number, payload):
