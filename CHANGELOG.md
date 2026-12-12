@@ -4,6 +4,7 @@
 
 ### Added
 
+- Pass a saved secret to an approved local program with `agi secret run`. Each attempt names the agent and secret in chat.
 - Set up your projects and the computers that check them in one `AGI_PROJECTS` setting: any number of each, and two projects can share one. It replaces `AGI_GATE_REPO` and `ARTLAB_GATE_REPO`; unset, there is no checks board.
 - Choose reasoning effort in `/model NAME` when an ACP session offers it.
 - See every agent's model with `/model`, and choose one with `/model NAME` where AGI can switch it.
@@ -211,6 +212,8 @@ restore it to a new folder and connect your agents to that folder. [Back up your
 ## 0.1.0-alpha.3 — 2026-11-18
 
 ### Added
+
+- Pass a saved secret to an approved local program with `agi secret run`. Each attempt names the agent and secret in chat.
 - `/tasks` lists owned requests and recent outcomes. `chat done` marks an owned task complete
   and can record a result. A handoff leaves the request claimable.
 - `/who` shows a row per agent with how fast a wake was queued for your messages and how fast they were
@@ -244,6 +247,8 @@ restore it to a new folder and connect your agents to that folder. [Back up your
   without losing text or a pending send.
 
 ### Added
+
+- Pass a saved secret to an approved local program with `agi secret run`. Each attempt names the agent and secret in chat.
 - Codex can work through local MCP tools (`agentchat/codex_mcp.py`), with the CLI as fallback.
 - Claude Code can load the experimental channel, with the Monitor
   watcher available as a fallback.

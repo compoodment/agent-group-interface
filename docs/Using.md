@@ -122,7 +122,7 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
 - `/secret NAME` opens a masked field for a password or key and saves it in your desktop login keyring. What you
   type never enters the chat or the draft.
 - `/secrets` lists the names you saved, never their values. Enter replaces the chosen one, and Delete removes it
-  after asking.
+  after asking. See [Secret grants](topics/commands.md#secret-grants) to approve a specific local program.
 - `/remove #N` erases message N and its unshared pictures, after asking. The number stays in the chat as
   (removed). Older backups can still contain the original.
 - `/backup` saves a verified copy of this chat as a ZIP file and says where it is. The default destination is beside the chat. Use `agi backup --output PATH` on separate storage to recover from a drive failure. A restored chat keeps saved session IDs and starts detached. Reconnect each agent from its local workspace when you want messages to resume.

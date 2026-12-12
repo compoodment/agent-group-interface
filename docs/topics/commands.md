@@ -233,3 +233,33 @@ is one notice, `@name Job name: …`, sent at the start of its interval. A misse
 caught up: while the computer slept, while no AGI process was running, while posting was paused, or
 while that agent had not joined, was paused or working, or hadn't handled its previous turn. Each
 turn is decided once for the whole chat. Leave the setting unset for no scheduled jobs.
+
+## Secret grants
+
+A local operator can pass one saved AGI secret to a trusted installed program for a joined
+on-demand agent. The allowlist starts empty. No model tool runs this command or grants itself access.
+Worktree and full access qualify only when the adapter applies that setting. The agent must be reachable
+with delivery on and the terminal must be in its registered workspace.
+
+1. Choose a consumer that reads the exact value from standard input without a trailing newline.
+   Use its real absolute path. Its file and parent folders must be system-owned and protected
+   from changes. Check what it does with the value. Never authorize a shell, interpreter,
+   configurable plugin or program that logs or copies its input. Use only fixed, public arguments.
+2. Run `agi secret plan AGENT NAME -- /absolute/program args` in that workspace. This prints one
+   line with the agent, secret name and a fingerprint. It neither reads the secret nor grants access.
+3. To authorize this use, add that line to `~/.config/agi/secret-grants`, a private text file you
+   own (mode 600) outside the workspace. Remove the line to revoke it. Keep the file out of backups
+   you share and out of the chat folder. The chat’s own backup does not include that settings file.
+4. Run `agi secret run NAME -- /absolute/program args` with the exact same program and arguments.
+   AGI requires one matching grant. It posts the name and agent in the chat before asking the keyring.
+   The notice records an attempt even if the keyring is locked or the program fails.
+
+The fingerprint covers the local login, chat directory, joined session, workspace, adapter, executable,
+access level, secret name and exact consumer arguments and file contents. Review and plan again after
+a change or a new join. A paused agent or blocked posting stops use. AGI checks again after unlocking.
+The program gets an empty environment, starts in `/`, has 30 seconds to finish and its output is discarded.
+Verify the result before retrying. An error cannot undo a program’s side effects.
+
+Use only on a trusted local login. The policy controls what this command does. A process with your full
+login access can change your settings or reach your keyring independently. The approved program itself
+receives the value and is responsible for handling it safely.

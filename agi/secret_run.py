@@ -1,4 +1,5 @@
 """Local operator command. A grant names a consumer, never a secret value or an agent-supplied shell."""
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -57,47 +58,50 @@ def _program(path):
     return digest.hexdigest()
 
 
-def _binding(agent, name, argv, *, audit=False):
-    runner = on_demand.Participant(agent)
-    content = _program(argv[0])
+def _binding(runner, name, argv, content):
+    agent = runner.agent
     directory = Path.cwd()
     if POLICY.resolve().is_relative_to(directory) or Path(argv[0]).is_relative_to(directory):
         raise ValueError("Keep the program and secret-grants outside the participant workspace.")
-    with store._locked(exclusive=True), store._file_lock(runner._path("-state.lock")):
-        current = membership.status(agent)
-        state = runner._state()
-        session = current["session"]
-        if (not current["joined"] or not current["reachable"] or current["pending"]
-                or current["delivery_paused"] or not state.get("enabled")
-                or state.get("status") not in ("listening", "working")
-                or session != state.get("conversation") or not current["revision"]
-                or str(directory) != state.get("workspace") or membership.workspace(agent, session) != str(directory)
-                or runner._chosen_access(state) not in ("worktree", "full")
-                or not access.enforced(state["adapter"], state["executable"], state.get("access_by_adapter", False))):
-            raise ValueError("Use the joined agent’s own workspace with active worktree or full access.")
-        identity = [str(store.DATA_DIR.resolve()), os.getuid(), agent, current["revision"],
-                    [state[k] for k in runner.ACCESS_BASIS], name, argv, content]
-        digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
-        grant = [agent, name, digest]
-        if audit:
-            if grant not in _grants() or store._projection(store._guard_state)[0]["blocked"]:
-                raise ValueError("The grant changed or posting is blocked.")
-            store._write_record("system", f"Secret use requested for {agent}: {name}", "system", store._records())
-        return grant
+    current = membership.status(agent)
+    state = runner._state()
+    session = current["session"]
+    if (not current["joined"] or not current["reachable"] or current["pending"]
+            or current["delivery_paused"] or not state.get("enabled")
+            or state.get("status") not in ("listening", "working")
+            or session != state.get("conversation") or not current["revision"]
+            or str(directory) != state.get("workspace") or membership.workspace(agent, session) != str(directory)
+            or runner._chosen_access(state) not in ("worktree", "full")
+            or not access.enforced(state["adapter"], state["executable"], state.get("access_by_adapter", False))):
+        raise ValueError("Use the joined agent’s own workspace with active worktree or full access.")
+    identity = [str(store.DATA_DIR.resolve()), os.getuid(), agent, current["revision"],
+                [state[k] for k in runner.ACCESS_BASIS], name, argv, content]
+    digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+    return [agent, name, digest]
 
 
 def _approved(name, argv, *, audit):
-    matches = []
-    for agent, key, digest in _grants():
-        if key == name:
+    content = _program(argv[0])
+    with store._locked(exclusive=True), ExitStack() as locks:
+        grants = _grants()
+        matches = []
+        for agent in sorted({who for who, key, _ in grants if key == name}):
             try:
-                if [agent, key, digest] == _binding(agent, key, argv):
-                    matches.append(agent)
+                runner = on_demand.Participant(agent)
+                locks.enter_context(store._file_lock(runner._path("-state.lock")))
+                binding = _binding(runner, name, argv, content)
             except ValueError:
                 continue
-    if len(matches) != 1:
-        raise ValueError("Need one matching secret grant. Check the agent, session, workspace and exact command.")
-    return _binding(matches[0], name, argv, audit=audit)
+            if binding in grants:
+                matches.append(binding)
+        if len(matches) != 1:
+            raise ValueError("Need one matching secret grant. Check the agent, session, workspace and exact command.")
+        if store._projection(store._guard_state)[0]["blocked"]:
+            raise ValueError("Posting is blocked.")
+        if audit:
+            agent = matches[0][0]
+            store._write_record("system", f"Secret use requested for {agent}: {name}", "system", store._records())
+        return matches[0]
 
 
 def command(action, agent, name, tail):
@@ -105,7 +109,10 @@ def command(action, agent, name, tail):
         raise ValueError("Give a valid secret name followed by -- and the absolute program path.")
     argv = tail[1:]
     if action == "plan":
-        return " ".join(_binding(agent, name, argv))
+        content = _program(argv[0])
+        runner = on_demand.Participant(agent)
+        with store._locked(), store._file_lock(runner._path("-state.lock")):
+            return " ".join(_binding(runner, name, argv, content))
     grant = _approved(name, argv, audit=True)
     from agi.ui import secrets
     try:
