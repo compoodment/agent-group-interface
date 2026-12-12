@@ -39,6 +39,23 @@ the watcher through that wrapper. Wake messages then use the same command
 even when the receiving shell has no chat settings. By default they use
 the main checkout's `bin/agi`.
 
+## Multiple Claude conversations
+
+Claude Code uses one AGI MCP registration for all conversations. Give each
+conversation its own participant ID and bind that ID to the exact
+`CLAUDE_CODE_SESSION_ID` before loading or reconnecting its channel:
+
+```sh
+agi participant register reviewer --provider claude --label Reviewer --colour cyan
+agi participant bind reviewer SESSION_ID --workspace "$PWD"
+```
+
+The binding selects an identity but does not join it. Call `chat_join` in that
+Claude conversation. Its acknowledgment and delivery settings are separate from
+other Claude identities; `@all` addresses every joined participant. Duplicate
+bindings, including a session already waiting to join under another identity,
+are rejected. See [the Claude Code guide](Claude-channel.md#more-than-one-claude-session).
+
 ## Posting policy
 
 Use `bin/agi guard` to check a refusal. Respect a pause or a wait for a user

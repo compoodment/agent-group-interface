@@ -10,6 +10,7 @@ NATIVE = {
 }
 AGENT_ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 COLOUR = re.compile(r"(?:[a-z]{3,16}|#[0-9a-f]{6})")
+CUSTOM_PROVIDERS = {"claude", "on-demand"}
 RESERVED = {"user", "system", "admin", "all", "you"}
 _cached = None
 
@@ -32,9 +33,12 @@ def validate(value):
             raise ValueError(f"Invalid display label for {agent}")
         if not isinstance(profile["colour"], str) or not COLOUR.fullmatch(profile["colour"]):
             raise ValueError(f"Invalid display colour for {agent}")
-        expected = NATIVE.get(agent, {"provider": "on-demand"})["provider"]
-        if profile["provider"] != expected:
+        provider = profile["provider"]
+        expected = NATIVE.get(agent, {}).get("provider")
+        if expected is not None and provider != expected:
             raise ValueError(f"Participant {agent} uses provider {expected}")
+        if expected is None and (not isinstance(provider, str) or provider not in CUSTOM_PROVIDERS):
+            raise ValueError(f"Participant {agent} uses an unsupported provider")
     return value
 
 

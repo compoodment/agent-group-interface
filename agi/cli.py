@@ -220,7 +220,9 @@ def _parser():
     startup = commands.add_parser("startup", help="Manage optional AGI startup at Linux desktop login")
     startup.add_argument("action", choices=("status", "enable", "disable", "launch"))
     test_delivery = commands.add_parser("delivery-test", help="Run one agent delivery test or check its result")
-    test_delivery.add_argument("agent", choices=("claude", "codex"))
+    test_delivery.add_argument("agent", choices=tuple(
+        agent for agent, profile in store.agent_profiles().items()
+        if profile["provider"] in ("claude", "codex")))
     test_delivery.add_argument("--status", action="store_true", help="Read the result of the requested test")
     evidence = commands.add_parser("task-evidence", help="Suggest evidence for a task you hold")
     evidence.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
@@ -346,6 +348,12 @@ def _parser():
     register.add_argument("agent")
     register.add_argument("--label", required=True)
     register.add_argument("--colour", required=True)
+    register.add_argument("--provider", choices=("claude",),
+                          help="Register an additional Claude Code participant")
+    bind = actions.add_parser("bind", help="Bind one Claude Code session to a registered participant")
+    bind.add_argument("agent", choices=store.AGENTS)
+    bind.add_argument("session", help="Exact CLAUDE_CODE_SESSION_ID for this conversation")
+    bind.add_argument("--workspace", help="Project directory to reopen for this session at login")
     create = actions.add_parser("acp-new", help="Create an ACP session without a prompt or watcher")
     create.add_argument("agent", choices=store.AGENTS)
     create.add_argument("--workspace", required=True)
@@ -374,7 +382,7 @@ def main(argv=None):
     try:
         # Only arguments that accept a participant ID need the registry before parsing.
         identity_options = {"--as", "--from", "--owner", "--next-actor", "--to"}
-        if arguments and (arguments[0] in ("session", "participant") or any(
+        if arguments and (arguments[0] in ("session", "participant", "delivery-test") or any(
                 argument.partition("=")[0] in identity_options for argument in arguments[1:])):
             store._refresh_participants()
         args = _parser().parse_args(arguments)
@@ -448,10 +456,13 @@ def main(argv=None):
                 print(json.dumps(action[args.action](), ensure_ascii=False))
         elif args.command == "delivery-test":
             from agi import bridge, delivery_probe
-            if args.agent == "claude":
-                value = delivery_probe.status() if args.status else delivery_probe.request()
-            else:
+            provider = store.agent_profiles()[args.agent]["provider"]
+            if provider == "claude":
+                value = delivery_probe.status(args.agent) if args.status else delivery_probe.request(args.agent)
+            elif provider == "codex":
                 value = bridge.status() if args.status else bridge.probe()
+            else:
+                raise ValueError("Delivery tests are available only for native Claude and Codex sessions.")
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "task-evidence":
             from agi import evidence
@@ -477,7 +488,10 @@ def main(argv=None):
             if args.action == "list":
                 value = store.agent_profiles()
             elif args.action == "register":
-                value = store.configure_agent(args.agent, args.label, args.colour)
+                value = store.configure_agent(args.agent, args.label, args.colour, provider=args.provider)
+            elif args.action == "bind":
+                from agi import membership
+                value = membership.bind(args.agent, args.session, workspace=args.workspace)
             elif args.action == "acp-new":
                 from agi import acp
                 value = acp.new_session(args.workspace, args.agent, executable=args.executable, timeout=args.timeout)

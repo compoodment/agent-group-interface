@@ -3,9 +3,9 @@
 An MCP stdio server (newline-delimited JSON-RPC 2.0). It declares the experimental
 `claude/channel` capability and pushes unread chat messages into the session as
 `notifications/claude/channel`. Claude answers through the chat_* tools: the tools every AGI client shares are
-mcp_tools.BoundTools("claude") (the same names, schemas, policy and results as `agi-mcp`), and this module adds only
-what belongs to the push session (chat_join, chat_leave, chat_confirm_delivery) and its own defaults. Only protocol
-messages go to stdout; logs go to stderr. Stdlib only.
+mcp_tools.BoundTools for the resolved participant (the same names, schemas, policy and results as `agi-mcp`), and
+this module adds only what belongs to the push session (`chat_join`, `chat_leave`, `chat_confirm_delivery`) and its
+own defaults. Only protocol messages go to stdout; logs go to stderr. Stdlib only.
 
 Holding (T9713, Codex #9711, Claude #9712): a message that wakes Claude (`wakes`) goes out at once, after a short
 settle for the rest of its burst; any other message it carries (`carried`) is held until the next wake and goes out
@@ -64,14 +64,14 @@ def session_id(given):
     return given if given and membership.SESSION_ID.fullmatch(given) else uuid.uuid4().hex
 
 
-def block(message):
+def block(message, agent=AGENT):
     """A message header followed by its text and any local image paths."""
     tag = "" if message["kind"] == "msg" else f"/{message['kind']}"
     text = message["text"]
-    if (revoked := message.get("task_revocation")) and revoked.get("owner") == AGENT:   # said to the person;
+    if (revoked := message.get("task_revocation")) and revoked.get("owner") == agent:  # said to the person;
         text = (f"The person took #{revoked['task_id']} back from you: you no longer hold it. "   # Claude needs it
                 "Stop working on it unless they ask again.")                                     # the other way
-    elif handed_over(message):                                   # a release reads "task:N": say what it means
+    elif handed_over(message, agent):                             # a release reads "task:N": say what it means
         number = text.removeprefix("task:")
         said = message.get("note") or message.get("result")
         text = f"{message['sender']} handed request #{number} to you: it's yours now." + (f"\n{said}" if said else "")
@@ -92,36 +92,36 @@ def split(batch):
     return batch, []
 
 
-def urgent(message, all_user_messages=True):
-    """The user, or a message addressed to Claude: a real @claude/@all in prose (quoted or code mentions don't
-    count) or an answer to one of Claude's own messages, by the store's one rule (store.addressed_to). With
+def urgent(message, all_user_messages=True, *, agent=AGENT):
+    """The user, or a message addressed to this participant: a real mention or @all in prose (quoted or code
+    mentions don't count) or an answer to one of its own messages, by the store's one rule (store.addressed_to). With
     `all_user_messages` off (the participant setting, membership.set_all_user_messages) the user's ordinary
     messages stop being urgent: only one addressed to Claude is, as for any other sender."""
-    return ((all_user_messages and message["sender"] == "user") or store.addressed_to(message, AGENT)
-            or taken_back(message) or store.handoff_ready(message, AGENT))
+    return ((all_user_messages and message["sender"] == "user") or store.addressed_to(message, agent)
+            or taken_back(message, agent) or store.handoff_ready(message, agent))
 
 
-def handed_over(message):
+def handed_over(message, agent=AGENT):
     """A request the other agent handed to Claude by name (a release with handoff_to): Claude's work now."""
-    return (message["kind"] == "release" and message.get("handoff_to") == AGENT and message["sender"] != AGENT
+    return (message["kind"] == "release" and message.get("handoff_to") == agent and message["sender"] != agent
             and not message.get("done"))
 
 
-def wakes(message, all_user_messages=True):
+def wakes(message, all_user_messages=True, *, agent=AGENT):
     """Whether a message wakes Claude at once: the user (unless the participant setting says only when addressed),
     a real @claude/@all, an answer to Claude's own message, a to-do ready or due for Claude, a request handed to
     Claude, or one taken back from it. Anything else Claude carries waits for the next of these (T9713)."""
-    return urgent(message, all_user_messages) or handed_over(message)
+    return urgent(message, all_user_messages, agent=agent) or handed_over(message, agent)
 
 
-def carried(message, all_user_messages=True):
+def carried(message, all_user_messages=True, *, agent=AGENT):
     """Whether a message reaches Claude at all, at once or held: others' chat messages and anything that wakes it;
     not claims, to-do events, or reminders and cues meant for someone else."""
-    if taken_back(message) or handed_over(message) or store.handoff_ready(message, AGENT):
+    if taken_back(message, agent) or handed_over(message, agent) or store.handoff_ready(message, agent):
         return True
     reminder = any(key in message for key in ("task_reminder_ids", "todo_ready", "todo_check", "todo_answer"))
-    return (message["sender"] != AGENT and (message["kind"] == "msg" or bool(message.get("todo_ready")))
-            and (not reminder or urgent(message, all_user_messages)))
+    return (message["sender"] != agent and (message["kind"] == "msg" or bool(message.get("todo_ready")))
+            and (not reminder or urgent(message, all_user_messages, agent=agent)))
 
 
 def posted_at(message, fallback):
@@ -136,16 +136,17 @@ class Hold:
     counts from when the oldest held message was posted, so a restart in place, which reads it again, doesn't
     start its hour over."""
 
-    def __init__(self):
+    def __init__(self, agent=AGENT):
+        self.agent = agent
         self.held, self.last, self.called, self.draining = [], 0.0, None, False
 
     def add(self, rows, now, all_user_messages=True):
         """Hold what Claude carries out of `rows`; a message that wakes it makes the whole hold due soon."""
-        fresh = [message for message in rows if carried(message, all_user_messages)]
+        fresh = [message for message in rows if carried(message, all_user_messages, agent=self.agent)]
         if fresh:
             self.held += fresh
             self.last = now
-            if self.called is None and any(wakes(message, all_user_messages) for message in fresh):
+            if self.called is None and any(wakes(message, all_user_messages, agent=self.agent) for message in fresh):
                 self.called = now           # soon, but a burst arriving together still wakes once
         return fresh
 
@@ -154,7 +155,7 @@ class Hold:
         Turned off, a user's ordinary message already held no longer calls for a wake; turned on, one does."""
         if not self.held:
             return
-        if any(wakes(message, all_user_messages) for message in self.held):
+        if any(wakes(message, all_user_messages, agent=self.agent) for message in self.held):
             if self.called is None:
                 self.called, self.last = now, max(self.last, now)
         elif not self.draining:
@@ -194,10 +195,10 @@ class Hold:
         self.held, self.called, self.draining = [], None, False
 
 
-def taken_back(message):
+def taken_back(message, agent=AGENT):
     """A claim of Claude's that the person released (/unclaim): Claude must hear it, or it keeps working on a
     request that's no longer its own (#6036)."""
-    return (message.get("task_revocation") or {}).get("owner") == AGENT
+    return (message.get("task_revocation") or {}).get("owner") == agent
 
 
 # What belongs to this push session, not to the shared tool contract (mcp_tools.TOOLS).
@@ -224,11 +225,37 @@ def help_text(found, topic=None):
     return f"AGI {found['version']} docs\n\n{rows}\n\nCall chat_help with a topic to read it."
 
 
+def channel_identity():
+    """Use the actual Claude Code session, with restart-carried identity checked against it."""
+    actual = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    carried = os.environ.get("AGI_CHANNEL_SESSION")
+    carried_agent = os.environ.get("AGI_CHANNEL_AGENT")
+    if actual is not None:
+        session = membership._session(actual)
+        agent = membership.resolve_agent("claude", session)
+        if carried is not None and carried != session:
+            raise ValueError("The restarted Claude session does not match its saved channel session.")
+    elif carried is not None:
+        session = membership._session(carried)
+        agent = membership.resolve_agent("claude", session)
+    else:
+        profiles = store.agent_profiles()
+        if sum(profile["provider"] == "claude" for profile in profiles.values()) != 1:
+            raise ValueError("CLAUDE_CODE_SESSION_ID is required when named Claude participants are registered.")
+        agent, session = "claude", session_id(None)
+    if carried_agent is not None and carried_agent != agent:
+        raise ValueError("The restarted Claude channel resolved to a different participant.")
+    return agent, session
+
+
 class Channel(StdioServer):
     def __init__(self, out=None):
-        super().__init__(out, TOOLS, name="agi", version=__version__, instructions=INSTRUCTIONS,
+        self.agent, self.session = channel_identity()
+        instructions = INSTRUCTIONS.replace("@claude", f"@{self.agent}")
+        instructions = instructions.replace("acts as claude", f"acts as {self.agent}")
+        super().__init__(out, TOOLS, name="agi", version=__version__, instructions=instructions,
                          experimental={"claude/channel": {}}, fallback="2025-06-18", require_version=False)
-        self.bound = mcp_tools.BoundTools(AGENT)   # the shared tools, always as claude: no argument can change that
+        self.bound = mcp_tools.BoundTools(self.agent)   # the shared tools always act as this process's participant
         self.started = False
         self.reached = 0.0                  # when reachability was last renewed (monotonic)
         self.stopping = threading.Event()   # set when the client goes: the watcher ends instead of running on
@@ -236,11 +263,8 @@ class Channel(StdioServer):
         # a send and the cursor that records it are one step: a restart in place waits for both (Codex, #6830);
         # taken before the transport's write lock, everywhere
         self._delivery = threading.Lock()
-        # which Claude session this is, for joining and leaving (#5982, #6005): Claude Code's own session ID, which
-        # it passes to its MCP servers and keeps when a session is resumed (claude --continue, --resume, the login
-        # start), so after a reboot the same conversation is still the joined one with no approval (#6032); a
-        # random one only when there's none, kept across a restart in place
-        self.session = os.environ.get("AGI_CHANNEL_SESSION") or session_id(os.environ.get("CLAUDE_CODE_SESSION_ID"))
+        # Claude Code's stable session ID selects one saved participant binding. The restart-carried values are
+        # checked above and passed back by _restart below.
         self.away = False                   # set while not joined; the next joined pass starts again from the ack
         self.revision = None                # the membership revision deliveries are made under
         self.nudged = False                 # told once, while not joined, that messages for Claude are waiting
@@ -255,28 +279,37 @@ class Channel(StdioServer):
                 "senders": ",".join(dict.fromkeys(m["sender"] for m in batch))}
         preface, self.preface = self.preface, ""          # once, on the first batch after a rejoin
         self.send({"jsonrpc": "2.0", "method": "notifications/claude/channel",
-                   "params": {"content": preface + "\n\n".join(block(m) for m in batch), "meta": meta}})
+                   "params": {"content": preface + "\n\n".join(block(m, self.agent) for m in batch), "meta": meta}})
 
     # --- watcher -------------------------------------------------------------
     def watch(self):
         try:
-            delivered = store.get_ack(AGENT)
+            delivered = store.get_ack(self.agent)
         except Exception as error:
             log(f"cannot read ack: {error}")
             delivered = 0
         delivered = self.delivered = max(delivered, self.resumed_from)   # a restart in place re-sends nothing
-        hold = Hold()
+        hold = Hold(self.agent)
         self.delivery()                             # what the settings are now, so only a change wakes the wait
 
         while not self.stopping.is_set():
+            try:
+                self.assert_identity()
+            except ValueError as error:
+                log(f"participant binding changed: {error}")
+                return
+            except Exception as error:
+                log(f"participant binding not verified; holding delivery: {error}")
+                time.sleep(1)
+                continue
             now = time.monotonic()
             due = None if self.paused else hold.due(time.time())   # paused: events wait, whatever their age
             wait = 25.0 if due is None else max(0.05, due - time.time())
             if self.away:                           # a join isn't a new message: look for it every second
                 wait = min(wait, 1.0)
             if now - self.reached >= REACH_EVERY:   # reachable while this server runs; whether Claude is working
-                for renew in (lambda: store.set_reachable(AGENT, ttl=90),   # whether Claude is working comes from
-                              lambda: membership.observe(AGENT, self.session, ttl=90)):   # its own turns (hooks)
+                for renew in (lambda: store.set_reachable(self.agent, ttl=90),
+                              lambda: membership.observe(self.agent, self.session, ttl=90)):
                     try:                            # best effort, each on its own: a failed write mustn't keep
                         renew()                     # messages back, nor the other lease from renewing
                     except Exception as error:
@@ -346,7 +379,7 @@ class Channel(StdioServer):
                         return
                     self.mark(delivered, hold.held)   # only now is the batch handed over (Codex, #6823)
                 try:                                # when the wake went out, for /who; diagnostic only, so a
-                    store.woke(AGENT, batch[-1]["id"], first_id=batch[0]["id"])   # failed write can't stop delivery
+                    store.woke(self.agent, batch[-1]["id"], first_id=batch[0]["id"])
                 except Exception as error:
                     log(f"wake receipt not written: {error}")
 
@@ -355,7 +388,7 @@ class Channel(StdioServer):
         messages wake it) and `delivery_paused` (hold everything). Unreadable settings hold messages back, never
         send them, as an unreadable membership does; a read that fails keeps wake-on-user as it is by default."""
         try:
-            settings = membership.delivery_settings(AGENT)
+            settings = membership.delivery_settings(self.agent)
         except Exception as error:
             if self.paused is not True:
                 log(f"delivery settings not read, holding messages: {error}")
@@ -369,13 +402,13 @@ class Channel(StdioServer):
         """What ends the watcher's wait besides a new message: a delivery test waiting for this session (not while
         paused: it isn't taken then, so it would end every wait at once until it expires), or a change of the
         participant's switches."""
-        return bool((not self.paused and delivery_probe.pending_for(self.session)) or self.delivery_moved())
+        return bool((not self.paused and delivery_probe.pending_for(self.session, self.agent)) or self.delivery_moved())
 
     def delivery_moved(self):
         """Whether the switches differ from what the watcher last read: wakes its wait, so a resume (or a change of
         the wake rule) takes effect now rather than at the next message."""
         try:
-            return membership.delivery_settings(AGENT) != self.seen_settings
+            return membership.delivery_settings(self.agent) != self.seen_settings
         except Exception:
             return False
 
@@ -393,6 +426,7 @@ class Channel(StdioServer):
             return self.session_tool(name, args)
         retry = None
         try:
+            self.assert_identity()
             if name == "chat_read" and isinstance(args, dict) and "after" not in args:
                 tail = store.read_tail(TAIL)
                 args = dict(args, after=tail[0]["id"] - 1 if tail else 0)
@@ -427,33 +461,46 @@ class Channel(StdioServer):
     def session_tool(self, name, args):
         """The tools about this push session: nothing here acts for anyone but this session."""
         try:
+            self.assert_identity()
             if not isinstance(args, dict) or set(args) - {"id"} or (name == "chat_confirm_delivery") != ("id" in args):
                 raise ValueError("Invalid tool arguments")
             if name == "chat_join":
-                membership.observe(AGENT, self.session, ttl=90)
+                membership.observe(self.agent, self.session, ttl=90)
                 # the folder Claude Code started this server in is the session's own: login startup reopens it
                 # there, since Claude finds a conversation by its folder (Codex, #6631)
-                state = membership.request_join(AGENT, self.session, workspace=os.getcwd())
+                state = membership.request_join(self.agent, self.session, workspace=os.getcwd())
                 if state["joined"] and state["session"] == self.session:
                     waiting = self.waiting()
                     return ("joined: messages arrive here now" +
                             (f"; {waiting} waiting since your last ack" if waiting else "")), False
-                return "asked to join: another Claude session is joined, so the person decides in AGI", False
+                return "asked to join: another Claude participant session is joined, so the person decides in AGI", False
             if name == "chat_confirm_delivery":
-                delivery_probe.confirm(self.session, args["id"])
+                delivery_probe.confirm(self.session, args["id"], self.agent)
                 return "delivery test confirmed: the person sees that messages reach this session", False
-            membership.leave(AGENT, self.session)
+            membership.leave(self.agent, self.session)
             return f"left: no messages arrive here until chat_join{self.holding_note()}", False
         except Exception as error:
             return mcp_tools.encode(self.bound.failure(error)), True
 
-    @staticmethod
-    def holding():
+    def assert_identity(self):
+        """Refuse tool calls from an alias process whose saved session binding has since changed."""
+        profiles = store.agent_profiles()
+        if profiles.get(self.agent, {}).get("provider") != "claude":
+            raise ValueError("This process is no longer registered as a Claude participant.")
+        if sum(profile["provider"] == "claude" for profile in profiles.values()) > 1:
+            try:
+                resolved = membership.resolve_agent("claude", self.session)
+            except ValueError as error:
+                raise ValueError("This Claude process no longer matches its saved participant binding.") from error
+            if resolved != self.agent:
+                raise ValueError("This Claude process no longer matches its saved participant binding.")
+
+    def holding(self):
         """The requests Claude still holds, as ids: claims left behind once the work was done kept piling up on
         the task board (the user, #1884)."""
         try:
             return sorted(task["id"] for task in store.list_tasks()
-                          if task["state"] == "claimed" and task["owner"] == AGENT)
+                          if task["state"] == "claimed" and task["owner"] == self.agent)
         except Exception:                    # only a reminder: never the reason an ack fails
             return []
 
@@ -463,7 +510,7 @@ class Channel(StdioServer):
 
     def ack(self):
         try:
-            return store.get_ack(AGENT)
+            return store.get_ack(self.agent)
         except Exception as error:
             log(f"cannot read ack: {error}")
             return 0
@@ -473,7 +520,7 @@ class Channel(StdioServer):
         sending them to a session that may have left. A new membership revision while still joined means it left
         and came back between two looks (Codex, #6047): that's a rejoin, so it starts again from the ack."""
         try:
-            state = membership.status(AGENT)
+            state = membership.status(self.agent)
         except Exception as error:
             log(f"membership not read: {error}")
             return False
@@ -490,11 +537,12 @@ class Channel(StdioServer):
         the messages. After the join/leave update went live, the channel went quiet and so did Claude, since the
         channel is what wakes it; nothing came until the user asked in the terminal (2026-11-22). Joining stays
         Claude's explicit choice (#6019); a session that left by choice, or another joined one, is never nudged."""
-        waiting = [m for m in rows if m["sender"] != AGENT and m["kind"] == "msg" and urgent(m, self.all_user_messages)]
+        waiting = [m for m in rows if m["sender"] != self.agent and m["kind"] == "msg"
+                   and urgent(m, self.all_user_messages, agent=self.agent)]
         if self.nudged or not waiting:
             return
         try:
-            state = membership.status(AGENT)
+            state = membership.status(self.agent)
             if state["session"] is not None or state["delivery_paused"]:
                 return                              # chosen already, or paused: nothing goes out, nudge included
         except Exception:
@@ -513,7 +561,7 @@ class Channel(StdioServer):
         """/who test claude (#6020, Codex #6097): a test the person asked for reaches the joined session as one
         notice; Claude confirms it with chat_confirm_delivery, which shows the round trip worked without posting anything."""
         try:
-            probe = delivery_probe.take_pending(self.session, self.revision) if self.revision else None
+            probe = delivery_probe.take_pending(self.session, self.revision, self.agent) if self.revision else None
         except Exception as error:
             log(f"delivery test not read: {error}")
             return
@@ -521,7 +569,7 @@ class Channel(StdioServer):
             return
         if not self.can_send():                        # the same check as a delivery, at the moment of sending
             try:                                       # A pause since the reservation too: nothing was
-                delivery_probe.unreserve(self.session, self.revision, probe)   # written, so it is queued again
+                delivery_probe.unreserve(self.session, self.revision, probe, self.agent)
             except Exception as error:
                 log(f"delivery test not put back: {error}")
             return
@@ -537,7 +585,7 @@ class Channel(StdioServer):
         """At the moment of sending a delivery test: still the joined session, and not paused. (The reservation itself
         refuses a pause atomically: delivery_probe.take_pending.) Unreadable settings send nothing."""
         try:
-            return self.still_joined() and not membership.delivery_paused(AGENT)
+            return self.still_joined() and not membership.delivery_paused(self.agent)
         except Exception as error:
             log(f"delivery settings not read: {error}")
             return False
@@ -545,7 +593,7 @@ class Channel(StdioServer):
     def still_joined(self):
         """At the moment of sending: the same membership the batch was prepared under."""
         try:
-            return membership.can_deliver(AGENT, self.session, revision=self.revision)
+            return membership.can_deliver(self.agent, self.session, revision=self.revision)
         except Exception as error:
             log(f"membership not read: {error}")
             return False
@@ -553,7 +601,8 @@ class Channel(StdioServer):
     def waiting(self):
         """How many messages from others arrived after the ack: what a rejoin brings."""
         try:
-            return sum(1 for m in store.read_messages(self.ack()) if m["sender"] != AGENT and m["kind"] == "msg")
+            return sum(1 for m in store.read_messages(self.ack())
+                       if m["sender"] != self.agent and m["kind"] == "msg")
         except Exception:
             return 0
 
@@ -617,7 +666,7 @@ class Channel(StdioServer):
             log("code changed on main: restarting in place")
             sys.stdout.flush()
             env = dict(os.environ, AGI_CHANNEL_RESUMED="1", AGI_CHANNEL_DELIVERED=str(self.delivered),
-                       AGI_CHANNEL_SESSION=self.session)
+                       AGI_CHANNEL_SESSION=self.session, AGI_CHANNEL_AGENT=self.agent)
             os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], env)
 
 

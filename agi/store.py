@@ -108,6 +108,7 @@ def _refresh_participants():
 
 def agent_profiles():
     """Return registered participant identities and presentation settings."""
+    _refresh_participants()
     profiles = participant_registry.load(DATA_DIR)
     return {agent: dict(profile) for agent, profile in profiles.items()}
 
@@ -128,16 +129,19 @@ def _recorded_agent(agent, record):
             or any(target["owner"] == agent for target in record.get("todo_answer_targets", ())))
 
 
-def configure_agent(agent, label, colour):
-    """Register an on-demand identity or update a participant's display settings."""
+def configure_agent(agent, label, colour, *, provider=None):
+    """Register an identity or update its display settings and provider."""
     with _locked(exclusive=True):
         path = DATA_DIR / "participants.json"
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             saved = {}
-        provider = participant_registry.NATIVE.get(agent, {"provider": "on-demand"})["provider"]
-        profiles = dict(saved, **{agent: dict(label=label, colour=colour, provider=provider)})
+        existing = saved.get(agent, participant_registry.NATIVE.get(agent, {"provider": "on-demand"}))
+        selected_provider = existing["provider"] if provider is None else provider
+        if provider is not None and provider != existing["provider"] and agent in saved:
+            raise ValueError(f"Participant {agent} already has a provider. Choose a new participant ID.")
+        profiles = dict(saved, **{agent: dict(label=label, colour=colour, provider=selected_provider)})
         participant_registry.validate(profiles)
         if agent not in AGENTS and ((CURSOR_DIR / f"{agent}.json").exists()
                                     or any(_recorded_agent(agent, record) for record in _records())):
@@ -3612,7 +3616,8 @@ def _write_turn(agent, state, source, session, membership_revision, token, ttl, 
     from agi import membership
 
     _validate_presence(agent, state, "", ttl)
-    if (agent, source) not in (("claude", "stop_hook"), ("codex", "native")):
+    provider = agent_profiles()[agent]["provider"]
+    if not ((provider == "claude" and source == "stop_hook") or (agent == "codex" and source == "native")):
         raise ValueError("Turn observations need their own provider source")
     membership._session(session)
     _request_id(membership_revision)
@@ -3660,6 +3665,7 @@ def _write_turn(agent, state, source, session, membership_revision, token, ttl, 
 def get_presence():
     """Read activity and contact leases independently of the chat log."""
     _prepare()
+    agent_profiles()
     result = {}
     now = time.time()
     directory = DATA_DIR / "presence"

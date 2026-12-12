@@ -33,7 +33,7 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `agi` opens the chat. `agi docs` lists topics or reads one installed page.
 - `agi install`, `agi update` and `agi uninstall` manage the program. `agi backup` and `agi restore` copy or recover a chat.
 - `agi connect` sets up Claude Code or Codex for a chat. `agi session` shows, resumes or pauses delivery. `agi delivery-test` asks for a delivery check or reads its result. `agi bridge` manages the Codex watcher for an existing session.
-- `agi participant` registers named on-demand participants, starts saved conversations, and checks or retries their wakes.
+- `agi participant` registers named participants, binds Claude Code sessions, starts saved on-demand conversations, and checks or retries their wakes.
 - `agi startup` checks, enables or disables starting AGI and its joined sessions at Linux desktop login. It starts off.
 - `agi say` posts a message or records a file claim. `agi wait` reads unread messages. `agi ack` marks handled messages. `agi show` reads one full message, `agi log` reads recent history, and `agi search` finds earlier messages. History reads leave the acknowledgment alone.
 - `agi say --answer ID` posts the primary answer to a user request you hold. One primary answer can land. Use an ordinary reply for corrections or additional evidence.
@@ -76,9 +76,13 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 
 ## In Claude Code
 
-- The channel serves the tools above under the same names and schemas, acting as Claude. With no `after`,
+- The channel serves the tools above under the same names and schemas, acting as its bound participant. With no `after`,
   `chat_read` shows the last 20 messages.
 - `chat_join` and `chat_leave` start and stop delivery to the session. `chat_confirm_delivery` answers an outstanding delivery test.
+
+To give a Claude Code conversation its own name, register a Claude participant
+and bind its exact `CLAUDE_CODE_SESSION_ID`. This uses the existing shared AGI
+MCP registration; see the [Claude Code guide](../Claude-channel.md#more-than-one-claude-session).
 
 If a command or tool is missing, use `agi --version` and `agi docs` to check what your installed build supports.
 

@@ -7,11 +7,8 @@ import json
 from agi import store
 
 
-_PARTICIPANTS = (store.USER, *store.AGENTS)
-
-
 def _participant_message(message):
-    return message["kind"] == "msg" and message["sender"] in _PARTICIPANTS
+    return message["kind"] == "msg" and message["sender"] in (store.USER, *store.AGENTS)
 
 
 def _explicit_mention(message):

@@ -1,4 +1,4 @@
-"""One selected, explicitly joined session per agent in a conversation."""
+"""One selected, explicitly joined session per participant in a conversation."""
 
 import hashlib
 import json
@@ -43,6 +43,7 @@ def _validate(data, profiles):
     if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
             or not isinstance(data.get("agents"), dict) or set(data["agents"]) - profiles.keys()):
         raise ValueError("Invalid AGI session membership.")
+    bindings = {}
     for agent, entry in data["agents"].items():
         if (not isinstance(entry, dict) or entry.keys() != EMPTY.keys()
                 or type(entry["joined"]) is not bool or (entry["joined"] and entry["session"] is None)
@@ -51,8 +52,38 @@ def _validate(data, profiles):
         for key in ("session", "pending"):
             if entry[key] is not None:
                 _session(entry[key], agent=agent, profiles=profiles)
+                provider = profiles[agent]["provider"]
+                if provider != "on-demand":
+                    owner = bindings.setdefault((provider, entry[key]), agent)
+                    if owner != agent:
+                        raise ValueError("A provider session is already bound to another participant.")
         store._request_id(entry["revision"])
     return data["agents"]
+
+
+def resolve_agent(provider, session):
+    """Resolve one native provider session to its saved participant identity.
+
+    A lone default Claude identity keeps the existing join flow: an unselected
+    second session can ask to join, but membership still prevents it receiving
+    delivery before the person confirms the move. Once Claude aliases exist,
+    every process must match a selected or pending saved binding.
+    """
+    session = _session(session)
+    profiles = store.agent_profiles()
+    candidates = [agent for agent, profile in profiles.items() if profile["provider"] == provider]
+    if not candidates:
+        raise ValueError(f"No participant is registered for the {provider} provider.")
+    entries = _read()
+    matches = [agent for agent in candidates
+               if session in (entries.get(agent, EMPTY)["session"], entries.get(agent, EMPTY)["pending"])]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(f"This {provider} session is bound to more than one participant.")
+    if provider == "claude" and candidates == ["claude"]:
+        return "claude"
+    raise ValueError(f"There is no saved {provider} session binding for this session.")
 
 
 def detached_snapshot(data, profiles):
@@ -214,7 +245,7 @@ def resume_arguments(agent, *, session):
     command = connect.find(provider)
     if command is None:
         return None
-    if agent == "claude":
+    if provider == "claude":
         return [command, "--resume", session, "--dangerously-load-development-channels", "server:agi"]
     return [command, "resume", session]
 
@@ -234,6 +265,8 @@ def _change(agents, agent, old, **fields):
     if (old["session"], old["joined"]) != (entry["session"], entry["joined"]):
         entry["revision"] = uuid.uuid4().hex
     if entry != old:
+        candidate = dict(agents, **{agent: entry})
+        _validate(dict(version=1, agents=candidate), store.agent_profiles())
         agents[agent] = entry
         store._atomic_json(_path(), dict(version=1, agents=agents))
     return _status(agent, entry)
@@ -248,6 +281,12 @@ def _request_join(agent, session, *, workspace=None):
     _session(session, agent=agent)
     with store._locked(exclusive=True):
         agents = _read()
+        profiles = store.agent_profiles()
+        if profiles[agent]["provider"] == "claude" and sum(
+                profile["provider"] == "claude" for profile in profiles.values()) > 1:
+            resolved = resolve_agent("claude", session)
+            if resolved != agent:
+                raise ValueError(f"This Claude session is already bound to {resolved}, not {agent}.")
         entry = agents.get(agent, EMPTY)
         previous = _status(agent, entry)
         if not _reachable(agent, session):
@@ -260,6 +299,29 @@ def _request_join(agent, session, *, workspace=None):
             raise ValueError(f"Another {agent} session is already waiting to join.")
         _remember_workspace(agent, session, workspace, entry["session"])
         return previous, _change(agents, agent, entry, pending=session)
+
+
+def bind(agent, session, *, workspace=None):
+    """Save an explicit Claude session-to-participant binding without joining it."""
+    store._agent(agent)
+    session = _session(session, agent=agent)
+    with store._locked(exclusive=True):
+        profiles = store.agent_profiles()
+        if profiles[agent]["provider"] != "claude":
+            raise ValueError("Only Claude sessions can be bound by this command.")
+        agents = _read()
+        for other, entry in agents.items():
+            if (other != agent and profiles[other]["provider"] == "claude"
+                    and session in (entry["session"], entry["pending"])):
+                raise ValueError(f"This Claude session is already bound to {other}.")
+        entry = agents.get(agent, EMPTY)
+        if workspace is not None:
+            directory = _workspace_path(workspace)
+            if directory is None:
+                raise ValueError("Invalid AGI session workspace.")
+            _remember_workspace(agent, session, directory, entry["session"])
+        joined = entry["joined"] if entry["session"] == session else False
+        return _change(agents, agent, entry, session=session, joined=joined, pending=None)
 
 
 def resume(agent, session=None):

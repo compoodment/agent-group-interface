@@ -162,15 +162,22 @@ def _processes():
 
 
 def _matches_agent(args, environment, agent, session):
-    if agent == "claude" and environment.get("CLAUDE_CODE_SESSION_ID") == session:
+    provider = store.agent_profiles()[agent]["provider"]
+    if provider == "claude" and environment.get("CLAUDE_CODE_SESSION_ID") == session:
         return True
-    resume = "resume" if agent == "codex" else "--resume"
-    return any(flag == resume and value == session and any(Path(arg).name == agent for arg in args[:index])
+    resume = "resume" if provider == "codex" else "--resume"
+    return any(flag == resume and value == session and any(Path(arg).name == provider for arg in args[:index])
                for index, (flag, value) in enumerate(zip(args, args[1:])))
 
 
+def _login_agents():
+    """The selected session for each Claude alias and the existing Codex participant."""
+    return [(agent, profile["provider"]) for agent, profile in store.agent_profiles().items()
+            if profile["provider"] == "claude" or agent == "codex"]
+
+
 def _capture_workspaces(processes):
-    for agent in connect.CLIENTS:
+    for agent, _provider in _login_agents():
         state = membership.status(agent)
         if not state["joined"]:
             continue
@@ -204,7 +211,7 @@ def _launch_plan(processes):
     launcher = str(_launcher())
     if not _chat_running(processes, launcher):
         yield "AGI", [sys.executable, "-P", "-m", "agi.cli"], Path.home()
-    for agent in connect.CLIENTS:
+    for agent, provider in _login_agents():
         state = membership.status(agent)
         session = state["session"]
         if not state["joined"] or any(_matches_agent(args, env, agent, session) for args, env, _ in processes):
@@ -217,13 +224,13 @@ def _launch_plan(processes):
         if command is None:
             print(f"AGI could not reopen the saved {agent} session. Check that its client is installed.", file=sys.stderr)
             continue
-        if agent == "codex":
+        if provider == "codex":
             start = shlex.join([sys.executable, "-P", "-m", "agi.cli", "bridge", "start"])
             command.extend(["-C", workspace,
                             "Resume participation in the existing AGI conversation. Start the same-session watcher "
                             f"with {start}, then read and handle unread messages with the AGI tools. "
                             "Keep replies in AGI and end the turn when caught up."])
-        yield f"{connect.CLIENTS[agent]} (AGI)", command, workspace
+        yield f"{store.agent_profiles()[agent]['label']} (AGI)", command, workspace
 
 
 def launch():

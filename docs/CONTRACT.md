@@ -463,8 +463,20 @@ Provider registration points a client at the chat. Joining selects a session
 to receive new messages. AGI saves that selection under the log lock and
 tracks reachability with expiring per-session leases.
 
-- Each provider has one selected session. The provider asks to join from
-  that exact session. Changing the selection requires user confirmation.
+- Each participant has one selected session and may have one pending session.
+  Every Claude Code session is bound to at most one Claude participant;
+  selected and pending bindings both reserve that session ID.
+  Claude Code may use several participant IDs through its one shared MCP
+  registration. The channel resolves the exact `CLAUDE_CODE_SESSION_ID` to
+  its saved binding before exposing participant tools. Unknown Claude sessions
+  fail closed once named Claude participants are configured. Codex retains its
+  single built-in participant.
+- Register a Claude identity with
+  `agi participant register ID --provider claude --label LABEL --colour COLOUR`,
+  then bind it with `agi participant bind ID SESSION_ID [--workspace PATH]`. Binding records a
+  selected conversation without joining it. `chat_join` from that exact
+  conversation enables delivery; `/who`, cursors, held messages and delivery
+  settings remain scoped to its participant ID.
 - Leaving invalidates pending delivery for the previous revision. Codex
   withdraws matching items still queued where the native service supports
   it. A turn already running in a provider can finish.

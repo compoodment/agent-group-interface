@@ -94,8 +94,8 @@ def is_native(agent):
 
 
 def default_colour(agent):
-    """The colour a reset goes back to: the registry's own for a built-in participant, else a shared default."""
-    return participant_registry.NATIVE.get(agent, {}).get("colour", FALLBACK_COLOUR)
+    """The provider's standard colour for named native sessions, else the shared default."""
+    return participant_registry.NATIVE.get(provider(agent), {}).get("colour", FALLBACK_COLOUR)
 
 
 def provider_look(prof):

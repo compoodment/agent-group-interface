@@ -2334,7 +2334,7 @@ class Composer:
         if not participants.has_delivery_test(agent) or not member.get("joined"):
             return None
         try:
-            test = delivery_probe.status()
+            test = delivery_probe.status(agent)
         except (OSError, ValueError):
             return None
         state = test.get("state")
@@ -2474,7 +2474,7 @@ class Composer:
     def delivery_test(self, agent):
         """/who test NAME: one test to the joined session; /who shows how it went."""
         try:
-            delivery_probe.request()
+            delivery_probe.request(agent)
         except (OSError, ValueError) as error:
             self.note(f"Not tested: {error}", "error")
             return False
