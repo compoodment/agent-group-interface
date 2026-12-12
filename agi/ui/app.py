@@ -217,6 +217,7 @@ def _run(win, screen_box):
         settings = {"mouse": os.environ.get("AGI_MOUSE") != "0", "notifications": True}
     screen.set_mouse(settings["mouse"])
     screen.notify_on = settings["notifications"]
+    screen.side_panel = settings.get("side_panel", "auto")
     screen.open_state()
     if os.environ.get("AGI_SETUP_NOTICE") != "0":   # tests: only the tests about it see it
         from agi.ui.add import open_add
@@ -437,6 +438,20 @@ def _without_reply(reply):
     return reply[:start] + (reply[min(ends):] if ends else b"")
 
 
+def restart_environment(environ, old):
+    """The new version's environment: without this version's folder on the path, and without the palette AGI worked
+    out itself, which would otherwise arrive as if AGI_THEME had been set at launch (Codex, #23990)."""
+    path = [entry for entry in environ.get("PYTHONPATH", "").split(os.pathsep)
+            if entry and os.path.realpath(entry) != old]
+    environment = dict(environ, PYTHONPATH=os.pathsep.join(path))
+    if not path:
+        environment.pop("PYTHONPATH")
+    if not environment.pop("AGI_THEME_FROM_LAUNCH", None):
+        environment.pop("AGI_THEME", None)
+    environment.pop("AGI_DETECTED_THEME", None)
+    return environment
+
+
 def detect_theme(timeout=0.25):
     """Ask the terminal for its background colour (OSC 11). 'light', 'dark', or None when it doesn't answer.
     Keys typed meanwhile used to be read as part of the answer and lost, a first draft on a terminal that never
@@ -466,8 +481,16 @@ def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("agi: the chat screen needs a terminal", file=sys.stderr)
         return 1
-    if "AGI_THEME" not in os.environ and "NO_COLOR" not in os.environ:
-        os.environ["AGI_THEME"] = detect_theme() or "dark"
+    if "AGI_THEME" in os.environ:          # set before AGI started: it controls the palette, not /settings (#23990)
+        os.environ["AGI_THEME_FROM_LAUNCH"] = "1"
+    elif "NO_COLOR" not in os.environ:
+        detected = detect_theme() or "dark"
+        os.environ["AGI_DETECTED_THEME"] = detected     # what "auto" means in /settings
+        try:
+            chosen = ui_state.user_settings()["theme"]  # /settings' Theme (T22721); AGI_THEME still wins over it
+        except (OSError, ValueError):
+            chosen = "auto"
+        os.environ["AGI_THEME"] = detected if chosen == "auto" else chosen
 
     def stop(signum, frame):
         if screen_box:                      # a signal means "go now": don't wait on a stuck disk
@@ -490,11 +513,5 @@ def main():
     if launcher and not screen_box[0].unsaved:   # /update: the new version, in this terminal, on the same chat
         # without this version's folder on the path: the new launcher puts its own first, and a module the new
         # version dropped mustn't quietly load from the old one (the /update rehearsal, T6168)
-        old = str(Path(__file__).resolve().parents[2])
-        path = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep)
-                if entry and os.path.realpath(entry) != old]
-        environment = dict(os.environ, PYTHONPATH=os.pathsep.join(path))
-        if not path:
-            environment.pop("PYTHONPATH")
-        os.execve(launcher, [launcher], environment)
+        os.execve(launcher, [launcher], restart_environment(os.environ, str(Path(__file__).resolve().parents[2])))
     return 0

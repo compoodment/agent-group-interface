@@ -33,6 +33,9 @@ def _directory():
 
 SETTING_ENV = {"notifications": "AGI_NOTIFY", "mouse": "AGI_MOUSE"}
 SETTING_NAMES = (*SETTING_ENV, "keep_agents_working", "idle_reminder")
+# settings with named values, the first the default (T22721): the palette for your terminal's background, and whether
+# the side panel shows when the window is wide enough for it
+CHOICES = {"theme": ("auto", "dark", "light"), "side_panel": ("auto", "off")}
 COLOUR = re.compile(r"(?:[a-z]{3,16}|#[0-9a-f]{6})")     # the user's own colour: a name or #rrggbb, as a participant's
 
 
@@ -42,12 +45,13 @@ def _saved_settings():
     except FileNotFoundError:
         return {}
     if (not isinstance(data, dict) or data.get("version") != VERSION
-            or set(data) - {"version", "user_colour", *SETTING_NAMES}
+            or set(data) - {"version", "user_colour", *SETTING_NAMES, *CHOICES}
             or any(type(data[name]) is not bool for name in SETTING_NAMES if name in data)
+            or any(data[name] not in values for name, values in CHOICES.items() if name in data)
             or ("user_colour" in data and not (isinstance(data["user_colour"], str)
                                                and COLOUR.fullmatch(data["user_colour"])))):
         raise ValueError("Invalid AGI user settings.")
-    return {name: data[name] for name in (*SETTING_NAMES, "user_colour") if name in data}
+    return {name: data[name] for name in (*SETTING_NAMES, *CHOICES, "user_colour") if name in data}
 
 
 def user_colour():
@@ -74,6 +78,7 @@ def user_settings():
     """Read the saved values and any explicit per-process overrides."""
     saved = _saved_settings()
     settings = {name: saved.get(name, True) for name in SETTING_NAMES}
+    settings.update({name: saved.get(name, values[0]) for name, values in CHOICES.items()})
     settings.update({name: os.environ[env] != "0" for name, env in SETTING_ENV.items() if env in os.environ})
     return settings
 
@@ -89,12 +94,13 @@ class SettingsChanged(ValueError):
 def set_user_settings(changes, expected):
     """Several switches in one write, only if each is still what it was when it was read (`expected`); otherwise
     SettingsChanged and nothing is written (T6712, Codex #10983: a save overwrote a change made elsewhere)."""
-    if not changes or any(name not in SETTING_NAMES or type(value) is not bool for name, value in changes.items()):
-        raise ValueError("Choose settings and whether to turn each on.")
+    if not changes or any(not (name in SETTING_NAMES and type(value) is bool
+                                   or name in CHOICES and value in CHOICES[name]) for name, value in changes.items()):
+        raise ValueError("Choose settings and a value each can take.")
     directory = _directory()
     with store._locked(exclusive=True):
         saved = _saved_settings()
-        now = {name: saved.get(name, True) for name in changes}
+        now = {name: saved.get(name, CHOICES[name][0] if name in CHOICES else True) for name in changes}
         moved = {name: now[name] for name in changes if now[name] != expected.get(name)}
         if moved:
             raise SettingsChanged(moved)

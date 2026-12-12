@@ -980,7 +980,7 @@ class Composer:
     # --- /settings (#6043): one list, ↑↓ choose, Enter changes it at once; the commands stay ------------------------
     # confirmation"; Codex, #10950): ←→ stage a value, shown as "old → new"; Enter saves the staged preferences, each
     # to its own store with its own result; posting and start at login are their own actions, each asked first.
-    PREFERENCES = ("sound", "notifications", "mouse", "keep_agents_working", "idle_reminder")
+    PREFERENCES = ("sound", "notifications", "mouse", "keep_agents_working", "idle_reminder", "theme", "side_panel")
 
     def settings_now(self):
         """What each setting is now, read fresh: a change made elsewhere while the box is open shows (#10950)."""
@@ -998,11 +998,24 @@ class Composer:
                     colour=colour)
 
     @staticmethod
+    def setting_override(name):
+        """The variable that fixes this setting for this session, or None. AGI_THEME counts only when it was set at
+        launch: the palette AGI works out itself lives in it too (Codex, #23990)."""
+        if name == "theme":
+            if "NO_COLOR" in os.environ:
+                return "NO_COLOR"
+            return "AGI_THEME" if os.environ.get("AGI_THEME_FROM_LAUNCH") else None
+        override = ui_state.SETTING_ENV.get(name)
+        return override if override and override in os.environ else None
+
+    @staticmethod
     def setting_choices(name):
         if name == "sound":
             return list(sound.MODES)
         if name == "posting":
             return ["normal", "wait", "paused"]
+        if name in ui_state.CHOICES:
+            return list(ui_state.CHOICES[name])
         return [True, False]
 
     @staticmethod
@@ -1011,6 +1024,11 @@ class Composer:
             return "can't tell"
         if name == "mouse" and value is False:
             return "off (select text normally)"
+        if name == "theme":
+            return {"auto": f"auto ({os.environ.get('AGI_DETECTED_THEME') or 'dark'} here)",
+                    "dark": "dark background", "light": "light background"}.get(value, str(value))
+        if name == "side_panel":
+            return "off" if value == "off" else "when there's room"
         return value if isinstance(value, str) else ("on" if value else "off")
 
     def show_settings(self, chosen=None):
@@ -1024,13 +1042,18 @@ class Composer:
         labels = {"sound": "Sound when you're mentioned", "notifications": "Desktop notifications", "colour": "Your colour",
                   "mouse": "Mouse scrolls the chat", "posting": "Agents' posting",
                   "keep_agents_working": "Agents keep going until a marked request is done",
-                  "idle_reminder": "Remind an idle agent of its next to-do", "startup": "Start at login"}
+                  "idle_reminder": "Remind an idle agent of its next to-do", "startup": "Start at login",
+                  "theme": "Colours for a", "side_panel": "Side panel"}
         rows = []
-        for name in ("sound", "notifications", "mouse", "colour", "posting", "keep_agents_working", "idle_reminder",
-                     "startup"):
+        for name in ("sound", "notifications", "mouse", "colour", "theme", "side_panel", "posting",
+                     "keep_agents_working", "idle_reminder", "startup"):
             word = self.setting_word(name, now.get(name))
-            override = ui_state.SETTING_ENV.get(name)
-            if override and override in os.environ:
+            override = self.setting_override(name)
+            if override == "NO_COLOR":      # what the session uses, not the saved value it ignores (Codex, #23993)
+                word = "off"
+            elif override and name == "theme":
+                word = self.setting_word("theme", os.environ.get("AGI_THEME"))
+            if override:
                 word += f" ({override})"
             if name in pending:
                 word += f" → {self.setting_word(name, pending[name])}"
@@ -1064,8 +1087,8 @@ class Composer:
         """←→ on a setting: its next or previous value, staged; back to where it is unstages it. Nothing is written."""
         if name is None:
             return
-        override = ui_state.SETTING_ENV.get(name)
-        if override and override in os.environ:
+        override = self.setting_override(name)
+        if override:
             self.panel_state.note = f"{override} controls this session. Unset it and reopen AGI to change this setting."
             self.sync_panel()
             return
@@ -1142,6 +1165,15 @@ class Composer:
                     self.set_mouse(now["mouse"])
                 if "notifications" in switches:
                     self.notify_on = now["notifications"]
+                if "side_panel" in switches:
+                    self.side_panel = now["side_panel"]
+                if "theme" in switches and not self.setting_override("theme"):
+                    os.environ["AGI_THEME"] = (os.environ.get("AGI_DETECTED_THEME") or "dark"
+                                               if now["theme"] == "auto" else now["theme"])
+                    try:
+                        self._colors(getattr(self, "look", None))     # redrawn in the new palette at once
+                    except curses.error:
+                        pass
                 saved += list(switches)
             except ui_state.SettingsChanged as changed:
                 failed += [f"{name} changed elsewhere to {self.setting_word(name, value)}, choose again"

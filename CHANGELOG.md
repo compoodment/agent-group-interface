@@ -4,6 +4,7 @@
 
 ### Added
 
+- Choose dark or light colours, or follow your terminal, and turn the side panel off in /settings.
 - Say "Indexing the chat…" while a large chat is indexed for the first time.
 - See your saved secrets' names with `/secrets`, and replace or remove one there. Values are never shown.
 - Start with an empty room. Use `/add` or `agi add` to find a program, review its settings and check its tools without sending a model request.

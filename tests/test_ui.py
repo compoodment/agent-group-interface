@@ -2292,6 +2292,57 @@ class SettingsTests(unittest.TestCase):
             self.assertIn("Saved 2 changes", screen.notes[-1][0])
             self.assertEqual(panel.chosen, "notifications")              # still on its row
 
+    def test_theme_and_side_panel_are_settings_that_apply_when_saved(self):
+        # T22721 (Codex, #22722): your palette and the side panel, saved with the other preferences
+        import contextlib
+        from unittest import mock
+        saved = {"notifications": True, "mouse": True, "keep_agents_working": True, "idle_reminder": True,
+                 "theme": "auto", "side_panel": "auto"}
+        screen, patches = self.settings_screen(saved, {"sound": "away"})
+        drawn = []
+        screen._colors = lambda look=None: drawn.append(os.environ.get("AGI_THEME"))
+        with contextlib.ExitStack() as stack, mock.patch.dict(os.environ, {"AGI_DETECTED_THEME": "dark",
+                                                                           "AGI_THEME": "dark"}):
+            os.environ.pop("NO_COLOR", None)
+            for patch in patches:
+                stack.enter_context(patch)
+            JoinLeaveTests.run_command(self, screen, "/settings")
+            text = " ".join(note[0] for note in screen.notes)
+            self.assertIn("auto (dark here)", text)
+            self.assertIn("Side panel\twhen there's room", text)
+            screen.panel_state.chosen = "theme"
+            screen.key(curses_key("KEY_RIGHT"))                          # auto → dark background
+            screen.key(curses_key("KEY_RIGHT"))                          # → light background, staged
+            screen.panel_state.chosen = "side_panel"
+            screen.key(curses_key("KEY_RIGHT"))                          # → off
+            screen.save_settings()
+            self.assertEqual((saved["theme"], saved["side_panel"]), ("light", "off"))
+            self.assertEqual(drawn, ["light"])                           # redrawn in the light palette at once
+            self.assertEqual(screen.side_panel, "off")
+            screen.panel_state.chosen = "theme"
+            screen.key(curses_key("KEY_RIGHT"))                          # light → auto: the terminal's own
+            screen.save_settings()
+            self.assertEqual(drawn[-1], "dark")
+        # Codex, #23990: AGI_THEME given at launch, or NO_COLOR, controls the session; the row says so and won't change
+        for launch in ({"AGI_THEME": "light", "AGI_THEME_FROM_LAUNCH": "1"}, {"NO_COLOR": "1"}):
+            saved.update(theme="auto")
+            screen, patches = self.settings_screen(saved, {"sound": "away"})
+            screen._colors = lambda look=None: drawn.append("redrawn")
+            count = len(drawn)
+            with contextlib.ExitStack() as stack, mock.patch.dict(os.environ, launch):
+                for patch in patches:
+                    stack.enter_context(patch)
+                JoinLeaveTests.run_command(self, screen, "/settings")
+                variable = next(iter(launch))
+                shown = "light background (AGI_THEME)" if variable == "AGI_THEME" else "off (NO_COLOR)"
+                self.assertIn(f"Colours for a\t{shown}", " ".join(note[0] for note in screen.notes))
+                screen.panel_state.chosen = "theme"
+                screen.key(curses_key("KEY_RIGHT"))
+                self.assertIn(f"{variable} controls this session", screen.panel_state.note)
+                self.assertNotIn("theme", screen.settings_pending)
+                self.assertEqual(os.environ.get("AGI_THEME"), launch.get("AGI_THEME"))
+            self.assertEqual((saved["theme"], len(drawn)), ("auto", count))
+
     def test_a_setting_changed_elsewhere_is_not_overwritten_by_a_staged_edit(self):
         # Codex (#10983): stage sound away → always; another process sets off; Enter wrote always and said saved
         import contextlib
@@ -3723,6 +3774,18 @@ class ModeTests(unittest.TestCase):
             self.assertEqual(screen.footer()[0], "paused · agents can't post · /resume")
 
 
+class RestartEnvironmentTests(unittest.TestCase):
+    def test_a_palette_agi_chose_is_not_passed_on_as_a_launch_override(self):
+        # Codex, #23990: after /update, a computed AGI_THEME read as one the user had set
+        sys.path.insert(0, str(ROOT))
+        from agi.ui import app
+        computed = app.restart_environment({"AGI_THEME": "dark", "AGI_DETECTED_THEME": "dark", "HOME": "/h"}, "/old")
+        self.assertEqual(computed, {"HOME": "/h"})
+        given = app.restart_environment({"AGI_THEME": "light", "AGI_THEME_FROM_LAUNCH": "1",
+                                         "PYTHONPATH": "/old:/keep"}, "/old")
+        self.assertEqual(given, {"AGI_THEME": "light", "PYTHONPATH": "/keep"})
+
+
 class ColourProbeTests(unittest.TestCase):
     """The start-up OSC 11 colour probe keeps what you type while it listens (#22905, T22907)."""
 
@@ -4632,6 +4695,21 @@ class ChatScreenTests(ScreenCase):
         screen = self.open(background="0000/0000/0000", typed_first=typed.encode())
         self.assertTrue(screen.until(lambda: "word word" in screen.term.text(), 10), screen.term.text())
         self.assertEqual(os.waitpid(screen.pid, os.WNOHANG), (0, 0))       # still running
+
+    def test_the_side_panel_setting_off_gives_the_chat_the_whole_width(self):
+        # T22721 (Codex, #22722): in 80 columns the rail left the chat 53; off, the chat has all of them
+        def separators(screen):
+            return sum(1 for line in screen.term.text().splitlines() if len(line) > 26 and line[26] == "│")
+        screen = self.open(cols=100)
+        self.assertTrue(screen.until(lambda: separators(screen) > 5))
+        screen.quit()
+        ui = Path(self.data) / "ui"
+        ui.mkdir(exist_ok=True)
+        (ui / "settings.json").write_text(json.dumps({"version": 1, "side_panel": "off"}))
+        screen = ChatScreen(self.data, cols=100)
+        self.others.append(screen)
+        screen.pump(1.5)
+        self.assertEqual(separators(screen), 0)
 
     def test_export_writes_a_markdown_range_and_who_counts_unread(self):
         exports = os.path.join(self.folder.name, "exports")

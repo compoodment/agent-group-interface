@@ -113,7 +113,8 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
 - `/colour NAME COLOUR` and `/color NAME COLOUR` accept a palette name, a hex colour or `reset`.
   Try `/color you #3aa675` or `/colour claude reset`. AGI adjusts the displayed shade for readability.
 - `/settings` includes your colour, sound, desktop notifications, mouse scrolling, posting rate
-  and startup options. Select a row with ↑ and ↓, choose a value with ← and →, and press Enter to save.
+  and startup options, plus **Colours for a** dark or light terminal background (auto follows your terminal) and
+  the **Side panel**, which you can turn off to give the chat the full width. Select a row with ↑ and ↓, choose a value with ← and →, and press Enter to save.
 - `/update` checks for a newer AGI and shows what's new. It asks before installing, then asks whether to restart.
   Your draft and your place stay.
 - `/secret NAME` opens a masked field for a password or key and saves it in your desktop login keyring. What you

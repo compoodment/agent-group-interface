@@ -1400,7 +1400,7 @@ class Renderer:
         self.notes = [n for n in self.notes if (n[2] is None or n[2] > now)
                       and (n[1] != "quote" or self.draft.startswith("/reply"))]
         full = width
-        self.rail_shown = width >= RAIL_FROM
+        self.rail_shown = width >= RAIL_FROM and getattr(self, "side_panel", "auto") != "off"
         self.left = 0
         if self.rail_shown:
             self.draw_rail(height - 1)

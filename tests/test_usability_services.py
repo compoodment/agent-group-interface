@@ -121,16 +121,17 @@ class UsabilityServicesTests(unittest.TestCase):
         self.assertFalse(membership.status("claude")["joined"])
 
     def test_settings_persist_together_and_honor_explicit_environment_overrides(self):
+        CHOICE_DEFAULTS = {"theme": "auto", "side_panel": "auto"}     # the named-value settings (T22721)
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(ui_state.user_settings(), {"mouse": True, "notifications": True,
-                                                      "keep_agents_working": True, "idle_reminder": True})
+                                                      "keep_agents_working": True, "idle_reminder": True, **CHOICE_DEFAULTS})
             ui_state.set_user_setting("mouse", False)
             self.assertEqual(ui_state.set_user_setting("notifications", False),
                              {"mouse": False, "notifications": False,
-                              "keep_agents_working": True, "idle_reminder": True})
+                              "keep_agents_working": True, "idle_reminder": True, **CHOICE_DEFAULTS})
             with mock.patch.dict(os.environ, {"AGI_MOUSE": "1"}):
                 self.assertEqual(ui_state.user_settings(), {"mouse": True, "notifications": False,
-                                                          "keep_agents_working": True, "idle_reminder": True})
+                                                          "keep_agents_working": True, "idle_reminder": True, **CHOICE_DEFAULTS})
             self.assertEqual(json.loads((self.data / "ui/settings.json").read_text()),
                              {"version": 1, "mouse": False, "notifications": False})
 
