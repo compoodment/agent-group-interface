@@ -3283,19 +3283,25 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(rows[0].startswith("#7 claude +codex on it"), rows)   # the driver once, then the others
         self.assertTrue(rows[1].startswith("#3 codex done ✓"), rows)          # an ended one: just who closed it
 
-    def test_a_claim_held_over_a_day_takes_the_attention_colour(self):
-        # T4253 (#4240): a forgotten claim is visible to everyone: the user's colour on the rail, words in /tasks
+    def test_a_claim_held_over_a_day_says_so_in_the_owners_colour(self):
+        # T4253 (#4240): a forgotten claim is visible to everyone, in words on the rail and in /tasks; the header
+        # keeps its owner's colour (the user's colour read as the user's own task, #23593)
         import collections
         from datetime import datetime, timedelta
         screen = self.screen()
-        screen.attr = collections.defaultdict(int, {"user": 11, "claude": 22, "codex": 33, "dim": 44})
+        screen.attr = collections.defaultdict(int, {"user": 11, "name:claude": 22, "name:codex": 33, "dim": 44,
+                                                    "error": 55, "menu_on": 66})
         fresh = datetime.now().astimezone().isoformat()
         old = (datetime.now().astimezone() - timedelta(hours=26)).isoformat()
         screen.task_list = [{"id": 9, "text": "today's", "state": "claimed", "owner": "codex", "event_ts": fresh},
                             {"id": 4, "text": "forgotten", "state": "claimed", "owner": "claude", "event_ts": old}]
         screen.rail_sorted = (None, [])
         colours = {task["id"]: attr for task, _, attr in screen.rail_tasks()}
-        self.assertEqual(colours, {9: 33, 4: 11})
+        self.assertEqual(colours, {9: 33, 4: 22})
+        screen.rail_focus = screen.rail_open = None
+        forgotten = screen.rail_task(screen.task_list[1], "claude", 22)
+        self.assertIn(("  held over a day", 55), [(text.rstrip(), attr) for text, attr, _ in forgotten])
+        self.assertNotIn("held over a day", " ".join(text for text, _, _ in screen.rail_task(screen.task_list[0], "codex", 33)))
         rows = [text.strip() for text, kind in screen.task_rows() if kind != "heading"]
         self.assertIn("· over a day", next(row for row in rows if row.startswith("#4 ")))
         self.assertNotIn("over a day", next(row for row in rows if row.startswith("#9 ")))

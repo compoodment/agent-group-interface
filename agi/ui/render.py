@@ -1642,9 +1642,9 @@ class Renderer:
         dim = self.attr["dim"]
         for task in self.task_list:         # newest change first; drawn each frame, so only shown ones get words
             if task["state"] == "claimed":
-                # held over a day: the user's attention colour, so a forgotten claim is visible to all (#4240, T4253)
-                stale = held_over_a_day(task)
-                held.append((task, task["owner"], self.attr.get(store.USER if stale else task["owner"], 0)))
+                # the owner's own colour, read by its participant style; a claim held over a day says so in its own
+                # row (rail_task) instead of borrowing the user's colour, which read as the user's task (#23593)
+                held.append((task, task["owner"], self.sender_attr(task["owner"])))
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to")
                                                   or task.get("reminder_gate") is not None
                                                   or task.get("reminder_due") is not None):
@@ -1689,9 +1689,12 @@ class Renderer:
         # what the owner is doing about it right now, so nobody else starts the same thing (the user, #5215-#5218)
         doing = " ".join(clean(task.get("doing") or "").split()) if task["state"] == "claimed" else ""
         quiet = self.out_of_touch(task)
+        attention = self.attr.get("error", self.attr["dim"])
         if quiet:                           # the owner went quiet: the fix where the problem is (#6043)
-            words_rows = [(fit(f"  away {quiet}: /unclaim", RAIL_WIDTH - 1), self.attr.get(store.USER, attr),
+            words_rows = [(fit(f"  away {quiet}: /unclaim", RAIL_WIDTH - 1), attention,
                            action)]           # the number is in the header just above; the rail is 26 wide
+        elif task["state"] == "claimed" and held_over_a_day(task):   # a forgotten claim, visible to all (T4253)
+            words_rows = [(fit("  held over a day", RAIL_WIDTH - 1), attention, action)]
         else:
             words_rows = []
         name = " ".join(clean(task.get("name") or "").split())

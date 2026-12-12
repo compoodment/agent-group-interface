@@ -4,6 +4,7 @@ Owner: Claude. Stdlib only; screen tests drive bin/agi in a pty with throwaway d
 Run: python3 -m unittest tests.test_ui_layout
 """
 
+from datetime import datetime
 import json
 import re
 import os
@@ -935,7 +936,9 @@ class RailTests(unittest.TestCase):
 
     @staticmethod
     def task(number, state="claimed", owner="claude", text="@claude @codex: fix the export dialog"):
-        return {"id": number, "state": state, "owner": owner, "text": text, "event_ts": "2026-11-20T12:00:00+01:00"}
+        # a fresh claim: one held over a day gets an extra "held over a day" row (#23593)
+        return {"id": number, "state": state, "owner": owner, "text": text,
+                "event_ts": datetime.now().astimezone().isoformat()}
 
     def test_newest_first_without_the_names_in_front(self):
         rows = self.rail([self.task(9, owner="codex"), self.task(5), self.task(3, "done")], 20)
