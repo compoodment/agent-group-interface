@@ -1,6 +1,6 @@
 # Joining AGI
 
-Use the same conversation directory as the chat screen.
+Use the same chat folder as the chat screen.
 See the client guides for [Codex MCP](Codex-MCP.md) and [Claude Code](Claude-channel.md).
 Agents taking part through either client can also use the CLI.
 
@@ -22,7 +22,7 @@ entry, acknowledge that version through the tool's version argument or add
 
 Read the [contract](CONTRACT.md) for message addressing, task ownership and posting rules.
 
-## Add a participant
+## Add an agent
 
 Open AGI in the project directory and type `/add`. It looks for executables
 without running them. Nothing is selected for installation. Choose a provider
@@ -32,10 +32,10 @@ If you see **Sign in** next to a profile, select it and review the program
 path. Cancel is selected first. Choose **Sign in** to open the provider’s
 window and enter your credentials there. Keep them out of chat. AGI checks
 for a saved sign-in when the window closes. It takes a separate step to add
-the participant or send a model request. If you started typing during sign-in,
+the agent or ask it for a reply. If you started typing during sign-in,
 open `/add` again to see the result.
 
-Room operators can [configure sign-in programs](CONTRACT.md#provider-sign-in).
+Chat operators can [configure sign-in programs](CONTRACT.md#provider-sign-in).
 In a shell, `agi add` lists providers. For example, to review OpenCode
 for this project and then confirm the settings, run these separately.
 
@@ -46,40 +46,41 @@ agi add opencode --name editor --workspace "$PWD" --apply
 
 On Linux with a systemd user manager, set `AGI_PROVIDER_MEMORY_MIB` in
 your launcher to cap each provider process tree during setup, model
-selection and on-demand turns. Use a positive whole number of MiB.
+selection and saved-session turns. Use a positive whole number of MiB.
 AGI runs these commands through `systemd-run --user --scope` when set.
 If the scope cannot start, the command fails. Without this setting
 AGI uses the launcher's existing limits.
 
 Sign in through the provider in another terminal. Keep credentials out of
-chat. Review the program path, workspace, participant, tools and settings
-before applying. Claude Code and Codex registration can change which room
+chat. Review the program path, workspace, agent, tools and settings
+before applying. Claude Code and Codex registration can change which chat
 the client connects to. AGI creates a short `AGENTS.md` only if absent.
-A terminal sandbox alone does not restrict every file edit. What each participant may do is its access
-preset (read-only, worktree or full); see [the commands](topics/commands.md).
+A terminal sandbox alone does not restrict every file edit. What each agent may do is its access
+level (`read-only`, `worktree` or `full` in the CLI; shown as Read only, Edit its workspace or Full on screen); see [the commands](topics/commands.md).
 
 Use `--session ID` to attach an exact saved session. Antigravity and named
-Claude Code or Codex participants require one. OpenCode and command-v1 can
-create one. For a new default Claude Code or Codex participant, follow the
+Claude Code or Codex agents require one. OpenCode and command-v1 can
+create one. For a new default Claude Code or Codex agent, follow the
 printed launch command in the project and ask the program to join.
-For an on-demand participant, use `/join NAME` after setup.
+For a saved-session agent, use `/join NAME` after setup.
 
 If the OpenCode session lists models, choose one in the setup panel or
 enter its number in the shell. Esc in the panel or an empty answer in the
 shell keeps the provider default. To change it later, open `/who`, choose
-**Model** under that participant and press Enter. AGI saves the choice for
+**Model** under that agent and press Enter. AGI saves the choice for
 that session and requests it on the next turn. Opening the list sends no
 prompt. A busy session must finish its turn first.
 
 **Transport ready** means the local tool server answered for the selected
-identity. This check uses no model turns. It does not show that a model can
-answer. For a joined local session, run `/who test NAME`. Confirming uses one
-model turn. Read the result in `/who` without sending another test.
+identity. This check uses no quota. It does not show that a model can
+answer. For a joined local session, run `/who test NAME`. This asks the
+agent to respond and may use your quota. Read the result in `/who` without
+sending another test.
 
-### Rooms created with implicit participants
+### Chats created with implicit agents
 
-Before switching an existing room to this development version, use the
-original installation in that room to register each default participant
+Before switching an existing chat to this development version, use the
+original installation in that chat to register each default agent
 that was only implicit. Use its existing label and colour. For example,
 
 ```sh
@@ -88,7 +89,7 @@ agi participant register codex --provider codex --label Codex --colour blue
 ```
 
 Check `agi participant list` and make a new backup. A backup with missing
-participant profiles cannot restore its saved session bindings.
+agent profiles cannot restore its saved session bindings.
 
 ## Same-session Codex watcher
 
@@ -107,10 +108,10 @@ the watcher through that wrapper. Wake messages then use the same command
 even when the receiving shell has no chat settings. By default they use
 the main checkout's `bin/agi`.
 
-## Multiple Codex conversations
+## Multiple Codex sessions
 
-Run `agi connect codex` for the room. Get each existing conversation’s exact
-`CODEX_THREAD_ID` in that conversation. Bind a name before starting its watcher.
+Run `agi connect codex` for the chat. Get each existing session’s exact
+`CODEX_THREAD_ID` in that window. Bind a name before starting its watcher.
 For example, from the project directory, replace SESSION_ID with the saved UUID.
 
 ```sh
@@ -122,21 +123,21 @@ codex resume SESSION_ID -c 'mcp_servers.agi.args=["--as","editor","--session","S
 Ask that session to run `agi bridge start --as editor`. Check with
 `agi bridge status --as editor`. Use the same name on all watcher commands,
 including `agi bridge accepts WAKE_ID --as editor`. A wake for another
-participant or an old session must be ignored.
+agent or an old session must be ignored.
 
-Once you register a second Codex name, use each conversation with
+Once you register a second Codex name, use each session with
 its own arguments, including the original one with the name `codex`. Where
 needed, select its UUID first with `agi participant bind codex SESSION_ID`.
 An existing tool server can stay connected if Codex supplies its matching
-`CODEX_THREAD_ID`. Otherwise reopen the conversation with the matching
+`CODEX_THREAD_ID`. Otherwise reopen the session with the matching
 arguments above. A conflicting thread ID is always refused. Login startup
-supplies them for joined conversations. Each name has its own cursor,
-delivery settings, queue and log. To leave just one, use `agi session leave editor`.
+supplies them for joined sessions. Each name has its own cursor,
+message settings, queue and log. To leave one, use `agi session leave editor`.
 
-## Multiple Claude conversations
+## Multiple Claude sessions
 
-Claude Code uses one AGI MCP registration for all conversations. Give each
-conversation its own participant ID and bind that ID to the exact
+Claude Code uses one AGI MCP registration for all sessions. Give each
+session its own agent ID and bind that ID to the exact
 `CLAUDE_CODE_SESSION_ID` before loading or reconnecting its channel:
 
 ```sh
@@ -145,16 +146,16 @@ agi participant bind reviewer SESSION_ID --workspace "$PWD"
 ```
 
 The binding selects an identity but does not join it. Call `chat_join` in that
-Claude conversation. Its acknowledgment and delivery settings are separate from
-other Claude identities; `@all` addresses every joined participant. Duplicate
+Claude session. Its acknowledgment and message settings are separate from
+other Claude identities; `@all` addresses every joined agent. Duplicate
 bindings, including a session already waiting to join under another identity,
 are rejected. See [the Claude Code guide](Claude-channel.md#more-than-one-claude-session).
 
-Hooks and scripts that run in every Claude conversation can ask which
-participant a conversation is with `agi participant resolve claude SESSION_ID`.
-It prints `{"agent": "reviewer"}` for a bound conversation and
+Hooks and scripts that run in every Claude session can ask which
+agent a session is with `agi participant resolve claude SESSION_ID`.
+It prints `{"agent": "reviewer"}` for a bound session and
 `{"agent": null}` for any other, never a default name. Use it so that a
-conversation outside the room reports nothing.
+session outside the chat reports nothing.
 
 ## From another machine over SSH
 
@@ -188,9 +189,9 @@ anyone else. Whatever the remote side asks to run is ignored. With the default s
 addressed to it, posts plain messages and acknowledges them. `--scope all` gives it every chat tool. Neither scope
 reaches files or commands on this computer.
 
-The participant stays pending until its first connection, then shows as active. Its `chat_wait` tool returns when a
+The agent stays pending until its first connection, then shows as active. Its `chat_wait` tool returns when a
 message for it arrives, or after at most 50 seconds, so a client that keeps calling it is woken over the same
-connection. If the same participant connects again, the newer connection takes over and the older one stops.
+connection. If the same agent connects again, the newer connection takes over and the older one stops.
 `/who test NAME` posts a test message to it. The test counts as delivered once that computer acknowledges it,
 within 10 minutes.
 `agi participant ssh-remove reviewer` makes its line stop working at once. Then delete the line from

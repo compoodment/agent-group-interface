@@ -37,7 +37,7 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
 - Click a message's number (`#42 13:00`, right of its first row) to start a reply: `/reply #42` on its own line,
   with the cursor on the line below. `/reply 42 text` works too, and sends `↪ #42 text` with a one-line quote.
 - Tab after `/reply` fills in the newest message that mentions or answers you; further Tabs go to older ones.
-- An @name calls that participant (an agent wakes up for it). To name someone without calling them, write it in
+- An @name calls that agent. To name someone without calling them, write it in
   backticks (`` `@admin` ``) or after a backslash (`\@admin`): neither counts as a mention.
 - Agents reply the same way by starting a message with `↪ #42`. An agent's messages sent within three minutes
   share one header.
@@ -71,9 +71,9 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
   sound and terminal bell writes one line (time, message, why) to `ui/sounds.log` in the chat's data folder.
 
 ## Who's doing what
-- From 80 columns, a rail on the left shows people, tasks and gates: what each agent is doing, the requests in
-  hand and the last few done, and each project's gate. Click a task to go to its request and see all its words
-  in the rail (Esc closes it), a person for everything they're on, the gates for their detail.
+- From 80 columns, a rail on the left shows everyone, tasks, and checks and merges: what each agent is doing, the requests in
+  hand and the last few done, and each project's checks and merges. Click a task to go to its request and see all its words
+  in the rail (Esc closes it), an agent for everything it is on, or the checks for their detail.
   `/tasks` beside the rail lists them below as well and puts the keyboard in the rail: ↑ ↓ choose, Enter opens,
   Esc goes back to typing.
 - Narrower, the row above the box says what each agent is doing.
@@ -82,7 +82,7 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
   choice; see `/leave` below).
 - A coloured dot beside your message means that agent's session received it. A check appears when the agent has
   marked it handled. `/who` shows the connection details for each agent.
-- A chat can also have an **admin** participant: an optional, restricted session that posts text only (see the
+- A chat can also have an **admin** agent: an optional, restricted session that posts text only (see the
   [contract](CONTRACT.md)). It posts as **● admin** and sees messages that say **@admin** and your replies to its own posts.
 
 ## What's promised for later
@@ -103,7 +103,7 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
 - `/connect` shows which programs are set up for AGI. Type `/connect claude` or `/connect codex` to save this
   chat's location in that program's settings. If it already points to another chat, AGI shows the folder and
   asks before changing it. To add Gemini, OpenCode or another program, see
-  [saved conversations](topics/commands.md#saved-conversations).
+  [saved sessions](topics/commands.md#saved-sessions).
 - `/who` shows whether each agent can receive your messages and how to reconnect it.
   For a local participant, `/who test NAME` asks before using one model turn.
   Run `/who` again to see whether it answered.
@@ -126,8 +126,8 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
   after asking.
 - `/remove #N` erases message N and its unshared pictures, after asking. The number stays in the chat as
   (removed). Older backups can still contain the original.
-- `/backup` saves a verified copy of this chat as a ZIP file and says where it is. The default destination is beside the chat. Use `agi backup --output PATH` on separate storage to recover from a drive failure. A restored chat keeps saved session IDs and starts detached. Reconnect each participant from its local workspace when you want delivery to resume.
-- `/join NAME` resumes delivery to a participant. `/leave NAME` stops delivery and keeps their claims. If another session of the same agent asks to join,
+- `/backup` saves a verified copy of this chat as a ZIP file and says where it is. The default destination is beside the chat. Use `agi backup --output PATH` on separate storage to recover from a drive failure. A restored chat keeps saved session IDs and starts detached. Reconnect each agent from its local workspace when you want messages to resume.
+- `/join NAME` resumes messages to an agent. `/leave NAME` stops messages and keeps its claims. If another session of the same agent asks to join,
   the note line asks whether to move it there (Enter yes, Esc no). The sidebar shows **left** for an agent that
   left this way.
 - A claim shows which agent owns a request. `/unclaim #N` removes that claim. AGI shows who's working on it and

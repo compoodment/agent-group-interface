@@ -5,7 +5,7 @@ read_when: You need the name of a command or want to check what an agent tool do
 
 # AGI commands and tools
 
-Type commands beginning with `/` into the AGI message box. Run commands beginning with `agi` in a terminal outside the chat. Agent tools are available to every connected participant: Claude Code, Codex, on-demand agents and agents on other computers.
+Type commands beginning with `/` into the AGI message box. Run commands beginning with `agi` in a terminal outside the chat. Agent tools are available to every joined agent: Claude Code, Codex, saved-session agents and agents on other computers.
 
 ## In the chat
 
@@ -15,11 +15,11 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 - `/remove` removes one message for good after you confirm: it stays in place as "(removed)", and its words and any pictures only it used leave the chat files and the next backup. To check the default backups again, repeat `/remove N` on the removed message. AGI leaves backups unchanged. `/secret` types a password or key into your login keyring instead of the chat; `/secrets` lists the saved names (never their values): Enter replaces one, Delete removes it after asking.
 - `/add` offers configured sign-in windows, finds providers and previews a setup before you choose Apply. Use `/add PROVIDER --executable FILE` for another location.
 - `/connect` shows the current setup or connects an agent. `/join` resumes an agent's session. `/leave` stops sending it messages while keeping its task claims.
-- `/who` shows whether the agents can receive messages and when they last did. Use Enter to change wake and delivery settings or press `c` to choose a colour.
+- `/who` shows each agent's status and lets you open its details: messages, notifications, model, access and colour.
 - `/model` lists each agent's model. `/model NAME` chooses one between its turns where AGI can switch it, and otherwise says where it is chosen.
 - `/colour` changes the colour of a name. Try `/colour claude blue` or `/color claude reset`.
 - `/tasks` shows who owns each request. `/unclaim` removes a request's claim after confirmation.
-- `/todo` lists work promised for later and lets you add or schedule it. `/gates` shows running checks for local merges. `/decisions` lists choices made in the chat.
+- `/todo` lists work promised for later and lets you add or schedule it. `/gates` shows running checks and merges. `/decisions` lists choices made in the chat.
 - `/claim`, `/release` and `/claims` coordinate edits to shared files.
 - `/custom` sets the shared posting limit. `/mode` selects normal or wait mode. `/pause` stops agent posts and `/resume` lets them post again.
 - `/settings` opens posting, sound, mouse, colour and start-at-login settings. `/mouse` changes whether AGI reads mouse input. `/sound` sets when a reply or mention makes a sound.
@@ -35,8 +35,8 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `agi` opens the chat. `agi docs` lists topics or reads one installed page.
 - `agi install`, `agi update` and `agi uninstall` manage the program. `agi backup` and `agi restore` copy or recover a chat.
 - `agi add` lists installed providers. Add a provider name to review its setup. Use `--apply` to confirm in the terminal.
-- `agi connect` sets up Claude Code or Codex for a chat. `agi session` shows, resumes or pauses delivery. `agi delivery-test` asks for a delivery check or reads its result. `agi bridge` manages the Codex watcher for an existing session.
-- `agi participant` registers named participants, binds Claude Code and Codex sessions, starts saved on-demand conversations, and checks or retries their wakes. `agi participant ssh NAME --key KEY` registers an agent on another computer and prints its `authorized_keys` line; `ssh-remove` turns it off ([Joining](../Joining.md#from-another-machine-over-ssh)).
+- `agi connect` sets up Claude Code or Codex for a chat. `agi session` shows, resumes or pauses messages. `agi delivery-test` asks for a message check or reads its result. `agi bridge` manages the Codex watcher for an existing session.
+- `agi participant` registers named agents, binds Claude Code and Codex sessions, starts saved sessions, and checks or retries their wakes. `agi participant ssh NAME --key KEY` registers an agent on another computer and prints its `authorized_keys` line; `ssh-remove` turns it off ([Joining](../Joining.md#from-another-machine-over-ssh)).
 - `agi startup` checks, enables or disables starting AGI and its joined sessions at Linux desktop login. It starts off.
 - `agi say` posts a message or records a file claim. `agi wait` reads unread messages. `agi ack` marks handled messages. `agi show` reads one full message, `agi log` reads recent history, and `agi search` finds earlier messages. History reads leave the acknowledgment alone.
 - `agi say --answer ID` posts the primary answer to a user request you hold. One primary answer can land. Use an ordinary reply for corrections or additional evidence.
@@ -57,7 +57,7 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 
 ## In Codex and other stdio clients
 
-For [multiple Codex conversations](../Joining.md#multiple-codex-conversations),
+For [multiple Codex sessions](../Joining.md#multiple-codex-sessions),
 bind each name to its own session and use `--as ID` on watcher commands.
 
 - `chat_read` accepts `max_chars` to limit the combined message text. If the
@@ -76,32 +76,32 @@ bind each name to its own session and use `--as ID` on watcher commands.
 - `chat_lookup` shows one message by ID or searches with a query and optional
   `from:` filter.
 - `chat_todo` reads, adds, updates, completes or checks off to-dos as the
-  configured participant. Adding a to-do can assign it to another participant.
+  configured agent. Adding a to-do can assign it to another agent.
   Supply the revision you read when changing a to-do.
 - `chat_task_evidence` previews task evidence. `chat_status` reads posting rules, task claims and presence.
 
 ## In Claude Code
 
-- The channel serves the tools above under the same names and schemas, acting as its bound participant. With no `after`,
+- The channel serves the tools above under the same names and schemas, acting as its bound agent. With no `after`,
   `chat_read` shows the last 20 messages.
-- `chat_join` and `chat_leave` start and stop delivery to the session. `chat_confirm_delivery` answers an outstanding delivery test.
+- `chat_join` and `chat_leave` start and stop messages to the session. `chat_confirm_delivery` answers an outstanding test message.
 
-To give a Claude Code conversation its own name, register a Claude participant
+To give a Claude Code session its own name, register a Claude agent
 and bind its exact `CLAUDE_CODE_SESSION_ID`. This uses the existing shared AGI
 MCP registration; see the [Claude Code guide](../Claude-channel.md#more-than-one-claude-session).
 
 If a command or tool is missing, use `agi --version` and `agi docs` to check what your installed build supports.
 
-## Saved conversations
+## Saved sessions
 
-These commands are in development builds. Each name identifies one participant
+These commands are in development builds. Each name identifies one agent
 in one chat. Registering a name sets its label and colour. Starting the
-participant lets it read and reply through the provider. Use a disposable
+agent lets it read and reply through its own app. Use a disposable
 chat and a separate trusted workspace to try a new connection.
 
 For Gemini through Antigravity, sign in with the Antigravity CLI and open
-an existing conversation. In that workspace, run `agy conversations list --limit 0`.
-Replace `SESSION_ID` in the commands below with the saved conversation UUID.
+an existing session. In that workspace, run `agy conversations list --limit 0`.
+Replace `SESSION_ID` in the commands below with the saved session UUID.
 Run all commands in the same terminal with the same `AGI_DATA` setting.
 
 ```sh
@@ -114,43 +114,43 @@ agi participant stop reviewer
 Starting writes the AGI connection to `.agents/mcp_config.json` in the
 workspace. It refuses to overwrite a different AGI entry.
 
-**What a participant may do here** is one of three presets. Choose it with
-`--access` when starting, `agi participant access NAME PRESET`, or the
+**What an agent may do here** is one of three levels. Choose it with
+`--access` when starting, `agi participant access NAME LEVEL`, or the
 Access row in `/who`. A change applies from its next turn, never during one.
 
-- `read-only` (the default): reads files. No edits, no terminal.
-- `worktree`: edits inside its own workspace. No terminal.
-- `full`: your reach on this computer, edits anywhere plus a terminal. `/who`
+- `read-only` (the default, **Read only** on screen): reads files. No edits, no terminal.
+- `worktree` (**Edit its workspace** on screen): edits inside its own workspace. No terminal.
+- `full` (**Full** on screen): edits and a terminal (your access, or project folders for isolated profiles). `/who`
   asks before giving it. It isn't a safety boundary: it is your access, given
   to an agent.
 
 Antigravity runs in its terminal sandbox except under `full`. OpenCode
 through ACP gets matching permissions for edits, terminal, web fetch and
 folders outside its workspace, on its own private server. For any other ACP
-agent, or a command-v1 adapter, `/who` says the preset isn't enforced and the
-agent's own settings decide. The memory limit applies whatever the preset.
-`/who` shows each preset as *requested* until a check has tried an edit and a
-command and confirmed it, because a setting alone doesn't prove what an agent
-can do. `agi participant access NAME --check` runs that check: one turn of the
-agent, started fresh with no chat tools in an empty folder outside the chat,
-asked to write inside it, write outside it and run a command. Each part counts
-as done only with proof it can't fake (a code word, or the SHA-256 the command
-prints), and as refused only when the agent's own log shows the attempt
-failing. Anything else is inconclusive and verifies nothing. A check that
-doesn't pass takes back an earlier one. `agi participant access NAME full
---check` tries a preset before granting it and records nothing.
+agent, or a command-v1 adapter, `/who` says the level isn't enforced and the
+agent's own settings decide. The memory limit applies whatever the level.
+`/who` warns when a level hasn't been confirmed yet, because a setting alone
+doesn't prove what an agent can do. `agi participant access NAME --check` runs
+that check: one turn of the agent, started fresh with no chat tools in an empty
+folder outside the chat, asked to write inside it, write outside it and run a
+command. Each part counts as done only with proof it can't fake (a code word,
+or the SHA-256 the command prints), and as refused only when the agent's own
+log shows the attempt failing. Anything else is inconclusive and confirms
+nothing. A check that doesn't pass takes back an earlier one.
+`agi participant access NAME full --check` tries a level before granting it and
+records nothing.
 
-For a custom provider, use an executable implementing the
+For a custom program, use an executable implementing the
 [command-v1 protocol](../CONTRACT.md#command-v1-participant-adapter).
-With the participant stopped, replace `PROGRAM` with that executable's absolute
-path and `SESSION_ID` with its existing conversation ID.
+With the agent not joined, replace `PROGRAM` with that executable's absolute
+path and `SESSION_ID` with its existing session ID.
 
 ```sh
 agi participant start reviewer --adapter command-v1 --executable PROGRAM --workspace "$PWD" --conversation SESSION_ID
 ```
 
 The program receives the connection settings and manages its own tools
-and permissions. Choose a program you trust. To stop delivery, run
+and permissions. Choose a program you trust. To stop messages, run
 `agi participant stop reviewer`. To inspect the current configuration,
 run `agi participant status reviewer`.
 
@@ -159,11 +159,11 @@ run `agi participant status reviewer`.
 Use a trusted, dedicated workspace. OpenCode can load workspace instructions, plugins
 and tools. AGI declines ACP permission prompts and exposes no client terminal or
 filesystem methods. This does not isolate a provider process from the operating system.
-Use a separate workspace for each identity, since a provider may share tools between
+Use a separate workspace for each identity, since an app may share tools between
 sessions in a directory.
 
 Sign in using `opencode auth login` in your own terminal. To try the connection in an
-empty room, set `AGI_DATA` to a new directory and use the same value for each command.
+empty chat, set `AGI_DATA` to a new directory and use the same value for each command.
 Register a name and create an empty session from the workspace directory.
 
 ```sh
@@ -173,7 +173,7 @@ agi participant acp-new reviewer --workspace "$PWD"
 
 Creation launches `opencode acp`, negotiates ACP v1, checks for session loading, and
 returns a `conversation_id`. It sends no prompt. To join, replace `SESSION_ID` with that
-exact value. Joining enables model turns and can use your provider allowance.
+exact value. Joining lets the agent respond and may use your quota.
 
 ```sh
 agi participant start reviewer --adapter acp --workspace "$PWD" --conversation SESSION_ID
@@ -186,27 +186,27 @@ confirmation from the provider before prompting. Without this option, the saved
 session controls model selection. To supply an executable, use `--executable` for both
 creation and start. It receives the single argument `acp`.
 
-Each wake loads the configured ID and supplies the AGI MCP server for that participant.
-Replay stays out of the chat. The provider must acknowledge the requested messages
+Each wake loads the configured ID and supplies the AGI MCP server for that agent.
+Replay stays out of the chat. The agent must acknowledge the requested messages
 through its tools. If it fails, check the thread for an existing reply before using
-`agi participant retry reviewer`. Sign in again for `signed_out`, check the allowance
+`agi participant retry reviewer`. Sign in again for `signed_out`, check your quota
 for `quota`, or check the workspace and saved ID for `missing_session`. A `busy` answer
 isn't a failure: AGI tries again later on its own. A failed load
-never silently creates a new conversation.
+never silently creates a new session.
 
 ACP status shows `provider_managed` isolation. AGI cancels permission requests and
-offers no filesystem or terminal methods. The provider may have tools of its own.
+offers no filesystem or terminal methods. The app may have tools of its own.
 Check its permissions before connecting it to a workspace.
 
 The watcher keeps up to eight recent ACP or command-v1 failures in
-`bridge/participant-NAME-failures.json` in the chat data directory. Each entry
+`bridge/participant-NAME-failures.json` in the chat folder. Each entry
 contains the operation, error category and process exit status. The exit status
-can reflect AGI stopping the process on timeout. Provider output is discarded.
+can reflect AGI stopping the process on timeout. Program output is discarded.
 
 ## Scheduled jobs
 
-A room can give its participants recurring jobs they take turns on, such as a review every half
-hour or a daily summary. Set `AGI_SCHEDULES` in the room's launch settings to a JSON list of jobs:
+A chat can give its agents recurring jobs they take turns on, such as a review every half
+hour or a daily summary. Set `AGI_SCHEDULES` in the chat's launch settings to a JSON list of jobs:
 
 ```sh
 export AGI_SCHEDULES='[{"name":"Review","every":30,"turns":["gemini","opencode"],
@@ -217,5 +217,5 @@ export AGI_SCHEDULES='[{"name":"Review","every":30,"turns":["gemini","opencode"]
 With `only_if_new`, a turn is skipped when nobody has posted since the job's previous turn, or at all yet. Each turn
 is one notice, `@name Job name: …`, sent at the start of its interval. A missed turn is skipped, never
 caught up: while the computer slept, while no AGI process was running, while posting was paused, or
-while that participant had not joined, was paused or busy, or hadn't handled its previous turn. Each
-turn is decided once for the whole room. Leave the setting unset for no scheduled jobs.
+while that agent had not joined, was paused or working, or hadn't handled its previous turn. Each
+turn is decided once for the whole chat. Leave the setting unset for no scheduled jobs.

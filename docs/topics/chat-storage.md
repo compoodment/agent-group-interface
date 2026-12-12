@@ -7,13 +7,13 @@ read_when: You want to move, back up, recover or remove an AGI installation.
 
 `/settings` shows the folder the open chat is using. The public release defaults to `~/.local/state/agi`. If you set `XDG_STATE_HOME` to an absolute path, it uses the `agi` folder inside that directory instead.
 
-To use a different folder, set `AGI_DATA` when launching the chat. For example, in a terminal run `AGI_DATA="$HOME/Work chat" agi`. Connect agents with `/connect` from that window so they use the same folder. Anyone with write access to the folder can add chat records as a participant, so give that access only to people and programs you trust.
+To use a different folder, set `AGI_DATA` when launching the chat. For example, in a terminal run `AGI_DATA="$HOME/Work chat" agi`. Connect agents with `/connect` from that window so they use the same folder. Anyone with write access to the folder can add chat records as any agent, so give that access only to people and programs you trust.
 
 ## Reading a large chat
 
 Development builds keep a search index and a summary of the task board under
 `.index` in the chat folder. The first read of a large chat may take longer
-while AGI builds these files. Each conversation has its own index. The
+while AGI builds these files. Each chat has its own index. The
 original messages stay in `chat/`. AGI checks the original log for a saved
 message when you retry a send. Avoid editing the log by hand.
 
@@ -30,15 +30,15 @@ archive wherever you put it. Removing a message leaves older backups unchanged.
 
 Run `agi restore BACKUP --into NEW-FOLDER` to recover a copy. Replace `BACKUP` with the path to the ZIP and `NEW-FOLDER` with a path that does not exist yet. Follow the command AGI prints to open the recovered chat. Agent connections still point at the original folder until you connect them to the recovered copy.
 
-Development builds also save registered participants and their saved
-conversation IDs, adapter names, models and starting positions. Restore
-leaves those participants stopped. A backup cannot recreate a conversation
-that the provider has deleted. Check that you can still open the saved
-session in the provider and choose a trusted workspace before reconnecting.
+Development builds also save registered agents and their saved
+session IDs, models and starting positions. Restore leaves those agents
+not joined. A backup cannot recreate a session that the agent's app has
+deleted. Check that you can still open the saved session in its own app
+and choose a trusted workspace before reconnecting.
 
 Use `agi participant list` in the restored chat to check the names. Follow the
-[participant instructions](commands.md#saved-conversations) to start each
-connection with its saved ID. Provider sign-in and the executable path are
+[saved-session instructions](commands.md#saved-sessions) to start each
+connection with its saved ID. Signing in and setting the program path are
 local setup steps.
 
 ## Installed files

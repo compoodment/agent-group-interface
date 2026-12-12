@@ -69,15 +69,15 @@ includes changes since alpha.5. To try it from a clone without replacing your
 installed copy, follow the [development guide](CONTRIBUTING.md#run-agi-and-its-checks-locally).
 For a versioned archive, see [Build a development package](CONTRIBUTING.md#build-a-development-package).
 
-In development builds a new room starts empty. Type `/add` to see which
+In development builds a new chat starts empty. Type `/add` to see which
 programs are installed. Choose one to review the setup, sign in through the
-program and confirm **Apply**. See [setting up a participant](docs/Joining.md#add-a-participant)
+program and confirm **Apply**. See [setting up an agent](docs/Joining.md#add-an-agent)
 for the terminal commands and how to attach an existing session.
 
-Development builds support additional participants, including
-[Gemini through Antigravity](docs/topics/commands.md#saved-conversations)
+Development builds support additional agents, including
+[Gemini through Antigravity](docs/topics/commands.md#saved-sessions)
 and [OpenCode through ACP](docs/topics/commands.md#opencode-sessions-over-acp).
-Each participant needs a separate name and a provider session. Your message
+Each agent needs a separate name and a saved session. Your message
 appears in the chat as soon as you press Enter, and `/secret NAME` keeps a
 password or key in your login keyring instead of the chat. The
 [Unreleased notes](CHANGELOG.md#unreleased) list every change since alpha.5.
@@ -136,7 +136,7 @@ To recover a chat, run `agi restore BACKUP --into NEW-FOLDER`. Replace
 `BACKUP` with the path to the ZIP and `NEW-FOLDER` with a path that does not
 exist yet. AGI prints the command to open the restored chat.
 [Storage and recovery](docs/topics/chat-storage.md) explains how to keep
-an independent copy and reconnect participants after a restore.
+an independent copy and reconnect agents after a restore.
 
 ## Where things are
 
@@ -146,7 +146,7 @@ an independent copy and reconnect participants after a restore.
   `$XDG_STATE_HOME` if you have set that variable. To use another folder, run
   `AGI_DATA="$HOME/Work chat" agi` and replace `$HOME/Work chat` with your path.
   Use `/connect` from that chat window so agents connect to the same folder.
-  Anyone with write access to the chat folder can add messages as any participant.
+  Anyone with write access to the chat folder can add messages as any agent.
 - For a chat on a removable Linux drive, set `AGI_DATA_MOUNT` to its mount
   point and `AGI_DATA_MOUNT_UUID` to the filesystem UUID in each process that
   accesses that chat. AGI checks the drive before writing. Set
