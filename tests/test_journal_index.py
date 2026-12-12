@@ -105,3 +105,48 @@ class IndexedJournalTests(unittest.TestCase):
                 db.execute("UPDATE board SET payload=x'00'")
             db.close()
             self.assertEqual(store.window_status(), expected)
+
+    def test_indexed_claim_reply_guard_and_retry_receipts_match_full_replay(self):
+        with patch.object(store, "_records", side_effect=AssertionError("unexpected full replay")):
+            source = store.append_message("user", "Please check")
+            store.take_task("codex", source["id"], doing="Reading")
+            self.assertEqual(store.task_claim(source["id"])["owner"], "codex")
+            with self.assertRaises(store.ClaimConflict):
+                store.take_task("claude", source["id"])
+            args = dict(reply_to=source["id"], seen_through=0, with_hints=True, request_id="4"*32)
+            note = store.append_message("claude", "Found it", **args)
+            self.assertEqual(note["task_hint"]["owner"], "codex")
+            self.assertEqual(note["missed"], {"ids": [1, 2], "more": False})
+            answer = store.append_message("codex", "Checked", primary_answer=source["id"])
+            with self.assertRaises(store.ClaimConflict):
+                store.append_message("codex", "Again", primary_answer=source["id"])
+            self.assertEqual(store.append_message("claude", "Found it", **args), note)
+            self.assertEqual(store.append_message("user", "Thanks", reply_to=answer["id"])["reply_to"], answer["id"])
+            board = store.window_status()
+            self.assertEqual(store.active_claims(), board[1])
+            self.assertEqual(store.list_tasks(), board[3].tasks)
+        with patch.object(store, "_INDEX_BYTES", sys.maxsize):
+            self.assertEqual(store.append_message("claude", "Found it", **args), note)
+            self.assertEqual(store.window_status()[3].tasks, board[3].tasks)
+            self.assertEqual(store.last_id(), 5)
+
+    def test_no_retry_after_a_write_reports_a_lost_receipt(self):
+        append = store._append_line
+        def lost(*args):
+            append(*args)
+            raise OSError("interrupted after append")
+        with patch.object(store, "_append_line", side_effect=lost) as writes:
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                store.append_message("user", "Once", request_id="5"*32)
+            writes.assert_called_once()
+        receipt = store.append_message("user", "Once", request_id="5"*32)
+        self.assertEqual(store.read_messages(), [receipt])
+
+    def test_index_may_not_follow_a_symlink_to_another_room(self):
+        other = self.root / "other"
+        other.mkdir()
+        (other / "journal.sqlite").write_bytes(b"untouched")
+        self.index.cache.symlink_to(other, target_is_directory=True)
+        self.assertEqual(store.append_message("user", "Safe")["id"], 1)
+        self.assertEqual(store.last_id(), 1)
+        self.assertEqual((other / "journal.sqlite").read_bytes(), b"untouched")

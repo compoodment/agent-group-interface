@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 
 # Only disposable tables live here. A full rebuild also discards board checkpoints.
-VERSION = 2
+VERSION = 3
 MAX_ID = (1 << 63) - 1
 
 
@@ -95,6 +95,7 @@ class Journal:
         self.streams = {}
         self.files = {}
         self.latest = 0
+        self._board = None
 
     def refresh(self):
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -105,7 +106,8 @@ class Journal:
                 CREATE TABLE file(day TEXT PRIMARY KEY, device INTEGER, inode INTEGER, size INTEGER,
                     modified INTEGER, changed INTEGER, offset INTEGER, lines INTEGER);
                 CREATE TABLE record(id INTEGER PRIMARY KEY, day TEXT, offset INTEGER, request TEXT, sender TEXT,
-                    kind TEXT, folded BLOB);
+                    kind TEXT, folded BLOB, answer INTEGER);
+                CREATE INDEX by_answer ON record(answer) WHERE answer IS NOT NULL;
                 CREATE INDEX by_sender ON record(sender);
                 CREATE UNIQUE INDEX receipt ON record(request) WHERE request IS NOT NULL;
                 CREATE TABLE meta(generation BLOB, last_id INTEGER, count INTEGER);
@@ -157,9 +159,9 @@ class Journal:
                         raise InvalidIndex()
                     self.latest = max(self.latest, row["id"])
                     try:
-                        self.db.execute("INSERT INTO record VALUES (?,?,?,?,?,?,?)", (
+                        self.db.execute("INSERT INTO record VALUES (?,?,?,?,?,?,?,?)", (
                             row["id"], day, offset, row.get("request_id"), row["sender"], row["kind"],
-                            row["text"].casefold().encode()))
+                            row["text"].casefold().encode(), row.get("primary_answer")))
                     except sqlite3.IntegrityError as error:
                         field = "request" if "record.request" in str(error) else "message"
                         raise ValueError(f"Invalid log record at {day}: duplicate {field} id") from None
@@ -202,6 +204,15 @@ class Journal:
             raise InvalidIndex()
         return row
 
+    def answer(self, target):
+        return self._row(self.db.execute("SELECT id,day,offset FROM record WHERE answer=? ORDER BY id LIMIT 1",
+                                         (target,)).fetchone())
+
+    def missed(self, sender, after, before):
+        return [number for number, in self.db.execute(
+            "SELECT id FROM record WHERE id>? AND id<? AND sender<>? ORDER BY id LIMIT 26",
+            (after, before, sender))]
+
     def __reversed__(self):
         return map(self._row, self.db.execute("SELECT id,day,offset FROM record ORDER BY id DESC"))
 
@@ -227,6 +238,11 @@ class Journal:
 
     def summary(self, fold):
         """A checkpoint can lag the index. Replay only its missing suffix in ID order."""
+        if self._board is None:
+            self._board = self._load_board(fold)
+        return self._board
+
+    def _load_board(self, fold):
         saved = self.db.execute("SELECT last_id,payload,digest FROM board").fetchone()
         old, last = None, 0
         if saved:

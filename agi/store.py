@@ -1320,17 +1320,23 @@ def _overlaps(first, second):
     return a[:len(b)] == b or b[:len(a)] == a
 
 
-def _write_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
+def _write_record(sender, text, kind, messages, request_id=None, **fields):
+    message = _prepare_record(sender, text, kind, messages, request_id, **fields)
+    _commit_record(message)
+    return message
+
+
+def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
                   check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, idle_triage=None, until_done=None,
-                  primary_answer=None, removal_of=None, task_name=None, todo_name=None, todo_pause=None, latest=None):
+                  primary_answer=None, removal_of=None, task_name=None, todo_name=None, todo_pause=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
     seq_path = DATA_DIR / "seq"
     seq = _integer(int(seq_path.read_text().strip()), "sequence") if seq_path.exists() else 0
-    last = _latest(messages) if latest is None else latest
+    last = _latest(messages)
     now = datetime.now().astimezone()
     message = {"id": max(seq, last) + 1, "ts": now.isoformat(),
                "sender": sender, "kind": kind, "text": text}
@@ -1402,11 +1408,16 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         message["decision_prompt"] = decision_prompt
     if removal_of is not None:
         message["removal_of"] = removal_of
-    path = CHAT_DIR / (now.date().isoformat() + ".jsonl")
+    return message
+
+
+def _commit_record(message):
+    seq_path = DATA_DIR / "seq"
+    path = CHAT_DIR / (message["ts"][:10] + ".jsonl")
     data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
     # Removal doesn't repair tails. If today's log has a suffix, insert the
     # notice before it. _records() just indexed the committed lines under lock.
-    entry = _file_cache.get(str(path)) if removal_of is not None else None
+    entry = _file_cache.get(str(path)) if "removal_of" in message else None
     if entry is not None and entry[2] < path.stat().st_size:
         _splice_day(path, len(entry[1]), data)
     else:
@@ -1417,7 +1428,6 @@ def _write_record(sender, text, kind, messages, request_id=None, *, done=False, 
         _atomic_write(seq_path, f"{message['id']}\n".encode())
     except OSError:
         pass  # The next writer also reads the committed log's highest id.
-    return message
 
 
 def _append_line(path, data):
@@ -1768,15 +1778,19 @@ def _with_receipt_hints(message, messages, seen_through=None):
         return message
     receipt = dict(message)
     if seen_through is not None:
-        start = bisect_right(messages, seen_through, key=lambda row: row["id"])
-        stop = bisect_left(messages, message["id"], key=lambda row: row["id"])
-        ids = []
-        for index in range(start, stop):
-            row = messages[index]
-            if row["sender"] != message["sender"]:
-                ids.append(row["id"])
-                if len(ids) == 26:
+        if isinstance(messages, Journal):
+            ids = messages.missed(message["sender"], seen_through, message["id"])
+        else:
+            start = bisect_right(messages, seen_through, key=lambda row: row["id"])
+            ids = []
+            for index in range(start, len(messages)):
+                row = messages[index]
+                if row["id"] >= message["id"]:
                     break
+                if row["sender"] != message["sender"]:
+                    ids.append(row["id"])
+                    if len(ids) == 26:
+                        break
         receipt["missed"] = {"ids": ids[:25], "more": len(ids) > 25}
     if hint := _task_hint(message, messages):
         receipt["task_hint"] = hint
@@ -1874,49 +1888,33 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
         if kind != "claim" or task_id is None:
             raise ValueError("An until-done project requires an agent task claim")
         until_done = _until_done_project(until_done)
-    with _locked(exclusive=True):
-        if sender not in SENDERS:
-            raise ValueError(f"Unknown sender: {sender}")
-        _repair_tails()
-        # User sends never consume the agent rate limit. An ordinary non-reply only needs
-        # the high-water mark and an optional durable retry lookup, not the whole board.
-        plain = sender == USER and kind == "msg" and reply_to is None and _reply_id(text) is None
-        lookup = (_indexed(lambda rows: (rows.latest, rows.receipt(request_id) if request_id else None))
-                  if plain else _UNAVAILABLE)
-        if lookup is _UNAVAILABLE:
-            messages = _records()
-        else:
-            latest, existing = lookup
-            messages = None
-        if seen_through is not None and seen_through > (messages[-1]["id"] if messages else 0):
+
+    def prepare(messages, doing=doing, until_done=until_done):
+        # Resolve all indexed reads, including hints, before committing anything.
+        if seen_through is not None and seen_through > _latest(messages):
             raise ValueError("Seen-through ID is beyond the latest message")
         if request_id is not None:
-            if messages is not None:
-                existing = next((m for m in messages if m.get("request_id") == request_id), None)
+            existing = (messages.receipt(request_id) if isinstance(messages, Journal) else
+                        next((m for m in messages if m.get("request_id") == request_id), None))
             if existing is not None:
-                if existing.get("removed") and (existing["sender"], existing["kind"]) == (sender, kind):
-                    _sync_committed_logs()
-                    receipt = _copy_message(existing)
-                    return _with_receipt_hints(receipt, messages, seen_through) if with_hints else receipt
-                if ((existing["sender"], existing["kind"], existing["text"]) != (sender, kind, text)
-                        or existing.get("attachments", []) != images
-                        or existing.get("decision_prompt") != decision_prompt
-                        or existing.get("primary_answer") != primary_answer
-                        or existing.get("task_name") != task_name):
+                if ((existing["sender"], existing["kind"]) != (sender, kind)
+                        or not existing.get("removed") and (
+                            existing["text"] != text or existing.get("attachments", []) != images
+                            or existing.get("decision_prompt") != decision_prompt
+                            or existing.get("primary_answer") != primary_answer
+                            or existing.get("task_name") != task_name)):
                     raise ValueError("request_id was already used for different message content")
-                _sync_committed_logs()
                 receipt = _copy_message(existing)
-                return _with_receipt_hints(receipt, messages, seen_through) if with_hints else receipt
-        if messages is None:
-            for ref in images:
-                _check_attachment_file(ref)
-            return _write_record(sender, text, kind, (), request_id, attachments=images, latest=latest)
+                if with_hints:
+                    receipt = _with_receipt_hints(receipt, messages, seen_through)
+                return None, receipt, None
         if reply_to is not None:
             target = _record_at(messages, reply_to)
             if target is None or target["kind"] != "msg" or target.get("removed"):
                 raise ValueError(f"No available message #{reply_to}")
         if primary_answer is not None:
-            recorded = next((message for message in messages if message.get("primary_answer") == primary_answer), None)
+            recorded = (messages.answer(primary_answer) if isinstance(messages, Journal) else
+                        next((message for message in messages if message.get("primary_answer") == primary_answer), None))
             if recorded:
                 raise ClaimConflict(f"#{primary_answer} already has a primary answer at #{recorded['id']}")
             _require_claim(_summary(messages)["claims"], f"task:{primary_answer}", sender)
@@ -1951,8 +1949,10 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 for other, event in summary["tasks"].items():
                     if other != text and summary["claims"].get(other) == sender and "until_done" in event:
                         raise ClaimConflict(f"#{other[5:]} is already marked until done for {sender}.")
-        status, noticed = _guard_state(messages)
-        if kind == "msg" and sender in GUARDED_SENDERS and status["blocked"]:
+        guarded = kind == "msg" and sender in GUARDED_SENDERS
+        if guarded:
+            status, noticed = _guard_state(messages)
+        if guarded and status["blocked"]:
             if status['mode'] in ('normal', 'custom'):
                 prefix = _RATE_NOTICE
                 reason = f"retry after {math.ceil(status['retry_after'])} seconds"
@@ -1960,9 +1960,10 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 prefix, reason = _PAUSE_NOTICE, 'posting is paused; use /resume or change policy'
             else:
                 prefix, reason = _GUARD_NOTICE, 'wait for a user message'
+            notice = None
             if not noticed:
-                _write_record('system', f'{prefix}{sender} was refused; {reason}.', 'system', messages)
-            raise GuardBlocked(f'Agent message limit reached; {reason}')
+                notice = _prepare_record('system', f'{prefix}{sender} was refused; {reason}.', 'system', messages)
+            return notice, None, reason
         if kind in ("claim", "release"):
             claims = _claims(messages)
             if kind == "claim":
@@ -1973,10 +1974,24 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 _require_claim(claims, text, sender)
         for ref in images:
             _check_attachment_file(ref)
-        record = _write_record(sender, text, kind, messages, request_id, attachments=images, doing=doing,
-                               decision_prompt=decision_prompt, until_done=until_done, primary_answer=primary_answer,
-                               task_name=task_name)
-        return _with_receipt_hints(record, messages, seen_through) if with_hints else record
+        record = _prepare_record(sender, text, kind, messages, request_id, attachments=images, doing=doing,
+                                 decision_prompt=decision_prompt, until_done=until_done, primary_answer=primary_answer,
+                                 task_name=task_name)
+        receipt = _with_receipt_hints(record, messages, seen_through) if with_hints else record
+        return record, receipt, None
+
+    with _locked(exclusive=True):
+        if sender not in SENDERS:
+            raise ValueError(f"Unknown sender: {sender}")
+        _repair_tails()
+        record, receipt, refusal = _projection(prepare)
+        if record is not None:
+            _commit_record(record)
+        elif refusal is None:
+            _sync_committed_logs()
+        if refusal is not None:
+            raise GuardBlocked(f'Agent message limit reached; {refusal}')
+        return receipt
 
 
 def take_task(agent, msg_id, *, doing=None, until_done=None, name=None):
