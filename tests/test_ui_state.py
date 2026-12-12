@@ -176,6 +176,20 @@ class UIStateTests(unittest.TestCase):
         with ui_state.DraftSession() as recovered:self.assertIsNone(recovered.restored)
         self.assertEqual(len(store.read_messages()),1)
 
+    def test_a_failing_committed_callback_is_not_a_failed_send(self):
+        calls = []
+
+        def broken(message):
+            calls.append(message['id'])
+            raise OSError(9, 'Bad file descriptor')
+        with ui_state.DraftSession() as draft:
+            draft.save('durable anyway',3)
+            message=draft.send('durable anyway','durable anyway',3,committed=broken)
+            self.assertEqual((message['id'],calls),(1,[1]))
+            self.assertFalse(draft.path.exists())                       # the intent is cleared, not left pending
+        with ui_state.DraftSession() as recovered:self.assertIsNone(recovered.restored)
+        self.assertEqual([m['text'] for m in store.read_messages()],['durable anyway'])
+
     def test_uncommitted_pending_send_restores_and_retries_same_token(self):
         with ui_state.DraftSession() as draft:
             with mock.patch.object(store,'append_message',side_effect=OSError('before append')):

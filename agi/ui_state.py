@@ -326,7 +326,8 @@ class DraftSession:
 
     def send(self, text, draft, cursor, chips=None, chip_count=0, *, attachments=None, committed=None):
         """Journal the intent before append; a committed retry never becomes a second message. `committed`, if
-        given, is called with the record as soon as it is durable, before the cleared draft is saved."""
+        given, is called with the record as soon as it is durable, before the cleared draft is saved; an error
+        in it is dropped, never a failed send."""
         payload = _payload(draft, cursor, chips, chip_count, attachments=attachments)
         images = payload.get('attachments', [])
         if not isinstance(text, str) or (not text.strip() and not images):
@@ -347,7 +348,10 @@ class DraftSession:
             self._pending, self._last_payload, self.restored = pending, payload, None
             message = store.append_message(store.USER, text, request_id=pending['request_id'], attachments=images)
             if committed is not None:
-                committed(message)
+                try:
+                    committed(message)
+                except Exception:           # noqa: BLE001 - only a hint to draw sooner: the send's own result
+                    pass                    # still reaches the caller, and the intent is cleared below
             try:
                 self.save('', 0)
             except OSError:

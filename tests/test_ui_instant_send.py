@@ -52,6 +52,12 @@ def _cleared(self, draft, *args, **kwargs):
         time.sleep(0.02)
     return _save(self, draft, *args, **kwargs)
 ui_state.DraftSession.save = _cleared
+
+if os.environ.get("AGI_TEST_POST_FAILS"):                      # the early hand-over to the screen breaks
+    from agi.ui import screen as _screen
+    def _broken(self, kind, result):
+        raise OSError(9, "Bad file descriptor")
+    _screen.Writer.post = _broken
 """
 
 SEEDED = 5          # messages already in the chat, ids 1..5
@@ -119,6 +125,21 @@ class InstantSendTests(ScreenCase):
         screen.pump(0.5)
         self.assertEqual(self.rows(screen, "early row"), 1, screen.term.text())
         self.assertNotIn("early row", "\n".join(screen.term.text().splitlines()[-4:]))   # the box emptied
+
+    def test_a_failing_early_hand_over_is_not_a_failed_send_and_the_row_shows_once(self):
+        screen = self.open(AGI_TEST_POST_FAILS="1")
+        self.loaded(screen)
+        screen.type("fallback row\r", 0)
+        self.assertTrue(screen.until(lambda: self.rows(screen, "fallback row") == 1, 8), screen.term.text())
+        self.assertTrue(screen.until(lambda: "sending…" not in screen.term.text(), 6))
+        screen.pump(1.5)
+        text = screen.term.text()
+        self.assertNotIn("Not sent", text)
+        self.assertEqual(self.rows(screen, "fallback row"), 1, text)    # the final result drew it, once
+        self.assertNotIn("fallback row", "\n".join(text.splitlines()[-4:]))   # and the box emptied
+        self.assertEqual([m["text"] for m in screen.messages()].count("fallback row"), 1)
+        drafts = Path(self.data, "ui", "drafts")
+        self.assertEqual(list(drafts.glob("*.json")), [])                # no saved draft or pending intent left
 
     def test_a_message_landing_before_the_receipt_keeps_id_order_with_no_gap(self):
         screen = self.open()
