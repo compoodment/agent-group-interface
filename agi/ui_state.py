@@ -15,6 +15,12 @@ UNSENT_SUFFIX = '.unsent.json'
 SESSION_ID = re.compile(r'[0-9a-f]{32}')
 
 
+def _path(name):
+    """A file in ui/ for reading: never creates the folder. On a fresh data folder _directory() syncs the data folder,
+    which ran on the main thread before the first frame (T23236.1, Codex #23914); only writes call it."""
+    return store.DATA_DIR / 'ui' / name
+
+
 def _directory():
     store._prepare()
     root = store.DATA_DIR / 'ui'
@@ -32,7 +38,7 @@ COLOUR = re.compile(r"(?:[a-z]{3,16}|#[0-9a-f]{6})")     # the user's own colour
 
 def _saved_settings():
     try:
-        data = json.loads((_directory() / "settings.json").read_text())
+        data = json.loads(_path("settings.json").read_text())
     except FileNotFoundError:
         return {}
     if (not isinstance(data, dict) or data.get("version") != VERSION
@@ -111,7 +117,7 @@ def set_user_setting(name, enabled):
 
 
 def get_read_marker():
-    path = _directory() / 'read.json'
+    path = _path('read.json')
     try:
         value = json.loads(path.read_text())
         if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] != VERSION:
@@ -159,7 +165,7 @@ class ReadingPosition:
     """Save the view from this window only if its opening revision is still current."""
 
     def __init__(self):
-        self.path = _directory() / 'position.json'
+        self.path = _path('position.json')
         self._record = _read_position(self.path)
 
     @property
@@ -171,7 +177,7 @@ class ReadingPosition:
             raise ValueError('Reading position requires a positive message id')
         if message_id == self.anchor:
             return
-        store._prepare()
+        _directory()                        # the first save makes ui/, before its lock file goes in it
         with store._file_lock(self.path.with_suffix('.lock')):
             if _read_position(self.path) != self._record:
                 return

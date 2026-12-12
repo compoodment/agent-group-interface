@@ -4,6 +4,7 @@
 
 ### Added
 
+- Say "Indexing the chat…" while a large chat is indexed for the first time.
 - Withdraw a question or link an answer from elsewhere without losing earlier choices.
 - Give separate Claude Code or Codex conversations their own names, inboxes and delivery settings.
 - Ask which participant a conversation is bound to with `agi participant resolve`, for hooks that run in every conversation.
@@ -63,6 +64,7 @@
 ### Fixed
 
 - Keep /who open while ↑ and ↓ move through it when someone is away.
+- Start faster on a new data folder: reading your settings no longer creates and syncs their folder.
 - Between turns, the activity row and `/who` both show Gemini and OpenCode as idle.
 - Tasks in the sidebar use their owner’s colour. A separate warning marks claims held for over a day.
 - If a reply gives conflicting answers to the same question, the earlier choice stands.

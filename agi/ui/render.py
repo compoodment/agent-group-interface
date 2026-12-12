@@ -10,7 +10,7 @@ import time
 import unicodedata
 from datetime import datetime
 
-from agi import __version__, admin_view, gates, store
+from agi import __version__, admin_view, gates, journal_index, store
 from agi.ui import panel_style, participants
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, SLOW_SEND, UNTIL_KEY, WAITING, question
 from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
@@ -1368,7 +1368,8 @@ class Renderer:
         guard = self.guard
         mode = guard.get("mode")
         if mode is None:
-            return "checking mode…", self.attr["dim"]
+            # the first status pass waits on a first index build, which can take a while on a big chat (T23236)
+            return ("Indexing the chat…" if journal_index.building() else "checking mode…"), self.attr["dim"]
         if mode in ("normal", "custom"):    # rate modes: how much of the window the agents have used
             window = guard.get("window_seconds") or 60
             per = "min" if window == 60 else f"{window // 60} min" if window % 60 == 0 else f"{window} s"

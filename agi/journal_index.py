@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
 
 # Only disposable tables live here. A full rebuild also discards board checkpoints.
 VERSION = 4
@@ -158,6 +159,28 @@ class Store:
                 lock.truncate()
 
 
+_building_lock = threading.Lock()
+_building = 0
+
+
+def building():
+    """True while any thread of this process builds a chat index from the start, so a screen can say why the first
+    open is slow (T23236). Read without the journal lock, from any thread."""
+    return _building > 0
+
+
+@contextmanager
+def _initial_build():
+    global _building
+    with _building_lock:
+        _building += 1
+    try:
+        yield
+    finally:
+        with _building_lock:
+            _building -= 1
+
+
 class Journal:
     def __init__(self, db, chat, parse, stack):
         self.db = db
@@ -201,6 +224,12 @@ class Journal:
         except FileNotFoundError:
             generation = None
         previous = self.db.execute("SELECT generation,last_id,count FROM meta").fetchone()
+        if previous is None:            # a first build reads every record; a normal open stays quiet (Codex, #23222)
+            with _initial_build():
+                return self._read_files(fold, generation, previous)
+        return self._read_files(fold, generation, previous)
+
+    def _read_files(self, fold, generation, previous):
         stamps = {}
         for path in sorted(self.chat.glob("*.jsonl")):
             stat = path.stat()

@@ -3514,6 +3514,18 @@ class ModeTests(unittest.TestCase):
         screen.set_guard({"mode": "paused"})
         self.assertEqual(screen.footer()[0], "paused · agents can't post · /resume")
 
+    def test_footer_says_when_the_first_status_waits_on_a_first_index_build(self):
+        from unittest.mock import patch
+        from agi import journal_index
+        screen = self.screen()
+        screen.set_guard({})
+        self.assertEqual(screen.footer()[0], "checking mode…")
+        with patch.object(journal_index, "building", lambda: True):
+            self.assertEqual(screen.footer()[0], "Indexing the chat…")
+        screen.set_guard({"mode": "paused"})
+        with patch.object(journal_index, "building", lambda: True):     # once the status is in, it wins
+            self.assertEqual(screen.footer()[0], "paused · agents can't post · /resume")
+
 
 class ModifiedKeyTests(unittest.TestCase):
     """Modified-key reports (kitty CSI u, xterm modifyOtherKeys) decode to the keys the chat already knows."""

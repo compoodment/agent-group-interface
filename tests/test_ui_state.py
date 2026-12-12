@@ -27,6 +27,27 @@ class UIStateTests(unittest.TestCase):
         self.environment.stop()
         self.folder.cleanup()
 
+    def test_reading_the_user_colour_never_creates_or_syncs_the_settings_folder(self):
+        # T23236.1: the first frame waited on a data-folder sync this read made on a fresh folder
+        with mock.patch.object(store, "_sync_directory", side_effect=AssertionError("synced on a read")):
+            self.assertIsNone(ui_state.user_colour())
+        self.assertFalse((store.DATA_DIR / "ui").exists())
+        ui_state.set_user_colour("cyan")
+        self.assertEqual(ui_state.user_colour(), "cyan")
+
+    def test_the_first_frame_s_other_reads_never_create_the_settings_folder_and_first_saves_do(self):
+        # Codex, #23914: the read marker and the reading position also created ui/ and synced on startup
+        message = store.append_message(store.USER, "hello")
+        with mock.patch.object(store, "_sync_directory", side_effect=AssertionError("synced on a read")):
+            self.assertEqual(ui_state.get_read_marker(), 0)
+            position = ui_state.ReadingPosition()
+            self.assertIsNone(position.anchor)
+        self.assertFalse((store.DATA_DIR / "ui").exists())
+        position.save(message["id"])
+        self.assertEqual(ui_state.ReadingPosition().anchor, message["id"])
+        self.assertEqual(ui_state.mark_read(message["id"]), message["id"])
+        self.assertEqual(ui_state.get_read_marker(), message["id"])
+
     def test_settings_save_together_only_when_unchanged_since_read(self):
         # T6712 (Codex, #10983): a staged edit must not overwrite a change made elsewhere meanwhile
         from agi import ui_state
@@ -252,6 +273,7 @@ class UIStateTests(unittest.TestCase):
 
     def test_invalid_position_is_ignored_and_failed_save_keeps_the_previous_one(self):
         position = ui_state.ReadingPosition()
+        ui_state._directory()                   # a read no longer makes ui/ (T23236.1); this test writes into it
         position.path.write_bytes(b'invalid position')
         self.assertIsNone(ui_state.ReadingPosition().anchor)
         self.assertEqual(position.path.read_bytes(), b'invalid position')

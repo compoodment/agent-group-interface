@@ -27,6 +27,28 @@ class IndexedJournalTests(unittest.TestCase):
         self.enterContext(patch.object(store, "_INDEX_BYTES", 0))
         self.index = Store(directory)
 
+    def test_only_a_first_build_reports_that_it_is_indexing(self):
+        # T23236: the screen says "Indexing the chat…" only while an index is built from the start
+        with patch.object(store, "_INDEX_BYTES", 1 << 20):
+            for number in range(3):
+                store.append_message("user", f"Message {number}")
+        seen = []
+        real = store._fold_summary
+
+        def watching(*args):
+            seen.append(journal_index.building())
+            return real(*args)
+        with patch.object(store, "_fold_summary", watching):
+            with self.index.read():
+                pass
+            first, seen[:] = list(seen), []
+            store.append_message("user", "One more")
+            with self.index.read():
+                pass
+        self.assertTrue(first and all(first))
+        self.assertFalse(any(seen))
+        self.assertFalse(journal_index.building())
+
     def test_another_board_format_cannot_evict_the_current_checkpoint(self):
         with patch.object(store, "_INDEX_BYTES", 1 << 20):
             store.append_message("user", "First")

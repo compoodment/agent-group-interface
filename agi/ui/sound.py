@@ -28,7 +28,7 @@ def mode():
     """"away" (the default: only while no screen of this chat is focused), "always" or "off". An unreadable setting
     counts as the default, so a mention is never silently lost."""
     try:
-        value = json.loads(_path().read_text())
+        value = json.loads(ui_state._path("sound.json").read_text())    # a read never makes ui/ (T23236.1)
         if isinstance(value, dict) and value.get("version") == VERSION and value.get("mode") in MODES:
             return value["mode"]
     except (OSError, ValueError):
