@@ -2567,7 +2567,7 @@ class Composer:
             rows.append((line, "dim"))
         self.notes = [(text, kind, UNTIL_KEY) for text, kind in rows]
 
-    def setup_background(self, work, show):
+    def setup_background(self, work, show, *, applied=False):
         """A late setup result must not replace a new command, draft or confirmation."""
         before = self.notes
 
@@ -2575,7 +2575,12 @@ class Composer:
             if self.notes != before or self.confirming:
                 return
             if self.draft or self.images:
-                self.notes = []             # retire the progress line, keep the new draft
+                if applied:
+                    # Only save the result display, never discovery or an action that can write again.
+                    self.setup_result = lambda: show(value)
+                    self.note("Setup result ready · /add to review", sticky=True)
+                else:
+                    self.notes = []
                 return
             show(value)
 
@@ -2614,7 +2619,7 @@ class Composer:
                     return "changed"
                 return connect.connect_default(client, out=lines.append)
             self.note(f"Connecting {client}…", sticky=True)
-            self.setup_background(write, lambda code: self.connected(client, code, lines))
+            self.setup_background(write, lambda code: self.connected(client, code, lines), applied=True)
         self.note(f"Checking {client}…", sticky=True)
         self.setup_background(check, checked)
 

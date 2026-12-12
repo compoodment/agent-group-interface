@@ -13,6 +13,10 @@ class Parser(argparse.ArgumentParser):
 
 def open_add(screen, argument="", *, quiet=False):
     """Ignore a late discovery result if the person moved on to another command or started typing."""
+    if not quiet and not argument and getattr(screen, "setup_result", None):
+        result, screen.setup_result = screen.setup_result, None
+        result()
+        return
     if not quiet:
         screen.note("Finding agent clients…", sticky=True)
 
@@ -73,7 +77,7 @@ def confirm(screen, plan):
 
     def save():
         screen.note("Saving settings and checking AGI tools…", sticky=True)
-        screen.setup_background(lambda: onboarding.apply(plan), finished)
+        screen.setup_background(lambda: onboarding.apply(plan), finished, applied=True)
 
     screen.panel_state, screen.pick = None, None
     screen.ask(plan.describe() + "\nSigned in and ready to apply?", save, action="Apply", danger=True)

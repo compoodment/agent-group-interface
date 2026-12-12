@@ -2580,6 +2580,25 @@ class SetupTests(unittest.TestCase):
             UpdateAndBackupTests.settle(self, screen)
             self.assertEqual(screen.panel_state.kind, "another")
 
+    def test_a_failed_apply_while_typing_keeps_the_result_without_repeating_the_write(self):
+        from agi import connect
+        from unittest.mock import patch
+        screen = self.screen()
+        with patch.object(connect, "state", return_value=("other", "/another")), \
+                patch.object(connect, "connect_default", side_effect=ValueError("Write failed")) as write:
+            screen.submit("/connect codex")
+            UpdateAndBackupTests.settle(self, screen)
+            screen.answer(True)
+            screen.draft = "keep this"
+            UpdateAndBackupTests.settle(self, screen)
+            self.assertEqual(screen.draft, "keep this")
+            self.assertIn("/add", screen.notes[0][0])
+            screen.draft = ""
+            screen.submit("/add")
+            self.assertIn("Write failed", screen.notes[-1][0])
+            self.assertIsNone(screen.setup_result)
+            write.assert_called_once()
+
     def test_invalid_add_and_late_connect_results(self):
         from unittest.mock import patch
         from agi import connect
