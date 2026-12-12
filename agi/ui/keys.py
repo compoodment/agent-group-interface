@@ -15,6 +15,7 @@ ENABLE = "\x1b[>1u\x1b[>4;1m"          # push kitty's disambiguate flag; xterm m
 DISABLE = "\x1b[<u\x1b[>4m"            # pop it; modifyOtherKeys back to the terminal's default
 KITTY = re.compile(r"\[(\d+)(?::[\d:]*)?(?:;(\d+)(?::\d+)?)?(?:;[\d:]*)?u")
 XTERM = re.compile(r"\[27;(\d+);(\d+)~")
+DELETE_WORD = "delete-word"             # Ctrl/Alt+Delete, as the composer handles it
 CURSOR = re.compile(r"[\[O](?:1;(\d+)(?::\d+)?)?([ABCDHF])")   # CSI A, CSI 1;5D (Ctrl+Left), SS3 A
 NUMBERED = re.compile(r"\[(\d+)(?:;(\d+)(?::\d+)?)?~")          # CSI 3~ (Delete), CSI 3;5~
 SHIFT, ALT, CTRL = 1, 2, 4
@@ -41,6 +42,8 @@ def decode(sequence):
         return ("key", LETTERS[letter])
     if numbered:
         key = NUMBERS.get(int(numbered.group(1)))
+        if key == curses.KEY_DC and (int(numbered.group(2) or 1) - 1) & (ALT | CTRL):
+            return ("key", DELETE_WORD)         # Ctrl/Alt+Delete: the next word (T22907; read by OpenCode, #23936)
         return None if key is None else ("key", key)
     kitty, xterm = KITTY.fullmatch(sequence), XTERM.fullmatch(sequence)
     if kitty:
@@ -59,6 +62,8 @@ def decode(sequence):
         return ("key", "\t")
     if code in (8, 127):
         return ("alt", "\x7f") if modifiers & (ALT | CTRL) else ("key", "\x7f")
+    if code == 3 and modifiers & (ALT | CTRL):       # kitty's Ctrl+Delete ([3;5u) went nowhere
+        return ("key", DELETE_WORD)
     if modifiers & CTRL and 64 <= (code & ~32) <= 95:
         return ("key", chr(code & 31))  # Ctrl+C is ^C again, Ctrl+J a new line, as without the mode
     if modifiers & ALT and 32 < code < 127:

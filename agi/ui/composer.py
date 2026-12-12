@@ -730,6 +730,13 @@ class Composer:
         self.word_left()
         self.cut(self.cursor, end)
 
+    def delete_word_forward(self):
+        """Ctrl/Alt+Delete: up to the end of the next word, the mirror of Alt+Backspace (T22907)."""
+        start = self.cursor
+        self.word_right()
+        end, self.cursor = self.cursor, start
+        self.cut(start, end)
+
     def menu(self):
         """Find command names, related actions, or choices for a command's argument."""
         if (self.menu_closed or not self.draft.startswith("/") or self.draft.startswith("//")
@@ -1810,7 +1817,8 @@ class Composer:
                 self.recall(HISTORY_KEYS[name])
                 return True
             word = {b"kLFT3": self.word_left, b"kLFT5": self.word_left, b"kRIT3": self.word_right,
-                    b"kRIT5": self.word_right}.get(name)
+                    b"kRIT5": self.word_right, b"kDC3": self.delete_word_forward,
+                    b"kDC5": self.delete_word_forward}.get(name)    # Alt/Ctrl+Delete, as curses decodes them
             if word:                        # Alt/Ctrl+Left/Right, as curses decodes them: a word at a time
                 self.interacted = True
                 word()
@@ -1916,6 +1924,8 @@ class Composer:
                 self.images = list(self.images[:-1])
         elif key == "\x16":                # Ctrl+V: the clipboard's text or image (the terminal's own paste
             self.paste_clipboard()         # key sends text as a bracketed paste)
+        elif key == modified.DELETE_WORD:
+            self.delete_word_forward()
         elif key == curses.KEY_DC or key == "\x04":
             if self.cursor < len(self.draft):
                 self.cut(self.cursor, self._step(self.cursor, True))

@@ -1564,6 +1564,19 @@ class JoinLeaveTests(unittest.TestCase):
         screen.history_pos = None                                   # typed fresh, the menu opens as before
         self.assertTrue(screen.menu())
 
+    def test_ctrl_delete_removes_the_next_word_and_plain_delete_one_character(self):
+        import curses
+        from agi.ui.keys import DELETE_WORD
+        screen = self.screen()
+        screen.draft, screen.cursor = "foo bar baz", 4
+        screen.key(DELETE_WORD)
+        self.assertEqual((screen.draft, screen.cursor), ("foo  baz", 4))
+        screen.key(DELETE_WORD)                                   # spaces first, then the word after them
+        self.assertEqual((screen.draft, screen.cursor), ("foo ", 4))
+        screen.draft, screen.cursor = "foo bar", 4
+        screen.key(curses.KEY_DC)
+        self.assertEqual(screen.draft, "foo ar")
+
     def test_secret_goes_to_the_keyring_never_to_the_draft_history_or_screen(self):
         # the user's 27c (#10606), T6551: a password typed into AGI goes straight to the keyring
         from unittest import mock
@@ -3609,6 +3622,18 @@ class ColourProbeTests(unittest.TestCase):
         self.assertEqual(self.probe(b"", b"\x1b]11;rgb:0000/0000/0000\x1b\\"), ("dark", ""))
 
 
+class CtrlDeleteTests(unittest.TestCase):
+    """Ctrl+Delete removes the next word, never only a character (T22907; OpenCode's reading, #23936)."""
+
+    def test_every_form_terminals_send_decodes_to_a_word_delete(self):
+        sys.path.insert(0, str(ROOT))
+        import curses
+        from agi.ui.keys import DELETE_WORD, decode
+        for sequence in ("[3;5~", "[3;3~", "[3;5u", "[27;5;3~"):
+            self.assertEqual(decode(sequence), ("key", DELETE_WORD), sequence)
+        self.assertEqual(decode("[3~"), ("key", curses.KEY_DC))           # plain Delete is still one character
+
+
 class ModifiedKeyTests(unittest.TestCase):
     """Modified-key reports (kitty CSI u, xterm modifyOtherKeys) decode to the keys the chat already knows."""
 
@@ -3628,7 +3653,7 @@ class ModifiedKeyTests(unittest.TestCase):
             "[A": ("key", curses.KEY_UP), "[B": ("key", curses.KEY_DOWN), "OC": ("key", curses.KEY_RIGHT),
             "[D": ("key", curses.KEY_LEFT), "[H": ("key", curses.KEY_HOME), "OF": ("key", curses.KEY_END),
             "[1~": ("key", curses.KEY_HOME), "[4~": ("key", curses.KEY_END), "[3~": ("key", curses.KEY_DC),
-            "[3;5~": ("key", curses.KEY_DC), "[5~": ("key", curses.KEY_PPAGE), "[6~": ("key", curses.KEY_NPAGE),
+            "[3;5~": ("key", "delete-word"), "[5~": ("key", curses.KEY_PPAGE), "[6~": ("key", curses.KEY_NPAGE),
             "[1;5D": ("alt", "b"), "[1;3C": ("alt", "f"),
             "[1;2A": ("key", curses.KEY_SR), "[1;2B": ("key", curses.KEY_SF),     # Shift, Alt, Ctrl + Up/Down walk
             "[1;3A": ("key", curses.KEY_SR), "[1;3B": ("key", curses.KEY_SF),     # the history (xterm and kitty)
