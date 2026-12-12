@@ -208,7 +208,11 @@ def duration(seconds):
         return f"{seconds}s"
     if seconds < 3600:
         return f"{seconds // 60}m"
-    return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"
+    if seconds < 30 * 86400:                # "8186h 30m ago" in /who read as a number, not a time (T22721 pass)
+        return f"{seconds // 86400}d {seconds % 86400 // 3600}h"
+    return f"{seconds // 86400}d"
 
 
 def parse_duration(text):

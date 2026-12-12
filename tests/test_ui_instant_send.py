@@ -342,7 +342,7 @@ class SendWhileTheDriveStallsTests(ScreenCase):
         screen.pump(1.0)
         self.assertEqual(self.above(screen).count("stalled words"), 1, screen.term.text())   # one real row
         self.assertIn("❯ next", self.box(screen))                    # the text typed meanwhile is still there
-        self.assertEqual(self.unsent_files(), [])
+        self.assertTrue(screen.until(lambda: self.unsent_files() == [], 5), self.unsent_files())   # written or removed on the writer thread
 
     def test_enter_while_one_is_saving_keeps_the_second_draft_and_says_so(self):
         screen = self.open()
@@ -444,14 +444,14 @@ class SendWhileTheDriveStallsTests(ScreenCase):
         screen.type("never landed\r", 0)
         self.assertTrue(screen.until(lambda: "sending…" in self.above(screen), 5))
         screen.pump(0.5)
-        self.assertEqual(len(self.unsent_files()), 1)
+        self.assertTrue(screen.until(lambda: len(self.unsent_files()) == 1, 5), self.unsent_files())   # written or removed on the writer thread
         os.kill(screen.pid, signal.SIGKILL)
         os.waitpid(screen.pid, 0)
         self.release_store()
         again = self.reopen()
         self.assertTrue(again.until(lambda: "Restored your unsent draft" in again.term.text(), 20), again.term.text())
         self.assertIn("❯ never landed", self.box(again))
-        self.assertEqual(self.unsent_files(), [])
+        self.assertTrue(again.until(lambda: self.unsent_files() == [], 5), self.unsent_files())   # written or removed on the writer thread
         again.type("\r", 0)
         self.assertTrue(again.until(lambda: self.texts(again) == ["never landed"], 20))
         again.pump(1.0)
@@ -472,7 +472,7 @@ class SendWhileTheDriveStallsTests(ScreenCase):
         again = self.reopen()
         self.assertTrue(again.until(lambda: "Restored your unsent draft" in again.term.text(), 20), again.term.text())
         self.assertIn("❯ new draft", self.box(again))
-        self.assertEqual(self.unsent_files(), [])
+        self.assertTrue(again.until(lambda: self.unsent_files() == [], 5), self.unsent_files())   # written or removed on the writer thread
 
     def test_ctrl_c_again_leaves_at_once_and_prints_the_message_and_the_new_draft(self):
         screen = self.open()

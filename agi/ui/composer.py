@@ -2794,7 +2794,7 @@ class Composer:
             return [("Checking to-dos…", "dim", None)]
         questions = [self.question_item(question) for question in self.open_questions()]
         if not self.todo_list and not questions:
-            return [("Nothing promised for later: agents record it with agi todo before saying later", "dim", None)]
+            return [("Nothing promised for later yet", "dim", None)]     # the how-to was for agents, and was cut
         wanted = (getattr(self, "todo_filter", None) or "").casefold()
         shown = [todo for todo in self.todo_list + questions
                  if wanted in f"{todo.get('name') or ''} {todo['title']}".casefold()]
@@ -3222,7 +3222,7 @@ class Composer:
                 rows += [(f"{label} · {len(group)}" if label != "Done lately" else label, "heading")]
                 rows += [("  " + text, "dim") for _, text in group]
                 self.task_row_ids += [None] + [number for number, _ in group]
-        return rows or [("No requests taken yet: agents take one with agi take", "dim")]
+        return rows or [("No requests taken yet", "dim")]
 
     @staticmethod
     def _since(ts):

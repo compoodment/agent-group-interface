@@ -2950,7 +2950,7 @@ class TaskTests(unittest.TestCase):
         screen = self.screen()
         self.assertEqual(screen.task_rows(), [("Checking tasks…", "dim")])     # before the first status pass
         screen.task_list = []
-        self.assertIn("agi take", screen.task_rows()[0][0])
+        self.assertEqual(screen.task_rows()[0][0], "No requests taken yet")   # the agents' how-to went (T22721)
         screen.task_list = [
             {"id": 9, "text": "and the docs", "state": "claimed", "owner": "claude", "result": None, "event_ts": ago(2)},
             {"id": 7, "text": "fix the water", "state": "done", "owner": "codex", "result": "in f4974b8",
@@ -2971,7 +2971,7 @@ class TaskTests(unittest.TestCase):
         screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4}
         self.assertEqual(screen.todo_rows(), [("Checking to-dos…", "dim")])
         screen.todo_list = []
-        self.assertIn("agi todo", screen.todo_rows()[0][0])
+        self.assertEqual(screen.todo_rows()[0][0], "Nothing promised for later yet")   # short enough to read (T22721)
         from datetime import datetime
         now = time.time()
         iso = lambda ago: datetime.fromtimestamp(now - ago).astimezone().isoformat()   # as the store keeps them
@@ -4035,6 +4035,15 @@ class PanelKeyWordTests(unittest.TestCase):
         title, _, keys, _ = panel_style.shape([("── Feedback description · Esc closes ", "rule")])
         self.assertIn("Feedback description", title)
         self.assertEqual(keys, "Esc closes")
+
+
+class DurationTests(unittest.TestCase):
+    def test_long_gaps_read_in_days(self):
+        # the T22721 pass: /who said "spoke 8186h 30m ago"
+        sys.path.insert(0, str(ROOT))
+        from agi.ui.text import duration
+        self.assertEqual([duration(s) for s in (5, 125, 7380, 90000, 29 * 86400 + 3600, 400 * 86400)],
+                         ["5s", "2m", "2h 03m", "1d 1h", "29d 1h", "400d"])
 
 
 class CtrlDeleteTests(unittest.TestCase):

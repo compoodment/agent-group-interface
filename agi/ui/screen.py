@@ -1077,7 +1077,7 @@ class Screen(Renderer, Composer):
             self.note(f"Decisions unavailable: {error}", "error")
             return
         if not records:
-            self.note("No marked questions yet: an agent marks one with its choices (1a, 1b, …).")
+            self.note("No marked questions yet")
             return
         rows, opens = [], {}                # ↑↓ choose a question, Enter goes to it (T6712)
         for record in sorted(records, key=lambda record: -record["question_id"]):
