@@ -1,4 +1,4 @@
-"""Explicit one-shot delivery tests for the selected participant session."""
+"""Explicit one-shot delivery tests for the selected agent session."""
 
 import json
 import time
@@ -13,7 +13,7 @@ TIMEOUT = 60
 def _path(agent="claude"):
     store._agent(agent)
     if store.agent_profiles()[agent]["provider"] != "claude":
-        raise ValueError("A Claude delivery test needs a Claude participant.")
+        raise ValueError("A Claude delivery test needs a Claude agent.")
     suffix = "" if agent == "claude" else f"-{agent}"
     return store.DATA_DIR / f".claude-delivery-test{suffix}.json"
 
@@ -57,11 +57,11 @@ def _provider(agent):
 def status(agent="claude"):
     provider = _provider(agent)
     if provider == "ssh":                   # another computer: confirmed by its own ack (T23531.8)
-        from agi import ssh_participants
-        return ssh_participants.test_status(agent)
+        from agi import ssh_agents
+        return ssh_agents.test_status(agent)
     if provider == "on-demand":
-        from agi.on_demand import Participant
-        return Participant(agent).delivery_status()
+        from agi.on_demand import Agent
+        return Agent(agent).delivery_status()
     if provider == "codex":
         from agi.bridge import Watcher
         return Watcher(agent).status()
@@ -77,17 +77,17 @@ def request(agent="claude", *, expected=None):
     """Queue a ping only when a person asks to test the selected live session."""
     provider = _provider(agent)
     if provider == "ssh":
-        from agi import ssh_participants
-        return ssh_participants.request_test(agent)
+        from agi import ssh_agents
+        return ssh_agents.request_test(agent)
     if provider == "on-demand":
-        from agi.on_demand import Participant
-        return Participant(agent).request_test(expected)
+        from agi.on_demand import Agent
+        return Agent(agent).request_test(expected)
     if provider == "codex":
         from agi.bridge import Watcher
         return Watcher(agent).probe(expected=expected)
     with store._locked(exclusive=True):
         if store.agent_profiles()[agent]["provider"] != "claude":
-            raise ValueError("A Claude delivery test needs a Claude participant.")
+            raise ValueError("A Claude delivery test needs a Claude agent.")
         current = membership.status(agent)
         if expected is not None and current["revision"] != expected:
             raise ValueError("The selected session changed. Check /who again.")
@@ -140,7 +140,7 @@ def confirm(session, probe_id, agent="claude"):
         now = time.time()
         current = _state(record, now, agent)
         if current["state"] not in ("sent", "confirmed") or (record["session"], record["id"]) != (session, probe_id):
-            raise ValueError("There is no matching delivery test for this Claude participant session.")
+            raise ValueError("There is no matching delivery test for this Claude agent session.")
         if record["confirmed_at"] is None:
             record["confirmed_at"] = now
             store._atomic_json(_path(agent), record)

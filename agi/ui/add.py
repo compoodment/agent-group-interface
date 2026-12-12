@@ -1,9 +1,9 @@
-"""Non-blocking participant selection and confirmation in the chat."""
+"""Non-blocking agent selection and confirmation in the chat."""
 import argparse
 import shlex
 import textwrap
 
-from agi import onboarding, ssh_participants, store
+from agi import onboarding, ssh_agents, store
 from agi.ui.text import problem
 
 
@@ -123,7 +123,7 @@ def confirm(screen, plan):
 
 def open_models(screen, agent, *, apply=None):
     """Ask the selected saved ACP session what it offers, without sending a prompt."""
-    from agi.on_demand import Participant
+    from agi.on_demand import Agent
     screen.panel_state, screen.pick = None, None
     screen.note("Reading available models…", sticky=True)
 
@@ -134,7 +134,7 @@ def open_models(screen, agent, *, apply=None):
             choose_model(screen, result, [])
 
     def read():
-        runner = Participant(agent)
+        runner = Agent(agent)
         return runner.models() if apply is None else runner.models(apply=apply)
 
     screen.setup_background(read, loaded, applied=True)
@@ -185,14 +185,14 @@ def open_ssh(screen, argument):
     parser = Parser(prog="/add ssh", add_help=False, allow_abbrev=False)
     parser.add_argument("name")
     parser.add_argument("--key", nargs="+", required=True)
-    parser.add_argument("--scope", choices=tuple(ssh_participants.SCOPES), default="relay")
+    parser.add_argument("--scope", choices=tuple(ssh_agents.SCOPES), default="relay")
     try:
         args = parser.parse_args(shlex.split(argument)[1:])
         key = " ".join(args.key)
         taken = screen.off_thread(_taken, args.name)
         if taken:                           # never a silent replacement (Codex, #24119, #24133)
             raise ValueError(taken)
-        shown = screen.off_thread(ssh_participants.preview, args.name, key, args.scope)
+        shown = screen.off_thread(ssh_agents.preview, args.name, key, args.scope)
     except (ValueError, OSError) as error:
         screen.setup_problem(f"{problem(error)}\nUse: /add ssh NAME --key ssh-ed25519 AAAA… (the other computer's .pub line)")
         return
@@ -218,7 +218,7 @@ def open_ssh(screen, argument):
 
     def save():
         screen.note("Registering…", until_key=True)
-        screen.setup_background(lambda: ssh_participants.register(args.name, key, scope=args.scope, new_only=True),
+        screen.setup_background(lambda: ssh_agents.register(args.name, key, scope=args.scope, new_only=True),
                                 finished, applied=True)
 
     screen.panel_state, screen.pick = None, None
@@ -228,14 +228,14 @@ def open_ssh(screen, argument):
 
 
 def _taken(name):
-    """Why /add can't use this name, or None. A name already in the room is refused, except an SSH participant
+    """Why /add can't use this name, or None. A name already in the room is refused, except an SSH agent
     whose key was removed (ssh-remove keeps its profile and history), which /add can give a new key (Codex, #24133)."""
     profile = store.agent_profiles().get(name)
     if profile is None:
         return None
     if profile["provider"] != "ssh":
         return f"{name} is already a {profile['provider']} agent. Choose a new name."
-    if name in ssh_participants._read():
-        return (f"{name} already has a key. To give it a new one, run agi participant ssh-remove {name}, "
+    if name in ssh_agents._read():
+        return (f"{name} already has a key. To give it a new one, run agi agent ssh-remove {name}, "
                 f"then /add ssh {name} again.")
     return None

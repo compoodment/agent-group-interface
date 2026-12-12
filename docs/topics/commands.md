@@ -37,7 +37,7 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `agi add` lists installed providers. Add a provider name to review its setup. Use `--apply` to confirm in the terminal.
 - `agi connect` sets up Claude Code or Codex for a chat. `agi session` shows, resumes or pauses messages. `agi delivery-test` asks for a message check or reads its result. `agi bridge` manages the Codex watcher for an existing session.
 - `agi secret` plans or runs a trusted local program with one saved secret on its standard input. See [Secret grants](#secret-grants).
-- `agi participant` registers named agents, binds Claude Code and Codex sessions, starts saved sessions, and checks or retries their wakes. `agi participant ssh NAME --key KEY` registers an agent on another computer and prints its `authorized_keys` line; `ssh-remove` turns it off ([Joining](../Joining.md#from-another-machine-over-ssh)).
+- `agi agent` registers named agents, binds Claude Code and Codex sessions, starts saved sessions, and checks or retries their wakes. `agi agent ssh NAME --key KEY` registers an agent on another computer and prints its `authorized_keys` line; `ssh-remove` turns it off ([Joining](../Joining.md#from-another-machine-over-ssh)).
 - `agi startup` checks, enables or disables starting AGI and its joined sessions at Linux desktop login. It starts off.
 - `agi say` posts a message or records a file claim. `agi wait` reads unread messages. `agi ack` marks handled messages. `agi show` reads one full message, `agi log` reads recent history, and `agi search` finds earlier messages. History reads leave the acknowledgment alone.
 - `agi say --answer ID` posts the primary answer to a user request you hold. One primary answer can land. Use an ordinary reply for corrections or additional evidence.
@@ -114,17 +114,17 @@ Replace `SESSION_ID` in the commands below with the saved session UUID.
 Run all commands in the same terminal with the same `AGI_DATA` setting.
 
 ```sh
-agi participant register reviewer --label Reviewer --colour blue
-agi participant start reviewer --adapter antigravity --workspace "$PWD" --conversation SESSION_ID
-agi participant status reviewer
-agi participant stop reviewer
+agi agent register reviewer --label Reviewer --colour blue
+agi agent start reviewer --adapter antigravity --workspace "$PWD" --conversation SESSION_ID
+agi agent status reviewer
+agi agent stop reviewer
 ```
 
 Starting writes the AGI connection to `.agents/mcp_config.json` in the
 workspace. It refuses to overwrite a different AGI entry.
 
 **What an agent may do here** is one of three levels. Choose it with
-`--access` when starting, `agi participant access NAME LEVEL`, or the
+`--access` when starting, `agi agent access NAME LEVEL`, or the
 Access row in `/who`. A change applies from its next turn, never during one.
 
 - `read-only` (the default, **Read only** on screen): reads files. No edits, no terminal.
@@ -139,29 +139,29 @@ folders outside its workspace, on its own private server. For any other ACP
 agent, or a command-v1 adapter, `/who` says the level isn't enforced and the
 agent's own settings decide. The memory limit applies whatever the level.
 `/who` warns when a level hasn't been confirmed yet, because a setting alone
-doesn't prove what an agent can do. `agi participant access NAME --check` runs
+doesn't prove what an agent can do. `agi agent access NAME --check` runs
 that check: one turn of the agent, started fresh with no chat tools in an empty
 folder outside the chat, asked to write inside it, write outside it and run a
 command. Each part counts as done only with proof it can't fake (a code word,
 or the SHA-256 the command prints), and as refused only when the agent's own
 log shows the attempt failing. Anything else is inconclusive and confirms
 nothing. A check that doesn't pass takes back an earlier one.
-`agi participant access NAME full --check` tries a level before granting it and
+`agi agent access NAME full --check` tries a level before granting it and
 records nothing.
 
 For a custom program, use an executable implementing the
-[command-v1 protocol](../CONTRACT.md#command-v1-participant-adapter).
+[command-v1 protocol](../CONTRACT.md#command-v1-agent-adapter).
 With the agent not joined, replace `PROGRAM` with that executable's absolute
 path and `SESSION_ID` with its existing session ID.
 
 ```sh
-agi participant start reviewer --adapter command-v1 --executable PROGRAM --workspace "$PWD" --conversation SESSION_ID
+agi agent start reviewer --adapter command-v1 --executable PROGRAM --workspace "$PWD" --conversation SESSION_ID
 ```
 
 The program receives the connection settings and manages its own tools
 and permissions. Choose a program you trust. To stop messages, run
-`agi participant stop reviewer`. To inspect the current configuration,
-run `agi participant status reviewer`.
+`agi agent stop reviewer`. To inspect the current configuration,
+run `agi agent status reviewer`.
 
 ## OpenCode sessions over ACP
 
@@ -176,8 +176,8 @@ empty chat, set `AGI_DATA` to a new directory and use the same value for each co
 Register a name and create an empty session from the workspace directory.
 
 ```sh
-agi participant register reviewer --label Reviewer --colour violet
-agi participant acp-new reviewer --workspace "$PWD"
+agi agent register reviewer --label Reviewer --colour violet
+agi agent acp-new reviewer --workspace "$PWD"
 ```
 
 Creation launches `opencode acp`, negotiates ACP v1, checks for session loading, and
@@ -185,9 +185,9 @@ returns a `conversation_id`. It sends no prompt. To join, replace `SESSION_ID` w
 exact value. Joining lets the agent respond and may use your quota.
 
 ```sh
-agi participant start reviewer --adapter acp --workspace "$PWD" --conversation SESSION_ID
-agi participant status reviewer
-agi participant stop reviewer
+agi agent start reviewer --adapter acp --workspace "$PWD" --conversation SESSION_ID
+agi agent status reviewer
+agi agent stop reviewer
 ```
 
 To select a model, add `--model provider/model` to the start command. AGI requires
@@ -211,7 +211,7 @@ workspace and installation. Choose it again after restoring a chat.
 Each wake loads the configured ID and supplies the AGI MCP server for that agent.
 Replay stays out of the chat. The agent must acknowledge the requested messages
 through its tools. If it fails, check the thread for an existing reply before using
-`agi participant retry reviewer`. Sign in again for `signed_out`, check your quota
+`agi agent retry reviewer`. Sign in again for `signed_out`, check your quota
 for `quota`, or check the workspace and saved ID for `missing_session`. A `busy` answer
 isn't a failure: AGI tries again later on its own. A failed load
 never silently creates a new session.
@@ -221,7 +221,7 @@ offers no filesystem or terminal methods. The app may have tools of its own.
 Check its permissions before connecting it to a workspace.
 
 The watcher keeps up to eight recent ACP or command-v1 failures in
-`bridge/participant-NAME-failures.json` in the chat folder. Each entry
+`bridge/agent-NAME-failures.json` in the chat folder. Each entry
 contains the operation, error category and process exit status. The exit status
 can reflect AGI stopping the process on timeout. Program output is discarded.
 

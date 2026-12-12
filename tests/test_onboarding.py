@@ -164,7 +164,7 @@ class OnboardingTests(unittest.TestCase):
             self.assertIn("name helper is saved", str(caught.exception))
             self.assertNotIn("private provider", str(caught.exception))
             self.assertEqual(create.call_count, int(session is None))
-            self.assertFalse(on_demand.Participant("helper").status()["enabled"])
+            self.assertFalse(on_demand.Agent("helper").status()["enabled"])
 
     def test_acp_setup_checks_the_saved_id_and_does_not_prompt_or_start(self):
         from agi import on_demand
@@ -174,20 +174,20 @@ class OnboardingTests(unittest.TestCase):
         plan = onboarding.preview("opencode", workspace=self.workspace, session="saved session")
         result = onboarding.apply(plan)
         self.assertIn(f"Settings saved for {plan.agent}. Connection check passed.", result.message)
-        state = on_demand.Participant("opencode").status()
+        state = on_demand.Agent("opencode").status()
         self.assertFalse(state["running"] or state["enabled"])
         self.assertEqual(state["conversation"], "saved session")
         self.assertEqual((self.workspace / "calls").read_text().splitlines(), ["initialize", "session/load"])
 
     def test_new_room_starts_empty_and_one_choice_adds_only_one_identity(self):
-        from agi.ui import participants
+        from agi.ui import agents
         self.assertEqual(store.agent_profiles(), {})
-        self.assertIn("/add", participants.placeholder())
+        self.assertIn("/add", agents.placeholder())
         self.assertFalse(store.DATA_DIR.exists())
         store.configure_agent("client_one", "Client One", "cyan", provider="codex")
         self.assertEqual(tuple(store.agent_profiles()), ("client_one",))
-        self.assertIn("Client One", participants.placeholder())
-        self.assertNotIn("Claude", participants.placeholder())
+        self.assertIn("Client One", agents.placeholder())
+        self.assertNotIn("Claude", agents.placeholder())
 
     def test_existing_or_pending_session_cannot_be_replaced_by_add(self):
         from agi import membership
@@ -229,11 +229,11 @@ class OnboardingTests(unittest.TestCase):
                                session="11111111-1111-4111-8111-111111111111")
 
     def test_native_defaults_require_explicit_registration_and_keep_their_order(self):
-        from agi import participant_registry
+        from agi import agent_registry
         store.configure_agent("reviewer", "Reviewer", "cyan")
         self.assertEqual(list(store.agent_profiles()), ["reviewer"])
         for name in ("codex", "claude"):
-            store.configure_agent(name, **participant_registry.NATIVE[name])
+            store.configure_agent(name, **agent_registry.NATIVE[name])
         self.assertEqual(list(store.agent_profiles()), ["claude", "codex", "reviewer"])
         with patch("agi.ui.main", return_value=1) as launch:
             store.AGENTS = ()
@@ -255,10 +255,10 @@ class OnboardingTests(unittest.TestCase):
             self.assertEqual(store.agent_profiles(), {})
 
     def test_setup_refuses_an_alias_if_the_default_has_no_binding(self):
-        from agi import participant_registry
+        from agi import agent_registry
         for key in ("claude", "codex"):
             self.executable(self.bin / key)
-            store.configure_agent(key, **participant_registry.NATIVE[key])
+            store.configure_agent(key, **agent_registry.NATIVE[key])
             with self.assertRaisesRegex(ValueError, f"bind {key}"):
                 onboarding.preview(key, workspace=self.workspace, agent="reviewer",
                                    session="11111111-1111-4111-8111-111111111111")
@@ -307,11 +307,11 @@ class OnboardingTests(unittest.TestCase):
                          changes=dict(owner="reviewer", next_actor="reviewer"))
             todo.validate_event(event)
             (event if field == "actor" else event["changes"])[field] = "unknown"
-            with self.assertRaisesRegex(ValueError, "registered participant"):
+            with self.assertRaisesRegex(ValueError, "registered agent"):
                 todo.validate_event(event)
 
     def test_invalid_scope_never_runs_the_provider(self):
-        from agi.participant_command import provider_command
+        from agi.agent_command import provider_command
         for invalid in ("", "0", "800M", "12 34", "-1"):
             with self.subTest(invalid=invalid), patch.dict(os.environ, AGI_PROVIDER_MEMORY_MIB=invalid):
                 with self.assertRaisesRegex(ValueError, "positive"):
@@ -331,7 +331,7 @@ class OnboardingTests(unittest.TestCase):
         program.write_text(f"#!{sys.executable}\n" + FAKE)
         plan = onboarding.preview("opencode", workspace=self.workspace)
         onboarding.apply(plan)
-        self.assertEqual(on_demand.Participant(plan.agent).models().choices, ("one", "vendor/two"))
+        self.assertEqual(on_demand.Agent(plan.agent).models().choices, ("one", "vendor/two"))
         # the scope adds nothing; `opencode acp` refuses --standalone (Codex, #24145)
         self.assertEqual((self.workspace / "scopes").read_text().splitlines(), [f"{program} acp"] * 2)
 
@@ -346,23 +346,23 @@ class OnboardingTests(unittest.TestCase):
         self.assertIn(f"Settings saved for {plan.agent}. Connection check passed.", result.message)
         options = result.models
         self.assertEqual(options.choices, ("one", "vendor/two"))
-        participant = on_demand.Participant(plan.agent)
-        self.assertIsNone(participant.status()["model"])
+        runner = on_demand.Agent(plan.agent)
+        self.assertIsNone(runner.status()["model"])
         with self.assertRaisesRegex(ValueError, "offered"):
             options.choose("missing")
         options.choose("vendor/two")
-        self.assertEqual(participant.status()["model"], "vendor/two")
+        self.assertEqual(runner.status()["model"], "vendor/two")
         with self.assertRaisesRegex(ValueError, "changed"):
             options.choose("one")
-        current = participant.models()
+        current = runner.models()
         self.assertEqual(current.selected, "vendor/two")
-        participant._save(dict(participant._state(), status="working"))
+        runner._save(dict(runner._state(), status="working"))
         with self.assertRaisesRegex(ValueError, "turn"):
             current.choose("one")
-        participant._save(dict(participant._state(), status="stopped", conversation="another"))
+        runner._save(dict(runner._state(), status="stopped", conversation="another"))
         with self.assertRaisesRegex(ValueError, "changed"):
             current.choose("one")
-        self.assertEqual(participant.status()["model"], "vendor/two")
+        self.assertEqual(runner.status()["model"], "vendor/two")
         self.assertEqual((self.workspace / "calls").read_text().splitlines(),
                          ["initialize", "session/new", "initialize", "session/load"])
 
@@ -374,7 +374,7 @@ class OnboardingTests(unittest.TestCase):
         self.executable(self.bin / "opencode").write_text(f"#!{sys.executable}\n" + FAKE)
         plan = onboarding.preview("opencode", workspace=self.workspace)
         first = onboarding.apply(plan).models
-        agent = on_demand.Participant(plan.agent)
+        agent = on_demand.Agent(plan.agent)
         self.assertEqual(first.efforts, ("low", "mid"))
         first.choose("demo")
         pending = agent.models()
@@ -410,7 +410,7 @@ class OnboardingTests(unittest.TestCase):
             code = cli.main(["add", "opencode", "--name", "writer", "--workspace", str(self.workspace), "--apply"])
         self.assertEqual(code, 0)
         self.assertIn("2. vendor/two", out.getvalue())
-        self.assertEqual(on_demand.Participant("writer").displayed_model(), "vendor/two")
+        self.assertEqual(on_demand.Agent("writer").displayed_model(), "vendor/two")
         self.assertEqual((self.workspace / "calls").read_text().splitlines(), ["initialize", "session/new"])
 
 

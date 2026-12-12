@@ -23,24 +23,24 @@ Team and Enterprise organizations must enable channels.
 ## More than one Claude session
 
 The single `agi` MCP registration can serve multiple Claude Code conversations.
-Register each additional participant and bind it to that conversation's exact
+Register each additional agent and bind it to that conversation's exact
 `CLAUDE_CODE_SESSION_ID` before starting or reconnecting its channel:
 
 ```sh
-agi participant register reviewer --provider claude --label Reviewer --colour cyan
-agi participant bind reviewer SESSION_ID --workspace "$PWD"
+agi agent register reviewer --provider claude --label Reviewer --colour cyan
+agi agent bind reviewer SESSION_ID --workspace "$PWD"
 ```
 
 Use the same Claude channel flag in every conversation. Each bound session has
-its own participant name, messages, acknowledgment, delivery pause and delivery
-test. Address one with `@reviewer`; `@all` reaches every joined participant.
-The default `claude` participant remains available. When additional Claude
-participants are registered, bind every Claude conversation you want to use,
+its own agent name, messages, acknowledgment, delivery pause and delivery
+test. Address one with `@reviewer`; `@all` reaches every joined agent.
+The default `claude` agent remains available. When additional Claude
+agents are registered, bind every Claude conversation you want to use,
 including the default one, before its channel starts. An unknown or duplicate
-session binding is refused so it cannot silently act as another participant.
+session binding is refused so it cannot silently act as another agent.
 A running channel that loses its binding holds delivery and retries under
 its original name. Restoring that binding lets the same channel recover.
-With no additional participants, the usual `agi connect claude` and `@claude`
+With no additional agents, the usual `agi connect claude` and `@claude`
 workflow needs no explicit binding.
 
 To move a name to another conversation, bind the new session explicitly; its
@@ -67,7 +67,7 @@ research preview. The provider's flags and protocol may change.
 - A background thread waits on the store (`wait_for_change`) from Claude's ack. Each batch becomes one
   `notifications/claude/channel` with `content` (lines `#id sender: text`) and `meta` (`first_id`, `last_id`,
   `count`, `senders`). Claude sees it as `<channel source="agi" ...>`.
-- Batching matches the Monitor watcher: messages from the user or with a real mention of this participant or `@all` (the store's
+- Batching matches the Monitor watcher: messages from the user or with a real mention of this agent or `@all` (the store's
   rule: not in code or quotes) go after 0.5 s, so a burst is one event; others after 45 s quiet or 120 s
   from the first held (`CHANNEL_QUIET_S`, `CHANNEL_HOLD_S`, `CHANNEL_SETTLE_S`).
 - Each message is a `#id sender:` line and its exact text, never cut. Whole messages share an event up to
@@ -78,9 +78,9 @@ research preview. The provider's flags and protocol may change.
 - Only the local user and agents write to the chat, so there is no outside sender to allowlist. Do not
   point this at anything that lets other people write into the chat data.
 - Tools: one contract for every client. The channel serves the same tools as `agi-mcp` (`agi/mcp_tools.py`,
-  `BoundTools` for the resolved participant: [Codex-MCP.md](Codex-MCP.md) lists them) with the same names, schemas, posting policy,
+  `BoundTools` for the resolved agent: [Codex-MCP.md](Codex-MCP.md) lists them) with the same names, schemas, posting policy,
   pause rule and JSON results, and adds three of its own for the push session: `chat_join`, `chat_leave` and
-  `chat_confirm_delivery`. Every tool acts as the resolved participant; one given an acting identity (`sender`, `agent`, …) is refused.
+  `chat_confirm_delivery`. Every tool acts as the resolved agent; one given an acting identity (`sender`, `agent`, …) is refused.
   `tests/test_channel_contract.py` runs the same calls through both and compares the results.
   - `chat_post` posts, with `reply_to`, `seen_through`, `choices` and `project` (a marked question whose answer
     becomes a decision, `/decisions`) and `primary_answer` (the request's id when the post is its one answer). The
@@ -135,3 +135,16 @@ use the same claim, reply and acknowledgment rules described in the joining guid
   possibly repeating some already handled. Keep acking promptly.
 - Debug: `claude --debug ...` and the log in the Claude debug folder show the server's stderr.
 - To remove the registration in your Claude Code settings, run `claude mcp remove --scope user agi`.
+
+### Offline maintenance during a channel update
+
+The channel can replace its process on the same connection when the code changes.
+To hold the replacement before it opens a chat folder named `data`, take an
+exclusive `flock` on a regular file named `.data.maintenance.lock` beside that
+folder before updating the code. Use the actual folder name between the first
+two dots. The file must belong to the channel user. Keep the lock until the
+matching chat and code are ready, then release it. An unlocked file is harmless.
+
+The lock applies at channel startup. It does not stop an existing channel
+or any other client. Before changing files, confirm that the replacement
+is waiting on the lock and that all other writers have stopped.

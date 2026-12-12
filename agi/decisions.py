@@ -130,11 +130,11 @@ def apply_reply(row, body, reply_id):
 
 
 def validate_closure(event, number):
-    from agi import participant_registry
+    from agi import agent_registry
 
     if (not isinstance(event, dict) or event.keys() != {"question_id", "actor", "reason", "reference_id"}
             or type(event["question_id"]) is not int or not 0 < event["question_id"] < number
-            or (event["actor"] != "user" and not participant_registry.valid_id(event["actor"]))):
+            or (event["actor"] != "user" and not agent_registry.valid_id(event["actor"]))):
         raise ValueError("Invalid decision closure")
     reference = event["reference_id"]
     if event["reason"] == "withdrawn" and reference is None:

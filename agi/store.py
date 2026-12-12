@@ -35,7 +35,7 @@ from agi import related_search
 from agi import release_tags
 from agi import todo
 from agi import decisions
-from agi import participant_registry
+from agi import agent_registry
 
 STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state").expanduser()
 DATA_DIR = Path(os.environ.get("AGI_DATA") or STATE_HOME / "agi").expanduser()
@@ -94,9 +94,9 @@ _record_revision = object()
 _summary_cache = None
 
 
-def _refresh_participants():
+def _refresh_agents():
     global AGENTS, GUARDED_SENDERS, SENDERS, _SHARED_HEADER_VALUES, _record_revision, _summary_cache
-    names = tuple(participant_registry.load(DATA_DIR))
+    names = tuple(agent_registry.load(DATA_DIR))
     if names != AGENTS:
         AGENTS = names
         GUARDED_SENDERS = (*names, ADMIN)
@@ -107,9 +107,9 @@ def _refresh_participants():
 
 
 def agent_profiles():
-    """Return registered participant identities and presentation settings."""
-    _refresh_participants()
-    profiles = participant_registry.load(DATA_DIR)
+    """Return registered agent identities and presentation settings."""
+    _refresh_agents()
+    profiles = agent_registry.load(DATA_DIR)
     return {agent: dict(profile) for agent, profile in profiles.items()}
 
 
@@ -133,7 +133,7 @@ def _recorded_agent(agent, record):
 def configure_agent(agent, label, colour, *, provider=None):
     """Register an identity or update its display settings and provider."""
     with _locked(exclusive=True):
-        path = DATA_DIR / "participants.json"
+        path = DATA_DIR / "agents.json"
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -141,14 +141,14 @@ def configure_agent(agent, label, colour, *, provider=None):
         existing = saved.get(agent, {"provider": "on-demand"})
         selected_provider = existing["provider"] if provider is None else provider
         if provider is not None and provider != existing["provider"] and agent in saved:
-            raise ValueError(f"Participant {agent} already has a provider. Choose a new participant ID.")
+            raise ValueError(f"Agent {agent} already has a provider. Choose a new agent ID.")
         profiles = dict(saved, **{agent: dict(label=label, colour=colour, provider=selected_provider)})
-        participant_registry.validate(profiles)
+        agent_registry.validate(profiles)
         if agent not in AGENTS and ((CURSOR_DIR / f"{agent}.json").exists()
                                     or any(_recorded_agent(agent, record) for record in _records())):
-            raise ValueError(f"{agent} already has history in this conversation. Choose a new participant ID.")
+            raise ValueError(f"{agent} already has history in this conversation. Choose a new agent ID.")
         _atomic_json(path, profiles)
-        _refresh_participants()
+        _refresh_agents()
         return agent_profiles()[agent]
 
 
@@ -174,6 +174,7 @@ def _prepare():
             available = False
         if not available:
             raise OSError("The configured AGI data mount is unavailable")
+    agent_registry.check_format(DATA_DIR)
     for path in (DATA_DIR, CHAT_DIR, CURSOR_DIR):
         # pathlib's exist_ok check can race a directory replacement: mkdir
         # sees the old directory, but is_dir sees the gap before its successor.
@@ -203,7 +204,7 @@ def _file_lock(path, *, exclusive=True, nonblocking=False):
 def _locked(exclusive=False):
     _prepare()
     with _file_lock(DATA_DIR / "lock", exclusive=exclusive):
-        _refresh_participants()
+        _refresh_agents()
         yield
 
 
@@ -321,7 +322,7 @@ def _copy_message(message):
 
 
 def delivery_message(message, *, compact=False):
-    """Present the record with local absolute paths for the receiving participant."""
+    """Present the record with local absolute paths for the receiving agent."""
     images = [dict(ref, path=str(attachment_path(ref))) for ref in message.get("attachments", ())]
     if compact:
         row = [message[key] for key in ("id", "sender", "kind", "text")]
@@ -477,7 +478,7 @@ def _todo_check_entries(record):
 def _check_notice_prefix(check, message_id):
     if isinstance(check, dict) and "checks" in check:
         receipts = check["checks"]
-        if (check.keys() != {"recipient", "checks"} or not todo.historical_participant(check["recipient"])
+        if (check.keys() != {"recipient", "checks"} or not todo.historical_agent(check["recipient"])
                 or not isinstance(receipts, list) or not receipts):
             raise ValueError("Invalid resumed to-do checks")
         for receipt in receipts:
@@ -496,7 +497,7 @@ def _resume_digest_header(recipient, count):
 
 
 def _historical_sender(sender):
-    return sender in (USER, ADMIN, "system") or participant_registry.valid_id(sender)
+    return sender in (USER, ADMIN, "system") or agent_registry.valid_id(sender)
 
 
 def _parse_record(line, location):
@@ -532,44 +533,44 @@ def _parse_record(line, location):
                 raise ValueError("Invalid reply target")
         if "primary_answer" in message:
             todo.positive_id(message["primary_answer"], "Primary answer target")
-            if (not participant_registry.valid_id(message["sender"]) or message.get("reply_to") != message["primary_answer"]):
+            if (not agent_registry.valid_id(message["sender"]) or message.get("reply_to") != message["primary_answer"]):
                 raise ValueError("A primary answer must be an agent reply to its request")
         if "request_id" in message:
             _request_id(message["request_id"])
             if message["kind"] != "msg" or message["sender"] == "system":
-                raise ValueError("request_id is only valid for participant messages")
+                raise ValueError("request_id is only valid for agent messages")
         if "attachments" in message:
             if message["kind"] != "msg" or message["sender"] == "system" or not _attachments(message["attachments"]):
                 raise ValueError("Only user and agent messages can have attachments.")
         if "done" in message:
             if (message.get("done") is not True or message["kind"] != "release"
-                    or not participant_registry.valid_id(message["sender"]) or not TASK_KEY.fullmatch(message["text"])):
+                    or not agent_registry.valid_id(message["sender"]) or not TASK_KEY.fullmatch(message["text"])):
                 raise ValueError("Completion requires an agent task release")
             if "result" in message and (not isinstance(message["result"], str) or not message["result"].strip()):
                 raise ValueError("Task result must contain text")
         if "check" in message or "skills" in message:
-            if (message["kind"] != "release" or not participant_registry.valid_id(message["sender"])
+            if (message["kind"] != "release" or not agent_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"])):
                 raise ValueError("Evidence requires an agent task release")
             _task_evidence(message.get("result"), message.get("check"), message.get("skills"))
         if "note" in message:
-            if (message["kind"] != "release" or not participant_registry.valid_id(message["sender"])
+            if (message["kind"] != "release" or not agent_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"]) or "done" in message
                     or not isinstance(message["note"], str) or not message["note"].strip()
                     or len(message["note"]) > MAX_HANDOFF_NOTE_CHARS):
                 raise ValueError("Handoff note requires an agent task release and must contain text")
         if "doing" in message:
-            if (message["kind"] != "claim" or not participant_registry.valid_id(message["sender"])
+            if (message["kind"] != "claim" or not agent_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"])):
                 raise ValueError("Current action requires an agent task claim")
             _task_doing(message["doing"])
         if "task_name" in message:
-            if (message["kind"] != "claim" or not participant_registry.valid_id(message["sender"])
+            if (message["kind"] != "claim" or not agent_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"]) or message.get("doing_update")
                     or todo.short_name(message["task_name"]) != message["task_name"]):
                 raise ValueError("A task name requires an agent task claim")
         if "until_done" in message:
-            if (message["kind"] != "claim" or not participant_registry.valid_id(message["sender"])
+            if (message["kind"] != "claim" or not agent_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"]) or message.get("doing_update")):
                 raise ValueError("An until-done project requires an agent task claim")
             _until_done_project(message["until_done"])
@@ -579,19 +580,19 @@ def _parse_record(line, location):
             event = message["task_revocation"]
             if (message["sender"] != "system" or message["kind"] != "system"
                     or not isinstance(event, dict) or set(event) != {"task_id", "claim_id", "owner"}
-                    or not participant_registry.valid_id(event["owner"])
+                    or not agent_registry.valid_id(event["owner"])
                     or type(event["task_id"]) is not int or type(event["claim_id"]) is not int
                     or not 0 < event["task_id"] < event["claim_id"] < message["id"]):
                 raise ValueError("Invalid user task claim release")
         if "handoff_to" in message:
             target = message["handoff_to"]
-            if (message["kind"] != "release" or not participant_registry.valid_id(message["sender"])
+            if (message["kind"] != "release" or not agent_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"]) or "done" in message
-                    or not participant_registry.valid_id(target) or target == message["sender"]):
+                    or not agent_registry.valid_id(target) or target == message["sender"]):
                 raise ValueError("Named handoff requires an open task release to the other agent")
         if "deferred_todos" in message:
             items = message["deferred_todos"]
-            if (message["kind"] != "release" or not participant_registry.valid_id(message["sender"])
+            if (message["kind"] != "release" or not agent_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"]) or "done" in message or "handoff_to" in message
                     or not isinstance(items, list) or not items
                     or any(type(item) is not int or not 0 < item < message["id"] for item in items)
@@ -711,7 +712,7 @@ def _parse_record(line, location):
             if (message["kind"] != "msg" or message["sender"] != "system"
                     or not isinstance(receipt, dict)
                     or receipt.keys() not in ({"owner", "todo_id", "selection"}, {"owner", "todo_id", "todo_revision"})
-                    or not participant_registry.valid_id(receipt["owner"])):
+                    or not agent_registry.valid_id(receipt["owner"])):
                 raise ValueError("Invalid idle nudge")
             explicit = "selection" in receipt
             basis = "selection" if explicit else "todo_revision"
@@ -726,7 +727,7 @@ def _parse_record(line, location):
             receipt = message["schedule_turn"]
             if (message["kind"] != "msg" or message["sender"] != "system"
                     or not isinstance(receipt, dict) or receipt.keys() != {"schedule", "owner", "start"}
-                    or not participant_registry.valid_id(receipt["owner"])
+                    or not agent_registry.valid_id(receipt["owner"])
                     or not isinstance(receipt["schedule"], str) or not receipt["schedule"].strip()
                     or ":" in receipt["schedule"] or not receipt["schedule"].isprintable()
                     or type(receipt["start"]) is not int or receipt["start"] < 0
@@ -736,7 +737,7 @@ def _parse_record(line, location):
             receipt = message["idle_triage"]
             if (message["kind"] != "msg" or message["sender"] != "system" or "idle_nudge" in message
                     or not isinstance(receipt, dict) or receipt.keys() != {"owner", "through"}
-                    or not participant_registry.valid_id(receipt["owner"])):
+                    or not agent_registry.valid_id(receipt["owner"])):
                 raise ValueError("Invalid idle triage reminder")
             revision = receipt["through"]
             todo.positive_id(revision, "Idle triage revision")
@@ -754,7 +755,7 @@ def _parse_record(line, location):
             event = message["task_helper"]
             if (message["kind"] != "system" or message["sender"] != "system"
                     or not isinstance(event, dict) or set(event) != {"task_id", "agent", "action", "todo_id"}
-                    or not participant_registry.valid_id(event["agent"]) or event["action"] not in ("join", "leave")):
+                    or not agent_registry.valid_id(event["agent"]) or event["action"] not in ("join", "leave")):
                 raise ValueError("Invalid task helper record")
             if type(event["task_id"]) is not int or not 0 < event["task_id"] < message["id"]:
                 raise ValueError("Helper task ID must precede its record")
@@ -768,7 +769,7 @@ def _parse_record(line, location):
                 raise ValueError("Closing a question requires a system record")
             decisions.validate_closure(message["decision_closure"], message["id"])
         if "decision_prompt" in message:
-            if message["kind"] != "msg" or not participant_registry.valid_id(message["sender"]):
+            if message["kind"] != "msg" or not agent_registry.valid_id(message["sender"]):
                 raise ValueError("A decision question must be an agent message")
             decisions.validate_prompt(message["decision_prompt"])
         return message
@@ -1506,7 +1507,7 @@ def _removal_records():
 def _removal_target(messages, message_id):
     message = _record_at(messages, message_id)
     if message is None or message["kind"] != "msg" or message["sender"] == "system":
-        raise ValueError("Choose an ordinary participant message")
+        raise ValueError("Choose an ordinary agent message")
     return message
 
 
@@ -1593,7 +1594,7 @@ def find_request(request_id):
 
 
 def remove_message(message_id):
-    """Replace a confirmed participant message and return its durable system notice."""
+    """Replace a confirmed agent message and return its durable system notice."""
     todo.positive_id(message_id, "Message ID")
     with _locked(exclusive=True):
         resumed = _recover_message_removal_locked()
@@ -1863,7 +1864,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                    decision_prompt=None, until_done=None, primary_answer=None, task_name=None,
                    reply_to=None, seen_through=None):
     if sender not in SENDERS:
-        _refresh_participants()
+        _refresh_agents()
         if sender not in SENDERS:
             raise ValueError(f"Unknown sender: {sender}")
     if kind not in KINDS:
@@ -1878,11 +1879,11 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
     if request_id is not None:
         _request_id(request_id)
         if kind != "msg" or sender == "system":
-            raise ValueError("request_id is only valid for participant messages")
+            raise ValueError("request_id is only valid for agent messages")
     if reply_to is not None:
         todo.positive_id(reply_to, "Reply target")
         if kind != "msg" or sender == "system":
-            raise ValueError("A reply requires a participant message")
+            raise ValueError("A reply requires an agent message")
         if reply := _REPLY_PREFIX.match(text):
             if int(reply[1]) != reply_to:
                 raise ValueError("The reply prefix names a different message")
@@ -2328,8 +2329,8 @@ def _write_todo(actor, item_id, revision, changes, request_id):
         elif kind == "release":
             gate_reminders.configured_project(project)
     with _locked(exclusive=True):
-        if actor not in todo.participants():
-            raise ValueError("To-do actor must be a registered participant or the user")
+        if actor not in todo.agents():
+            raise ValueError("To-do actor must be a registered agent or the user")
         if not name_only and not implicit_item_revision:
             todo.validate_event(event)
         _repair_tails()
@@ -2368,7 +2369,7 @@ def _write_todo(actor, item_id, revision, changes, request_id):
             if source_id is not None:
                 source = _record_at(messages, source_id)
                 if source is None or source["kind"] != "msg" or source["sender"] == "system":
-                    raise ValueError("To-do source must be a participant's chat message")
+                    raise ValueError("To-do source must be an agent's chat message")
             if changes.get("follow_request"):
                 if summary["claims"].get(f"task:{source_id}") != changes["owner"]:
                     raise ValueError("A following to-do needs a source request claimed by its owner")
@@ -2417,7 +2418,7 @@ def _write_todo(actor, item_id, revision, changes, request_id):
 def add_todo(actor, source_id, project, title, owner, next_action, *,
              next_actor=None, due_at=None, reference=None, wait_for=None, request_id=None, remind_next_actor=False,
              follow_request=False, name=None, asked_id=None, items=None):
-    """Record a commitment linked to a participant's chat message, with optional checklist items.
+    """Record a commitment linked to an agent's chat message, with optional checklist items.
 
     Each item is a text or a dict with `text` and `link` (a message ID or evidence); the link defaults to the source.
     """
@@ -2523,8 +2524,8 @@ def set_next_todo(actor, todo_id=None, *, owner=None, request_id=None):
         if owner is not None:
             raise ValueError("Specify an owner only when clearing the next to-do")
     with _locked(exclusive=True):
-        if actor not in todo.participants():
-            raise ValueError("To-do actor must be a registered participant or the user")
+        if actor not in todo.agents():
+            raise ValueError("To-do actor must be a registered agent or the user")
         _repair_tails()
         messages = _records()
         if request_id is not None:
@@ -3990,7 +3991,7 @@ def wake_timing(agent):
 
 
 def _historical_cursor(agent):
-    if not participant_registry.valid_id(agent):
+    if not agent_registry.valid_id(agent):
         raise ValueError(f"Unknown agent: {agent}")
     if agent not in AGENTS and not (CURSOR_DIR / f"{agent}.json").is_file():
         raise ValueError(f"Unknown agent: {agent}")

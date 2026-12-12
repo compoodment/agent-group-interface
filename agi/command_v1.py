@@ -1,4 +1,4 @@
-"""Versioned JSON operations for an explicitly selected participant executable."""
+"""Versioned JSON operations for an explicitly selected agent executable."""
 
 import os
 import subprocess
@@ -7,7 +7,7 @@ import uuid
 
 from agi import access as access_module
 from agi import connect, store
-from agi.participant_command import conversation_id, find_executable, provider_command
+from agi.agent_command import conversation_id, find_executable, provider_command
 from agi.provider_stdio import ProviderError, channel
 
 
@@ -33,7 +33,7 @@ def validate_settings(tools):
 
 def _mcp_server(agent):
     if not isinstance(agent, str) or store.agent_profiles().get(agent, {}).get("provider") != "on-demand":
-        raise ValueError("Command-v1 needs a registered on-demand participant")
+        raise ValueError("Command-v1 needs a registered on-demand agent")
     return {
         "name": "agi",
         "command": str(connect.stable_root() / "bin" / "agi-mcp"),

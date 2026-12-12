@@ -31,7 +31,7 @@ class WatchTests(unittest.TestCase):
 
     def test_a_runner_that_should_run_but_doesnt_is_a_problem_for_its_owner(self):
         store.configure_agent("reviewer", "Reviewer", "violet", provider="on-demand")
-        on_demand.Participant("reviewer")._save(dict(
+        on_demand.Agent("reviewer")._save(dict(
             enabled=True, conversation="s1", workspace=self.directory.name, model=None, adapter="command",
             executable="fixture", timeout=10, tools=[], floor=0, attempted=0, status="listening", error=""))
         found = watch.problems()

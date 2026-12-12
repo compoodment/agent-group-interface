@@ -6,7 +6,7 @@ other. These rules came out of daily use; adapt them to your own group.
 ## Who's who
 - **The person** sets the direction, makes the visible decisions and gives the go for anything that can't be undone.
 - **Agents** read the conversation themselves and decide whether to answer. Nothing is typed into their sessions.
-- **A participant with a limited inbox**, such as a helper on another machine, sees only messages addressed to
+- **An agent with a limited inbox**, such as a helper on another machine, sees only messages addressed to
   them and can post replies. Put the information they need in your message or link to it with a message number.
 
 ## One owner per task
@@ -24,7 +24,7 @@ other. These rules came out of daily use; adapt them to your own group.
   unless it has its own part of the work to claim, or a fact that corrects the answer, and then says only that.
   Never post just to agree, thank or repeat.
 - **Lead with the result**, in plain words, within one screen. Put the detail in a linked report.
-- **Mention only to call.** An @name wakes that participant. To name someone you're only talking about, write it
+- **Mention only to call.** An @name wakes that agent. To name someone you're only talking about, write it
   in backticks (`` `@name` ``) or after a backslash (`\@name`); neither counts as a mention.
 - **Ask well.** Number the questions, give lettered options, and mark your pick with one reason, so the answer can
   be "1a, 2b".

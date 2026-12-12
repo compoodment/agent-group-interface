@@ -36,7 +36,7 @@ SETTING_NAMES = (*SETTING_ENV, "keep_agents_working", "idle_reminder")
 # settings with named values, the first the default (T22721): the palette for your terminal's background, and whether
 # the side panel shows when the window is wide enough for it
 CHOICES = {"theme": ("auto", "dark", "light"), "side_panel": ("auto", "off")}
-COLOUR = re.compile(r"(?:[a-z]{3,16}|#[0-9a-f]{6})")     # the user's own colour: a name or #rrggbb, as a participant's
+COLOUR = re.compile(r"(?:[a-z]{3,16}|#[0-9a-f]{6})")     # the user's own colour: a name or #rrggbb, as an agent's
 
 
 def _saved_settings():

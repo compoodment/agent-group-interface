@@ -17,9 +17,9 @@ CONVERSATION = "b7250fa1-5674-4d9d-b23a-3297d6a86fcd"
 SCRATCH = os.environ.get("AGI_SCRATCH")
 
 
-class ParticipantTests(unittest.TestCase):
+class AgentTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="agi-participant-", dir=SCRATCH)
+        self.directory = tempfile.TemporaryDirectory(prefix="agi-agent-", dir=SCRATCH)
         self.addCleanup(self.directory.cleanup)
         from tests.scratch_chat import native_room
         native_room(Path(self.directory.name) / "data")
@@ -29,12 +29,12 @@ class ParticipantTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         importlib.reload(store)
         store.configure_agent("reviewer", "Reviewer", "violet")
-        self.participant = on_demand.Participant("reviewer")
+        self.agent = on_demand.Agent("reviewer")
 
     def _listener(self):
         membership.observe("reviewer", CONVERSATION)
         membership.request_join("reviewer", CONVERSATION)
-        self.participant._save(dict(
+        self.agent._save(dict(
             enabled=True, conversation=CONVERSATION, workspace=self.directory.name, model=None,
             adapter="command", executable="fixture", timeout=10, tools=[],
             floor=0, attempted=0, status="listening", error="", can_test_delivery=True,
@@ -60,9 +60,9 @@ class ParticipantTests(unittest.TestCase):
             store.set_ack("reviewer", marker["id"])
             self.assertNotEqual(delivery_probe.status("reviewer")["state"], "confirmed")
 
-        with patch.object(on_demand.participant_command, "run_turn", side_effect=turn) as run, \
+        with patch.object(on_demand.agent_command, "run_turn", side_effect=turn) as run, \
                 patch.object(store, "wait_for_change", side_effect=StopIteration), self.assertRaises(StopIteration):
-            self.participant.watch()
+            self.agent.watch()
         run.assert_called_once()
         self.assertEqual(delivery_probe.status("reviewer")["state"], "confirmed")
         self.assertEqual(store.last_id(), marker["id"])
@@ -78,7 +78,7 @@ class ParticipantTests(unittest.TestCase):
         delivery_probe.request("reviewer")
         membership.leave("reviewer")
         membership.request_join("reviewer", CONVERSATION)
-        self.assertIsNone(self.participant._claim_wake())
+        self.assertIsNone(self.agent._claim_wake())
         self.assertEqual(delivery_probe.status("reviewer")["state"], "cancelled")
 
     def test_marker_arriving_during_a_scan_is_not_skipped(self):
@@ -91,28 +91,28 @@ class ParticipantTests(unittest.TestCase):
             return read(after)
 
         with patch.object(store, "read_messages", side_effect=concurrent):
-            self.assertIsNone(self.participant._claim_wake())
+            self.assertIsNone(self.agent._claim_wake())
         marker, work = read(0)
-        self.assertEqual(self.participant._claim_wake()[1:], (0, work["id"], marker["id"]))
+        self.assertEqual(self.agent._claim_wake()[1:], (0, work["id"], marker["id"]))
         self.assertEqual(delivery_probe.status("reviewer")["state"], "sent")
 
     def test_expired_delivery_test_cannot_wake_a_runner(self):
         self._listener()
         request = delivery_probe.request("reviewer")
         with patch.object(on_demand.time, "time", return_value=request["expires_at"] + 1):
-            self.assertIsNone(self.participant._claim_wake())
+            self.assertIsNone(self.agent._claim_wake())
             self.assertEqual(delivery_probe.status("reviewer")["state"], "expired")
 
     def test_delivery_test_missing_ack_fails_once(self):
         self._listener()
         delivery_probe.request("reviewer")
-        with patch.object(on_demand.participant_command, "run_turn") as run, \
+        with patch.object(on_demand.agent_command, "run_turn") as run, \
                 patch.object(store, "wait_for_change", side_effect=StopIteration), self.assertRaises(StopIteration):
-            self.participant.watch()
+            self.agent.watch()
         run.assert_called_once()
         self.assertEqual(delivery_probe.status("reviewer")["state"], "failed")
-        self.participant.retry()
-        self.assertIsNone(self.participant._claim_wake())
+        self.agent.retry()
+        self.assertIsNone(self.agent._claim_wake())
 
     def test_normal_peer_wakes_and_optional_ordinary_user_wakes(self):
         own = store.append_message("reviewer", "@all I handled that.")
@@ -148,25 +148,25 @@ class ParticipantTests(unittest.TestCase):
         request = store.append_message("codex", "@reviewer Check this fixture")
         membership.observe("reviewer", CONVERSATION)
         membership.request_join("reviewer", CONVERSATION)
-        self.participant._save(dict(
+        self.agent._save(dict(
             enabled=True, conversation=CONVERSATION, floor=earlier["id"], attempted=earlier["id"],
             status="listening", error="",
         ))
         paused = membership.set_delivery_paused("reviewer", True)
         self.assertTrue(paused["joined"])
         self.assertEqual(paused["session"], CONVERSATION)
-        self.assertIsNone(self.participant._claim_wake())
+        self.assertIsNone(self.agent._claim_wake())
         self.assertEqual(store.get_ack("reviewer"), 0)
         membership.set_delivery_paused("reviewer", False)
-        self.assertEqual(self.participant._claim_wake()[1:], (earlier["id"], request["id"], request["id"]))
-        self.assertEqual(self.participant.status()["attempted"], request["id"])
+        self.assertEqual(self.agent._claim_wake()[1:], (earlier["id"], request["id"], request["id"]))
+        self.assertEqual(self.agent.status()["attempted"], request["id"])
         self.assertEqual(store.get_ack("reviewer"), 0)
-        self.assertIsNone(self.participant._claim_wake())
-        self.participant._finish("error", "Interrupted")
-        self.participant.retry()
-        self.assertEqual(self.participant._claim_wake()[2], request["id"])
+        self.assertIsNone(self.agent._claim_wake())
+        self.agent._finish("error", "Interrupted")
+        self.agent.retry()
+        self.assertEqual(self.agent._claim_wake()[2], request["id"])
         store.set_ack("reviewer", request["id"])
-        self.assertIsNone(self.participant._claim_wake())
+        self.assertIsNone(self.agent._claim_wake())
         self.assertEqual(store.get_ack("codex"), 0)
 
     def test_turn_resumes_only_the_given_id(self):
@@ -200,12 +200,12 @@ class ParticipantTests(unittest.TestCase):
             "assert len(sys.argv) == 4\n"
             "assert sys.argv[2] == 'literal prompt $(false)'\n"
             "assert sys.argv[3] == 'test model'\n"
-            "assert os.environ['AGI_PARTICIPANT'] == 'reviewer'\n"
+            "assert os.environ['AGI_RUNNER_AGENT'] == 'reviewer'\n"
             "assert os.environ['AGI_MCP_LAUNCHER'].endswith('/bin/agi-mcp')\n"
             "print(json.dumps({'conversation_id': sys.argv[1], 'status': 'SUCCESS'}))\n"
         )
         executable.chmod(0o700)
-        with patch.dict(os.environ, AGI_PARTICIPANT="reviewer"):
+        with patch.dict(os.environ, AGI_RUNNER_AGENT="reviewer"):
             result = on_demand.ADAPTERS["command"].run_turn(
                 workspace, "saved:test", "literal prompt $(false)", executable=str(executable), model="test model"
             )
@@ -217,22 +217,22 @@ class ParticipantTests(unittest.TestCase):
         for settings in (dict(tools=["example"]),):
             with self.subTest(settings=settings):
                 with self.assertRaisesRegex(ValueError, "manages its own sandbox and tools"):
-                    self.participant.start(workspace, "saved:test", adapter="command", **settings)
+                    self.agent.start(workspace, "saved:test", adapter="command", **settings)
                 with self.assertRaisesRegex(ValueError, "manages its own sandbox and tools"):
                     provider.run_turn(workspace, "saved:test", "Read inbox", executable="missing", **settings)
-        self.assertFalse(self.participant.status()["enabled"])
+        self.assertFalse(self.agent.status()["enabled"])
 
     def test_invalid_adapter_settings_report_a_failed_wake(self):
         workspace = Path(self.directory.name)
-        self.participant._save(dict(
+        self.agent._save(dict(
             enabled=True, conversation=CONVERSATION, workspace=str(workspace), model=None,
             adapter="command", executable="missing", timeout=1, sandbox=None, tools=["example"],
             floor=0, attempted=0, status="stopped", error="",
         ))
         request = store.append_message("user", "@reviewer Please check the fixture")
         with patch.object(store, "wait_for_change", side_effect=lambda *args, **kwargs: membership.leave("reviewer")):
-            self.participant.watch()
-        state = self.participant.status()
+            self.agent.watch()
+        state = self.agent.status()
         self.assertEqual((state["status"], state["attempted"]), ("error", request["id"]))
         self.assertIn("manages its own sandbox and tools", state["error"])
         self.assertEqual(store.get_ack("reviewer"), 0)
@@ -241,7 +241,7 @@ class ParticipantTests(unittest.TestCase):
                               if "could not finish its turn" in m["text"]]), 1)
 
     def test_unexpected_adapter_exception_keeps_watcher_running(self):
-        self.participant._save(dict(
+        self.agent._save(dict(
             enabled=True, conversation=CONVERSATION, workspace=self.directory.name, model=None,
             adapter="command", executable="missing", timeout=1, sandbox=None, tools=[],
             floor=0, attempted=0, status="stopped", error="",
@@ -250,10 +250,10 @@ class ParticipantTests(unittest.TestCase):
         with (patch.object(store, "wait_for_change", side_effect=lambda *args, **kwargs: membership.leave("reviewer")) as idle,
               patch.object(on_demand.ADAPTERS["command"], "run_turn", side_effect=KeyError("vendor data")),
               patch.object(on_demand.traceback, "print_exc") as local_log):
-            self.participant.watch()
+            self.agent.watch()
         idle.assert_called_once()
         local_log.assert_called_once()
-        self.assertIn("KeyError", self.participant.status()["error"])
+        self.assertIn("KeyError", self.agent.status()["error"])
         notice = store.read_messages(request["id"])[-1]["text"]
         self.assertIn("KeyError", notice)
         self.assertNotIn("vendor data", notice)
@@ -263,7 +263,7 @@ class ParticipantTests(unittest.TestCase):
         # T24319 (#24313): a launcher waiting for other work answers busy; the messages stay unread, the wake is
         # tried again after a growing wait, and nothing reaches the chat or the status as an error
         from agi.provider_stdio import ProviderError
-        self.participant._save(dict(
+        self.agent._save(dict(
             enabled=True, conversation=CONVERSATION, workspace=self.directory.name, model=None,
             adapter="command", executable="missing", timeout=1, sandbox=None, tools=[],
             floor=0, attempted=0, status="stopped", error="",
@@ -272,18 +272,18 @@ class ParticipantTests(unittest.TestCase):
         waits, turns = [], []
 
         def turn(*args, **kwargs):
-            turns.append(self.participant._state()["attempted"])
+            turns.append(self.agent._state()["attempted"])
             if len(turns) < 3:
                 raise ProviderError("busy")
             membership.leave("reviewer")
             raise ProviderError("busy")
 
-        with (patch.object(on_demand.Participant, "_back_off", lambda participant, seconds: waits.append(seconds)),
+        with (patch.object(on_demand.Agent, "_back_off", lambda agent, seconds: waits.append(seconds)),
               patch.object(on_demand.ADAPTERS["command"], "run_turn", side_effect=turn)):
-            self.participant.watch()
+            self.agent.watch()
         self.assertEqual(turns, [request["id"]] * 3)          # the same wake each time
         self.assertEqual(waits, [15, 30, 60])                  # longer each time, never a tight loop
-        state = self.participant.status()
+        state = self.agent.status()
         self.assertEqual((state["status"], state["error"]), ("listening", ""))
         self.assertEqual(state["attempted"], 0)                # still unread: the next try covers it
         self.assertEqual([m["id"] for m in store.read_messages(0)], [request["id"]])   # no notice in the chat
@@ -303,14 +303,14 @@ class ParticipantTests(unittest.TestCase):
 
         waits = []
 
-        def back_off(participant, seconds):
+        def back_off(agent, seconds):
             waits.append(seconds)
             self.assertEqual(delivery_probe.status("reviewer")["state"], "queued")   # waiting, not failed
 
-        with patch.object(on_demand.participant_command, "run_turn", side_effect=turn), \
-                patch.object(on_demand.Participant, "_back_off", back_off), \
+        with patch.object(on_demand.agent_command, "run_turn", side_effect=turn), \
+                patch.object(on_demand.Agent, "_back_off", back_off), \
                 patch.object(store, "wait_for_change", side_effect=StopIteration), self.assertRaises(StopIteration):
-            self.participant.watch()
+            self.agent.watch()
         self.assertEqual((calls, waits), (["sent", "sent"], [15]))
         self.assertEqual(delivery_probe.status("reviewer")["state"], "confirmed")
 
@@ -323,17 +323,17 @@ class ParticipantTests(unittest.TestCase):
         deadlines = []
 
         def turn(workspace, conversation, prompt, **kwargs):
-            deadlines.append(self.participant._state()["delivery_test"]["expires_at"])
+            deadlines.append(self.agent._state()["delivery_test"]["expires_at"])
             raise ProviderError("busy")
 
-        def back_off(participant, seconds):
+        def back_off(agent, seconds):
             clock[0] += seconds
 
         with patch.object(on_demand.time, "time", lambda: clock[0]), \
-                patch.object(on_demand.participant_command, "run_turn", side_effect=turn), \
-                patch.object(on_demand.Participant, "_back_off", back_off), \
+                patch.object(on_demand.agent_command, "run_turn", side_effect=turn), \
+                patch.object(on_demand.Agent, "_back_off", back_off), \
                 patch.object(store, "wait_for_change", side_effect=StopIteration), self.assertRaises(StopIteration):
-            self.participant.watch()
+            self.agent.watch()
         self.assertGreaterEqual(len(deadlines), 2)                   # retried, then the expired test stopped it
         self.assertEqual(len(set(deadlines)), 1, deadlines)          # one deadline across every retry
         with patch.object(on_demand.time, "time", lambda: clock[0]):
@@ -342,16 +342,16 @@ class ParticipantTests(unittest.TestCase):
             self.assertEqual(delivery_probe.status("reviewer")["state"], "queued")
 
     def test_busy_back_off_returns_at_once_when_already_switched_off(self):
-        self.participant._save(dict(enabled=False, status="stopped", error=""))
+        self.agent._save(dict(enabled=False, status="stopped", error=""))
         with patch.object(store, "wait_for_change", side_effect=AssertionError("waited")):
-            self.participant._back_off(60)
+            self.agent._back_off(60)
 
     def test_busy_back_off_ends_when_the_runner_is_switched_off(self):
         self._listener()
         started = time.monotonic()
         with patch.object(store, "wait_for_change",
-                          side_effect=lambda *a, **k: self.participant._save(dict(enabled=False))):
-            self.participant._back_off(60)
+                          side_effect=lambda *a, **k: self.agent._save(dict(enabled=False))):
+            self.agent._back_off(60)
         self.assertLess(time.monotonic() - started, 5)
 
     def test_timeout_is_visible_once_and_recovery_is_visible(self):
@@ -359,20 +359,20 @@ class ParticipantTests(unittest.TestCase):
         executable = workspace / "adapter"
         executable.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
         executable.chmod(0o700)
-        self.participant._save(dict(enabled=True, status="working", error=""))
+        self.agent._save(dict(enabled=True, status="working", error=""))
         with self.assertRaisesRegex(OSError, "timed out") as failure:
             on_demand.ADAPTERS["command"].run_turn(
                 workspace, "saved:test", "Read inbox", executable=str(executable), timeout=1
             )
-        self.participant._finish("error", str(failure.exception))
-        self.participant._finish("error", str(failure.exception))
-        self.assertEqual(self.participant.status()["status"], "error")
+        self.agent._finish("error", str(failure.exception))
+        self.agent._finish("error", str(failure.exception))
+        self.assertEqual(self.agent.status()["status"], "error")
         self.assertEqual(len(store.read_messages(0)), 1)
         self.assertIn("Reviewer", store.read_messages(0)[0]["text"])
-        self.participant._finish("listening")
+        self.agent._finish("listening")
         self.assertEqual(len(store.read_messages(0)), 1)
-        self.participant._finish("listening", recovered=True)
-        self.participant._finish("listening", recovered=True)
+        self.agent._finish("listening", recovered=True)
+        self.agent._finish("listening", recovered=True)
         self.assertEqual(len(store.read_messages(0)), 2)
         self.assertIn("resumed the saved conversation", store.read_messages(0)[1]["text"])
 
@@ -382,7 +382,7 @@ class ParticipantTests(unittest.TestCase):
         store.configure_agent("reader", "Reader", "#a289ff")
         membership.set_all_user_messages("reader", True)
         membership.set_delivery_paused("reader", True)
-        first = store.append_message("reviewer", "A different participant")
+        first = store.append_message("reviewer", "A different agent")
         root = Path(self.directory.name)
         archive = backup.create(root / "backup.zip")
         self.assertTrue(archive.is_file())
@@ -428,7 +428,7 @@ class ParticipantTests(unittest.TestCase):
         )
         executable.chmod(0o700)
         old = store.append_message("user", "@reviewer Posted before joining")
-        self.participant._save(dict(
+        self.agent._save(dict(
             enabled=True, conversation=CONVERSATION, workspace=str(workspace), model=None,
             adapter="antigravity", executable=str(executable), timeout=300, sandbox=True, tools=[],
             floor=old["id"], attempted=old["id"], status="stopped", error="",
@@ -438,7 +438,7 @@ class ParticipantTests(unittest.TestCase):
         def wait_until(predicate):
             deadline = time.monotonic() + 10
             while not predicate():
-                self.assertLess(time.monotonic(), deadline, "Participant watcher did not reach expected state")
+                self.assertLess(time.monotonic(), deadline, "Agent watcher did not reach expected state")
                 time.sleep(0.02)
 
         with patch.dict(os.environ, PATH=f"{root}:{os.environ['PATH']}"):
@@ -447,7 +447,7 @@ class ParticipantTests(unittest.TestCase):
                 wait_until(lambda: membership.status("reviewer")["joined"])
                 request = store.append_message("claude", "@reviewer Work to hold until resumed")
                 self.assertTrue(membership.status("reviewer")["delivery_paused"])
-                self.assertEqual(self.participant.status()["attempted"], old["id"])
+                self.assertEqual(self.agent.status()["attempted"], old["id"])
                 self.assertEqual(store.get_ack("reviewer"), 0)
                 membership.set_delivery_paused("reviewer", False)
                 wait_until(lambda: store.get_ack("reviewer") > request["id"])
@@ -456,8 +456,8 @@ class ParticipantTests(unittest.TestCase):
                 self.assertIn(CONVERSATION, reply["text"])
                 self.assertEqual(membership.status("reviewer")["session"], CONVERSATION)
             finally:
-                self.participant.stop()
-                wait_until(lambda: not self.participant.status()["running"])
+                self.agent.stop()
+                wait_until(lambda: not self.agent.status()["running"])
 
 
 class LockHeldTests(unittest.TestCase):
@@ -468,7 +468,7 @@ class LockHeldTests(unittest.TestCase):
         import fcntl
         import subprocess
         with tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH")) as folder:
-            path = Path(folder) / "participant-x-runner.lock"
+            path = Path(folder) / "agent-x-runner.lock"
             self.assertFalse(on_demand.lock_held(path))                 # no file: no runner
             path.write_text("")
             self.assertFalse(on_demand.lock_held(path))

@@ -125,7 +125,7 @@ class ACPTests(unittest.TestCase):
         self.addCleanup(importlib.reload, store)
         from tests.scratch_chat import native_room
         native_room(self.work / "data")
-        self.enterContext(patch.dict(os.environ, AGI_DATA=str(self.work / "data"), AGI_PARTICIPANT="reviewer"))
+        self.enterContext(patch.dict(os.environ, AGI_DATA=str(self.work / "data"), AGI_RUNNER_AGENT="reviewer"))
         importlib.reload(store)
         store.configure_agent("reviewer", "Reviewer", "violet")
         self.command = self.work / "test provider"
@@ -189,10 +189,10 @@ class ACPTests(unittest.TestCase):
 
     def test_explicit_creation_and_bound_reload(self):
         (self.work / "manifest.json").write_text(json.dumps({"command": str(self.command)}))
-        on_demand.Participant("reviewer").status()
+        on_demand.Agent("reviewer").status()
         self.assertFalse((self.work / "calls").exists())
         store.append_message("user", "Read the fixture")
-        new = subprocess.check_output([store.CHECKOUT_ROOT / "bin/agi", "participant", "acp-new", "reviewer",
+        new = subprocess.check_output([store.CHECKOUT_ROOT / "bin/agi", "agent", "acp-new", "reviewer",
                                        "--workspace", self.work, "--executable", self.command], timeout=15)
         self.assertEqual(json.loads(new)["conversation_id"], "saved session")
         self.assertEqual(store.last_id(), 1)
@@ -219,7 +219,7 @@ class ACPTests(unittest.TestCase):
         self.assertEqual(store.last_id(), 0)
 
     def test_watcher_stops_before_prompt_when_a_saved_effort_disappears(self):
-        runner = on_demand.Participant("reviewer")
+        runner = on_demand.Agent("reviewer")
         runner._save(dict(enabled=True, conversation="saved session", workspace=str(self.work), model="demo",
                           effort="mid", adapter="acp", executable=str(self.command), timeout=10, tools=[],
                           floor=0, attempted=0, status="listening", error=""))
@@ -232,7 +232,7 @@ class ACPTests(unittest.TestCase):
         self.assertEqual(store.get_ack("reviewer"), 0)
 
     def test_paused_retry_preserves_session_and_only_classified_diagnostics(self):
-        runner = on_demand.Participant("reviewer")
+        runner = on_demand.Agent("reviewer")
         runner._save(dict(enabled=True, conversation="saved session", workspace=str(self.work), model="demo",
                           adapter="acp", executable=str(self.command), timeout=10, sandbox=None, tools=[],
                           floor=0, attempted=0, status="listening", error=""))
@@ -265,7 +265,7 @@ class ACPTests(unittest.TestCase):
         self.assertNotIn("session/new", (self.work / "calls").read_text())
 
     def test_refuse_unbound_agent_or_inapplicable_settings_before_launch(self):
-        with patch.dict(os.environ, AGI_PARTICIPANT="codex"), self.assertRaises(ValueError):
+        with patch.dict(os.environ, AGI_RUNNER_AGENT="codex"), self.assertRaises(ValueError):
             self.turn()
         with self.assertRaises(ValueError):
             self.turn(tools=["example"])

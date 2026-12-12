@@ -7,7 +7,7 @@ import json
 from agi import store
 
 
-def _participant_message(message):
+def _agent_message(message):
     return message["kind"] == "msg" and message["sender"] in (store.USER, *store.AGENTS)
 
 
@@ -17,7 +17,7 @@ def _explicit_mention(message):
 
 def addressed_to_admin(message, *, lookup=None):
     """Apply the admin inbox scope using an optional local reply lookup."""
-    if not _participant_message(message):
+    if not _agent_message(message):
         return False
     if _explicit_mention(message):
         return True

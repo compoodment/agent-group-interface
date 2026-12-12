@@ -269,13 +269,13 @@ def disconnect(client, root=None, run=subprocess.run):
 
 def connect_default(client, dry_run=False, *, out=print):
     """The direct connect command registers just the named client after its config succeeds."""
-    from agi import participant_registry
+    from agi import agent_registry
     profile = store.agent_profiles().get(client)
     if profile and profile["provider"] != client:
         raise ValueError(f"{client} is already in use. Choose another name with agi add.")
     code = connect(client, dry_run=True, out=out) if dry_run else connect(client, out=out)
     if not code and not dry_run and not profile:
-        store.configure_agent(client, **participant_registry.NATIVE[client])
+        store.configure_agent(client, **agent_registry.NATIVE[client])
     return code
 
 

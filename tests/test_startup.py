@@ -36,7 +36,7 @@ class StartupTests(unittest.TestCase):
     def membership(self, *, claude=True, codex=True, workspaces=True):
         from tests.scratch_chat import native_room
         native_room(self.data)
-        store._refresh_participants()
+        store._refresh_agents()
         store._atomic_json(self.data / "membership.json", {
             "version": 1,
             "agents": {

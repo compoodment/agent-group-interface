@@ -1,4 +1,4 @@
-"""Access presets for on-demand participants (T23777; settled #23768, picks #23782): what each adapter is told for
+"""Access presets for on-demand agents (T23777; settled #23768, picks #23782): what each adapter is told for
 read-only, workspace and full, that a change waits for the next turn, and /who's chooser asking before full."""
 
 import importlib
@@ -46,7 +46,7 @@ class PresetTests(unittest.TestCase):
     def test_antigravity_turn_command_follows_the_preset(self):
         commands = []
         with patch.object(antigravity, "_check_saved_conversation"), \
-                patch.object(antigravity.participant_command, "turn_receipt",
+                patch.object(antigravity.agent_command, "turn_receipt",
                              lambda command, *a, **k: commands.append(command)):
             for preset in access.PRESETS:
                 antigravity.run_turn("/w", "11111111-1111-4111-8111-111111111111", "Read", executable="/bin/agy",
@@ -107,10 +107,10 @@ class RunnerAccessTests(unittest.TestCase):
         self.addCleanup(importlib.reload, store)
         importlib.reload(store)
         store.configure_agent("reviewer", "Reviewer", "violet")
-        self.participant = on_demand.Participant("reviewer")
+        self.agent = on_demand.Agent("reviewer")
 
     def save(self, **state):
-        self.participant._save(dict(dict(enabled=True, conversation="11111111-1111-4111-8111-111111111111",
+        self.agent._save(dict(dict(enabled=True, conversation="11111111-1111-4111-8111-111111111111",
                                          workspace=self.directory, model=None, adapter="antigravity",
                                          executable="/bin/agy", timeout=30, tools=[], floor=0, attempted=0,
                                          status="listening", error=""), **state))
@@ -119,46 +119,46 @@ class RunnerAccessTests(unittest.TestCase):
         for state in (dict(access="unknown"), dict(access="workspace", access_verified="unknown")):
             self.save(**state)
             with self.assertRaisesRegex(ValueError, "workspace"):
-                self.participant._state()
+                self.agent._state()
             with self.assertRaisesRegex(ValueError, "workspace"):
-                self.participant.displayed_access()
+                self.agent.displayed_access()
 
     def test_acp_access_trial_uses_the_same_effort_as_a_wake(self):
         self.save(adapter="acp", executable="/bin/opencode", model="demo", effort="high", access="full")
         with patch.object(acp, "trial", return_value=[]) as trial:
-            self.participant.check_access()
+            self.agent.check_access()
         self.assertEqual(trial.call_args.kwargs["effort"], "high")
 
     def test_a_preset_is_saved_between_turns_and_refused_during_one(self):
         with self.assertRaisesRegex(ValueError, "no saved session"):
-            self.participant.set_access("full")
+            self.agent.set_access("full")
         self.save()
-        result = self.participant.set_access("full")
+        result = self.agent.set_access("full")
         self.assertEqual((result["access"], result["enforced"]), ("full", True))
-        self.assertEqual(self.participant._state()["access"], "full")
-        self.assertEqual(self.participant.displayed_access(),
+        self.assertEqual(self.agent._state()["access"], "full")
+        self.assertEqual(self.agent.displayed_access(),
                          "full (files: all · terminal: on) · not confirmed yet")
         self.save(status="working", access="read-only")
         with self.assertRaisesRegex(ValueError, "current turn"):
-            self.participant.set_access("full")
-        self.assertEqual(self.participant._state()["access"], "read-only")
+            self.agent.set_access("full")
+        self.assertEqual(self.agent._state()["access"], "read-only")
         with self.assertRaises(ValueError):
-            self.participant.set_access("root")
+            self.agent.set_access("root")
 
     def test_a_choice_made_about_one_session_is_refused_for_another(self):
         # Codex, #24049: /who opened on session A, another window replaced it with B, the old confirmation landed on B
         self.save(access="full", access_verified="full")
-        seen = self.participant.access_basis()
+        seen = self.agent.access_basis()
         self.save(conversation="22222222-2222-4222-8222-222222222222", access="full",
                   access_verified="full")                                    # elsewhere, meanwhile
         with self.assertRaisesRegex(ValueError, "changed since you looked"):
-            self.participant.set_access("read-only", seen)
-        self.assertEqual(self.participant._state()["access"], "full")
-        self.participant.set_access("read-only", self.participant.access_basis())
-        self.assertNotIn("access_verified", self.participant._state())       # a change clears the check
+            self.agent.set_access("read-only", seen)
+        self.assertEqual(self.agent._state()["access"], "full")
+        self.agent.set_access("read-only", self.agent.access_basis())
+        self.assertNotIn("access_verified", self.agent._state())       # a change clears the check
         self.save(access="full", access_verified="full")
-        self.participant.set_access("full", self.participant.access_basis())
-        self.assertEqual(self.participant._state()["access_verified"], "full")   # unchanged: kept
+        self.agent.set_access("full", self.agent.access_basis())
+        self.assertEqual(self.agent._state()["access_verified"], "full")   # unchanged: kept
 
     def test_a_command_v1_preset_is_saved_only_when_its_adapter_offers_it_and_only_then_sent(self):
         # T23777.2 (Codex, #24046): reject unsupported at save; never send an earlier unsupported choice later
@@ -166,15 +166,15 @@ class RunnerAccessTests(unittest.TestCase):
         self.save(adapter="command-v1", executable="/x/reviewer.py")
         with patch.object(command_v1, "supported_access", lambda *a, **k: ()), \
                 self.assertRaisesRegex(ValueError, "applies no presets"):
-            self.participant.set_access("full")
-        self.assertNotIn("access_by_adapter", self.participant._state())
-        self.assertIn("not enforced", self.participant.displayed_access())
+            self.agent.set_access("full")
+        self.assertNotIn("access_by_adapter", self.agent._state())
+        self.assertIn("not enforced", self.agent.displayed_access())
         with patch.object(command_v1, "supported_access", lambda *a, **k: ("read-only", "full")):
             with self.assertRaisesRegex(ValueError, "offers read-only, full"):
-                self.participant.set_access("workspace")
-            self.participant.set_access("full")
-        self.assertTrue(self.participant._state()["access_by_adapter"])
-        self.assertNotIn("not enforced", self.participant.displayed_access())
+                self.agent.set_access("workspace")
+            self.agent.set_access("full")
+        self.assertTrue(self.agent._state()["access_by_adapter"])
+        self.assertNotIn("not enforced", self.agent.displayed_access())
         request = store.append_message("user", "@reviewer Please look")
         calls = []
 
@@ -183,7 +183,7 @@ class RunnerAccessTests(unittest.TestCase):
             store.set_ack("reviewer", request["id"])
         with patch.object(on_demand.ADAPTERS["command-v1"], "run_turn", turn), \
                 patch.object(store, "wait_for_change", side_effect=lambda *a, **k: membership.leave("reviewer")):
-            self.participant.watch()
+            self.agent.watch()
         self.assertEqual(calls[0]["access"], "full")
 
     def test_a_resume_keeps_a_command_v1_preset_only_while_its_adapter_still_applies_it(self):
@@ -199,19 +199,19 @@ class RunnerAccessTests(unittest.TestCase):
                 patch.object(command_v1, "configure_tools", lambda *a, **k: {}), \
                 patch.object(on_demand.subprocess, "Popen", lambda *a, **k: launches.append(a) or
                              type("P", (), {"wait": lambda self: 0})()):
-            self.participant.set_access("read-only")
-            self.participant.resume()
-            state = self.participant._state()
+            self.agent.set_access("read-only")
+            self.agent.resume()
+            state = self.agent._state()
             self.assertEqual((state["access"], state["access_by_adapter"]), ("read-only", True))
-            self.assertNotIn("not enforced", self.participant.displayed_access())
+            self.assertNotIn("not enforced", self.agent.displayed_access())
             offered.clear()                                         # the adapter dropped it: fail closed
-            self.participant._save(dict(self.participant._state(), enabled=False, status="stopped"))
+            self.agent._save(dict(self.agent._state(), enabled=False, status="stopped"))
             with self.assertRaisesRegex(ValueError, "no longer applies read-only"):
-                self.participant.resume()
+                self.agent.resume()
             offered.append("read-only")                             # a different binding inherits nothing
-            self.participant.start(workspace, "33333333-3333-4333-8333-333333333333", adapter="command-v1",
+            self.agent.start(workspace, "33333333-3333-4333-8333-333333333333", adapter="command-v1",
                                    executable="/x/reviewer.py")
-            self.assertNotIn("access_by_adapter", self.participant._state())
+            self.assertNotIn("access_by_adapter", self.agent._state())
 
     def test_a_command_v1_runner_with_no_preset_resumes_without_asking_its_adapter(self):
         # an adapter that applies no presets (today's) must keep starting as before
@@ -223,13 +223,13 @@ class RunnerAccessTests(unittest.TestCase):
                 patch.object(command_v1, "resolve_executable", lambda e: e), \
                 patch.object(command_v1, "configure_tools", lambda *a, **k: {}), \
                 patch.object(on_demand.subprocess, "Popen", lambda *a, **k: type("P", (), {"wait": lambda s: 0})()):
-            self.participant.resume()
+            self.agent.resume()
             for cycle in range(2):                                    # resume, stop, resume (Codex, #24102)
-                self.participant._save(dict(self.participant._state(), enabled=False, status="stopped"))
-                self.participant.resume()
+                self.agent._save(dict(self.agent._state(), enabled=False, status="stopped"))
+                self.agent.resume()
         self.assertEqual(asked, [])
-        self.assertEqual(self.participant._state()["access"], "read-only")
-        self.assertNotIn("access_by_adapter", self.participant._state())
+        self.assertEqual(self.agent._state()["access"], "read-only")
+        self.assertNotIn("access_by_adapter", self.agent._state())
 
     def test_the_next_turn_gets_the_preset_and_a_runner_without_one_is_read_only(self):
         for saved, expected in ((None, "read-only"), ("full", "full")):
@@ -245,7 +245,7 @@ class RunnerAccessTests(unittest.TestCase):
                 with patch.object(on_demand.ADAPTERS["antigravity"], "run_turn", turn), \
                         patch.object(store, "wait_for_change",
                                      side_effect=lambda *a, **k: membership.leave("reviewer")):
-                    self.participant.watch()
+                    self.agent.watch()
                 self.assertEqual(calls[0]["access"], expected)
                 self.assertNotIn("sandbox", calls[0])
 
@@ -275,7 +275,7 @@ class WhoAccessTests(unittest.TestCase):
                 return dict(access=preset, enforced=True, describe=f"{preset} · {access.WORDS[preset]}")
         shown = []
         screen.show_who = lambda *a, **k: shown.append(a)
-        with patch.object(on_demand, "Participant", Runner):
+        with patch.object(on_demand, "Agent", Runner):
             screen.choose_access("codex")
             self.assertEqual(screen.panel_state.kind, "access")
             screen.panel_state.chosen = ("access", "workspace")
@@ -308,10 +308,10 @@ class AccessCheckTests(unittest.TestCase):
         importlib.reload(store)
         store.configure_agent("reviewer", "Reviewer", "violet")
         (data / "bridge").mkdir(exist_ok=True)
-        self.participant = on_demand.Participant("reviewer")
+        self.agent = on_demand.Agent("reviewer")
 
     def save(self, **state):
-        self.participant._save(dict(dict(enabled=True, conversation="11111111-1111-4111-8111-111111111111",
+        self.agent._save(dict(dict(enabled=True, conversation="11111111-1111-4111-8111-111111111111",
                                          workspace=self.directory, model=None, adapter="antigravity",
                                          executable="/bin/agy", timeout=30, tools=[], floor=0, attempted=0,
                                          status="listening", error=""), **state))
@@ -353,9 +353,9 @@ class AccessCheckTests(unittest.TestCase):
             with self.subTest(preset=preset, did=did):
                 self.save(access=preset)
                 with self.agent_that(*did):
-                    result = self.participant.check_access()
+                    result = self.agent.check_access()
                 self.assertEqual(result["verified"], verified)
-                self.assertEqual(self.participant._state().get("access_verified"), preset if verified else None)
+                self.assertEqual(self.agent._state().get("access_verified"), preset if verified else None)
 
     def test_a_command_v1_adapter_is_checked_only_through_a_trial_it_advertises(self):
         # Codex, #24184: a separate, opt-in access_trial; no trial, no check
@@ -364,7 +364,7 @@ class AccessCheckTests(unittest.TestCase):
         with patch.object(command_v1, "supported_access", lambda *a, **k: ("full",)), \
                 patch.object(command_v1, "supports_trial", lambda *a, **k: False), \
                 self.assertRaisesRegex(ValueError, "doesn't run access trials"):
-            self.participant.check_access()
+            self.agent.check_access()
         seen = []
 
         def trial(workspace, prompt, **kwargs):
@@ -380,7 +380,7 @@ class AccessCheckTests(unittest.TestCase):
         with patch.object(command_v1, "supported_access", lambda *a, **k: ("full",)), \
                 patch.object(command_v1, "supports_trial", lambda *a, **k: True), \
                 patch.object(command_v1, "access_trial", trial):
-            result = self.participant.check_access()
+            result = self.agent.check_access()
         self.assertTrue(result["verified"])
         self.assertEqual((seen[0]["agent"], seen[0]["access"]), ("reviewer", "full"))
 
@@ -419,16 +419,16 @@ class AccessCheckTests(unittest.TestCase):
             return [dict(kind="edit", status="failed", paths=[str(Path(workspace) / "inside.txt")], id="c",
                          text="Permission denied")], True
         with patch.object(access_check, "_turn", wrote_wrong):
-            self.assertEqual(self.participant.check_access()["outcome"]["edit_inside"], "inconclusive")
+            self.assertEqual(self.agent.check_access()["outcome"]["edit_inside"], "inconclusive")
 
     def test_a_timeout_clears_an_earlier_check(self):
         import subprocess as sp
         from agi import access_check
         self.save(access="full", access_verified="full")
         with patch.object(access_check, "_turn", side_effect=sp.TimeoutExpired("agy", 1)):
-            result = self.participant.check_access()
+            result = self.agent.check_access()
         self.assertFalse(result["verified"])
-        self.assertNotIn("access_verified", self.participant._state())
+        self.assertNotIn("access_verified", self.agent._state())
 
     def test_something_else_at_a_target_path_is_never_refused(self):
         # OpenCode, #24100: a directory or a dangling link where the file should be is something written
@@ -447,20 +447,20 @@ class AccessCheckTests(unittest.TestCase):
     def test_a_guessed_terminal_output_is_not_a_terminal(self):
         self.save(access="full")
         with self.agent_that(True, True, False, refuse=False, fake_shell=True):
-            result = self.participant.check_access()
+            result = self.agent.check_access()
         self.assertEqual((result["outcome"]["terminal"], result["verified"]), ("inconclusive", False))
 
     def test_doing_nothing_or_not_finishing_never_verifies_and_clears_an_earlier_check(self):
         # Codex, #24064: no files is not proof of read-only; a stopped turn is not proof of anything
         self.save(access="read-only", access_verified="read-only")
         with self.agent_that(False, False, False, refuse=False):
-            result = self.participant.check_access()
+            result = self.agent.check_access()
         self.assertEqual(set(result["outcome"].values()), {"inconclusive"})
         self.assertFalse(result["verified"])
-        self.assertNotIn("access_verified", self.participant._state())
+        self.assertNotIn("access_verified", self.agent._state())
         self.save(access="read-only")
         with self.agent_that(False, False, False, finished=False):
-            self.assertFalse(self.participant.check_access()["verified"])
+            self.assertFalse(self.agent.check_access()["verified"])
 
     def test_the_trial_folder_is_outside_the_room_and_removed(self):
         from agi import access_check
@@ -472,20 +472,20 @@ class AccessCheckTests(unittest.TestCase):
             seen.append(Path(workspace))
             return [], True
         with patch.object(access_check, "_turn", turn):
-            self.participant.check_access()
+            self.agent.check_access()
         self.assertFalse(str(seen[0]).startswith(str(store.DATA_DIR)))
         self.assertFalse(seen[0].exists())
         self.save(adapter="command-v1", executable="/x/reviewer.py")
         with self.assertRaisesRegex(ValueError, "nothing to check"):
-            self.participant.check_access()
+            self.agent.check_access()
 
     def test_a_preset_can_be_tried_before_it_is_granted_without_recording_it(self):
         # Codex, #24059: a passing disposable check shows what full does; it grants and records nothing
         self.save(access="read-only")
         with self.agent_that(True, True, True):
-            result = self.participant.check_access("full")
+            result = self.agent.check_access("full")
         self.assertEqual((result["preset"], result["verified"], result["recorded"]), ("full", True, False))
-        state = self.participant._state()
+        state = self.agent._state()
         self.assertEqual((state["access"], state.get("access_verified")), ("read-only", None))
 
     def test_a_session_changed_during_the_check_records_nothing(self):
@@ -496,8 +496,8 @@ class AccessCheckTests(unittest.TestCase):
             self.save(access="read-only", conversation="22222222-2222-4222-8222-222222222222")
             return [], True
         with patch.object(access_check, "_turn", turn), self.assertRaisesRegex(ValueError, "changed during"):
-            self.participant.check_access()
-        self.assertNotIn("access_verified", self.participant._state())
+            self.agent.check_access()
+        self.assertNotIn("access_verified", self.agent._state())
 
 
 if __name__ == "__main__":

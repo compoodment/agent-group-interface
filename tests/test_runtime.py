@@ -23,7 +23,7 @@ class Runtime(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, AGI_DATA=str(data)))
         importlib.reload(store)
         store.configure_agent("worker", "Worker", "cyan")
-        self.runner = on_demand.Participant("worker")
+        self.runner = on_demand.Agent("worker")
         self.conversation = "fixture"
         membership.observe("worker", self.conversation)
         self.selected = membership.request_join("worker", self.conversation)
@@ -47,7 +47,7 @@ class Runtime(unittest.TestCase):
         with self.listener.acquire(self.runner._path("-runner.lock")) as lease:
             self.fd = lease.fileno()
             self.listener.refresh(store.bridge_directory(), self.runner._state, self.conversation,
-                                  prefix="participant-worker-")
+                                  prefix="agent-worker-")
             self.assertFalse(os.get_inheritable(self.fd))
 
     def test_competing_start_sees_running_during_real_exec_and_after_adoption(self):
@@ -55,7 +55,7 @@ class Runtime(unittest.TestCase):
         child = """
 import os, sys
 from agi import on_demand, runtime
-runner = on_demand.Participant("worker")
+runner = on_demand.Agent("worker")
 path = runner._path("-runner.lock")
 if len(sys.argv) == 1:
     first = runtime.Listener("runner", "worker")

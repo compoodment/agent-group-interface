@@ -50,7 +50,7 @@ class StoreFixture(unittest.TestCase):
         self.environment = mock.patch.dict(os.environ, AGI_DATA=self.directory.name)
         self.environment.start()
         importlib.reload(store)
-        store._refresh_participants()
+        store._refresh_agents()
 
     def tearDown(self):
         self.environment.stop()
@@ -66,6 +66,32 @@ class StoreFixture(unittest.TestCase):
 
 
 class BoardDataTests(StoreFixture):
+    def test_retired_registry_is_refused_before_any_new_registration_or_write(self):
+        for name in ("participants.json", "ssh-participants.json"):
+            path = store.DATA_DIR / name
+            current = store.DATA_DIR / "agents.json"
+            original = current.read_bytes()
+            if name == "participants.json":
+                current.rename(path)
+            else:
+                path.write_bytes(b'{"version":1,"participants":{}}')
+            try:
+                contents = path.read_bytes()
+                with self.assertRaisesRegex(ValueError, "earlier AGI"):
+                    store.agent_profiles()
+                with self.assertRaisesRegex(ValueError, "earlier AGI"):
+                    self.user()
+                with self.assertRaisesRegex(ValueError, "earlier AGI"):
+                    store.configure_agent("sample", "Sample", "blue")
+                self.assertEqual(path.read_bytes(), contents)
+                if name == "participants.json":
+                    self.assertFalse(current.exists())
+                else:
+                    self.assertEqual(current.read_bytes(), original)
+            finally:
+                path.unlink()
+                current.write_bytes(original)
+
     def test_removed_registration_does_not_change_history_or_authorize_new_writes(self):
         from agi import history_view
 
@@ -86,7 +112,7 @@ class BoardDataTests(StoreFixture):
 
         # Model a detached registry, then reopen with no process-local identity or board cache.
         with store._locked(exclusive=True):
-            store._atomic_json(store.DATA_DIR / "participants.json", {})
+            store._atomic_json(store.DATA_DIR / "agents.json", {})
         importlib.reload(store)
 
         self.assertEqual(store.read_messages(0), history)
@@ -111,7 +137,7 @@ class BoardDataTests(StoreFixture):
         item = store.add_todo("codex", request["id"], "AGI", "Review", "reviewer", "Record the results")
         store.update_todo("user", item["id"], item["revision"], owner="codex")
         with store._locked(exclusive=True):
-            store._atomic_json(store.DATA_DIR / "participants.json", {})
+            store._atomic_json(store.DATA_DIR / "agents.json", {})
         with self.assertRaisesRegex(ValueError, "already has history"):
             store.configure_agent("reviewer", "A different reviewer", "violet")
         self.assertEqual(store.configure_agent("new-reviewer", "New reviewer", "violet")["label"], "New reviewer")
@@ -123,7 +149,7 @@ class BoardDataTests(StoreFixture):
         store.join_task("reviewer", task)
         store.release_task("codex", task, done=True, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
         with store._locked(exclusive=True):
-            store._atomic_json(store.DATA_DIR / "participants.json", {})
+            store._atomic_json(store.DATA_DIR / "agents.json", {})
         importlib.reload(store)
         row, = store.list_tasks()
         self.assertEqual(row["helpers"], [])
@@ -1232,7 +1258,7 @@ class TodoTests(StoreFixture):
         self.assertIn('Reload the list', str(failure))
 
     def test_todo_protects_source_and_cached_events(self):
-        with self.assertRaisesRegex(ValueError, 'participant'):
+        with self.assertRaisesRegex(ValueError, 'agent'):
             store.add_todo('codex', 99, 'AGI', 'Test', 'codex', 'Check the source.')
         item = self.add_item()
         with self.assertRaisesRegex(ValueError, 'Unix seconds'):

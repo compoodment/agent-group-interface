@@ -54,11 +54,11 @@ class NamedCodexTests(unittest.TestCase):
             time.sleep(.05)
         self.fail('expected watcher event did not arrive')
 
-    def test_wakes_and_leave_are_scoped_to_the_exact_participant(self):
+    def test_wakes_and_leave_are_scoped_to_the_exact_agent(self):
         for agent, client in self.clients.items():
-            self.cli(agent, 'participant', 'register', agent, '--label', agent.title(),
+            self.cli(agent, 'agent', 'register', agent, '--label', agent.title(),
                      '--colour', 'blue', '--provider', 'codex')
-            self.cli(agent, 'participant', 'bind', agent, client.thread)
+            self.cli(agent, 'agent', 'bind', agent, client.thread)
         writer, editor = self.clients.values()
         self.cli('writer', 'bridge', 'start', '--as', 'editor', code=1)
         with ExitStack() as stack:

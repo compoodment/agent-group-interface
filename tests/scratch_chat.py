@@ -14,10 +14,10 @@ _SAVED = {}
 
 def native_room(directory):
     """The two explicitly configured clients used by the original chat fixtures."""
-    from agi import participant_registry
+    from agi import agent_registry
     root = Path(directory)
     root.mkdir(exist_ok=True, parents=True)
-    (root / "participants.json").write_text(json.dumps(participant_registry.NATIVE))
+    (root / "agents.json").write_text(json.dumps(agent_registry.NATIVE))
 
 
 def setUpModule():
@@ -29,7 +29,7 @@ def setUpModule():
                   cursors=store.CURSOR_DIR, folder=folder)
     os.environ["AGI_DATA"] = str(folder)
     store.DATA_DIR, store.CHAT_DIR, store.CURSOR_DIR = folder, folder / "chat", folder / "cursors"
-    store._refresh_participants()
+    store._refresh_agents()
 
 
 def tearDownModule():

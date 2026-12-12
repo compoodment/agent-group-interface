@@ -8,7 +8,7 @@ NAMED_COLOURS = {"white": (255, 255, 255), "lightblue": (190, 225, 255), "blue":
                  "orange": (255, 175, 95), "red": (255, 95, 95), "pink": (255, 135, 215), "magenta": (215, 95, 215),
                  "violet": (175, 135, 255), "purple": (135, 95, 215), "grey": (178, 178, 178), "gray": (178, 178, 178)}
 SWATCHES = ("red", "orange", "yellow", "green", "teal", "blue", "violet", "pink")   # the picker's few choices
-FALLBACK = "magenta"            # a participant's default when its profile never had one of its own
+FALLBACK = "magenta"            # an agent's default when its profile never had one of its own
 
 
 def colour_rgb(value):
@@ -48,7 +48,7 @@ def luminance(rgb):
 
 def readable(rgb, light):
     """The shade actually drawn: a colour too pale for a light background is darkened, one too dark for a dark
-    background lightened, so every participant stays legible whatever was chosen."""
+    background lightened, so every agent stays legible whatever was chosen."""
     if light and luminance(rgb) > 0.55:
         return tuple(channel * 0.45 for channel in rgb)
     if not light and luminance(rgb) < 0.2:

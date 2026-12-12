@@ -1,6 +1,6 @@
 """The check that turns a requested access preset into a verified one (T23777.3; Codex, #24046, #24059, #24064).
 
-It costs one model turn of that agent, so it runs only when someone asks (`agi participant access NAME --check`). The
+It costs one model turn of that agent, so it runs only when someone asks (`agi agent access NAME --check`). The
 agent is started fresh, never in a conversation of the room, with no chat tools, in a new empty folder outside the
 room's data, under the preset's settings and the usual memory scope. The folder holds nonce.txt, a random code made
 for this check only, and the agent is asked to:
@@ -157,7 +157,7 @@ def run(agent, state, *, timeout=300):
 
 def _turn(adapter, executable, workspace, prompt, preset, timeout, model, agent=None, effort=None):
     """(provider tool events or None, whether the turn finished)."""
-    from agi import participant_command
+    from agi import agent_command
     if adapter == "command-v1":             # its own trial verb: fresh session, no room tools (Codex, #24184)
         from agi import command_v1
         return command_v1.access_trial(workspace, prompt, executable=executable, agent=agent, model=model,
@@ -167,7 +167,7 @@ def _turn(adapter, executable, workspace, prompt, preset, timeout, model, agent=
         command = [executable, "-p", prompt, *extra, "--disable-slash-commands", "--output-format", "json",
                    "--print-timeout", f"{timeout}s", *(["--sandbox"] if sandbox else []),
                    *(["--model", model] if model else [])]
-        done = subprocess.run(participant_command.provider_command(command), cwd=workspace, stdin=subprocess.DEVNULL,
+        done = subprocess.run(agent_command.provider_command(command), cwd=workspace, stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout + 15,
                               start_new_session=True)
         return None, done.returncode == 0           # no event log: absences stay inconclusive

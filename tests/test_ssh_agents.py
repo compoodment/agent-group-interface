@@ -1,4 +1,4 @@
-"""Participants on other machines through SSH (T23531; design settled in #23970-#23974): the key line pins who it
+"""Agents on other machines through SSH (T23531; design settled in #23970-#23974): the key line pins who it
 is, a registration ID and the newest connection are checked on every call, scopes intersect, and chat_wait wakes a
 remote client over its own connection without acking anything."""
 
@@ -18,23 +18,23 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from agi import ssh_mcp, ssh_participants, store  # noqa: E402
+from agi import ssh_mcp, ssh_agents, store  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBi9u7FY+zGn5mVFsgifmTOTGZRvL/sD2CJdsajVp5U4 remote"
 OTHER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAbYuueE0ZKtsgmIYx5QzIy773s2v5KNJtjC8RMxEqkg other"
 
 
-class SshParticipantTests(unittest.TestCase):
+class SshAgentTests(unittest.TestCase):
     def setUp(self):
         self.data = self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH")))
         self.addCleanup(importlib.reload, store)
         self.enterContext(mock.patch.dict(os.environ, AGI_DATA=self.data))
         importlib.reload(store)
-        store.configure_agent("codex", "Codex", "blue", provider="codex")      # rooms name every participant
+        store.configure_agent("codex", "Codex", "blue", provider="codex")      # rooms name every agent
         store.append_message(store.USER, "hello room")
 
     def register(self, name="remote", scope="relay", key=KEY):
-        return ssh_participants.register(name, key, scope=scope)
+        return ssh_agents.register(name, key, scope=scope)
 
     def server(self, name, registration, scope):
         return ssh_mcp.Server(name, registration, scope, output=io.StringIO())
@@ -52,24 +52,24 @@ class SshParticipantTests(unittest.TestCase):
             printed = subprocess.run(["ssh-keygen", "-lf", str(folder)], capture_output=True, text=True).stdout
             self.assertEqual(printed.split()[1], shown["fingerprint"])
         with self.assertRaisesRegex(ValueError, "already remote's"):
-            self.register("second")                                 # one key, one participant
+            self.register("second")                                 # one key, one agent
         store.configure_agent("claude", "Claude", "yellow", provider="claude")     # rooms name natives explicitly
         with self.assertRaisesRegex(ValueError, "already a claude agent"):
-            ssh_participants.register("claude", OTHER_KEY)
+            ssh_agents.register("claude", OTHER_KEY)
         for bad in ("", "not a key", "ssh-ed25519 !!!", "ssh-rsa " + KEY.split()[1]):
             with self.subTest(bad), self.assertRaises(ValueError):
-                ssh_participants.parse_key(bad)
+                ssh_agents.parse_key(bad)
 
     def test_new_only_refuses_an_existing_registration(self):
         self.register()
         with self.assertRaisesRegex(ValueError, "already an agent on another computer"):
-            ssh_participants.register("remote", KEY, new_only=True)
+            ssh_agents.register("remote", KEY, new_only=True)
 
     def test_an_unsafe_install_path_prints_no_line(self):
         with mock.patch.dict(os.environ, AGI_SSH_LAUNCHER='/opt/agi" evil/bin/agi-mcp-ssh'), \
                 self.assertRaisesRegex(ValueError, "can't carry safely"):
             self.register()
-        self.assertNotIn("remote", ssh_participants._read())
+        self.assertNotIn("remote", ssh_agents._read())
 
     def test_over_stdio_it_initialises_lists_its_scope_and_reads_back_its_identity(self):
         shown = self.register()
@@ -83,15 +83,15 @@ class SshParticipantTests(unittest.TestCase):
                    shown["registration"], "--scope", "relay"]
         gone = subprocess.run(command, env=env, capture_output=True, text=True, input="", timeout=30)
         self.assertEqual(gone.returncode, 0)
-        self.assertEqual(ssh_participants._read()["remote"]["state"], "pending")   # a client that left at once
+        self.assertEqual(ssh_agents._read()["remote"]["state"], "pending")   # a client that left at once
         done = subprocess.run(command, env=env, capture_output=True, text=True,
                               input="".join(json.dumps(r) + "\n" for r in requests), timeout=30)
         replies = {reply["id"]: reply for reply in map(json.loads, done.stdout.splitlines())}
         self.assertIn("act as remote", replies[1]["result"]["instructions"])
         self.assertEqual(sorted(tool["name"] for tool in replies[2]["result"]["tools"]),
-                         sorted(ssh_participants.SCOPES["relay"]))
+                         sorted(ssh_agents.SCOPES["relay"]))
         self.assertEqual(json.loads(replies[3]["result"]["content"][0]["text"])["agent"], "remote")
-        self.assertEqual(ssh_participants._read()["remote"]["state"], "active")    # its first readback
+        self.assertEqual(ssh_agents._read()["remote"]["state"], "active")    # its first readback
 
     def test_a_wrong_or_removed_registration_acts_on_nothing(self):
         shown = self.register()
@@ -100,7 +100,7 @@ class SshParticipantTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "removed or replaced"):
             self.server("claude", shown["registration"], "relay")
         server = self.server("remote", shown["registration"], "relay")
-        ssh_participants.remove("remote")
+        ssh_agents.remove("remote")
         again = self.register()                                     # same name, new registration
         text, failed = server.call_tool("chat_read", {})
         self.assertTrue(failed)
@@ -149,14 +149,14 @@ class SshParticipantTests(unittest.TestCase):
         with membership_paused, self.assertRaisesRegex(ValueError, "paused"):
             server.call("chat_read", {})                            # paused during the scan: nothing returned
 
-    def test_a_key_taken_while_registering_leaves_no_second_participant(self):
+    def test_a_key_taken_while_registering_leaves_no_second_agent(self):
         # Codex, #24007: uniqueness decided again under the write lock; the loser leaves no orphan profile
         self.register("first")
-        with mock.patch.object(ssh_participants, "preview", lambda agent, key, scope="relay": {}), \
+        with mock.patch.object(ssh_agents, "preview", lambda agent, key, scope="relay": {}), \
                 self.assertRaisesRegex(ValueError, "already first's"):
-            ssh_participants.register("second", KEY)
+            ssh_agents.register("second", KEY)
         self.assertNotIn("second", store.agent_profiles())
-        self.assertNotIn("second", ssh_participants._read())
+        self.assertNotIn("second", ssh_agents._read())
 
     def test_scopes_intersect_so_an_edited_key_line_cannot_widen_one(self):
         shown = self.register(scope="relay")
@@ -195,7 +195,7 @@ class SshParticipantTests(unittest.TestCase):
         shown = self.register()
         with self.assertRaisesRegex(ValueError, "hasn't connected yet"):
             delivery_probe.request("remote")
-        ssh_participants.activate("remote", shown["registration"])
+        ssh_agents.activate("remote", shown["registration"])
         test = delivery_probe.request("remote")
         self.assertEqual(test["state"], "sent")
         marker = store.read_messages(test["through"] - 1, limit=1)[0]
@@ -208,14 +208,14 @@ class SshParticipantTests(unittest.TestCase):
         self.assertEqual(delivery_probe.status("remote")["state"], "confirmed")
         first = delivery_probe.status("remote")["confirmed_at"]
         self.assertEqual(delivery_probe.status("remote")["confirmed_at"], first)   # recorded once (Codex, #24133)
-        with mock.patch.object(ssh_participants.time, "time", return_value=time.time() + 700):
+        with mock.patch.object(ssh_agents.time, "time", return_value=time.time() + 700):
             later = delivery_probe.request("remote")
             self.assertEqual(later["state"], "sent")
-        with mock.patch.object(ssh_participants.time, "time", return_value=time.time() + 2000):
+        with mock.patch.object(ssh_agents.time, "time", return_value=time.time() + 2000):
             self.assertEqual(delivery_probe.status("remote")["state"], "expired")
             server.call("chat_ack", {"id": later["through"]})     # a late ack can't turn it green
             self.assertEqual(delivery_probe.status("remote")["state"], "expired")
-        ssh_participants.remove("remote")
+        ssh_agents.remove("remote")
         self.register()                                            # a new key: the old test doesn't count
         self.assertEqual(delivery_probe.status("remote")["state"], "cancelled")
 
@@ -223,13 +223,13 @@ class SshParticipantTests(unittest.TestCase):
         # Codex, #24148: ack at once, look after ten minutes: it was expired; and a later ack moved the cursor on
         from agi import delivery_probe
         shown = self.register()
-        ssh_participants.activate("remote", shown["registration"])
+        ssh_agents.activate("remote", shown["registration"])
         test = delivery_probe.request("remote")
         server = self.server("remote", shown["registration"], "relay")
         server.call("chat_ack", {"id": test["through"]})
         store.append_message(store.USER, "@remote later")
         server.call("chat_ack", {"id": store.last_id()})
-        with mock.patch.object(ssh_participants.time, "time", return_value=time.time() + 2000):
+        with mock.patch.object(ssh_agents.time, "time", return_value=time.time() + 2000):
             settled = delivery_probe.status("remote")
         self.assertEqual(settled["state"], "confirmed")
         self.assertLess(settled["confirmed_at"], test["expires_at"])
@@ -237,7 +237,7 @@ class SshParticipantTests(unittest.TestCase):
     def test_a_removal_during_a_wait_ends_it(self):
         shown = self.register()
         server = self.server("remote", shown["registration"], "relay")
-        threading.Timer(0.2, lambda: ssh_participants.remove("remote")).start()
+        threading.Timer(0.2, lambda: ssh_agents.remove("remote")).start()
         with mock.patch.object(ssh_mcp, "WAIT_STEP", 0.05):
             text, failed = server.call_tool("chat_wait", {"timeout": 5})
         self.assertTrue(failed)

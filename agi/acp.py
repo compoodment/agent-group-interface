@@ -8,7 +8,7 @@ from pathlib import Path
 
 from agi import access as access_module
 from agi import connect, store
-from agi.participant_command import conversation_id, find_executable, provider_command
+from agi.agent_command import conversation_id, find_executable, provider_command
 from agi.provider_stdio import ProviderError, channel
 
 
@@ -228,7 +228,7 @@ def _session_lock(conversation, *, query):
 
 def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=None, model=None, effort=None, access=None):
     if store.agent_profiles().get(agent, {}).get("provider") != "on-demand":
-        raise ValueError("ACP needs a registered on-demand participant")
+        raise ValueError("ACP needs a registered on-demand agent")
     cwd = str(Path(workspace).resolve(strict=True))
     server = dict(name="agi", command=str(connect.stable_root() / "bin" / "agi-mcp"),
                   args=["--as", agent], env=[dict(name="AGI_DATA", value=str(store.DATA_DIR.absolute()))])
@@ -260,5 +260,5 @@ def new_session(workspace, agent, *, executable=None, timeout=60):
 
 def run_turn(workspace, conversation, prompt, *, executable, model=None, effort=None, timeout=300, access=None, tools=()):
     validate_settings(tools)
-    return _run(workspace, os.environ.get("AGI_PARTICIPANT"), executable, timeout,
+    return _run(workspace, os.environ.get("AGI_RUNNER_AGENT"), executable, timeout,
                 conversation=conversation_id(conversation), prompt=prompt, model=model, effort=effort, access=access)

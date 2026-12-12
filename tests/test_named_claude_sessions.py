@@ -1,4 +1,4 @@
-"""Named Claude sessions resolve to independent AGI participant identities."""
+"""Named Claude sessions resolve to independent AGI agent identities."""
 
 from contextlib import ExitStack
 import io
@@ -39,7 +39,7 @@ class NamedClaudeSessionTests(unittest.TestCase):
         self.data = data
         self.processes = []
         self.addCleanup(self.close_processes)
-        store._refresh_participants()
+        store._refresh_agents()
 
     def register_alias(self):
         return store.configure_agent("reviewer", "Review Claude", "cyan", provider="claude")
@@ -86,7 +86,7 @@ class NamedClaudeSessionTests(unittest.TestCase):
                                    session=SECOND, joined=False, pending=None)
             write.assert_not_called()
 
-    def test_on_demand_ids_remain_scoped_by_participant(self):
+    def test_on_demand_ids_remain_scoped_by_agent(self):
         store.configure_agent("reviewer", "Reviewer", "cyan")
         store.configure_agent("writer", "Writer", "blue")
         for agent in ("reviewer", "writer"):
@@ -122,7 +122,7 @@ class NamedClaudeSessionTests(unittest.TestCase):
             "AGI_CHANNEL_SESSION": FIRST,
             "AGI_CHANNEL_AGENT": "claude",
         }, clear=False):
-            with self.assertRaisesRegex(ValueError, "different participant"):
+            with self.assertRaisesRegex(ValueError, "different agent"):
                 channel_identity()
 
     def test_binding_loss_holds_then_recovers_once_without_switching_name(self):
@@ -241,9 +241,9 @@ class NamedClaudeSessionTests(unittest.TestCase):
         from agi import cli
 
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main(["participant", "register", "reviewer", "--provider", "claude",
+            self.assertEqual(cli.main(["agent", "register", "reviewer", "--provider", "claude",
                                        "--label", "Reviewer", "--colour", "cyan"]), 0)
-            self.assertEqual(cli.main(["participant", "bind", "reviewer", FIRST]), 0)
+            self.assertEqual(cli.main(["agent", "bind", "reviewer", FIRST]), 0)
         self.assertEqual(membership.resolve_agent("claude", FIRST), "reviewer")
         membership.observe("reviewer", FIRST)
         membership.request_join("reviewer", FIRST)
@@ -252,15 +252,15 @@ class NamedClaudeSessionTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())["state"], "queued")
 
     def test_ui_identifies_named_claude_by_provider(self):
-        from agi.ui import participants
+        from agi.ui import agents
 
         self.register_alias()
         store.configure_agent("reviewer", "Review Claude", "yellow")
         profile = store.agent_profiles()["reviewer"]
-        self.assertEqual(participants.default_colour("reviewer"), "yellow")
-        self.assertEqual(participants.provider_look(profile), participants.PROVIDERS["claude"])
-        self.assertTrue(participants.start_line("reviewer").startswith("start Review Claude"))
-        self.assertTrue(participants.has_delivery_test("reviewer"))
+        self.assertEqual(agents.default_colour("reviewer"), "yellow")
+        self.assertEqual(agents.provider_look(profile), agents.PROVIDERS["claude"])
+        self.assertTrue(agents.start_line("reviewer").startswith("start Review Claude"))
+        self.assertTrue(agents.has_delivery_test("reviewer"))
         store.configure_agent("reviewer", "Review Claude", "blue")
         self.assertEqual(store.agent_profiles()["reviewer"]["provider"], "claude")
 
@@ -294,7 +294,7 @@ class NamedClaudeSessionTests(unittest.TestCase):
         restored = backup.restore(archive, self.data / "restored")
         with mock.patch.multiple(store, DATA_DIR=restored, CHAT_DIR=restored / "chat",
                                  CURSOR_DIR=restored / "cursors"):
-            store._refresh_participants()
+            store._refresh_agents()
             state = membership.status("reviewer")
             self.assertEqual(state["session"], SECOND)
             self.assertFalse(state["joined"])

@@ -3,7 +3,7 @@
 An MCP stdio server (newline-delimited JSON-RPC 2.0). It declares the experimental
 `claude/channel` capability and pushes unread chat messages into the session as
 `notifications/claude/channel`. Claude answers through the chat_* tools: the tools every AGI client shares are
-mcp_tools.BoundTools for the resolved participant (the same names, schemas, policy and results as `agi-mcp`), and
+mcp_tools.BoundTools for the resolved agent (the same names, schemas, policy and results as `agi-mcp`), and
 this module adds only what belongs to the push session (`chat_join`, `chat_leave`, `chat_confirm_delivery`) and its
 own defaults. Only protocol messages go to stdout; logs go to stderr. Stdlib only.
 
@@ -93,9 +93,9 @@ def split(batch):
 
 
 def urgent(message, all_user_messages=True, *, agent=AGENT):
-    """The user, or a message addressed to this participant: a real mention or @all in prose (quoted or code
+    """The user, or a message addressed to this agent: a real mention or @all in prose (quoted or code
     mentions don't count) or an answer to one of its own messages, by the store's one rule (store.addressed_to). With
-    `all_user_messages` off (the participant setting, membership.set_all_user_messages) the user's ordinary
+    `all_user_messages` off (the agent setting, membership.set_all_user_messages) the user's ordinary
     messages stop being urgent: only one addressed to Claude is, as for any other sender."""
     return ((all_user_messages and message["sender"] == "user") or store.addressed_to(message, agent)
             or taken_back(message, agent) or store.handoff_ready(message, agent))
@@ -108,7 +108,7 @@ def handed_over(message, agent=AGENT):
 
 
 def wakes(message, all_user_messages=True, *, agent=AGENT):
-    """Whether a message wakes Claude at once: the user (unless the participant setting says only when addressed),
+    """Whether a message wakes Claude at once: the user (unless the agent setting says only when addressed),
     a real @claude/@all, an answer to Claude's own message, a to-do ready or due for Claude, a request handed to
     Claude, or one taken back from it. Anything else Claude carries waits for the next of these (T9713)."""
     return urgent(message, all_user_messages, agent=agent) or handed_over(message, agent)
@@ -248,10 +248,10 @@ def channel_identity():
     else:
         profiles = store.agent_profiles()
         if [agent for agent, profile in profiles.items() if profile["provider"] == "claude"] != ["claude"]:
-            raise ValueError("CLAUDE_CODE_SESSION_ID is required when named Claude participants are registered.")
+            raise ValueError("CLAUDE_CODE_SESSION_ID is required when named Claude agents are registered.")
         agent, session = "claude", session_id(None)
     if carried_agent is not None and carried_agent != agent:
-        raise ValueError("The restarted Claude channel resolved to a different participant.")
+        raise ValueError("The restarted Claude channel resolved to a different agent.")
     return agent, session
 
 
@@ -263,7 +263,7 @@ class Channel(StdioServer):
         super().__init__(out, TOOLS, name="agi", version=__version__, instructions=instructions,
                          experimental={"claude/channel": {}}, fallback="2025-06-18", require_version=False)
         self._handshake["_meta"] = {"agi/agent": self.agent}
-        self.bound = mcp_tools.BoundTools(self.agent)   # the shared tools always act as this process's participant
+        self.bound = mcp_tools.BoundTools(self.agent)   # the shared tools always act as this process's agent
         self.started = False
         self.reached = 0.0                  # when reachability was last renewed (monotonic)
         self.stopping = threading.Event()   # set when the client goes: the watcher ends instead of running on
@@ -271,13 +271,13 @@ class Channel(StdioServer):
         # a send and the cursor that records it are one step: a restart in place waits for both (Codex, #6830);
         # taken before the transport's write lock, everywhere
         self._delivery = threading.Lock()
-        # Claude Code's stable session ID selects one saved participant binding. The restart-carried values are
+        # Claude Code's stable session ID selects one saved agent binding. The restart-carried values are
         # checked above and passed back by _restart below.
         self.away = False                   # set while not joined; the next joined pass starts again from the ack
         self.revision = None                # the membership revision deliveries are made under
         self.nudged = False                 # told once, while not joined, that messages for Claude are waiting
         self.preface = ""                   # "N messages arrived while this session was away", once after a rejoin
-        self.all_user_messages, self.paused = True, False   # the participant's switches, read by the watcher
+        self.all_user_messages, self.paused = True, False   # the agent's switches, read by the watcher
         self.seen_settings = None
         self._handshake["capabilities"]["tools"]["listChanged"] = True   # after a restart in place, tools may differ
 
@@ -306,7 +306,7 @@ class Channel(StdioServer):
                 self.assert_identity()
             except Exception as error:
                 if not warned:
-                    log(f"participant binding not verified; holding delivery: {error}")
+                    log(f"agent binding not verified; holding delivery: {error}")
                     try:
                         store.append_message("system", f"Claude delivery for {self.agent} is on hold. "
                                              "Check the session binding in /who. AGI will retry.", "system")
@@ -339,7 +339,7 @@ class Channel(StdioServer):
                 time.sleep(5)
                 continue
             before = self.all_user_messages
-            self.delivery()                         # the participant's two switches (membership), read each pass
+            self.delivery()                         # the agent's two switches (membership), read each pass
             if not self.joined():                   # left, or another session is joined: nothing goes out
                 if rows:
                     delivered = self.delivered = rows[-1]["id"]
@@ -399,7 +399,7 @@ class Channel(StdioServer):
                     log(f"wake receipt not written: {error}")
 
     def delivery(self):
-        """The participant's switches now (membership.delivery_settings): `all_user_messages` (the user's ordinary
+        """The agent's switches now (membership.delivery_settings): `all_user_messages` (the user's ordinary
         messages wake it) and `delivery_paused` (hold everything). Unreadable settings hold messages back, never
         send them, as an unreadable membership does; a read that fails keeps wake-on-user as it is by default."""
         try:
@@ -416,7 +416,7 @@ class Channel(StdioServer):
     def wake_wanted(self):
         """What ends the watcher's wait besides a new message: a delivery test waiting for this session (not while
         paused: it isn't taken then, so it would end every wait at once until it expires), or a change of the
-        participant's switches."""
+        agent's switches."""
         return bool((not self.paused and delivery_probe.pending_for(self.session, self.agent)) or self.delivery_moved())
 
     def delivery_moved(self):
@@ -488,7 +488,7 @@ class Channel(StdioServer):
                     waiting = self.waiting()
                     return ("joined: messages arrive here now" +
                             (f"; {waiting} waiting since your last ack" if waiting else "")), False
-                return "asked to join: another Claude participant session is joined, so the person decides in AGI", False
+                return "asked to join: another Claude agent session is joined, so the person decides in AGI", False
             if name == "chat_confirm_delivery":
                 delivery_probe.confirm(self.session, args["id"], self.agent)
                 return "delivery test confirmed: the person sees that messages reach this session", False
@@ -501,14 +501,14 @@ class Channel(StdioServer):
         """Refuse tool calls from an alias process whose saved session binding has since changed."""
         profiles = store.agent_profiles()
         if profiles.get(self.agent, {}).get("provider") != "claude":
-            raise ValueError("This process is no longer registered as a Claude participant.")
+            raise ValueError("This process is no longer registered as a Claude agent.")
         if sum(profile["provider"] == "claude" for profile in profiles.values()) > 1:
             try:
                 resolved = membership.resolve_agent("claude", self.session)
             except ValueError as error:
-                raise ValueError("This Claude process no longer matches its saved participant binding.") from error
+                raise ValueError("This Claude process no longer matches its saved agent binding.") from error
             if resolved != self.agent:
-                raise ValueError("This Claude process no longer matches its saved participant binding.")
+                raise ValueError("This Claude process no longer matches its saved agent binding.")
 
     def holding(self):
         """The requests Claude still holds, as ids: claims left behind once the work was done kept piling up on
@@ -716,7 +716,30 @@ def imports_cleanly():
         return False
 
 
+def wait_for_maintenance():
+    """A channel can replace itself during an offline switch. Wait before opening the chat."""
+    import fcntl
+    import stat
+
+    data = store.DATA_DIR
+    if not data.name:
+        return
+    marker = data.with_name(f".{data.name}.maintenance.lock")
+    try:
+        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError("Invalid chat maintenance lock")
+        fcntl.flock(fd, fcntl.LOCK_SH)
+    finally:
+        os.close(fd)
+
+
 def main():
+    wait_for_maintenance()
     channel = Channel()
     from agi import runtime
     runtime.record("channel", channel.agent)

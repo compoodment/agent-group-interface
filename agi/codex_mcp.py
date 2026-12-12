@@ -44,7 +44,7 @@ class Server(StdioServer):
             if session is None:
                 raise ValueError("Reopen the selected Codex session with its AGI resume command.")
         if provider != "codex" or membership.status(self.agent)["session"] != session:
-            raise ValueError("This Codex session is not bound to that participant.")
+            raise ValueError("This Codex session is not bound to that agent.")
 
     def call(self, name, args):
         self._check_binding()
@@ -61,7 +61,7 @@ class Server(StdioServer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--as', dest='agent', default='codex')
-    parser.add_argument('--session', help='Exact saved Codex session for a named participant')
+    parser.add_argument('--session', help='Exact saved Codex session for a named agent')
     args = parser.parse_args()
     try:
         from agi import runtime

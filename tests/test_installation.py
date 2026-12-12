@@ -50,16 +50,16 @@ class InstallationTests(unittest.TestCase):
         self.run_agi(self.commands / "agi-mcp", "--as", "codex", expected=2)
         self.assertFalse(self.data.exists())
         self.register_client()
-        before = (self.data / "participants.json").read_bytes()
+        before = (self.data / "agents.json").read_bytes()
         request = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
                    "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {}}}
         result = subprocess.run([self.commands / "agi-mcp", "--as", "codex"], input=json.dumps(request) + "\n",
                                 env=self.env, text=True, capture_output=True, timeout=15, check=True)
         self.assertEqual(json.loads(result.stdout)["result"]["serverInfo"]["version"], __version__)
-        self.assertEqual((self.data / "participants.json").read_bytes(), before)
+        self.assertEqual((self.data / "agents.json").read_bytes(), before)
 
     def register_client(self):
-        self.run_agi(self.installed, "participant", "register", "codex", "--provider", "codex",
+        self.run_agi(self.installed, "agent", "register", "codex", "--provider", "codex",
                      "--label", "Codex", "--colour", "blue")
 
     def test_conflict_preserves_the_existing_launcher_and_leaves_no_install(self):

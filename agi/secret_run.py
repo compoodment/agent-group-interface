@@ -38,7 +38,7 @@ def _grants():
 
 
 def configured_names(agent):
-    """For the participant panel. A configured name can still have an expired binding."""
+    """For the agent panel. A configured name can still have an expired binding."""
     return sorted({name for who, name, _ in _grants() if who == agent})
 
 
@@ -65,7 +65,7 @@ def _binding(runner, name, argv, content):
     agent = runner.agent
     directory = Path.cwd()
     if POLICY.resolve().is_relative_to(directory) or Path(argv[0]).is_relative_to(directory):
-        raise ValueError("Keep the program and secret-grants outside the participant workspace.")
+        raise ValueError("Keep the program and secret-grants outside the agent workspace.")
     current = membership.status(agent)
     state = runner._state()
     session = current["session"]
@@ -89,7 +89,7 @@ def _approved(name, argv, content, *, audit):
         matches = []
         for agent in sorted({who for who, key, _ in grants if key == name}):
             try:
-                runner = on_demand.Participant(agent)
+                runner = on_demand.Agent(agent)
                 locks.enter_context(store._file_lock(runner._path("-state.lock")))
                 binding = _binding(runner, name, argv, content)
             except ValueError:
@@ -111,11 +111,11 @@ def command(action, agent, name, tail):
         raise ValueError("Give a valid secret name followed by -- and the absolute program path.")
     argv = tail[1:]
     if action == "plan":
-        runner = on_demand.Participant(agent)
+        runner = on_demand.Agent(agent)
         with _program(argv[0]) as (content, _), store._locked(), store._file_lock(runner._path("-state.lock")):
             return " ".join(_binding(runner, name, argv, content))
     # Avoid accidental noninteractive use. A full-login process can itself create a terminal.
-    if "AGI_PARTICIPANT" in os.environ or not sys.stdin.isatty():
+    if "AGI_RUNNER_AGENT" in os.environ or not sys.stdin.isatty():
         raise ValueError("Use your own interactive terminal while the agent is listening.")
     with _program(argv[0]) as (content, _):
         grant = _approved(name, argv, content, audit=True)

@@ -1,6 +1,6 @@
-"""What an on-demand participant may do on this machine (T23777; settled in #23768, the user's picks in #23782).
+"""What an on-demand agent may do on this machine (T23777; settled in #23768, the user's picks in #23782).
 
-Three presets, one per participant, saved in its runner state and applied from its next turn:
+Three presets, one per agent, saved in its runner state and applied from its next turn:
 
     read-only   reads files; no edits, no terminal (the default)
     workspace   edits inside its own workspace only; no terminal

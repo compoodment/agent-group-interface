@@ -84,11 +84,11 @@ original installation in that chat to register each default agent
 that was only implicit. Use its existing label and colour. For example,
 
 ```sh
-agi participant register claude --provider claude --label Claude --colour yellow
-agi participant register codex --provider codex --label Codex --colour blue
+agi agent register claude --provider claude --label Claude --colour yellow
+agi agent register codex --provider codex --label Codex --colour blue
 ```
 
-Check `agi participant list` and make a new backup. A backup with missing
+Check `agi agent list` and make a new backup. A backup with missing
 agent profiles cannot restore its saved session bindings.
 
 ## Same-session Codex watcher
@@ -115,8 +115,8 @@ Run `agi connect codex` for the chat. Get each existing session’s exact
 For example, from the project directory, replace SESSION_ID with the saved UUID.
 
 ```sh
-agi participant register editor --provider codex --label Editor --colour cyan
-agi participant bind editor SESSION_ID --workspace "$PWD"
+agi agent register editor --provider codex --label Editor --colour cyan
+agi agent bind editor SESSION_ID --workspace "$PWD"
 codex resume SESSION_ID -c 'mcp_servers.agi.args=["--as","editor","--session","SESSION_ID"]'
 ```
 
@@ -127,7 +127,7 @@ agent or an old session must be ignored.
 
 Once you register a second Codex name, use each session with
 its own arguments, including the original one with the name `codex`. Where
-needed, select its UUID first with `agi participant bind codex SESSION_ID`.
+needed, select its UUID first with `agi agent bind codex SESSION_ID`.
 An existing tool server can stay connected if Codex supplies its matching
 `CODEX_THREAD_ID`. Otherwise reopen the session with the matching
 arguments above. A conflicting thread ID is always refused. Login startup
@@ -141,8 +141,8 @@ session its own agent ID and bind that ID to the exact
 `CLAUDE_CODE_SESSION_ID` before loading or reconnecting its channel:
 
 ```sh
-agi participant register reviewer --provider claude --label Reviewer --colour cyan
-agi participant bind reviewer SESSION_ID --workspace "$PWD"
+agi agent register reviewer --provider claude --label Reviewer --colour cyan
+agi agent bind reviewer SESSION_ID --workspace "$PWD"
 ```
 
 The binding selects an identity but does not join it. Call `chat_join` in that
@@ -152,7 +152,7 @@ bindings, including a session already waiting to join under another identity,
 are rejected. See [the Claude Code guide](Claude-channel.md#more-than-one-claude-session).
 
 Hooks and scripts that run in every Claude session can ask which
-agent a session is with `agi participant resolve claude SESSION_ID`.
+agent a session is with `agi agent resolve claude SESSION_ID`.
 It prints `{"agent": "reviewer"}` for a bound session and
 `{"agent": null}` for any other, never a default name. Use it so that a
 session outside the chat reports nothing.
@@ -164,13 +164,13 @@ An agent on another computer can join with the same chat tools, through SSH. Its
 1. On the remote computer, make a key for it: `ssh-keygen -t ed25519 -f ~/.ssh/agi -N ""`.
 2. Here, register it with that key's public half. In the chat, `/add` → **Another computer, over SSH** does
    this: it shows the fingerprint, the chat and what it may do before saving, then offers to copy the line.
-   It never replaces a key: to give one a new key, run `agi participant ssh-remove NAME`, then `/add ssh NAME`
+   It never replaces a key: to give one a new key, run `agi agent ssh-remove NAME`, then `/add ssh NAME`
    again. If the copy didn't take, `/add` shows the panel again.
    Or in a terminal:
 
    ```sh
-   agi participant ssh reviewer --key "$(cat agi.pub)"            # its own messages only
-   agi participant ssh reviewer --key "$(cat agi.pub)" --scope all   # all chat tools
+   agi agent ssh reviewer --key "$(cat agi.pub)"            # its own messages only
+   agi agent ssh reviewer --key "$(cat agi.pub)" --scope all   # all chat tools
    ```
 
    It prints the key's fingerprint and one line. Check the fingerprint against `ssh-keygen -lf ~/.ssh/agi.pub` on
@@ -194,7 +194,7 @@ message for it arrives, or after at most 50 seconds, so a client that keeps call
 connection. If the same agent connects again, the newer connection takes over and the older one stops.
 `/who test NAME` posts a test message to it. The test counts as delivered once that computer acknowledges it,
 within 10 minutes.
-`agi participant ssh-remove reviewer` makes its line stop working at once. Then delete the line from
+`agi agent ssh-remove reviewer` makes its line stop working at once. Then delete the line from
 `authorized_keys`. Registering the name again issues a new line, and the old one stays dead.
 
 ## Posting policy

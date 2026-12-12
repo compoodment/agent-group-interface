@@ -23,7 +23,7 @@ class SecretRunTests(unittest.TestCase):
         self.addCleanup(importlib.reload, store)
         self.enterContext(patch.dict(os.environ, AGI_DATA=str(self.home / "data")))
         importlib.reload(store)
-        os.environ.pop("AGI_PARTICIPANT", None)
+        os.environ.pop("AGI_RUNNER_AGENT", None)
         self.terminal = self.enterContext(patch.object(sys, "stdin"))
         self.terminal.isatty.return_value = True
         directory = self.home / "workspace"
@@ -57,7 +57,7 @@ class SecretRunTests(unittest.TestCase):
 
     def join(self, agent):
         store.configure_agent(agent, agent.title(), "violet")
-        runner = on_demand.Participant(agent)
+        runner = on_demand.Agent(agent)
         membership.observe(agent, "session")
         membership.request_join(agent, "session", workspace=str(Path.cwd()))
         runner._save(dict(conversation="session", workspace=str(Path.cwd()), adapter="command-v1",
@@ -136,7 +136,7 @@ class SecretRunTests(unittest.TestCase):
 
     def test_agent_and_noninteractive_calls_do_not_reach_the_keyring(self):
         self.grant()
-        with patch.dict(os.environ, AGI_PARTICIPANT="worker"):
+        with patch.dict(os.environ, AGI_RUNNER_AGENT="worker"):
             self.call("run", *self.argv, status=1)
         self.terminal.isatty.return_value = False
         self.call("run", *self.argv, status=1)

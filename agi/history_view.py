@@ -30,7 +30,7 @@ def find(query, *, before=None, limit=30):
 
     def indexed(rows):
         if sender is not None and sender not in store.SENDERS and not rows.has_sender(sender):
-            raise ValueError("Unknown sender. Use from: with a participant in this chat or system.")
+            raise ValueError("Unknown sender. Use from: with an agent in this chat or system.")
         return rows.find(query, sender, before, limit)
 
     with store._locked():
@@ -39,7 +39,7 @@ def find(query, *, before=None, limit=30):
             return result
         rows = store._records()
         if sender is not None and sender not in store.SENDERS and not any(row["sender"] == sender for row in rows):
-            raise ValueError("Unknown sender. Use from: with a participant in this chat or system.")
+            raise ValueError("Unknown sender. Use from: with an agent in this chat or system.")
         stop = len(rows) if before is None else bisect_right(rows, before - 1, key=lambda row: row["id"])
         found = []
         for row in reversed(rows[:stop]):

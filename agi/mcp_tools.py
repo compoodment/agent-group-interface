@@ -44,7 +44,7 @@ TOOLS = [
          dict(action=dict(type='string', enum=['show', 'search']), id=dict(type='integer', minimum=1),
               query=dict(type='string'), before=dict(type='integer', minimum=0),
               limit=dict(type='integer', minimum=1, maximum=100)), ['action']),
-    tool('chat_todo', 'Read or change to-dos as the bound participant. Updates require the revision you read.',
+    tool('chat_todo', 'Read or change to-dos as the bound agent. Updates require the revision you read.',
          dict(action=dict(type='string', enum=['list', 'show', 'add', 'update', 'done', 'item_add', 'item_done']),
               id=dict(type='integer', minimum=1), revision=dict(type='integer', minimum=1),
               include_done=dict(type='boolean'), fields=dict(type='object'),
@@ -72,7 +72,7 @@ class BoundTools:
             raise ValueError('Missing required tool argument')
         if name == 'chat_read':
             if membership.delivery_paused(self.agent):
-                raise ValueError('This participant’s AGI delivery is paused')
+                raise ValueError('This agent’s AGI delivery is paused')
             after, limit = args.get('after'), args.get('limit', 50)
             if type(limit) is not int or not 1 <= limit <= 1000:
                 raise ValueError('Limit must be an integer from 1 to 1000')
@@ -84,7 +84,7 @@ class BoundTools:
             cursor = ack if after is None else after
             rows = store.read_messages(cursor, limit=limit+1)
             if membership.delivery_paused(self.agent):
-                raise ValueError('This participant’s AGI delivery is paused')
+                raise ValueError('This agent’s AGI delivery is paused')
             budget = args.get('max_chars', MAX_READ_CHARS)
             if type(budget) is not int or not 1 <= budget <= MAX_READ_CHARS:
                 raise ValueError(f'Max chars must be an integer from 1 to {MAX_READ_CHARS}')
@@ -121,7 +121,7 @@ class BoundTools:
             return self.todo(args)
         if name == 'chat_lookup':
             if membership.delivery_paused(self.agent):
-                raise ValueError('This participant’s AGI delivery is paused')
+                raise ValueError('This agent’s AGI delivery is paused')
             if args['action'] == 'show' and set(args) == {'action', 'id'}:
                 number = args['id']
                 todo.positive_id(number, 'Message ID')
@@ -138,7 +138,7 @@ class BoundTools:
             else:
                 raise ValueError('Choose show with a message ID, or search with a query')
             if membership.delivery_paused(self.agent):
-                raise ValueError('This participant’s AGI delivery is paused')
+                raise ValueError('This agent’s AGI delivery is paused')
             return result
         if name == 'chat_ack':
             store.set_ack(self.agent, args['id'])

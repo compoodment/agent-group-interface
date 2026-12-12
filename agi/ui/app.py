@@ -14,7 +14,7 @@ import tty
 from pathlib import Path
 
 from agi import admin_view, gates, membership, on_demand, reminders, store, ui_state
-from agi.ui import keys as modified, participants
+from agi.ui import keys as modified, agents
 from agi.ui.text import reason
 from agi.ui.composer import DRAG_OFF, SLOW_SEND, QuitWhileWaiting
 from agi.ui.screen import STATUS_EVERY, Screen, Writer
@@ -53,8 +53,8 @@ def with_membership(presence):
         except Exception:
             pass
         if profiles.get(agent, {}).get("provider") == "on-demand":
-            try:                            # a participant that answers through a runner, not a live session
-                presence[agent]["runner"] = on_demand.Participant(agent).view()
+            try:                            # an agent that answers through a runner, not a live session
+                presence[agent]["runner"] = on_demand.Agent(agent).view()
             except Exception:
                 pass
     return presence
@@ -90,7 +90,7 @@ class Watcher(threading.Thread):
 
 
 def read_acks():
-    """Each participant's ack cursor, for the read marks. One that can't be read is left out, never an error."""
+    """Each agent's ack cursor, for the read marks. One that can't be read is left out, never an error."""
     acks = {}
     for name, read in (*((agent, functools.partial(store.get_ack, agent)) for agent in store.AGENTS),
                        ("admin", admin_view.get_ack)):
@@ -133,7 +133,7 @@ class StatusThread(threading.Thread):
         self.todo_lines = {}                # /todo's status line per open to-do (T9729), while /todo is shown
         self.todo_collector = None
         self.board = None                   # store.window_status's board, handed back so an unchanged log is reused
-        self.look = None                    # the colours the screen is drawn in as saved now (participants.current_look)
+        self.look = None                    # the colours the screen is drawn in as saved now (agents.current_look)
         self.questions = None               # marked questions still waiting on the user (T23638)
 
     def read_status(self):
@@ -179,8 +179,8 @@ class StatusThread(threading.Thread):
                     self.todo_lines = {}
             elif self.todo_lines:
                 self.todo_lines = {}        # closed: no stale "gate running" when /todo opens again (Opus F4)
-            try:                            # a colour saved in another window, or a participant joining: redrawn in it
-                self.look = participants.current_look()
+            try:                            # a colour saved in another window, or an agent joining: redrawn in it
+                self.look = agents.current_look()
             except Exception:               # noqa: BLE001 - the colours stay as they are
                 pass
             os.write(self.wake_fd, b"s")
@@ -206,7 +206,7 @@ def _run(win, screen_box):
     # typed or pasted during the colour probe: first in the screen's own key list, which takes any length (curses'
     # pushback overflowed on a 512-character paste, Codex #23960) and parses escape sequences and paste markers
     screen.pending = list(_typed_early) + screen.pending
-    participants.follow()                   # from here the input and draw thread read no participant from the disk
+    agents.follow()                   # from here the input and draw thread read no agent from the disk
     screen_box.append(screen)
     screen.background_reads = True          # the chat is read off this thread: the first frame never waits for the drive
     background_read, background_write = _pipe()

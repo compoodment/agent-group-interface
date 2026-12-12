@@ -423,8 +423,8 @@ class MentionAndActivityTests(unittest.TestCase):
         screen.presence["claude"] = {"state": "unknown", "reachable": True}
         self.assertEqual(screen.activity(80)[0][0], "○ claude listening · #12")   # held task: waiting (#23547)
 
-    def test_a_third_participant_draws_in_the_shared_participant_style(self):
-        # #22619: a configured participant beyond claude and codex (Gemini) indexed the styles and failed the draw
+    def test_a_third_agent_draws_in_the_shared_agent_style(self):
+        # #22619: a configured agent beyond claude and codex (Gemini) indexed the styles and failed the draw
         import sys
         from unittest import mock
         sys.path.insert(0, str(ROOT))
@@ -434,13 +434,13 @@ class MentionAndActivityTests(unittest.TestCase):
         screen.presence = {"claude": {"state": "listening"}, "codex": {"state": "listening"},
                            "gemini": {"state": "working"}}
         screen.claims = {}
-        screen.attr = Attrs({"name:claude": 1, "name:codex": 2, "dim": 3, "participant": 9, "participant_mention": 10})
+        screen.attr = Attrs({"name:claude": 1, "name:codex": 2, "dim": 3, "agent": 9, "agent_mention": 10})
         with mock.patch.object(store, "AGENTS", ("claude", "codex", "gemini")):
             rows = screen.activity(80)
         self.assertIn(("✻ gemini working", 9), [(text.split(" · ")[0], attr) for text, attr in rows])
         self.assertEqual((screen.attr["name:gemini"], screen.attr["mention:gemini"], screen.attr["name:claude"]), (9, 10, 1))
 
-    def test_a_participants_saved_colour_maps_to_the_nearest_terminal_colour(self):
+    def test_a_agents_saved_colour_maps_to_the_nearest_terminal_colour(self):
         import sys
         sys.path.insert(0, str(ROOT))
         from agi.ui import screen
@@ -452,7 +452,7 @@ class MentionAndActivityTests(unittest.TestCase):
         self.assertEqual(screen.nearest_256((128, 128, 128)), 244)     # a grey goes to the grey ramp
         self.assertGreater(screen.luminance((168, 218, 255)), 0.55)
 
-    def test_participant_colours_keep_the_band_behind_them_on_the_rail(self):
+    def test_agent_colours_keep_the_band_behind_them_on_the_rail(self):
         import curses, sys
         from unittest import mock
         sys.path.insert(0, str(ROOT))
@@ -1381,7 +1381,7 @@ class WhoTests(unittest.TestCase):
                  (dict(oldest_unacked=dict(id=15, age=900, queued=True)), "● Test\tchecking…"),
                  (dict(oldest_unacked=dict(id=16, age=900, queued=False)), "● Test\tchecking… · #16 unhandled"))
         with mock.patch.object(store, "AGENTS", ("example",)), \
-                mock.patch.object(composer.participants, "label", return_value="Test"):
+                mock.patch.object(composer.agents, "label", return_value="Test"):
             for timing, text in cases:
                 facts = {"example": {"connection": ("delivery test failed", "error"), "timing": timing, "model": None,
                                      "access_brief": None, "acked": 0, "switches": {}}}
@@ -1454,22 +1454,22 @@ class JoinLeaveTests(unittest.TestCase):
             self.assertIn("Claude joined", screen.notes[0][0])
         self.assertEqual(calls, [("leave", "claude"), ("resume", "claude")])
 
-    def test_join_and_leave_route_to_the_configured_participant(self):
+    def test_join_and_leave_route_to_the_configured_agent(self):
         from unittest import mock
         from agi import on_demand, store
 
         screen = self.screen()
-        participant = mock.Mock()
+        agent = mock.Mock()
         profiles = dict(store.agent_profiles(), reviewer=dict(provider="on-demand", label="Reviewer", colour="cyan"))
         with (mock.patch.object(store, "AGENTS", tuple(profiles)),
               mock.patch.object(store, "agent_profiles", return_value=profiles),
-              mock.patch.object(on_demand, "Participant", return_value=participant) as profile):
+              mock.patch.object(on_demand, "Agent", return_value=agent) as profile):
             self.assertIn("/join reviewer", [item.draft for item in screen._argument_menu("/join", "rev")])
             self.run_command(screen, "/join reviewer")
             self.run_command(screen, "/leave reviewer")
         self.assertEqual(profile.call_args_list, [mock.call("reviewer"), mock.call("reviewer")])
-        participant.resume.assert_called_once_with()
-        participant.stop.assert_called_once_with()
+        agent.resume.assert_called_once_with()
+        agent.stop.assert_called_once_with()
 
     def test_join_without_a_live_session_says_how_to_start_one(self):
         from unittest import mock
@@ -1831,9 +1831,9 @@ class JoinLeaveTests(unittest.TestCase):
         screen.presence["claude"]["reachable"] = False
         self.assertEqual(screen.activity(80)[0][0], "○ claude joined · no contact yet · /who")   # joined, never in touch: not "not joined"
 
-    def test_one_state_word_for_live_sessions_and_runner_participants(self):
+    def test_one_state_word_for_live_sessions_and_runner_agents(self):
         # Gemini and OpenCode showed "away" in the row and "unknown" in /who while listening (#23502, #23522):
-        # both read participant_state, and a runner participant's state comes from its runner, not a session lease
+        # both read agent_state, and a runner agent's state comes from its runner, not a session lease
         import sys
         sys.path.insert(0, str(ROOT))
         from agi import ui
@@ -1842,7 +1842,7 @@ class JoinLeaveTests(unittest.TestCase):
         joined = {"session": "s1", "joined": True, "reachable": True, "delivery_paused": False}
         listening = {"enabled": True, "status": "listening", "error": "", "alive": True}
         cases = [
-            ("a clean participant after its first turn", {"state": "unknown", "reachable": False,
+            ("a clean agent after its first turn", {"state": "unknown", "reachable": False,
                                                           "member": joined, "runner": listening}, "idle"),
             ("its own turn", {"state": "working", "member": joined, "runner": listening}, "working"),
             ("a stopped runner with a still-fresh contact", {"state": "unknown", "member": joined,
@@ -1863,7 +1863,7 @@ class JoinLeaveTests(unittest.TestCase):
         for name, info, word in cases:
             with self.subTest(name):
                 screen.presence = {"gemini": info}
-                self.assertEqual(screen.participant_state("gemini"), word)
+                self.assertEqual(screen.agent_state("gemini"), word)
         screen.presence = {"claude": {"state": "unknown", "reachable": False, "member": joined, "runner": listening},
                            "codex": {"member": joined, "runner": dict(listening, alive=False)}}
         self.assertEqual([part[0] for part in screen.activity(80)], ["○ claude listening", "○ codex not running · /who"])
@@ -1871,12 +1871,12 @@ class JoinLeaveTests(unittest.TestCase):
         # working lease that hasn't run out
         screen.claims = {"task:3": "claude"}
         screen.presence = {"claude": {"member": joined, "runner": listening}, "codex": {}}
-        self.assertEqual(screen.participant_state("claude"), "waiting")
+        self.assertEqual(screen.agent_state("claude"), "waiting")
         self.assertEqual(screen.activity(80)[0][0], "○ claude listening · #3")
         screen.claims = {"task:3": "claude", "task:\u00b2": "codex"}     # an expired native lease, and a file claim
         screen.presence = {"claude": {"state": "unknown", "reachable": True, "member": joined},   # named "task:²"
                            "codex": {"member": joined, "runner": listening}}
-        self.assertEqual([screen.participant_state(agent) for agent in ("claude", "codex")], ["waiting", "idle"])
+        self.assertEqual([screen.agent_state(agent) for agent in ("claude", "codex")], ["waiting", "idle"])
         self.assertEqual([part[0] for part in screen.activity(80)], ["○ claude listening · #3", "○ codex listening"])
         screen.claims = {}
         for name, info, word in [
@@ -1888,7 +1888,7 @@ class JoinLeaveTests(unittest.TestCase):
                  "left")]:
             with self.subTest(name):
                 screen.presence = {"gemini": info}
-                self.assertEqual(screen.participant_state("gemini"), word)
+                self.assertEqual(screen.agent_state("gemini"), word)
 
 
 class QuestionCountTests(unittest.TestCase):
@@ -2735,8 +2735,8 @@ class SetupTests(unittest.TestCase):
         self.assertIn("agy conversations list", screen.notes[0][0])
         self.assertTrue(screen.draft.endswith("--session "))
         screen.draft = ""
-        with patch("agi.on_demand.Participant", autospec=True) as participant:
-            participant.return_value.models.side_effect = ValueError("Check sign-in first")
+        with patch("agi.on_demand.Agent", autospec=True) as agent:
+            agent.return_value.models.side_effect = ValueError("Check sign-in first")
             add.open_models(screen, "writer")
             screen.draft = "do not lose this"
             UpdateAndBackupTests.settle(self, screen)
@@ -2745,11 +2745,11 @@ class SetupTests(unittest.TestCase):
             screen.draft = ""
             screen.submit("/add")
             self.assertIn("Check sign-in first", screen.notes[-1][0])
-            participant.return_value.models.assert_called_once()
+            agent.return_value.models.assert_called_once()
 
     def test_add_over_ssh_previews_then_registers_and_copies_the_key_line(self):
         # T23531.7: the /add path for another computer; nothing saved before Apply, the long line to the clipboard
-        from agi import ssh_participants
+        from agi import ssh_agents
         from agi.ui import add
         from unittest.mock import patch
         screen = self.screen()
@@ -2761,8 +2761,8 @@ class SetupTests(unittest.TestCase):
         copied, registered = [], []
         shown = dict(agent="far", fingerprint="SHA256:abc", scope="relay", scope_words="its own messages only",
                      room="/data")
-        with patch.object(ssh_participants, "preview", lambda *a: shown), \
-                patch.object(ssh_participants, "register",
+        with patch.object(ssh_agents, "preview", lambda *a: shown), \
+                patch.object(ssh_agents, "register",
                              lambda name, key, scope, new_only: registered.append((name, key, scope, new_only)) or
                              dict(shown, line='restrict,command="x" ssh-ed25519 AAAA agi-far')), \
                 patch.object(type(screen), "copy_text", lambda self, text: copied.append(text) or True):
@@ -2788,13 +2788,13 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(copied, ['restrict,command="x" ssh-ed25519 AAAA agi-far'] * 2)
 
     def test_add_over_ssh_never_replaces_an_existing_name(self):
-        from agi import ssh_participants, store
+        from agi import ssh_agents, store
         from agi.ui import add
         from unittest.mock import patch
         screen = self.screen()
         with patch.object(store, "agent_profiles", lambda: {"far": {"provider": "ssh"}, "codex": {"provider": "codex"}}), \
-                patch.object(ssh_participants, "_read", lambda: {"far": {}}), \
-                patch.object(ssh_participants, "register") as register:
+                patch.object(ssh_agents, "_read", lambda: {"far": {}}), \
+                patch.object(ssh_agents, "register") as register:
             add.open_ssh(screen, "ssh far --key ssh-ed25519 AAAA")
             self.assertFalse(screen.confirming)
             self.assertIn("ssh-remove far, then /add ssh far again", " ".join(note[0] for note in screen.notes))
@@ -2803,8 +2803,8 @@ class SetupTests(unittest.TestCase):
         register.assert_not_called()
         # Codex, #24133: after ssh-remove the profile stays, and /add can give it a new key
         with patch.object(store, "agent_profiles", lambda: {"far": {"provider": "ssh"}}), \
-                patch.object(ssh_participants, "_read", lambda: {}), \
-                patch.object(ssh_participants, "preview", lambda *a: dict(fingerprint="SHA256:x", room="/d",
+                patch.object(ssh_agents, "_read", lambda: {}), \
+                patch.object(ssh_agents, "preview", lambda *a: dict(fingerprint="SHA256:x", room="/d",
                                                                           scope_words="its own messages only")):
             add.open_ssh(screen, "ssh far --key ssh-ed25519 AAAA")
         self.assertTrue(screen.confirming)
@@ -3724,7 +3724,7 @@ class TaskTests(unittest.TestCase):
                     mock.patch.dict(os.environ, AGI_DATA=folder):
                 native_room(folder)
                 importlib.reload(store)
-                store._refresh_participants()
+                store._refresh_agents()
                 source = store.append_message(store.USER, "record the backup decision")
                 store.add_todo("codex", source if isinstance(source, int) else source["id"], "Storage",
                                "Second copy of live data", "codex", "the user picks a place", next_actor=store.USER,
@@ -3735,7 +3735,7 @@ class TaskTests(unittest.TestCase):
                 rows = [text for text, _ in screen.todo_rows()]
         finally:
             importlib.reload(store)
-            store._refresh_participants()
+            store._refresh_agents()
         self.assertEqual(rows[0], "Needs you · 1")
         self.assertEqual(rows[1], "  Second copy of live data\tyou · tomorrow " + time.strftime(
             "%H:%M", time.localtime(time.time() + 86400)))        # its due time as people say it (T6712)
@@ -3750,7 +3750,7 @@ class TaskTests(unittest.TestCase):
                     mock.patch.dict(os.environ, AGI_DATA=folder):
                 native_room(folder)
                 importlib.reload(store)
-                store._refresh_participants()
+                store._refresh_agents()
                 source = store.append_message(store.USER, "check the backup next week")
                 source = source if isinstance(source, int) else source["id"]
                 added = store.add_todo("claude", source, "AGI", "Check the backup", "claude", "look at the logs",
@@ -3760,7 +3760,7 @@ class TaskTests(unittest.TestCase):
                 records = [m for m in store.read_messages(0, limit=50) if m.get("todo_event") or m.get("todo_next")]
         finally:
             importlib.reload(store)
-            store._refresh_participants()
+            store._refresh_agents()
         screen = self.screen()
         lines = [screen._proto_text(record)[0] for record in records]
         number = added["id"]
@@ -4444,7 +4444,7 @@ class ScreenCase(unittest.TestCase):
 class ChatScreenTests(ScreenCase):
     """Functional screen tests; safe to run alongside other suites."""
     def test_empty_room_offers_add_without_registering_detected_clients(self):
-        (Path(self.data) / "participants.json").unlink()
+        (Path(self.data) / "agents.json").unlink()
         home = Path(self.folder.name)
         program = home / "claude"
         program.write_text("#!/bin/sh\ntouch " + str(home / "ran") + "\n")
@@ -4455,7 +4455,7 @@ class ChatScreenTests(ScreenCase):
         screen.type("\r")
         self.assertTrue(screen.until(lambda: "Apply" in screen.term.text()))
         screen.type("\r")
-        self.assertFalse((Path(self.data) / "participants.json").exists())
+        self.assertFalse((Path(self.data) / "agents.json").exists())
         self.assertFalse((home / "ran").exists())
         screen.type("/add\r")
         self.assertTrue(screen.until(lambda: "Choose a provider" in screen.term.text()))
@@ -5634,7 +5634,7 @@ class ChatScreenTests(ScreenCase):
         self.assertEqual(self.row(screen, 3).count("✓"), 1)
         self.assertTrue(re.search(r"#2 \d\d:\d\d$", self.row(screen, 2)) and not re.search("[○✓✔☑]", self.row(screen, 2)))
 
-    def test_marks_are_coloured_per_participant_and_carry_no_names(self):
+    def test_marks_are_coloured_per_agent_and_carry_no_names(self):
         screen = self.thread()
         screen.chat("ack", "--as", "codex", "1")
         self.admin_ack(1)

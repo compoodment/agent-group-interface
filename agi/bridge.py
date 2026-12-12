@@ -1,4 +1,4 @@
-"""Event-driven waking of one existing Codex session per participant. Owner: Codex; stdlib only."""
+"""Event-driven waking of one existing Codex session per agent. Owner: Codex; stdlib only."""
 from contextlib import suppress
 import functools
 import json
@@ -31,7 +31,7 @@ def queue_codex(thread, pending, *, agent='codex'):
         raise OSError('AGI_LAUNCHER must be an absolute path without control characters')
     launcher = shlex.quote(path)
     option = '' if agent == 'codex' else f' --as {shlex.quote(agent)}'
-    identity = '' if agent == 'codex' else f' You are the AGI participant {agent}. Use only its tools and cursor.'
+    identity = '' if agent == 'codex' else f' You are the AGI agent {agent}. Use only its tools and cursor.'
     if pending['kind'] == 'probe':
         action = f"Confirm this same-session wake with: {launcher} bridge confirm {pending['id']}{option}; then read the chat inbox and continue assigned work."
     else:
@@ -86,7 +86,7 @@ class Watcher:
 
     def __init__(self, agent):
         if store.agent_profiles().get(agent, {}).get("provider") != "codex":
-            raise ValueError("Choose a registered Codex participant.")
+            raise ValueError("Choose a registered Codex agent.")
         self.agent = agent
 
     def directory(self):
@@ -295,7 +295,7 @@ class Watcher:
     def start(self, thread=None):
         thread = session_id(thread or os.environ.get('CODEX_THREAD_ID'))
         if membership.resolve_agent('codex', thread) != self.agent:
-            raise ValueError('This Codex session belongs to another participant.')
+            raise ValueError('This Codex session belongs to another agent.')
         with store._file_lock(self.directory() / 'manager.lock'):
             # Verify the existing endpoint before publishing readiness. No model call.
             session = CodexSession(thread)
@@ -338,7 +338,7 @@ class Watcher:
                          cwd=store.CHECKOUT_ROOT, env=dict(os.environ, PYTHONPATH=str(store.CHECKOUT_ROOT)),
                          stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         except (OSError, ValueError):
-            self._update(enabled=False, status='stopped', error='Watcher could not start; inspect the participant watcher log')
+            self._update(enabled=False, status='stopped', error='Watcher could not start; inspect the agent watcher log')
             raise
         deadline = time.monotonic()+5
         while time.monotonic() < deadline:
@@ -351,8 +351,8 @@ class Watcher:
             if state['pid'] == child.pid:
                 return self._status_snapshot(state, alive=True)
             time.sleep(.025)
-        self._update(enabled=False, error='Watcher failed to start; inspect the participant watcher log')
-        raise OSError('Watcher failed to start; inspect the participant watcher log')
+        self._update(enabled=False, error='Watcher failed to start; inspect the agent watcher log')
+        raise OSError('Watcher failed to start; inspect the agent watcher log')
 
     def _stop_locked(self):
         self._update(enabled=False)

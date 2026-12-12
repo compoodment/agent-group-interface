@@ -210,7 +210,7 @@ class ContractTest(unittest.TestCase):
                           done["revision"], closed["revision"]])
         return post
 
-    def test_a_paused_participant_reads_nothing_through_either_transport(self):
+    def test_a_paused_agent_reads_nothing_through_either_transport(self):
         self.assertFalse(self.same("chat_read", after=0)[0])
         for directory in self.dirs:
             self.run_python(directory.name, PAUSE.format("True"))

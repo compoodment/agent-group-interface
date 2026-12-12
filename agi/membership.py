@@ -1,4 +1,4 @@
-"""One selected, explicitly joined session per participant in a conversation."""
+"""One selected, explicitly joined session per agent in a conversation."""
 
 import hashlib
 import json
@@ -22,7 +22,7 @@ def _session(value, *, agent=None, profiles=None):
     if agent is not None:
         profiles = store.agent_profiles() if profiles is None else profiles
         if profiles.get(agent, {}).get("provider") == "on-demand":
-            from agi.participant_command import conversation_id
+            from agi.agent_command import conversation_id
             return conversation_id(value)
     raise ValueError("Invalid AGI session ID.")
 
@@ -45,12 +45,12 @@ def _validate(data, profiles):
         raise ValueError("Invalid AGI session membership.")
     missing = set(data["agents"]) - profiles.keys()
     if missing:
-        from agi import participant_registry
-        if not all(participant_registry.valid_id(key) for key in missing):
+        from agi import agent_registry
+        if not all(agent_registry.valid_id(key) for key in missing):
             raise ValueError("Invalid AGI session membership.")
         names = ", ".join(sorted(missing))
-        raise ValueError(f"Missing explicit participant profiles for {names}. In the original installation, "
-                         "register the missing names with agi participant register before switching versions. "
+        raise ValueError(f"Missing explicit agent profiles for {names}. In the original installation, "
+                         "register the missing names with agi agent register before switching versions. "
                          "For a restore, create a fresh backup there after registration.")
     bindings = {}
     for agent, entry in data["agents"].items():
@@ -65,13 +65,13 @@ def _validate(data, profiles):
                 if provider != "on-demand":
                     owner = bindings.setdefault((provider, entry[key]), agent)
                     if owner != agent:
-                        raise ValueError("A provider session is already bound to another participant.")
+                        raise ValueError("A provider session is already bound to another agent.")
         store._request_id(entry["revision"])
     return data["agents"]
 
 
 def bound_agent(provider, session):
-    """The participant this exact provider session is bound to (selected or pending), or None.
+    """The agent this exact provider session is bound to (selected or pending), or None.
 
     Unlike resolve_agent, never falls back to the provider's default name: a hook running in every session of a
     provider uses this to act only for sessions that belong to the room (T23790).
@@ -81,12 +81,12 @@ def bound_agent(provider, session):
     matches = [agent for agent, profile in store.agent_profiles().items() if profile["provider"] == provider
                and session in (entries.get(agent, EMPTY)["session"], entries.get(agent, EMPTY)["pending"])]
     if len(matches) > 1:
-        raise ValueError(f"This {provider} session is bound to more than one participant.")
+        raise ValueError(f"This {provider} session is bound to more than one agent.")
     return matches[0] if matches else None
 
 
 def resolve_agent(provider, session):
-    """Resolve one native provider session to its saved participant identity.
+    """Resolve one native provider session to its saved agent identity.
 
     With a single default identity, a second session can ask to join, but
     delivery still needs confirmation. With multiple names for a provider,
@@ -94,7 +94,7 @@ def resolve_agent(provider, session):
     """
     candidates = [agent for agent, profile in store.agent_profiles().items() if profile["provider"] == provider]
     if not candidates:
-        raise ValueError(f"No participant is registered for the {provider} provider.")
+        raise ValueError(f"No agent is registered for the {provider} provider.")
     bound = bound_agent(provider, session)
     if bound is not None:
         return bound
@@ -335,7 +335,7 @@ def check_setup(agent, session, workspace):
 
 
 def bind(agent, session, *, workspace=None, replace=True):
-    """Save an explicit native session-to-participant binding without joining it."""
+    """Save an explicit native session-to-agent binding without joining it."""
     store._agent(agent)
     session = _session(session, agent=agent)
     with store._locked(exclusive=True):

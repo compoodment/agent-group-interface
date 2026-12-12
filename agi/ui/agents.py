@@ -1,13 +1,13 @@
-"""Who is in the chat, as the screen shows them: every participant from the registry (store.agent_profiles), in the
-registry's order, with its label, colour and provider. Nothing else in the screen names a participant.
+"""Who is in the chat, as the screen shows them: every agent from the registry (store.agent_profiles), in the
+registry's order, with its label, colour and provider. Nothing else in the screen names an agent.
 
 What differs by provider (how a session is started and fixed, the colours Claude and Codex are drawn in until their
 profile says otherwise) is kept here, keyed by the profile's provider, with a generic fallback for any other
-participant."""
+agent."""
 
 import curses
 
-from agi import connect, membership, participant_registry, store, ui_state
+from agi import connect, membership, agent_registry, store, ui_state
 
 # Per provider: the launch line, where the fix for a stopped connection is, and the
 # 256-colour numbers (dark, light background) the name and an @mention are drawn in while the profile keeps the
@@ -25,7 +25,7 @@ GENERIC_FIX = "reopen {label}"
 
 
 def read_profiles():
-    """{agent: {"label", "colour", "provider"}} in registry order, read from the store: a stat of participants.json.
+    """{agent: {"label", "colour", "provider"}} in registry order, read from the store: a stat of agents.json.
     Only code off the keyboard and draw thread calls this (the status pass, a command's own thread, startup)."""
     try:
         return store.agent_profiles()
@@ -51,7 +51,7 @@ def remember(profiles):
 
 
 def profiles():
-    """Every participant's profile, in the registry's order. In the app, the status pass's snapshot, so a draw reads
+    """Every agent's profile, in the registry's order. In the app, the status pass's snapshot, so a draw reads
     no disk; otherwise (tests, tools) the store's."""
     if following and _snapshot is not None:
         return _snapshot
@@ -71,8 +71,8 @@ def current_look():
     return read_profiles(), mine
 
 
-def agents():
-    """Every participant's id, in the registry's order (the store's own list of them)."""
+def ids():
+    """Every agent's id, in the registry's order (the store's own list of them)."""
     return tuple(store.AGENTS)
 
 
@@ -89,19 +89,19 @@ def provider(agent):
 
 
 def is_native(agent):
-    """A participant whose provider has its own session (Claude Code, Codex), as opposed to an on-demand one."""
+    """An agent whose provider has its own session (Claude Code, Codex), as opposed to an on-demand one."""
     return provider(agent) in PROVIDERS
 
 
 def default_colour(agent):
     """The provider's standard colour for named native sessions, else the shared default."""
-    return participant_registry.NATIVE.get(provider(agent), {}).get("colour", FALLBACK_COLOUR)
+    return agent_registry.NATIVE.get(provider(agent), {}).get("colour", FALLBACK_COLOUR)
 
 
 def provider_look(prof):
     """The hand-tuned look of a provider while the profile still has the provider's default colour, else None."""
     kind = PROVIDERS.get(prof.get("provider"))
-    native = participant_registry.NATIVE.get(prof.get("provider"), {})
+    native = agent_registry.NATIVE.get(prof.get("provider"), {})
     if kind and prof.get("colour") == native.get("colour"):
         return kind
     return None
@@ -121,7 +121,7 @@ def has_bridge(agent):
 
 
 def resume_function(agent):
-    """What rejoins this participant's session: a bridge resumes through its watcher, any other
+    """What rejoins this agent's session: a bridge resumes through its watcher, any other
     through the membership file."""
     if has_bridge(agent):
         def resume(agent, session=None):
@@ -145,7 +145,7 @@ def clients():
 
 
 def client_agent(client):
-    """The participant a client's session joins as: the one whose provider is that client."""
+    """The agent a client's session joins as: the one whose provider is that client."""
     return next((agent for agent, prof in profiles().items() if prof.get("provider") == client), None)
 
 
@@ -157,7 +157,7 @@ def sentence(names):
 
 def placeholder():
     """The empty box's hint: who a message reaches."""
-    names = [label(agent) for agent in agents()]
+    names = [label(agent) for agent in ids()]
     if not names:
         return "No agents yet · /add to invite one"
     who = sentence(names) if len(names) <= 3 else "everyone"

@@ -26,7 +26,7 @@ def _todo_parser(commands):
                        ("move", "Move an item to another open to-do"),
                        ("supersede", "Close an item a newer decision replaced")):
         command = item_actions.add_parser(name, help=text)
-        command.add_argument("--as", dest="actor", choices=todo.participants(), required=True)
+        command.add_argument("--as", dest="actor", choices=todo.agents(), required=True)
         command.add_argument("--revision", type=int, help="Current revision; default is the latest")
         command.add_argument("--request-id", help="Stable ID for retrying the same operation")
         if name == "add":
@@ -55,10 +55,10 @@ def _todo_parser(commands):
     resume = actions.add_parser("resume", help="Release a hold by its ID from todo pauses")
     resume.add_argument("id", type=int)
     selection = actions.add_parser("next", help="Choose one next to-do for an owner")
-    selection.add_argument("--as", dest="actor", choices=todo.participants(), required=True)
+    selection.add_argument("--as", dest="actor", choices=todo.agents(), required=True)
     selection.add_argument("id", type=int, nargs="?")
     selection.add_argument("--clear", action="store_true", help="Clear the current choice")
-    selection.add_argument("--owner", choices=todo.participants(), help="Owner to clear, if different from the actor")
+    selection.add_argument("--owner", choices=todo.agents(), help="Owner to clear, if different from the actor")
     selection.add_argument("--request-id", help="Stable ID for retrying the same operation")
     personal = actions.add_parser("add-personal", help="Add your own to-do without a source message")
     personal.add_argument("title")
@@ -66,7 +66,7 @@ def _todo_parser(commands):
     personal.add_argument("--due-at", type=float, help="Deadline in Unix seconds")
     for action in ("add", "update", "done"):
         command = actions.add_parser(action)
-        command.add_argument("--as", dest="actor", choices=todo.participants(), required=True)
+        command.add_argument("--as", dest="actor", choices=todo.agents(), required=True)
         command.add_argument("--request-id", help="Stable ID for retrying the same operation")
         if action == "add":
             command.add_argument("--item", action="append", default=[], metavar="TEXT[@MSG]",
@@ -84,9 +84,9 @@ def _todo_parser(commands):
         command.add_argument("--name", required=required, default=argparse.SUPPRESS)
         command.add_argument("--project", required=required, default=argparse.SUPPRESS)
         command.add_argument("--title", required=required, default=argparse.SUPPRESS)
-        command.add_argument("--owner", choices=todo.participants(), required=required, default=argparse.SUPPRESS)
+        command.add_argument("--owner", choices=todo.agents(), required=required, default=argparse.SUPPRESS)
         command.add_argument("--next-action", required=required, default=argparse.SUPPRESS)
-        command.add_argument("--next-actor", choices=todo.participants(), default=argparse.SUPPRESS)
+        command.add_argument("--next-actor", choices=todo.agents(), default=argparse.SUPPRESS)
         command.add_argument("--due-at", type=float, default=argparse.SUPPRESS, help="Deadline in Unix seconds")
         command.add_argument("--remind-next-actor", action=argparse.BooleanOptionalAction,
                              default=argparse.SUPPRESS, help="Send the deadline to the next actor")
@@ -362,8 +362,8 @@ def _parser():
         use.add_argument("name")
         use.add_argument("tail", nargs=argparse.REMAINDER)
 
-    participant = commands.add_parser("participant", help="Set up agents and saved sessions")
-    actions = participant.add_subparsers(dest="action", required=True)
+    setup = commands.add_parser("agent", help="Set up agents and saved sessions")
+    actions = setup.add_subparsers(dest="action", required=True)
     actions.add_parser("list")
     actions.add_parser("login-start", help="Start the agents set to run at login")
     register = actions.add_parser("register", help="Add an agent or change its label and colour")
@@ -419,11 +419,11 @@ def _parser():
 def main(argv=None):
     arguments = sys.argv[1:] if argv is None else argv
     try:
-        # Only arguments that accept a participant ID need the registry before parsing.
+        # Only arguments that accept an agent ID need the registry before parsing.
         identity_options = {"--as", "--from", "--owner", "--next-actor", "--to"}
-        if (not arguments or arguments[0] in ("session", "participant", "secret", "delivery-test", "bridge", "startup")
+        if (not arguments or arguments[0] in ("session", "agent", "secret", "delivery-test", "bridge", "startup")
                 or any(argument.partition("=")[0] in identity_options for argument in arguments[1:])):
-            store._refresh_participants()
+            store._refresh_agents()
         args = _parser().parse_args(arguments)
         if args.command is None:
             from agi import installation, ui
@@ -489,8 +489,8 @@ def main(argv=None):
                 value = membership.set_delivery_paused(args.agent, args.action == "pause-delivery")
             elif (store.agent_profiles()[args.agent]["provider"] == "on-demand"
                   and args.action in ("join", "leave")):
-                participant = on_demand.Participant(args.agent)
-                value = participant.resume() if args.action == "join" else participant.stop()
+                runner = on_demand.Agent(args.agent)
+                value = runner.resume() if args.action == "join" else runner.stop()
             elif args.action == "join":
                 if store.agent_profiles()[args.agent]["provider"] == "codex":
                     value = bridge.Watcher(args.agent).resume()
@@ -532,7 +532,7 @@ def main(argv=None):
                                            primary_answer=args.primary_answer)
             receipt = store.delivery_message(message)
             print(json.dumps({**receipt, "citation_warning": warning} if warning else receipt, ensure_ascii=False))
-        elif args.command == "participant":
+        elif args.command == "agent":
             from agi import on_demand
             if args.action == "list":
                 value = store.agent_profiles()
@@ -542,17 +542,17 @@ def main(argv=None):
                 from agi import membership
                 value = membership.bind(args.agent, args.session, workspace=args.workspace)
             elif args.action == "ssh":
-                from agi import ssh_participants
-                value = ssh_participants.register(args.agent, args.key, scope=args.scope, label=args.label,
+                from agi import ssh_agents
+                value = ssh_agents.register(args.agent, args.key, scope=args.scope, label=args.label,
                                                   colour=args.colour)
             elif args.action == "ssh-remove":
-                from agi import ssh_participants
-                ssh_participants.remove(args.agent)
+                from agi import ssh_agents
+                ssh_agents.remove(args.agent)
                 value = {"removed": args.agent, "note": "Delete its line from authorized_keys too."}
             elif args.action == "access":
                 if not args.check and args.preset is None:
                     raise ValueError("Choose an access level or use --check. Include a level with --check to try it first.")
-                runner = on_demand.Participant(args.agent)
+                runner = on_demand.Agent(args.agent)
                 value = runner.check_access(args.preset) if args.check else runner.set_access(args.preset)
             elif args.action == "resolve":
                 from agi import membership
@@ -563,14 +563,14 @@ def main(argv=None):
             elif args.action == "login-start":
                 value = on_demand.login_start()
             else:
-                participant = on_demand.Participant(args.agent)
+                runner = on_demand.Agent(args.agent)
                 if args.action == "start":
-                    value = participant.start(args.workspace, args.conversation, adapter=args.adapter,
+                    value = runner.start(args.workspace, args.conversation, adapter=args.adapter,
                                               executable=args.executable, model=args.model, timeout=args.timeout,
                                               access=args.access, tools=args.allow_tool)
                 else:
-                    value = {"status": participant.status, "stop": participant.stop,
-                             "retry": participant.retry}[args.action]()
+                    value = {"status": runner.status, "stop": runner.stop,
+                             "retry": runner.retry}[args.action]()
             print(json.dumps(value, ensure_ascii=False))
         elif args.command == "bridge":
             from agi import bridge

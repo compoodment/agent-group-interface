@@ -96,7 +96,7 @@ class Channel:
 @contextmanager
 def channel(argv, workspace, timeout, *, env=None):
     if type(timeout) is not int or not 1 <= timeout <= 3600:
-        raise ValueError("Participant timeout must be between 1 and 3600 seconds")
+        raise ValueError("Agent timeout must be between 1 and 3600 seconds")
     deadline = time.monotonic() + timeout
     try:
         process = subprocess.Popen(argv, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

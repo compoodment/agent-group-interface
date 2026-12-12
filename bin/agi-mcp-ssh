@@ -1,6 +1,6 @@
 #!/bin/sh
-# The forced command of a remote participant's SSH key (agi participant ssh): AGI's chat tools over this connection,
-# as the participant the key line names, in the chat folder the line names (sshd passes no AGI_DATA). No shell, no
+# The forced command of a remote agent's SSH key (agi agent ssh): AGI's chat tools over this connection,
+# as the agent the key line names, in the chat folder the line names (sshd passes no AGI_DATA). No shell, no
 # model session, no network listener.
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 if [ "$1" = --data ] && [ -n "$2" ]; then

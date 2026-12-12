@@ -2,7 +2,7 @@
 
     python3 tests/channel_hold_replay.py DATA_COPY FIRST LAST
 
-The command copies the chat records and participant registry to scratch before writing receipts. Messages arrive
+The command copies the chat records and agent registry to scratch before writing receipts. Messages arrive
 at the times they were posted; Claude is assumed to ack each wake's last_id as it arrives. Prints, per rule: wakes,
 what made each wake, messages delivered (each exactly once), ack safety, delays, and wake receipts store.woke refused.
 """
@@ -150,7 +150,7 @@ def main(argv):
         chat.mkdir()
         for path in (data / "chat").glob("*.jsonl"):
             shutil.copyfile(path, chat / path.name)
-        profiles = data / "participants.json"
+        profiles = data / "agents.json"
         if profiles.is_file():
             shutil.copyfile(profiles, snapshot / profiles.name)
         os.environ["AGI_DATA"] = str(snapshot)

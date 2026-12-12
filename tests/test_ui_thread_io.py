@@ -1,7 +1,7 @@
 """The chat screen's input and draw thread never touches the drive (T23250).
 
 On the Storage USB drive a single stat or open can wait for seconds behind a backup's fsync, and the screen froze
-with it twice: a placeholder that stat'ed the participant profiles on every frame, and /who reading the registry
+with it twice: a placeholder that stat'ed the agent profiles on every frame, and /who reading the registry
 on a key. Timing tests miss a fast disk, so tests/ui_thread_probe.py records the calls themselves: after the first
 load, any file open, listing, lock, SQLite connection or stat made on the main thread while the screen redraws,
 resizes, scrolls, opens /who and edits a draft fails here, naming the agi frames that made it. Background threads may read."""
@@ -45,7 +45,7 @@ class MainThreadIOTests(ScreenCase):
         return lines[lines.index("armed") + 1:]
 
     def test_arrows_move_through_who_in_a_real_terminal(self):
-        # the user, #23910: ↑↓ closed /who when a participant was shown as away (a red row)
+        # the user, #23910: ↑↓ closed /who when an agent was shown as away (a red row)
         seed(self.data, 30)
         screen = self.open()
         self.loaded(screen)

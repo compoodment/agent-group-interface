@@ -90,7 +90,7 @@ class PortableInstallTests(unittest.TestCase):
     def exercise(self, source):
         self.command(source / "bin/agi", "install")
         app = self.home / ".local/bin/agi"
-        self.command(app, "participant", "register", "portability", "--label", "Portability", "--colour", "blue")
+        self.command(app, "agent", "register", "portability", "--label", "Portability", "--colour", "blue")
         self.command(app, "say", "--from", "user", "Portable fixture")
         self.command(app, "say", "--from", "portability", "↪ #1 Portable response")
         self.command(app, "backup", "--output", self.home / "fixture.zip")

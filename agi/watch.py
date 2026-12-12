@@ -29,9 +29,9 @@ def problems(now=None):
     holding = {task["owner"] for task in claimed}
     for agent, profile in profiles.items():
         if profile.get("provider") == "on-demand":
-            from agi.on_demand import Participant
+            from agi.on_demand import Agent
             try:
-                state = Participant(agent).status()
+                state = Agent(agent).status()
             except (OSError, ValueError):
                 found.append(dict(key=f"agent:{agent}:unreadable", owner=agent, text=f"{agent}'s runner state can't be read"))
                 continue

@@ -11,7 +11,7 @@ import time
 from collections import deque
 
 from agi import gates, store, ui_state, updates
-from agi.ui import colours, composer, participants
+from agi.ui import colours, composer, agents
 from agi.ui.colours import NAMED_COLOURS, colour_rgb, luminance, nearest_8, nearest_256   # noqa: F401 (re-exported)
 from agi.ui.composer import QUIT_WINDOW, Composer
 from agi.ui import panel_style, pixbuf, sound
@@ -29,31 +29,31 @@ NOTE_SECONDS = 20           # transient notes clear after this, or on the next k
 GATE_OUTCOMES = {"integrated": ("✓ Merged", "panel"), "passed": ("✓ Passed", "panel"),
                  "failed": ("✗ Failed", "error"), "busy": ("– Busy", "dim")}
 
-PARTICIPANT_FIRST = 50      # the first colour pair of a participant; each takes two (its name, its @mention)
-MOST_PARTICIPANTS = 32      # how many get a pair of their own, however many pairs the terminal has
+AGENT_FIRST = 50      # the first colour pair of an agent; each takes two (its name, its @mention)
+MOST_AGENTS = 32      # how many get a pair of their own, however many pairs the terminal has
 
 
 def pair_plan(total, rich=True):
-    """How many participants get colour pairs of their own on a terminal with `total` pairs. The layout, from
-    PARTICIPANT_FIRST: their name and @mention pairs (2 each), then, on a 256-colour terminal, one band twin for each
+    """How many agents get colour pairs of their own on a terminal with `total` pairs. The layout, from
+    AGENT_FIRST: their name and @mention pairs (2 each), then, on a 256-colour terminal, one band twin for each
     of those (the same colours on the rail's band), then the picker's swatches; the ranges never overlap. Any
-    participant beyond this count is drawn in the shared participant style."""
-    return max(0, min(MOST_PARTICIPANTS, (total - PARTICIPANT_FIRST - len(colours.SWATCHES)) // (4 if rich else 2)))
+    agent beyond this count is drawn in the shared agent style."""
+    return max(0, min(MOST_AGENTS, (total - AGENT_FIRST - len(colours.SWATCHES)) // (4 if rich else 2)))
 
 
 def swatch_pair(total, rich=True):
-    """The first of the picker's swatch pairs: after the participants' pairs and their twins."""
-    return PARTICIPANT_FIRST + (4 if rich else 2) * pair_plan(total, rich)
+    """The first of the picker's swatch pairs: after the agents' pairs and their twins."""
+    return AGENT_FIRST + (4 if rich else 2) * pair_plan(total, rich)
 
 
 class Attrs(dict):
-    """The screen's styles. A participant's name is kept as `name:ID` and its @mention as `mention:ID`, so no ID can
+    """The screen's styles. An agent's name is kept as `name:ID` and its @mention as `mention:ID`, so no ID can
     take the place of a screen style (`dim`, `code`, `claude_mention`): the colon is not in any ID. One with no style
-    of its own (beyond the pairs the terminal has) takes the shared participant style instead of failing the draw
+    of its own (beyond the pairs the terminal has) takes the shared agent style instead of failing the draw
    ."""
 
     def __missing__(self, key):
-        return self["participant_mention"] if str(key).startswith("mention:") else self["participant"]
+        return self["agent_mention"] if str(key).startswith("mention:") else self["agent"]
 
 
 def without_enter(keys):
@@ -179,9 +179,9 @@ class Screen(Renderer, Composer):
         self.refused = False        # a guard refusal happened since the last user message
         self.claims = {}
         self.presence = {}
-        self.acks = {}              # participant -> the id they have handled through (status thread); {} until it arrives
+        self.acks = {}              # agent -> the id they have handled through (status thread); {} until it arrives
         self.wakes = {}             # agent -> (first id, last id) ranges handed to it (wake receipts); {} until they arrive
-        self.marks = {}             # message id -> ((participant, acked), ...): its read marks
+        self.marks = {}             # message id -> ((agent, acked), ...): its read marks
         self.status_wanted = threading.Event()   # set to make the status thread refresh now
         self.draft, self.cursor = "", 0
         self.history, self.history_pos, self.stash = [], None, ""
@@ -214,19 +214,19 @@ class Screen(Renderer, Composer):
 
     def _colors(self, look=None):
         """(Re)define every colour pair from the registry's profiles and your own colour. Pair numbers depend only on
-        a participant's place in the registry, so a live change (a /colour, a picker preview, another window's save)
-        redefines the same pairs and the next frame shows it. `look` is what participants.current_look() read."""
+        an agent's place in the registry, so a live change (a /colour, a picker preview, another window's save)
+        redefines the same pairs and the next frame shows it. `look` is what agents.current_look() read."""
         A = curses
-        self.look = look = look or participants.current_look()
-        participants.remember(look[0])      # what the draw and the input thread read: never the store itself
+        self.look = look = look or agents.current_look()
+        agents.remember(look[0])      # what the draw and the input thread read: never the store itself
         self.attr = Attrs({"user": A.A_BOLD, "dim": A.A_DIM,
                      "error": A.A_BOLD, "admin": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
                      "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
                      "found": A.A_REVERSE, "sending": A.A_DIM, "quote": A.A_DIM, "panel": 0, "raised": 0,
                      "p_rule": A.A_DIM | A.A_BOLD, "ok": A.A_BOLD, "warn": A.A_BOLD,
-                     "participant": A.A_BOLD, "participant_mention": A.A_BOLD})
+                     "agent": A.A_BOLD, "agent_mention": A.A_BOLD})
         self.on_band = {}                   # colour pair -> the same colour on your messages' band
-        self.participant_pairs = []         # every participant's pairs, for the band twins below
+        self.agent_pairs = []         # every agent's pairs, for the band twins below
         if hasattr(self, "cache"):
             self.cache.clear()              # rows drawn in the old colours are laid out again
         if os.environ.get("NO_COLOR") or not curses.has_colors():
@@ -253,14 +253,14 @@ class Screen(Renderer, Composer):
         for name, color in palette.items():
             curses.init_pair(numbers[name], color, -1)
             self.attr[name] |= curses.color_pair(numbers[name])
-        # any participant the registry's colours can't reach (too many for the terminal's pairs): one shared colour,
+        # any agent the registry's colours can't reach (too many for the terminal's pairs): one shared colour,
         # a magenta the built-in names don't use
-        self.participant_pairs = [6, 7]     # their colours on the bands too, below
+        self.agent_pairs = [6, 7]     # their colours on the bands too, below
         curses.init_pair(6, (127 if light else 176) if rich else curses.COLOR_MAGENTA, -1)
-        self.attr["participant"] |= curses.color_pair(6)
+        self.attr["agent"] |= curses.color_pair(6)
         curses.init_pair(7, (96 if light else 182) if rich else curses.COLOR_MAGENTA, -1)
-        self.attr["participant_mention"] = curses.color_pair(7)
-        self._participant_colours(profiles, preview, rich, light)
+        self.attr["agent_mention"] = curses.color_pair(7)
+        self._agent_colours(profiles, preview, rich, light)
         for number, name in enumerate(colours.SWATCHES, swatch_pair(curses.COLOR_PAIRS, rich)):  # the picker's samples, in the shade drawn here
             if number < curses.COLOR_PAIRS:
                 curses.init_pair(number, self.terminal_colour(colour_rgb(name), rich, light), -1)
@@ -278,7 +278,7 @@ class Screen(Renderer, Composer):
             self.attr["band"] = curses.color_pair(8)
             curses.init_pair(9, palette["user"], band)
             self.attr["user_band"] = curses.color_pair(9) | curses.A_BOLD
-        # @admin in text: paler than its name in headers but easy to read (the participants' own are set above)
+        # @admin in text: paler than its name in headers but easy to read (the agents' own are set above)
         curses.init_pair(14, (94 if light else 143) if rich else curses.COLOR_CYAN, -1)
         self.attr["admin_mention"] = curses.color_pair(14)
         self.attr.update({"panel": 0, "p_rule": self.attr["rule"] | A.A_BOLD, "raised": 0})   # without 256 colours
@@ -289,7 +289,7 @@ class Screen(Renderer, Composer):
             for pair in (1, 4, 5, 10, 14):     # with the default background punched a dark hole there
                 curses.init_pair(20 + pair, curses.pair_content(pair)[0], band)
                 self.on_band[pair] = 20 + pair
-            for pair in self.participant_pairs:
+            for pair in self.agent_pairs:
                 twin = 20 + pair if pair < 10 else pair + 2 * pair_plan(curses.COLOR_PAIRS, rich)
                 if twin < curses.COLOR_PAIRS:
                     curses.init_pair(twin, curses.pair_content(pair)[0], band)
@@ -301,17 +301,17 @@ class Screen(Renderer, Composer):
         shade = colours.readable(rgb, light)
         return nearest_256(shade) if rich else nearest_8(shade)
 
-    def _participant_colours(self, profiles, preview, rich, light):
-        """Every participant in the colour its profile names: a name or #rrggbb, matched to the nearest
-        terminal colour, its @mention paler on a dark background. A built-in participant still on its provider's
-        default colour keeps the provider's hand-picked look (participants.PROVIDERS). A colour too pale for a
+    def _agent_colours(self, profiles, preview, rich, light):
+        """Every agent in the colour its profile names: a name or #rrggbb, matched to the nearest
+        terminal colour, its @mention paler on a dark background. A built-in agent still on its provider's
+        default colour keeps the provider's hand-picked look (agents.PROVIDERS). A colour too pale for a
         light background is darkened there. `preview`: (who, colour) overrides one while a picker shows it."""
-        pair = PARTICIPANT_FIRST
+        pair = AGENT_FIRST
         for place, (agent, profile) in enumerate(profiles.items()):
             if place >= pair_plan(curses.COLOR_PAIRS, rich):
-                break                       # the rest keep the shared participant style
+                break                       # the rest keep the shared agent style
             value = preview[1] if preview and preview[0] == agent else profile.get("colour", "")
-            kind = participants.provider_look({**profile, "colour": value})
+            kind = agents.provider_look({**profile, "colour": value})
             if kind:
                 number = 1 if light else 0
                 shades = (kind["name"][number] if rich else kind["basic"],
@@ -328,19 +328,19 @@ class Screen(Renderer, Composer):
             for number, (name, terminal) in enumerate(((f"name:{agent}", shades[0]), (f"mention:{agent}", shades[1])), pair):
                 curses.init_pair(number, terminal, -1)
                 self.attr[name] = curses.color_pair(number) | (curses.A_BOLD if name.startswith("name:") else 0)
-                self.participant_pairs.append(number)
+                self.agent_pairs.append(number)
             pair += 2
 
     def apply_look(self, look):
         """The saved colours as the status thread read them: redraw in them when they changed, as another window's
-        save, /colour or a participant joining does. True when the screen changed."""
+        save, /colour or an agent joining does. True when the screen changed."""
         if look is None or look == getattr(self, "look", None):
             return False
         try:
             self._colors(look)
         except curses.error:                # no terminal to define colours in (tests)
             self.look = look
-            participants.remember(look[0])
+            agents.remember(look[0])
         self.refresh_who()                  # an open /who shows the saved colours, whatever else the pass found
         return True
 

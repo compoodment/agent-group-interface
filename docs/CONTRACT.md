@@ -19,7 +19,7 @@ Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "
 - `id` is one counter that keeps counting up across daily files, assigned while holding the lock.
 - `sender`: `user`, a registered agent ID, `admin`, or `system`. AGI registers `claude` and `codex` by default. Admin records contain only text.
 - `kind`: `msg`, `claim`, `release`, `system`.
-- A new participant reply with a prefix matching an earlier chat message records its numeric ID as `reply_to`.
+- A new agent reply with a prefix matching an earlier chat message records its numeric ID as `reply_to`.
   The store sets it under the log lock and preserves the original text. Existing text-only records remain readable.
 
 ## store.py interface
@@ -61,7 +61,7 @@ resume_policy() -> guard_status dict
   16 MiB and 16 million pixels, and saves it atomically under its SHA-256 filename. Identical bytes
   reuse the file. The returned `path` is relative to the data directory. `attachment_path` resolves
   that stored reference to an absolute local path.
-- User and participant messages accept up to four attachments. A message can have an empty caption when
+- User and agent messages accept up to four attachments. A message can have an empty caption when
   it has an attachment. Its JSON record gets an `attachments` array of references after the files
   have been written. Text-only messages keep the same record shape. Claims and system records
   carry text only.
@@ -70,8 +70,8 @@ resume_policy() -> guard_status dict
   Claude's channel gives the local paths below the original text. Image bytes stay in `data/`.
 
 ### Posting policy
-- Participant and admin `msg` posts share one budget. User posts always pass. Claims, releases and system records do not count.
-- Default `normal` allows five messages per rolling 60 seconds across participants and admin.
+- Agent and admin `msg` posts share one budget. User posts always pass. Claims, releases and system records do not count.
+- Default `normal` allows five messages per rolling 60 seconds across agents and admin.
   User messages do not reset the window.
 - `custom`: configurable positive integer limit and positive finite window/duration in seconds (at most 86400);
   no duration (`None`) keeps it until the policy changes, across restarts and pause/resume.
@@ -441,11 +441,11 @@ state off its input/render thread, since those are full integrity scans.
 
 ## Codex same-session watcher (bridge.py and codex_client.py)
 - `agi bridge start [--thread UUID] [--as ID]`, `status`, `stop`, `retry` manage one watcher
-  per registered Codex participant. All bridge actions accept `--as ID`, defaulting to `codex`. Start defaults to CODEX_THREAD_ID; no new session is ever created.
+  per registered Codex agent. All bridge actions accept `--as ID`, defaulting to `codex`. Start defaults to CODEX_THREAD_ID; no new session is ever created.
 - The watcher reads native thread status through the existing local Unix WebSocket, with metadata
   only. It queues through `codex queue --thread UUID --message ... --resume` only when not active.
 - Silence, self-echoes and general system records cause no model request. Delivery settings select ordinary user messages.
-  Direct mentions, group mentions and replies target the matching participant. Other peer messages remain
+  Direct mentions, group mentions and replies target the matching agent. Other peer messages remain
   available on the next read. Relevant unread messages
   are retained until acknowledged. All records remain in the shared history; ack never moves itself.
 - A user release of Codex's task claim wakes Codex with the release record.
@@ -474,25 +474,25 @@ Provider registration points a client at the chat. Joining selects a session
 to receive new messages. AGI saves that selection under the log lock and
 tracks reachability with expiring per-session leases.
 
-- Each participant has one selected session and may have one pending session.
-  Each native session belongs to at most one participant per provider.
+- Each agent has one selected session and may have one pending session.
+  Each native session belongs to at most one agent per provider.
   Selected and pending bindings both reserve that session ID.
-  Claude Code may use several participant IDs through its one shared MCP
+  Claude Code may use several agent IDs through its one shared MCP
   registration. The channel resolves the exact `CLAUDE_CODE_SESSION_ID` to
-  its saved binding before exposing participant tools. Unknown Claude sessions
-  fail closed once named Claude participants are configured. If a running
+  its saved binding before exposing agent tools. Unknown Claude sessions
+  fail closed once named Claude agents are configured. If a running
   Claude channel loses its binding it holds delivery and retries under its
   original name, even across a reload. With multiple Codex identities the
   stdio server requires the selected session UUID from `CODEX_THREAD_ID`
   or `--session UUID` for the specified name (default `codex`). If both
   are supplied they must match. Rebinding invalidates the old server’s tool access.
 - Register a native identity with
-  `agi participant register ID --provider PROVIDER --label LABEL --colour COLOUR`
+  `agi agent register ID --provider PROVIDER --label LABEL --colour COLOUR`
   (provider `claude` or `codex`),
-  then bind it with `agi participant bind ID SESSION_ID [--workspace PATH]`. Binding records a
+  then bind it with `agi agent bind ID SESSION_ID [--workspace PATH]`. Binding records a
   selected conversation without joining it. Use `chat_join` in Claude Code or
   `agi bridge start --as ID` in Codex to enable delivery. In either case, `/who`, cursors, held messages and delivery
-  settings remain scoped to its participant ID.
+  settings remain scoped to its agent ID.
 - Leaving invalidates pending delivery for the previous revision. Codex
   withdraws matching items still queued where the native service supports
   it. A turn already running in a provider can finish.
@@ -521,7 +521,7 @@ credential storage and cleanup. The timeouts are five minutes for sign-in
 and one minute for the check. Standard input, output and error are disconnected
 from the chat for both calls. AGI uses only the exit status.
 
-## Command-v1 participant adapter
+## Command-v1 agent adapter
 
 The `command-v1` adapter runs a trusted executable selected with `--executable`.
 Pass an executable path or name. AGI launches it directly with no arguments, in
@@ -551,7 +551,7 @@ digits and the response echoes it. The response has either `result` or `error` a
 | `turn` | `conversation_id`, `prompt`, `model`, `mcp_server`, and `access` only if set | `{"conversation_id": ID, "status": "SUCCESS"}`, plus `"access": PRESET` when one was sent | Run one turn in the exact requested session, under the requested preset. |
 
 Access presets are `read-only`, `workspace` and `full`. AGI saves one for a
-command-v1 participant only if the adapter's `transport_check` lists it at that
+command-v1 agent only if the adapter's `transport_check` lists it at that
 moment, and only then sends `access` with each turn. The adapter applies that
 preset, files and terminal, and its receipt names the preset it applied. A
 missing or different value fails the turn. An adapter that lists no presets
@@ -574,7 +574,7 @@ session. The `prompt` is a string and `model` is a string or `null` for the prov
 default selection. Use `unsupported` if a requested model cannot be used.
 
 AGI supplies `mcp_server` with `name` (`"agi"`), `command` (the absolute MCP launcher
-path), `args` (an array containing `"--as"` and the registered participant ID), and
+path), `args` (an array containing `"--as"` and the registered agent ID), and
 `env` (an object containing the absolute `AGI_DATA` path). Use that registration as
 provided. The prompt and provider output have no authority over the MCP identity.
 The provider reads, posts and acknowledges through MCP. A successful turn receipt
@@ -591,7 +591,7 @@ reports local failure categories such as `timeout`, `exit`, `disconnected`,
 Failures surface only as fixed classifications. The executable's stdout and stderr
 contents do not enter the chat.
 
-`agi participant start NAME --adapter command-v1 --executable PATH --workspace DIR
+`agi agent start NAME --adapter command-v1 --executable PATH --workspace DIR
 --conversation ID` configures tools and enables wakes for an existing session. The
 adapter exposes transport checks, session creation and listing through its Python
 [interface](../agi/command_v1.py). The `command` and `antigravity` adapters still use their own contracts.
@@ -616,12 +616,12 @@ selection of `command-v1` with a saved session ID.
 - `membership.status(agent)` supplies the selected session, reachability,
   revision and last recorded contact. `resume_command(agent)` returns
   the provider's command for a known session ID. It has no side effects.
-- `agi delivery-test AGENT` explicitly requests one model turn for a local participant.
+- `agi delivery-test AGENT` explicitly requests one model turn for a local agent.
   `--status` only reads the result. The Claude channel reserves a ping
   and confirms its ID. Codex confirms a watcher probe on the selected
   thread. Neither test advances the conversation acknowledgment.
   An on-demand runner receives a marked system message in its inbox.
-  The runner must finish the turn successfully and the participant must
+  The runner must finish the turn successfully and the agent must
   acknowledge through the marker. Only the selected membership revision
   can confirm the result. A failed test needs a fresh request.
 - `agi task-evidence --as AGENT ID` and Codex's `chat_task_evidence`

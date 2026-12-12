@@ -10,7 +10,7 @@ NATIVE = {
 }
 AGENT_ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 COLOUR = re.compile(r"(?:[a-z]{3,16}|#[0-9a-f]{6})")
-CUSTOM_PROVIDERS = {*NATIVE, "on-demand", "ssh"}     # ssh: a participant on another machine (ssh_participants)
+CUSTOM_PROVIDERS = {*NATIVE, "on-demand", "ssh"}     # ssh: an agent on another machine (ssh_agents)
 RESERVED = {"user", "system", "admin", "all", "you"}
 _cached = None
 
@@ -22,12 +22,12 @@ def valid_id(agent):
 
 def validate(value):
     if not isinstance(value, dict):
-        raise ValueError("Participant configuration must map IDs to profiles")
+        raise ValueError("Agent configuration must map IDs to profiles")
     for agent, profile in value.items():
         if not valid_id(agent):
-            raise ValueError("Invalid AGI participant ID")
+            raise ValueError("Invalid AGI agent ID")
         if not isinstance(profile, dict) or set(profile) != {"label", "colour", "provider"}:
-            raise ValueError(f"Participant {agent} needs a label, colour and provider")
+            raise ValueError(f"Agent {agent} needs a label, colour and provider")
         label = profile["label"]
         if not isinstance(label, str) or not label.strip() or len(label) > 40 or not label.isprintable():
             raise ValueError(f"Invalid display label for {agent}")
@@ -35,15 +35,27 @@ def validate(value):
             raise ValueError(f"Invalid display colour for {agent}")
         provider = profile["provider"]
         if agent in NATIVE and provider != NATIVE[agent]["provider"]:
-            raise ValueError(f"Participant {agent} is reserved for its own provider. Choose a different name.")
+            raise ValueError(f"Agent {agent} is reserved for its own provider. Choose a different name.")
         if not isinstance(provider, str) or provider not in CUSTOM_PROVIDERS:
-            raise ValueError(f"Participant {agent} uses an unsupported provider")
+            raise ValueError(f"Agent {agent} uses an unsupported provider")
     return value
+
+
+def check_format(data_dir):
+    """Refuse retired registries even in a mixed folder, before taking differently named locks."""
+    for name in ("participants.json", "ssh-participants.json"):
+        path = data_dir / name
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError(f"{name} belongs to an earlier AGI chat format. Choose a new chat folder.")
 
 
 def load(data_dir):
     global _cached
-    path = data_dir / "participants.json"
+    check_format(data_dir)
+    path = data_dir / "agents.json"
     try:
         info = path.stat()
     except FileNotFoundError:

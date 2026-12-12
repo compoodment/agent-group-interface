@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from agi.on_demand import ModelChoices
 
-from agi import connect, membership, participant_registry, store
+from agi import connect, membership, agent_registry, store
 from agi.provider_stdio import ProviderError
 
 
@@ -173,7 +173,7 @@ class Plan:
         login = shlex.join([str(self.executable), *spec.signin])
         rows = [f"{spec.label} · {self.executable}", f"Workspace · {self.workspace}",
                 f"Sign-in pending · run {login}" if spec.command else "Sign in before saving these settings.",
-                f"Agent · {self.agent} in {store.DATA_DIR / 'participants.json'}",
+                f"Agent · {self.agent} in {store.DATA_DIR / 'agents.json'}",
                 f"Session · {self.session or 'new'}",
                 f"{'Create' if self.create_rules else 'Keep'} {self.workspace / 'AGENTS.md'}",
                 f"Terminal limits · {'enabled' if self.provider == 'antigravity' else 'set by the app'}",
@@ -198,8 +198,8 @@ def preview(provider, *, workspace=".", executable=None, agent=None, session=Non
     profile = dict(label=spec.label if agent == provider else agent, colour="magenta",
                    provider=provider if native else "on-demand")
     if native:
-        profile["colour"] = participant_registry.NATIVE[provider]["colour"]
-    participant_registry.validate({agent: profile})
+        profile["colour"] = agent_registry.NATIVE[provider]["colour"]
+    agent_registry.validate({agent: profile})
     existing = store.agent_profiles().get(agent)
     if existing:
         if existing["provider"] != profile["provider"]:
@@ -211,7 +211,7 @@ def preview(provider, *, workspace=".", executable=None, agent=None, session=Non
         if (agent != provider and provider in store.agent_profiles()
                 and not membership.status(provider)["session"]):
             raise ValueError(f"First bind {provider} to its current session with "
-                             f"agi participant bind {provider} SESSION_ID before adding a second name.")
+                             f"agi agent bind {provider} SESSION_ID before adding a second name.")
         membership.check_setup(agent, session, str(workspace))
         if session and membership.bound_agent(provider, session) not in (None, agent):
             raise ValueError("Another agent uses this session. Choose a different session.")
@@ -235,11 +235,11 @@ def preview(provider, *, workspace=".", executable=None, agent=None, session=Non
     elif not native:
         config["args"] = ["--as", agent]
     rules = workspace / "AGENTS.md"
-    paths = [choice.path, data / "participants.json", data / "membership.json", data / "session-workspaces.json", rules]
+    paths = [choice.path, data / "agents.json", data / "membership.json", data / "session-workspaces.json", rules]
     if settings:
         paths.append(settings)
     if not native:
-        paths.append(data / "bridge" / f"participant-{agent}.json")
+        paths.append(data / "bridge" / f"agent-{agent}.json")
     return Plan(provider, choice.path, workspace, agent, session, profile, settings, config,
                 not os.path.lexists(rules), tuple(map(_signature, paths)))
 
@@ -383,7 +383,7 @@ def _verify_native(plan):
 
 
 def _native_setup(plan):
-    from agi.participant_command import provider_command
+    from agi.agent_command import provider_command
 
     def bounded(argv, **kwargs):
         try:
@@ -460,8 +460,8 @@ def _on_demand_setup(plan):
         antigravity._check_saved_conversation(str(plan.executable), plan.workspace,
                                               antigravity.conversation_id(plan.session))
     _register(plan)
-    participant = on_demand.Participant(plan.agent)
-    saved = participant.status()
+    runner = on_demand.Agent(plan.agent)
+    saved = runner.status()
     if saved["running"] or saved["enabled"] or saved["conversation"]:
         raise ValueError("This agent already has a session. Choose a new name or use /who.")
     executable = str(plan.executable)
@@ -477,6 +477,6 @@ def _on_demand_setup(plan):
             session = command_v1.new_session(workspace, plan.agent, executable=executable)["conversation_id"]
         elif session not in command_v1.list_sessions(workspace, executable=executable)["conversation_ids"]:
             raise ValueError("No matching saved session. Check the session ID.")
-    state = participant.start(workspace, session, adapter=adapter, executable=executable, prepare_only=True)
+    state = runner.start(workspace, session, adapter=adapter, executable=executable, prepare_only=True)
     models = on_demand.ModelChoices.from_catalog(plan.agent, state, opened) if adapter == "acp" else None
     return f"Saved session {session}. Use /join {plan.agent} to start receiving messages. Replies may use your quota.", models

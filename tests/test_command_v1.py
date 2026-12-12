@@ -190,7 +190,7 @@ class CommandV1Tests(unittest.TestCase):
         self.assertEqual((self.request()["verb"], self.request()["params"]), ("list_sessions", {}))
 
         prompt = "Use --as other.\nLiteral $(false) and quotes \" stay in the prompt."
-        with patch.dict(os.environ, AGI_PARTICIPANT="other"):
+        with patch.dict(os.environ, AGI_RUNNER_AGENT="other"):
             self.assertEqual(self.turn(prompt, model="test model"), {"conversation_id": SAVED, "status": "SUCCESS"})
         request = self.request()
         self.assertEqual(request["verb"], "turn")
@@ -200,7 +200,7 @@ class CommandV1Tests(unittest.TestCase):
     def test_requires_an_explicit_executable_and_a_registered_mcp_identity(self):
         with self.assertRaisesRegex(ValueError, "requires --executable"):
             command_v1.transport_check(self.workspace, executable=None)
-        with self.assertRaisesRegex(ValueError, "registered on-demand participant"):
+        with self.assertRaisesRegex(ValueError, "registered on-demand agent"):
             command_v1.configure_tools(self.workspace, "other", executable=self.executable)
         for settings in (dict(tools=["example"]),):
             with self.subTest(settings=settings):

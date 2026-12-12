@@ -392,6 +392,37 @@ class ChannelTest(unittest.TestCase):
     def tool_names(self):
         return {tool["name"] for tool in self.request("tools/list")["result"]["tools"]}
 
+    def test_channel_reload_waits_out_an_offline_chat_switch(self):
+        import fcntl
+        source = self.relaunch_from_a_copy()
+        self.start()
+        self.store.append_message("user", "@claude already delivered")
+        self.assertIn("already delivered", json.dumps(self.notification(ARRIVES)))
+        data = Path(self.directory.name)
+        marker = data.with_name(f".{data.name}.maintenance.lock")
+        signal = data / "resuming"
+        pid = self.proc.pid
+        with marker.open("xb") as lock:
+            self.addCleanup(marker.unlink, missing_ok=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            # Instrument only the replacement's entry point. The import probe must still finish.
+            code = source.read_text().replace("def main():\n", f"def main():\n    Path({str(signal)!r}).touch()\n")
+            source.write_text(code)
+            deadline = time.monotonic() + 20
+            while not signal.exists() and self.proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(signal.exists())
+            self.assertIsNone(self.get(0.7), "new channel announced itself before the switch finished")
+            self.assertIsNone(self.proc.poll())
+            self.store.append_message("user", "@claude queued during switch")
+        message = json.dumps(self.notification(ARRIVES))
+        self.assertEqual(self.proc.pid, pid)
+        self.assertTrue(any("tools/list_changed" in line for line in self.raw) or
+                        self.get(ARRIVES)["method"] == "notifications/tools/list_changed")
+        self.assertIn("queued during switch", message)
+        self.assertNotIn("already delivered", message)
+        self.assertIn("chat_post", self.tool_names())
+
     def test_new_code_on_disk_takes_over_the_same_connection(self):
         # the user (#5588): the channel ran day-old code until a manual /mcp reconnect (#5577). Now it replaces
         # itself in place: same process, same pipes, no new handshake, the new tools announced (Codex, #5593)

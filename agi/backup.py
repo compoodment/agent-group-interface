@@ -14,11 +14,11 @@ import tempfile
 import zipfile
 import zlib
 
-from agi import __version__, membership, on_demand, participant_registry, store, todo
+from agi import __version__, membership, on_demand, agent_registry, store, todo
 
 
 DIRECTORIES = ("admin-mentions", "attachments", "chat", "cursors", "recovery", "skills", "ui", "updates")
-FILES = ("autonomy.json", "decision-start.json", "delivery-settings.json", "membership.json", "participants.json",
+FILES = ("autonomy.json", "decision-start.json", "delivery-settings.json", "membership.json", "agents.json",
          "policy.json", "seq", "session-workspaces.json")
 TRANSIENT = {Path("ui/sounds.log")}
 
@@ -72,17 +72,17 @@ def _collect(source):
 
 def _validate_binding(binding):
     if not isinstance(binding, dict) or set(binding) != {"adapter", "conversation", "model", "floor"}:
-        raise ValueError("Invalid saved AGI participant binding.")
+        raise ValueError("Invalid saved AGI agent binding.")
     adapter, model = binding["adapter"], binding["model"]
     if not isinstance(adapter, str) or adapter not in on_demand.ADAPTERS:
-        raise ValueError("Invalid saved AGI participant adapter.")
+        raise ValueError("Invalid saved AGI agent adapter.")
     if model is not None and not isinstance(model, str):
-        raise ValueError("Invalid saved AGI participant model.")
+        raise ValueError("Invalid saved AGI agent model.")
     on_demand.ADAPTERS[adapter].conversation_id(binding["conversation"])
-    store._integer(binding["floor"], "participant history floor")
+    store._integer(binding["floor"], "agent history floor")
 
 
-def _participant_bindings(source):
+def _agent_bindings(source):
     bindings = {}
     bridge = source / "bridge"
     if bridge.is_symlink():
@@ -90,7 +90,7 @@ def _participant_bindings(source):
     for agent, profile in store.agent_profiles().items():
         if profile["provider"] != "on-demand":
             continue
-        path = bridge / f"participant-{agent}.json"
+        path = bridge / f"agent-{agent}.json"
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -98,13 +98,13 @@ def _participant_bindings(source):
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
-                raise ValueError(f"Cannot back up a special participant binding file: {agent}")
+                raise ValueError(f"Cannot back up a special agent binding file: {agent}")
             data = stream.read(_INVENTORY_LIMIT + 1)
             if len(data) > _INVENTORY_LIMIT:
-                raise ValueError(f"Saved participant binding is too large: {agent}")
+                raise ValueError(f"Saved agent binding is too large: {agent}")
             state = json.loads(data)
         if not isinstance(state, dict):
-            raise ValueError(f"Invalid saved participant state: {agent}")
+            raise ValueError(f"Invalid saved agent state: {agent}")
         if state.get("conversation") is None:
             continue
         binding = {key: state.get(key) for key in ("adapter", "conversation", "model", "floor")}
@@ -121,7 +121,7 @@ def _snapshot(source, archive):
         with store._locked(exclusive=True):
             store._recover_message_removal_locked()
             files = _collect(source)
-            bindings = _participant_bindings(source)
+            bindings = _agent_bindings(source)
             for relative, identity in sorted(files.items()):
                 fd = os.open(source / relative, os.O_RDONLY | os.O_NOFOLLOW)
                 with os.fdopen(fd, "rb") as data:
@@ -131,7 +131,7 @@ def _snapshot(source, archive):
                         shutil.copyfileobj(data, target)
                     if _identity(os.fstat(data.fileno())) != identity:
                         raise ValueError("Conversation changed during backup. Try again when it is quiet.")
-            if _collect(source) != files or _participant_bindings(source) != bindings:
+            if _collect(source) != files or _agent_bindings(source) != bindings:
                 raise ValueError("Conversation changed during backup. Try again when it is quiet.")
     except FileNotFoundError as error:
         raise ValueError("Conversation changed during backup. Try again when it is quiet.") from error
@@ -191,9 +191,9 @@ def create(destination=None):
         with os.fdopen(fd, "w+b") as stream:
             with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 files, bindings = _snapshot(source, archive)
-                record = {"format": 1, "app_version": __version__, "created_at": now.isoformat(), "files": files}
+                record = {"format": 2, "app_version": __version__, "created_at": now.isoformat(), "files": files}
                 if bindings:
-                    record["participant_bindings"] = bindings
+                    record["agent_bindings"] = bindings
                 archive.writestr("backup.json", json.dumps(record, ensure_ascii=False, indent=2) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
@@ -270,9 +270,9 @@ def _publish_directory(staged, destination):
 
 def _restore_bindings(root, bindings):
     if not isinstance(bindings, dict):
-        raise ValueError("Invalid saved AGI participant bindings.")
-    profiles_path = root / "participants.json"
-    profiles = participant_registry.validate(json.loads(profiles_path.read_text(encoding="utf-8"))) if profiles_path.is_file() else {}
+        raise ValueError("Invalid saved AGI agent bindings.")
+    profiles_path = root / "agents.json"
+    profiles = agent_registry.validate(json.loads(profiles_path.read_text(encoding="utf-8"))) if profiles_path.is_file() else {}
     path = root / "membership.json"
     if path.is_file():
         selections = membership.detached_snapshot(json.loads(path.read_text(encoding="utf-8")), profiles)
@@ -283,10 +283,10 @@ def _restore_bindings(root, bindings):
     bridge.mkdir(mode=0o700)
     for agent, binding in bindings.items():
         if profiles.get(agent, {}).get("provider") != "on-demand":
-            raise ValueError("The backup has a binding for an unknown on-demand participant.")
+            raise ValueError("The backup has a binding for an unknown on-demand agent.")
         _validate_binding(binding)
         state = dict(binding, enabled=False, status="stopped", error="", attempted=binding["floor"])
-        store._atomic_json(bridge / f"participant-{agent}.json", state)
+        store._atomic_json(bridge / f"agent-{agent}.json", state)
 
 
 def restore(backup, destination):
@@ -307,7 +307,7 @@ def restore(backup, destination):
                 if archive.getinfo("backup.json").file_size > 16 * 1024 * 1024:
                     raise ValueError("The backup manifest is too large.")
                 record = json.loads(archive.read("backup.json"))
-                if not isinstance(record, dict) or record.get("format") != 1:
+                if not isinstance(record, dict) or record.get("format") != 2:
                     raise ValueError("This backup format is unsupported.")
                 files = record.get("files")
                 names = archive.namelist()
@@ -316,7 +316,7 @@ def restore(backup, destination):
                     raise ValueError("The backup does not match its manifest.")
                 for name, mtime in files.items():
                     _restore_file(archive, name, mtime, root)
-                _restore_bindings(root, record.get("participant_bindings", {}))
+                _restore_bindings(root, record.get("agent_bindings", {}))
         except (KeyError, OverflowError, RuntimeError, zipfile.BadZipFile) as error:
             raise ValueError("The AGI backup is unreadable.") from error
         for directory, _, _ in os.walk(root, topdown=False):

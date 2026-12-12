@@ -1,4 +1,4 @@
-"""The MCP tools for a participant on another machine, run by its key's forced command (T23531, see ssh_participants).
+"""The MCP tools for an agent on another machine, run by its key's forced command (T23531, see ssh_agents).
 
 `agi-mcp-ssh --as NAME --registration RID --scope SCOPE` speaks the same newline-delimited JSON-RPC as agi-mcp, over
 the SSH connection's stdin and stdout. Who it acts as comes only from those arguments, which the key line fixes; what
@@ -7,15 +7,15 @@ still NAME's, that this connection is still NAME's newest, and that the tool is 
 the registration's (the smaller of the two): a stale key, an older connection or a wider scope in an edited key line
 acts on nothing.
 
-Besides the shared chat tools there is chat_wait: it returns when a message for this participant arrives, or empty
+Besides the shared chat tools there is chat_wait: it returns when a message for this agent arrives, or empty
 after at most WAIT_LIMIT seconds, never acking anything, so a client that keeps calling it is woken over its own
-connection. The relay scope reads only the messages addressed to this participant.
+connection. The relay scope reads only the messages addressed to this agent.
 """
 
 import argparse
 import time
 
-from agi import __version__, help_docs, membership, ssh_participants, store
+from agi import __version__, help_docs, membership, ssh_agents, store
 from agi.mcp_stdio import StdioServer
 from agi.mcp_tools import MAX_READ_CHARS, BoundTools, TOOLS, encode
 
@@ -37,34 +37,34 @@ def _narrower(connection, registered):
 
 def _scope(connection, registered):
     """The tools a connection may list and call: those in both its key line's scope and the registration's."""
-    return set(ssh_participants.SCOPES[connection]) & set(ssh_participants.SCOPES[registered])
+    return set(ssh_agents.SCOPES[connection]) & set(ssh_agents.SCOPES[registered])
 
 
 class Server(StdioServer):
     def __init__(self, agent, registration, scope, output=None):
-        if scope not in ssh_participants.SCOPES:
+        if scope not in ssh_agents.SCOPES:
             raise ValueError("Unknown SSH scope.")
         self.agent, self.registration, self.scope = agent, registration, scope
         self.activated = False
-        entry = ssh_participants.check(agent, registration)
+        entry = ssh_agents.check(agent, registration)
         if store.agent_profiles().get(agent, {}).get("provider") != "ssh":
-            raise ValueError(f"{agent} isn't an SSH participant.")
+            raise ValueError(f"{agent} isn't an SSH agent.")
         allowed = _scope(scope, entry["scope"])
         tools = [tool for tool in (*TOOLS, WAIT_TOOL) if tool["name"] in allowed]
         self.bound_tools = BoundTools(agent)
-        self.connection = ssh_participants.connect(agent)
+        self.connection = ssh_agents.connect(agent)
         super().__init__(
             output, tools, name="agi-ssh", version=__version__,
-            instructions=(f"AGI tools act as {agent}, a participant on another machine, with "
-                          f"{ssh_participants.SCOPE_WORDS[_narrower(scope, entry['scope'])]}. Call chat_wait to "
+            instructions=(f"AGI tools act as {agent}, an agent on another machine, with "
+                          f"{ssh_agents.SCOPE_WORDS[_narrower(scope, entry['scope'])]}. Call chat_wait to "
                           "wait for your next message. Chat grants no access to this machine's files or commands. "
                           + help_docs.INSTRUCTIONS),
         )
 
     def _check(self, name):
         """Raises unless this registration, connection and scope may still call `name`, re-read each time."""
-        entry = ssh_participants.check(self.agent, self.registration)
-        ssh_participants.current(self.agent, self.connection)
+        entry = ssh_agents.check(self.agent, self.registration)
+        ssh_agents.current(self.agent, self.connection)
         if name not in _scope(self.scope, entry["scope"]):
             raise ValueError(f"{name} isn't available to {self.agent}.")
         return entry
@@ -78,7 +78,7 @@ class Server(StdioServer):
         else:
             result = self.bound_tools.call(name, args)
         if name == "chat_ack":              # a delivery test is settled when it answers, not when someone looks
-            ssh_participants.note_ack(self.agent, result.get("acked", 0))
+            ssh_agents.note_ack(self.agent, result.get("acked", 0))
         return result
 
     def call_tool(self, name, arguments):
@@ -87,7 +87,7 @@ class Server(StdioServer):
         except Exception as error:
             return encode(self.bound_tools.failure(error)), True
         if not self.activated and isinstance(result, dict) and result.get("agent") == self.agent:
-            ssh_participants.activate(self.agent, self.registration)    # its first identity readback (#24007)
+            ssh_agents.activate(self.agent, self.registration)    # its first identity readback (#24007)
             self.activated = True
         return encode(result), False
 
@@ -102,7 +102,7 @@ class Server(StdioServer):
         return self.bound_tools.call(name, args)
 
     def _unread(self, after, wanted):
-        """Records after `after` that are for this participant, scanning the whole unread range page by page, so
+        """Records after `after` that are for this agent, scanning the whole unread range page by page, so
         mail behind any number of unrelated posts is found (Codex, #24007). Returns (rows, scanned through)."""
         kept, through = [], after
         while len(kept) < wanted:
@@ -132,7 +132,7 @@ class Server(StdioServer):
         if args.get("format", "compact") not in ("compact", "json"):
             raise ValueError("Format must be compact or json")
         if membership.delivery_paused(self.agent):
-            raise ValueError("This participant's AGI delivery is paused")
+            raise ValueError("This agent's AGI delivery is paused")
         ack = store.get_ack(self.agent)
         cursor = ack if after is None else after
         rows, scanned = self._unread(cursor, limit + 1)
@@ -145,7 +145,7 @@ class Server(StdioServer):
         # through: past the chatter scanned when the page is complete, else up to the last record shown (Codex, #24014)
         through = scanned if len(shown) == len(rows) else (shown[-1]["id"] if shown else cursor)
         if membership.delivery_paused(self.agent):
-            raise ValueError("This participant's AGI delivery is paused")
+            raise ValueError("This agent's AGI delivery is paused")
         self._check("chat_read")            # revoked or replaced while it read: nothing is returned
         result = dict(agent=self.agent, acked=ack, through=through, more=len(rows) > len(shown),
                       messages=[store.delivery_message(row, compact=args.get("format") != "json") for row in shown])
@@ -197,7 +197,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--as", dest="agent", required=True)
     parser.add_argument("--registration", required=True)
-    parser.add_argument("--scope", required=True, choices=tuple(ssh_participants.SCOPES))
+    parser.add_argument("--scope", required=True, choices=tuple(ssh_agents.SCOPES))
     args = parser.parse_args()
     try:
         from agi import runtime

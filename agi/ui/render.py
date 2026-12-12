@@ -11,7 +11,7 @@ import unicodedata
 from datetime import datetime
 
 from agi import __version__, admin_view, gates, journal_index, store
-from agi.ui import panel_style, participants
+from agi.ui import panel_style, agents
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, SLOW_SEND, UNTIL_KEY, WAITING, question
 from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
                          helpers_tag, text_width, waiting_for, wrap)
@@ -106,7 +106,7 @@ def glyph(name, acked):
 
 
 def recipients(sender, kind, text):
-    """Who a message is for, in mark order (every participant in the registry's order, then the admin): you write to
+    """Who a message is for, in mark order (every agent in the registry's order, then the admin): you write to
     all the agents (and the admin when you say @admin); an agent's message goes to the agents it mentions, never
     itself. Nothing for chatter and system lines."""
     return _recipients(sender, kind, text, store.AGENTS)
@@ -114,7 +114,7 @@ def recipients(sender, kind, text):
 
 @functools.lru_cache(maxsize=4096)
 def _recipients(sender, kind, text, agents):
-    """Cached: the mention scan is the slow part and a message never changes (the participants it is read with are
+    """Cached: the mention scan is the slow part and a message never changes (the agents it is read with are
     part of the key, so one joining later is not left out of an old message's marks)."""
     if kind != "msg" or sender not in (store.USER, ADMIN, *agents):
         return ()
@@ -130,7 +130,7 @@ DATED_WIDTH = 60                                # a message from another day sho
 
 
 class Meta(str):
-    """A message's right-aligned '#id time', behind its read marks: one dim coloured glyph per participant it
+    """A message's right-aligned '#id time', behind its read marks: one dim coloured glyph per agent it
     went to, a hollow dot once delivered, their check once acked ('○ ✓ #3190 11:30'). `marks` is a tuple of
     (name, acked). Reads as its plain text for width and clicks."""
 
@@ -312,7 +312,7 @@ class Renderer:
                         name = piece.lower()[1:]
                         fallback = attr | curses.A_BOLD
                         if name in store.AGENTS:    # its own colour (`mention:ID`), else the shared one
-                            style = self.attr.get(f"mention:{name}", self.attr.get("participant_mention", fallback))
+                            style = self.attr.get(f"mention:{name}", self.attr.get("agent_mention", fallback))
                         else:
                             style = self.attr.get(f"{name}_mention", fallback)     # @admin
                         out.append((piece, self.attr["me"] if piece.lower() in ME else style))
@@ -511,18 +511,18 @@ class Renderer:
         return Meta(f"#{message['id']} {stamp}", self.marks.get(message["id"], ()))
 
     def sender_attr(self, name):
-        """The style a participant (or the admin) is drawn in: a participant's own `name:ID`, else the shared
-        participant style, never its bare ID (which could be the name of a screen style). A bare mapping without a
-        participant style (a unit test's) is read by the name itself."""
+        """The style an agent (or the admin) is drawn in: an agent's own `name:ID`, else the shared
+        agent style, never its bare ID (which could be the name of a screen style). A bare mapping without a
+        agent style (a unit test's) is read by the name itself."""
         if name not in store.AGENTS:
             return self.attr[name]
         found = self.attr.get(f"name:{name}")
         if found is not None:
             return found
-        return self.attr["participant"] if "participant" in self.attr else self.attr.get(name, 0)
+        return self.attr["agent"] if "agent" in self.attr else self.attr.get(name, 0)
 
     def faint(self, name):
-        """A participant's colour, quiet: read marks are dim, not bold like their names."""
+        """An agent's colour, quiet: read marks are dim, not bold like their names."""
         return (self.sender_attr(name) & ~curses.A_BOLD) | curses.A_DIM
 
     @staticmethod
@@ -1249,10 +1249,10 @@ class Renderer:
                 # colour, so it read as not selected (the user's screen, #5491); bold and underline stay
                 self._put(y, column, characters, attr & STYLE_BITS | curses.A_REVERSE)
 
-    def participant_state(self, agent):
-        """One word for where a participant is, shared by the activity row and /who, from what the status pass
+    def agent_state(self, agent):
+        """One word for where an agent is, shared by the activity row and /who, from what the status pass
         already read (no disk here). "working" only during its own turn; "left" when it left by choice; for a
-        participant that answers through a runner (Gemini, OpenCode): "stopped" when no runner holds its lock or it
+        agent that answers through a runner (Gemini, OpenCode): "stopped" when no runner holds its lock or it
         is switched off, "error" after a failed wake, "paused" while its delivery is paused, else "idle" between
         turns; for a live session: "connection stopped" when joined but no longer reachable, "idle" when reachable
         (also after its lease ran out), else "away". "idle" holding a task is "waiting". A confirmed departure or
@@ -1263,8 +1263,8 @@ class Renderer:
     def state_text(self, agent):
         """The settled word for where an agent is (#24292): working only during its own turn, listening between
         turns, paused, error, not running (its runner is off), last seen … ago (joined, no live contact), not joined.
-        participant_state's words stay the internal ones."""
-        word = self.participant_state(agent)
+        agent_state's words stay the internal ones."""
+        word = self.agent_state(agent)
         if word in ("idle", "waiting"):
             return "listening"
         if word == "left":
@@ -1327,7 +1327,7 @@ class Renderer:
             task = f"#{held[-1]}" + (f" +{len(held) - 1}" if len(held) > 1 else "") if held else ""
             on_task = f" · {task}" if task else ""
             since = info.get("since")
-            word = self.participant_state(agent)
+            word = self.agent_state(agent)
             member = info.get("member") or {}
             if word == "working":
                 text = f"✻ {agent} working" + on_task + (f" · {duration(now - since)}" if since else "")
@@ -1586,7 +1586,7 @@ class Renderer:
         # "? for shortcuts" once (the user, #5881): on the bottom line when it fits there, else in the empty box
         footer_has_hint = text_width(self.footer()[0]) + text_width(SHORTCUTS_HINT) + 6 <= full
         if not self.draft and getattr(self, "secret", None) is None:
-            placeholder = participants.placeholder()
+            placeholder = agents.placeholder()
             placeholder = placeholder if footer_has_hint else "? for shortcuts · " + placeholder   # first: cut last
             self._put(composer_top, 2, fit(placeholder, width - 3), self.attr["dim"])
         self._put(y, 0, "─" * width, self.attr["rule"])
@@ -1667,7 +1667,7 @@ class Renderer:
         dim = self.attr["dim"]
         for task in self.task_list:         # newest change first; drawn each frame, so only shown ones get words
             if task["state"] == "claimed":
-                # the owner's own colour, read by its participant style; a claim held over a day says so in its own
+                # the owner's own colour, read by its agent style; a claim held over a day says so in its own
                 # row (rail_task) instead of borrowing the user's colour, which read as the user's task (#23593)
                 held.append((task, task["owner"], self.sender_attr(task["owner"])))
             elif task["state"] == "released" and (task.get("note") or task.get("handoff_to")

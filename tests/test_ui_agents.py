@@ -1,9 +1,9 @@
-"""Any number of participants on the chat screen: nothing names Claude or Codex, /who shows and changes each
-participant's switches and colour, colours change live for everyone including you, and the screen keeps working in
+"""Any number of agents on the chat screen: nothing names Claude or Codex, /who shows and changes each
+agent's switches and colour, colours change live for everyone including you, and the screen keeps working in
 8 colours, with NO_COLOR and on a light terminal.
 
 Owner: Claude. Stdlib only; screen tests drive bin/agi in a pty with throwaway data (see tests/test_ui.py).
-Run: python3 -m unittest tests.test_ui_participants
+Run: python3 -m unittest tests.test_ui_agents
 """
 
 import contextlib
@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the scratch chat helper, beside these tests
 
-from agi import membership, participant_registry, store, ui_state  # noqa: E402
-from agi.ui import colours, composer, participants, render  # noqa: E402
+from agi import membership, agent_registry, store, ui_state  # noqa: E402
+from agi.ui import colours, composer, agents, render  # noqa: E402
 from agi.ui import screen as screen_module  # noqa: E402
 from scratch_chat import setUpModule, tearDownModule  # noqa: E402,F401  (no test touches the live chat)
 from tests.test_ui import ChatScreen, ScreenCase  # noqa: E402
@@ -32,17 +32,17 @@ CODEX_FIRST = ("claude", "codex", "gemini")
 
 @contextlib.contextmanager
 def registry(extra=None):
-    """The registry in this process's scratch chat with `extra` participants, then as it was."""
-    path = store.DATA_DIR / "participants.json"
+    """The registry in this process's scratch chat with `extra` agents, then as it was."""
+    path = store.DATA_DIR / "agents.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({**participant_registry.NATIVE, **(extra if extra is not None else GEMINI)}))
-    store._refresh_participants()
+    path.write_text(json.dumps({**agent_registry.NATIVE, **(extra if extra is not None else GEMINI)}))
+    store._refresh_agents()
     try:
         yield
     finally:
-        path.write_text(json.dumps(participant_registry.NATIVE))
+        path.write_text(json.dumps(agent_registry.NATIVE))
         (store.DATA_DIR / "delivery-settings.json").unlink(missing_ok=True)
-        store._refresh_participants()
+        store._refresh_agents()
 
 
 def plain_screen():
@@ -75,23 +75,23 @@ class NothingNamesAProviderTests(unittest.TestCase):
     def test_no_screen_module_but_the_provider_table_names_claude_or_codex(self):
         pattern = re.compile(r"""["']claude["']|["']codex["']|claude (?:or|and|\|) codex|\bclaude\b.*\bcodex\b""")
         for path in sorted((ROOT / "agi" / "ui").glob("*.py")):
-            if path.name == "participants.py":
+            if path.name == "agents.py":
                 continue
             for number, line in enumerate(path.read_text().splitlines(), 1):
                 code = line.split("  #")[0]
                 self.assertIsNone(pattern.search(code), f"{path.name}:{number}: {line.strip()}")
 
     def test_the_provider_table_alone_keeps_what_differs_by_provider(self):
-        self.assertEqual(set(participants.PROVIDERS), {"claude", "codex"})
-        for provider in participants.PROVIDERS.values():
+        self.assertEqual(set(agents.PROVIDERS), {"claude", "codex"})
+        for provider in agents.PROVIDERS.values():
             self.assertTrue({"start", "fix", "name", "mention", "basic"} <= set(provider))
 
 
 class EveryListFollowsTheRegistryTests(unittest.TestCase):
-    def test_the_box_the_help_and_the_menus_name_every_participant(self):
+    def test_the_box_the_help_and_the_menus_name_every_agent(self):
         with registry():
-            self.assertEqual(participants.agents(), CODEX_FIRST)
-            self.assertEqual(participants.placeholder(), "Message Claude, Codex and Gemini · @ to mention")
+            self.assertEqual(agents.ids(), CODEX_FIRST)
+            self.assertEqual(agents.placeholder(), "Message Claude, Codex and Gemini · @ to mention")
             screen = plain_screen()
             for command in ("/join", "/leave"):
                 self.assertEqual([c.draft for c in screen._argument_menu(command, "")],
@@ -100,17 +100,17 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
             self.assertEqual([c.draft for c in screen._argument_menu("/who", "")],
                              [f"/who test {agent}" for agent in CODEX_FIRST])
             self.assertEqual([c.draft for c in screen._argument_menu("/connect", "")],
-                             ["/connect claude", "/connect codex"], "clients, not participants")
+                             ["/connect claude", "/connect codex"], "clients, not agents")
             self.assertTrue(all("@" in line or True for line in (render.HELP[4],)))
             self.assertNotIn("claude", render.HELP[4][1] + "codex")
-        self.assertEqual(participants.placeholder(), "Message Claude and Codex · @ to mention")
+        self.assertEqual(agents.placeholder(), "Message Claude and Codex · @ to mention")
 
     def test_a_crowd_gets_a_short_hint(self):
         crowd = {f"agent{n}": {"label": f"Agent {n}", "colour": "teal", "provider": "on-demand"} for n in range(4)}
         with registry(crowd):
-            self.assertEqual(participants.placeholder(), "Message everyone · @ to mention")
+            self.assertEqual(agents.placeholder(), "Message everyone · @ to mention")
 
-    def test_read_marks_cover_every_participant_in_the_registry_order(self):
+    def test_read_marks_cover_every_agent_in_the_registry_order(self):
         with registry():
             self.assertEqual(render.recipients("user", "msg", "hello"), ("claude", "codex", "gemini"))
             self.assertEqual(render.recipients("gemini", "msg", "@claude look"), ("claude",))
@@ -119,17 +119,17 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
 
     def test_a_launch_line_comes_from_the_provider_with_a_generic_fallback(self):
         with registry():
-            self.assertIn("--dangerously-load-development-channels server:agi", participants.start_line("claude"))
-            self.assertEqual(participants.start_line("codex"), 'start Codex and say "join the chat"')
-            self.assertEqual(participants.start_line("gemini"), 'start Gemini and say "join the chat"')
-            self.assertEqual(participants.fix_line("gemini"), "reopen Gemini")
-            self.assertTrue(participants.has_delivery_test("claude"))
-            self.assertTrue(participants.has_delivery_test("gemini"))
+            self.assertIn("--dangerously-load-development-channels server:agi", agents.start_line("claude"))
+            self.assertEqual(agents.start_line("codex"), 'start Codex and say "join the chat"')
+            self.assertEqual(agents.start_line("gemini"), 'start Gemini and say "join the chat"')
+            self.assertEqual(agents.fix_line("gemini"), "reopen Gemini")
+            self.assertTrue(agents.has_delivery_test("claude"))
+            self.assertTrue(agents.has_delivery_test("gemini"))
 
-    def test_remote_participant_is_tested_by_its_own_ack(self):
-        # T23531.8: offered for SSH participants too; confirmed by that computer's acknowledgment
+    def test_remote_agent_is_tested_by_its_own_ack(self):
+        # T23531.8: offered for SSH agents too; confirmed by that computer's acknowledgment
         with registry({"remote": {"label": "Remote", "provider": "ssh", "colour": "blue"}}):
-            self.assertTrue(participants.has_delivery_test("remote"))
+            self.assertTrue(agents.has_delivery_test("remote"))
             self.assertIn("/who test remote", [c.draft for c in plain_screen()._argument_menu("/who", "")])
 
     def test_delivery_needs_confirmation_and_is_bound_to_the_selected_session(self):
@@ -220,10 +220,10 @@ class ColourTests(unittest.TestCase):
         screen, terminal = self.drawn((profiles(claude="yellow"), None), "dark")
         self.assertEqual(terminal.fg(screen, "name:claude"), 173, "reset: the provider's default look is back")
 
-    def test_a_third_participant_is_drawn_in_its_own_colour_with_its_band_twin(self):
+    def test_a_third_agent_is_drawn_in_its_own_colour_with_its_band_twin(self):
         screen, terminal = self.drawn((profiles(), None), "dark")
         self.assertEqual(terminal.fg(screen, "name:gemini"), colours.nearest_256((168, 218, 255)))
-        for pair in screen.participant_pairs:
+        for pair in screen.agent_pairs:
             self.assertEqual(terminal.pairs[screen.on_band[pair]], (terminal.pairs[pair][0], 236), pair)
         self.assertNotIn("gemini_mention", [])
         self.assertTrue(screen.attr["name:gemini"] & curses.A_BOLD and not screen.attr["mention:gemini"] & curses.A_BOLD)
@@ -263,7 +263,7 @@ class ColourTests(unittest.TestCase):
         self.assertTrue(screen.attr["name:claude"] & curses.A_BOLD)
         self.assertEqual(screen.on_band, {})
 
-    def test_a_64_pair_8_colour_terminal_still_colours_three_participants(self):
+    def test_a_64_pair_8_colour_terminal_still_colours_three_agents(self):
         screen, terminal = self.drawn((profiles(), None), "dark", colours_available=8, pairs=64)
         for name in ("claude", "codex", "gemini"):
             self.assertIn(f"name:{name}", screen.attr)
@@ -274,24 +274,24 @@ class ColourTests(unittest.TestCase):
         self.assertEqual(len(set(swatches + used)), 14)
         self.assertLess(max(swatches), 64)
 
-    def test_too_many_participants_for_the_terminals_pairs_share_the_default_style(self):
+    def test_too_many_agents_for_the_terminals_pairs_share_the_default_style(self):
         crowd = {f"agent{n}": {"label": f"A{n}", "colour": "teal", "provider": "on-demand"} for n in range(40)}
         screen, terminal = self.drawn((crowd, None), "dark", pairs=70)
         self.assertIn("name:agent0", screen.attr)
         self.assertNotIn("name:agent39", screen.attr)
-        self.assertEqual(screen.attr["name:agent39"], screen.attr["participant"], "no pair left: the shared style")
+        self.assertEqual(screen.attr["name:agent39"], screen.attr["agent"], "no pair left: the shared style")
 
 
 class StyleKeyAndPairTests(ColourTests):
-    """a participant's style is kept under its own `name:ID` / `mention:ID`, and the pairs of names,
-    @mentions, band twins and picker swatches are separate ranges, however many participants there are."""
+    """an agent's style is kept under its own `name:ID` / `mention:ID`, and the pairs of names,
+    @mentions, band twins and picker swatches are separate ranges, however many agents there are."""
 
     def test_an_id_that_is_also_the_name_of_a_screen_style_cannot_take_it(self):
         clash = {name: {"label": name, "colour": "#ff0000", "provider": "on-demand"}
-                 for name in ("dim", "code", "claude_mention", "participant", "user_band", "menu_on")}
+                 for name in ("dim", "code", "claude_mention", "agent", "user_band", "menu_on")}
         plain, plain_terminal = self.drawn((profiles(), None), "dark")
         crowded, terminal = self.drawn(({**profiles(), **clash}, None), "dark")
-        for style in ("dim", "code", "menu_on", "participant", "participant_mention", "user_band", "rule", "found"):
+        for style in ("dim", "code", "menu_on", "agent", "agent_mention", "user_band", "rule", "found"):
             self.assertEqual(crowded.attr[style], plain.attr[style], style)
         self.assertEqual(terminal.pairs[(crowded.attr["code"] & 0xFFFF) >> 8],
                          plain_terminal.pairs[(plain.attr["code"] & 0xFFFF) >> 8])
@@ -314,7 +314,7 @@ class StyleKeyAndPairTests(ColourTests):
             mentions = [(screen.attr[f"mention:{agent}"] & 0xFFFF) >> 8 for agent in crowd
                         if f"mention:{agent}" in screen.attr]
             self.assertEqual(len(names), own, total)
-            self.assertLessEqual(own, screen_module.MOST_PARTICIPANTS)
+            self.assertLessEqual(own, screen_module.MOST_AGENTS)
             base = [number for _, number in names] + mentions
             twins = [screen.on_band[number] for number in base if number in screen.on_band]
             swatches = [(screen.attr[f"swatch_{name}"] & 0xFFFF) >> 8 for name in colours.SWATCHES
@@ -327,45 +327,45 @@ class StyleKeyAndPairTests(ColourTests):
                     twin = screen.on_band[number]
                     self.assertEqual(terminal.pairs[twin][0], terminal.pairs[number][0], (total, number))
             if own < len(crowd):
-                self.assertEqual(screen.attr[f"name:agent{own}"], screen.attr["participant"], "past the pairs: shared")
-                self.assertEqual(screen.attr[f"mention:agent{own}"], screen.attr["participant_mention"])
+                self.assertEqual(screen.attr[f"name:agent{own}"], screen.attr["agent"], "past the pairs: shared")
+                self.assertEqual(screen.attr[f"mention:agent{own}"], screen.attr["agent_mention"])
             fixed = {1, 4, 5, 6, 7, 8, 9, 10, 11, 14, 21, 24, 25, 26, 27, 30, 34, 44}
             self.assertFalse(fixed & set(everything), f"{total} pairs: the fixed pairs were overwritten")
 
 
 class DrawReadsNoDiskTests(unittest.TestCase):
-    """The input and draw thread never touch the store: participants come from the status pass's snapshot."""
+    """The input and draw thread never touch the store: agents come from the status pass's snapshot."""
 
     def setUp(self):
         self.registered = registry()
         self.registered.__enter__()
 
     def tearDown(self):
-        participants.following = False
-        participants._snapshot = None
+        agents.following = False
+        agents._snapshot = None
         self.registered.__exit__(None, None, None)
 
     def test_the_box_the_menus_the_marks_and_the_launch_lines_read_no_profile_from_disk(self):
-        participants.remember(profiles())
-        participants.follow()
+        agents.remember(profiles())
+        agents.follow()
 
         def blocked(*args, **kwargs):
             raise AssertionError("the store was read on the draw thread")
         screen = plain_screen()
-        screen.attr = screen_module.Attrs({"participant": 1, "name:claude": 2, "name:gemini": 3, "user": 4,
-                                           "dim": 5, "participant_mention": 6})
+        screen.attr = screen_module.Attrs({"agent": 1, "name:claude": 2, "name:gemini": 3, "user": 4,
+                                           "dim": 5, "agent_mention": 6})
         screen.look = (profiles(), None)
         screen.presence = {"claude": {"member": {"all_user_messages": True, "delivery_paused": False}}}
         with mock.patch.object(store, "agent_profiles", blocked), \
-                mock.patch.object(participant_registry, "load", blocked), \
+                mock.patch.object(agent_registry, "load", blocked), \
                 mock.patch.object(ui_state, "user_colour", blocked), \
                 mock.patch.object(membership, "delivery_settings", blocked), \
                 mock.patch.object(membership, "status", blocked):
-            self.assertEqual(participants.placeholder(), "Message Claude, Codex and Gemini · @ to mention")
-            self.assertEqual(participants.label("gemini"), "Gemini")
-            self.assertIn("join the chat", participants.start_line("gemini"))
-            self.assertTrue(participants.has_delivery_test("claude"))
-            self.assertEqual(participants.provider("gemini"), "on-demand")
+            self.assertEqual(agents.placeholder(), "Message Claude, Codex and Gemini · @ to mention")
+            self.assertEqual(agents.label("gemini"), "Gemini")
+            self.assertIn("join the chat", agents.start_line("gemini"))
+            self.assertTrue(agents.has_delivery_test("claude"))
+            self.assertEqual(agents.provider("gemini"), "on-demand")
             screen.draft = "/join "
             self.assertEqual([choice.draft for choice in screen.menu()], ["/join claude", "/join codex", "/join gemini"])
             screen.draft = "/who "
@@ -381,25 +381,25 @@ class DrawReadsNoDiskTests(unittest.TestCase):
             self.assertEqual(screen.colour_word("you"), "default")
 
     def test_a_new_snapshot_changes_what_is_drawn_and_the_store_is_read_only_by_the_status_pass(self):
-        participants.remember(profiles())
-        participants.follow()
-        self.assertEqual(participants.label("gemini"), "Gemini")
+        agents.remember(profiles())
+        agents.follow()
+        self.assertEqual(agents.label("gemini"), "Gemini")
         renamed = profiles()
         renamed["gemini"] = dict(renamed["gemini"], label="Gem")
         with mock.patch.object(store, "agent_profiles", lambda: renamed):
-            self.assertEqual(participants.label("gemini"), "Gemini", "the draw thread keeps its snapshot")
-            look = participants.current_look()          # what the status pass does, off the draw thread
+            self.assertEqual(agents.label("gemini"), "Gemini", "the draw thread keeps its snapshot")
+            look = agents.current_look()          # what the status pass does, off the draw thread
             self.assertEqual(look[0]["gemini"]["label"], "Gem")
         screen = screen_module.Screen.__new__(screen_module.Screen)
         screen.preview = None
         with FakeTerminal():
             screen._colors(look)
-        self.assertEqual(participants.label("gemini"), "Gem")
+        self.assertEqual(agents.label("gemini"), "Gem")
 
     def test_an_open_who_shows_a_colour_saved_elsewhere_though_nothing_else_in_the_pass_moved(self):
         # the saved colour text was redrawn only when presence or the board changed
-        participants.remember(profiles())
-        participants.follow()
+        agents.remember(profiles())
+        agents.follow()
         screen = WhoSettingsTests.screen(self)
         screen.look = (profiles(), None)
         screen.presence = {agent: {"member": {"all_user_messages": True, "delivery_paused": False}}
@@ -425,13 +425,13 @@ class DrawReadsNoDiskTests(unittest.TestCase):
 
 
 class ColourCommandTests(unittest.TestCase):
-    """Point 3: /colour name|you colour saves through the participant's profile or the per-chat UI settings."""
+    """Point 3: /colour name|you colour saves through the agent's profile or the per-chat UI settings."""
 
     def run_command(self, screen, text):
         with mock.patch.object(screen, "refresh_data", lambda *a, **k: None, create=True):
             screen.submit(text)
 
-    def test_a_participants_colour_goes_through_configure_agent_and_yours_into_the_ui_settings(self):
+    def test_a_agents_colour_goes_through_configure_agent_and_yours_into_the_ui_settings(self):
         with registry():
             screen = plain_screen()
             screen.apply_look = lambda look: True
@@ -547,15 +547,15 @@ class ColourCommandTests(unittest.TestCase):
 
 
 class WhoSettingsTests(unittest.TestCase):
-    """Point 2 on the logic level: rows for every participant, a switch is its own save."""
+    """Point 2 on the logic level: rows for every agent, a switch is its own save."""
 
     def screen(self):
         screen = plain_screen()
-        screen.attr = screen_module.Attrs({"participant": 1, "name:claude": 2, "name:gemini": 3, "user": 4})
+        screen.attr = screen_module.Attrs({"agent": 1, "name:claude": 2, "name:gemini": 3, "user": 4})
         screen.todo_list = None
         return screen
 
-    def test_every_participant_has_a_swatch_label_both_switches_and_a_colour(self):
+    def test_every_agent_has_a_swatch_label_both_switches_and_a_colour(self):
         with registry(), mock.patch.object(store, "get_ack", lambda agent: 0), \
                 mock.patch.object(store, "wake_timing", lambda agent: {}, create=True):
             screen = self.screen()
@@ -574,7 +574,7 @@ class WhoSettingsTests(unittest.TestCase):
             self.assertEqual([row.item for row in screen.panel_state.rows if row.item][:2],
                              [("gemini", "messages"), ("gemini", "delivery")])
             self.assertIn(("gemini", "colour"), [row.item for row in screen.panel_state.rows])
-            self.assertIn("Notify on\tmentions and replies", gemini, "an on-demand participant's default")
+            self.assertIn("Notify on\tmentions and replies", gemini, "an on-demand agent's default")
             self.assertIn("Messages\ton", gemini)
             self.assertIn("Colour\t#a8daff", gemini)
             screen.show_agent("claude")
@@ -608,7 +608,7 @@ class WhoSettingsTests(unittest.TestCase):
             self.assertFalse(membership.delivery_settings("gemini")["all_user_messages"])
             self.assertIn("only when addressed", screen.panel_state.note)
             configure.assert_not_called()                      # a switch never saves a colour
-            self.assertEqual(participants.profile("gemini")["colour"], "#a8daff")
+            self.assertEqual(agents.profile("gemini")["colour"], "#a8daff")
             membership._set_delivery("gemini", delivery_paused=False, all_user_messages=True)
 
     def test_a_click_on_a_switch_row_changes_it_as_enter_does(self):
@@ -630,7 +630,7 @@ class WhoSettingsTests(unittest.TestCase):
                 mock.patch.object(store, "wake_timing", lambda agent: {}, create=True):
             screen = self.screen()
             from agi.ui import panel_state
-            screen.who_rows = lambda real=screen.who_rows: [          # an away participant's row is drawn in red
+            screen.who_rows = lambda real=screen.who_rows: [          # an away agent's row is drawn in red
                 panel_state.Row("● Codex: away · your #3 unhandled", "error", None, None)] + real()
             screen.submit("/who")                               # as typed: the command, then the submit's tidy-up
             first = screen.panel_state.chosen
@@ -642,7 +642,7 @@ class WhoSettingsTests(unittest.TestCase):
             self.assertEqual(screen.panel_state.chosen, first)
             self.assertTrue(screen.notes)
 
-    def test_c_opens_the_picker_for_the_chosen_participant_whatever_its_row(self):
+    def test_c_opens_the_picker_for_the_chosen_agent_whatever_its_row(self):
         with registry(), mock.patch.object(store, "get_ack", lambda agent: 0), \
                 mock.patch.object(store, "wake_timing", lambda agent: {}, create=True):
             screen = self.screen()
@@ -819,15 +819,15 @@ def colour_of(screen, marker):
     return None
 
 
-class ParticipantScreenTests(ScreenCase):
+class AgentScreenTests(ScreenCase):
     """Points 2 and 3 on the real screen: bin/agi in a pty, a Gemini registered, two windows."""
 
     def setUp(self):
         super().setUp()
-        Path(self.data, "participants.json").write_text(json.dumps({**participant_registry.NATIVE, **GEMINI}))
+        Path(self.data, "agents.json").write_text(json.dumps({**agent_registry.NATIVE, **GEMINI}))
 
     def saved_profile(self, agent="gemini"):
-        return json.loads(Path(self.data, "participants.json").read_text())[agent]
+        return json.loads(Path(self.data, "agents.json").read_text())[agent]
 
     def delivery(self):
         path = Path(self.data, "delivery-settings.json")
@@ -853,7 +853,7 @@ class ParticipantScreenTests(ScreenCase):
         return screen
 
     def choose(self, screen, row, field):
-        """↑↓ to a participant's line in /who (claude, codex, gemini, you). For messages or delivery Enter then opens
+        """↑↓ to an agent's line in /who (claude, codex, gemini, you). For messages or delivery Enter then opens
         its settings, whose first two rows are those two switches; colour stays on the line, where c picks it."""
         agents = ("claude", "codex", "gemini", "you")
         screen.type("\x1b[A" * 12, 0)                           # to the first row
@@ -864,7 +864,7 @@ class ParticipantScreenTests(ScreenCase):
             screen.type("\x1b[A" * 3, 0)
             screen.type("\x1b[B" * ("messages", "delivery").index(field))
 
-    def test_who_shows_every_participant_with_swatch_label_and_both_switches(self):
+    def test_who_shows_every_agent_with_swatch_label_and_both_switches(self):
         screen = self.open_who()
         text = screen.term.text()
         for label in ("Claude", "Codex", "Gemini"):
@@ -907,7 +907,7 @@ class ParticipantScreenTests(ScreenCase):
                         or "mouse" in "" or True)
         # the mouse may be off in this terminal: the keyboard path above is the one that must always work
 
-    def test_colour_repaints_a_participant_live_and_saves_it_and_yours_too(self):
+    def test_colour_repaints_a_agent_live_and_saves_it_and_yours_too(self):
         screen = self.open(rows=30, cols=100)
         screen.chat("say", "--from", "gemini", "hello from gemini")
         self.assertTrue(screen.until(lambda: "hello from gemini" in screen.term.text()))
@@ -959,7 +959,7 @@ class ParticipantScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: self.saved_profile()["colour"] == "#3aa675"))
         self.assertTrue(screen.until(lambda: "Gemini's colour saved: #3aa675" in screen.term.text()))
         self.assertEqual(colour_of(screen, "● gemini"), colours.nearest_256((58, 166, 117)))
-        # Reset returns the registry's default for a participant without one of its own
+        # Reset returns the registry's default for an agent without one of its own
         screen.type("\r")
         self.assertTrue(screen.until(lambda: "Colour · Gemini" in screen.term.text()))
         screen.type("\x1b[B")                                   # hex → reset
@@ -1047,7 +1047,7 @@ class ParticipantScreenTests(ScreenCase):
         screen.type("/colour gemini #ffffff\r")
         self.assertTrue(screen.until(lambda: "shown as #737373 on this light terminal" in screen.term.text()))
 
-    def test_an_eight_colour_terminal_draws_and_changes_participant_colours(self):
+    def test_an_eight_colour_terminal_draws_and_changes_agent_colours(self):
         real = os.execve
 
         def eight_colours(path, argv, env):             # only the child: a terminal that has 8 colours
@@ -1090,8 +1090,8 @@ class ParticipantScreenTests(ScreenCase):
 
     BLOCK_PROFILES = """
 import os, sys, threading, time
-from agi import participant_registry
-_load = participant_registry.load
+from agi import agent_registry
+_load = agent_registry.load
 
 def load(data_dir):
     # a slow drive: the registry's file can't be read, but only for the keyboard and draw thread
@@ -1100,7 +1100,7 @@ def load(data_dir):
         time.sleep(0.05)
     return _load(data_dir)
 
-participant_registry.load = load
+agent_registry.load = load
 """
 
     def test_the_screen_draws_types_and_changes_colours_while_the_registry_cannot_be_read(self):

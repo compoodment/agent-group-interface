@@ -148,8 +148,8 @@ class BackupTests(unittest.TestCase):
         store.configure_agent("former", "Former reviewer", "violet")
         historical = store.append_message("former", "Historical review.")
         store.set_ack("reviewer", self.first)
-        participant = on_demand.Participant("reviewer")
-        participant._save(dict(
+        runner = on_demand.Agent("reviewer")
+        runner._save(dict(
             adapter="command", conversation="saved-fixture", model="model-fixture", floor=self.first,
             attempted=historical["id"], enabled=True, status="working", error="runtime only",
             workspace="/private/workspace", executable="/private/executable", tools=["private"],
@@ -159,20 +159,20 @@ class BackupTests(unittest.TestCase):
         with store._locked(exclusive=True):
             profiles = store.agent_profiles()
             del profiles["former"]
-            store._atomic_json(store.DATA_DIR / "participants.json", profiles)
-        original = participant._path(".json").read_bytes()
+            store._atomic_json(store.DATA_DIR / "agents.json", profiles)
+        original = runner._path(".json").read_bytes()
 
         archive = backup.create()
         with zipfile.ZipFile(archive) as contents:
             manifest = json.loads(contents.read("backup.json"))
-            self.assertEqual(manifest["participant_bindings"], {
+            self.assertEqual(manifest["agent_bindings"], {
                 "reviewer": dict(adapter="command", conversation="saved-fixture", model="model-fixture", floor=self.first),
             })
             self.assertFalse(any(name.startswith("conversation/bridge/") for name in contents.namelist()))
         restored = backup.restore(archive, self.root / "recoveries" / "today" / "restored")
-        self.assertEqual(participant._path(".json").read_bytes(), original)
+        self.assertEqual(runner._path(".json").read_bytes(), original)
         with self.use_conversation(restored):
-            recovered = on_demand.Participant("reviewer")
+            recovered = on_demand.Agent("reviewer")
             state = recovered.status()
             self.assertEqual((state["enabled"], state["status"], state["conversation"]), (False, "stopped", "saved-fixture"))
             self.assertEqual((state["floor"], state["attempted"], store.get_ack("reviewer")),
@@ -207,10 +207,21 @@ class BackupTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertEqual(list(self.root.glob(".agi-backup-*")), [])
 
+    def test_earlier_backup_is_refused_without_publishing(self):
+        archive = self.root / "previous.zip"
+        with zipfile.ZipFile(archive, "w") as contents:
+            contents.writestr("backup.json", json.dumps({"format": 1, "files": {}, "participant_bindings": {}}))
+        before = archive.read_bytes()
+        destination = self.root / "restored"
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            backup.restore(archive, destination)
+        self.assertFalse(destination.exists())
+        self.assertEqual(archive.read_bytes(), before)
+
     def test_invalid_backup_leaves_no_restored_directory(self):
         archive = self.root / "incomplete.zip"
         with zipfile.ZipFile(archive, "w") as contents:
-            contents.writestr("backup.json", json.dumps({"format": 1, "files": {"seq": 0}}))
+            contents.writestr("backup.json", json.dumps({"format": 2, "files": {"seq": 0}}))
         destination = self.root / "missing-parent" / "restored"
         with self.assertRaisesRegex(ValueError, "does not match"):
             backup.restore(archive, destination)

@@ -1,11 +1,11 @@
-"""Scheduled jobs (T23684): participants take turns doing a recurring job, one turn per interval.
+"""Scheduled jobs (T23684): agents take turns doing a recurring job, one turn per interval.
 
 A room lists its jobs in AGI_SCHEDULES, a JSON list such as
 
     [{"name": "Review", "every": 30, "turns": ["gemini", "opencode"],
       "job": "check one recent change against what was asked", "only_if_new": true}]
 
-Each job's interval (minutes) splits time into windows; the window's turn goes to the next participant in `turns`.
+Each job's interval (minutes) splits time into windows; the window's turn goes to the next agent in `turns`.
 A window is recorded by its start time, so changing a job's interval never silences it (Codex, #23852).
 There is no stored timer, so nothing ever catches up (#23447, #23448). Each window is decided once for the room, by
 the first dispatcher that saw it begin, and recorded in schedules.json: it posts `@owner Name: job`, a system
@@ -14,7 +14,7 @@ notice carrying a schedule_turn receipt, or skips the window for good. A window 
   sleep, a restart, a closed chat);
 - the room's posting guard is blocked, or the owner hasn't joined, is unreachable, paused or in a turn, or hasn't
   handled its previous turn of this job;
-- the job sets only_if_new and no participant has posted since the job's previous turn (or at all, before its
+- the job sets only_if_new and no agent has posted since the job's previous turn (or at all, before its
   first turn).
 The log is checked before posting, so a turn whose state write failed is never posted twice (Codex, #23818).
 """
@@ -43,7 +43,7 @@ def jobs():
         return []
     if not isinstance(entries, list):
         return []
-    # the room's registered participants, read now: store.AGENTS holds only the native ones until the process
+    # the room's registered agents, read now: store.AGENTS holds only the native ones until the process
     # first reads the chat, which silently dropped every job naming Gemini or OpenCode
     known, names, result = set(store.agent_profiles()), set(), []
     for entry in entries:
@@ -141,7 +141,7 @@ def _dispatch_job(job, now, previous):
             if last_owner is not None:
                 entry["last"][owner] = max(last_owner, entry["last"].get(owner, 0))
             unhandled = entry["last"].get(owner) is not None and store._ack(owner) < entry["last"][owner]
-            # with only_if_new, a turn needs a participant message after the job's last turn, or any at all before
+            # with only_if_new, a turn needs an agent message after the job's last turn, or any at all before
             # its first: an empty room has nothing to look at (Codex, #23852)
             quiet = job["only_if_new"] and (not newest or (last_turn is not None and newest < last_turn))
             if (done is None and not unhandled and not quiet

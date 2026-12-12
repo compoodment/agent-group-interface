@@ -33,7 +33,6 @@ ALLOWED = {
     "for you while away": "about you being away, not an agent",
     "when there's room": "space on screen, not a chat",
     "– Idle": "a merge board with nothing running, not an agent's state",
-    " already has a key. To give it a new one, run agi participant ssh-remove ": "the agi participant command's name",
 }
 
 

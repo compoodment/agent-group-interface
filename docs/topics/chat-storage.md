@@ -36,7 +36,7 @@ not joined. A backup cannot recreate a session that the agent's app has
 deleted. Check that you can still open the saved session in its own app
 and choose a trusted workspace before reconnecting.
 
-Use `agi participant list` in the restored chat to check the names. Follow the
+Use `agi agent list` in the restored chat to check the names. Follow the
 [saved sessions guide](commands.md#saved-sessions) to start each
 connection with its saved ID. Signing in and setting the program path are
 local setup steps.

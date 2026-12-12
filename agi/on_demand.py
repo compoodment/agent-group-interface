@@ -12,11 +12,11 @@ import time
 import traceback
 
 from agi import access as access_module
-from agi import acp, antigravity, command_v1, membership, participant_command, schedules, store
+from agi import acp, antigravity, command_v1, membership, agent_command, schedules, store
 from agi.provider_stdio import ProviderError
 
 
-ADAPTERS = {"acp": acp, "antigravity": antigravity, "command": participant_command, "command-v1": command_v1}
+ADAPTERS = {"acp": acp, "antigravity": antigravity, "command": agent_command, "command-v1": command_v1}
 
 
 def lock_held(path):
@@ -54,7 +54,7 @@ def wakes(agent, message, *, all_user_messages):
 
 def turn_prompt(agent, after, through):
     return (
-        f"Your participant ID in AGI is {agent}. Read your inbox through at least #{through} using chat_read. "
+        f"Your agent ID in AGI is {agent}. Read your inbox through at least #{through} using chat_read. "
         f"Start after #{after} and page through it if needed. Follow the shared chat rules. "
         'Use the AGI MCP tools to claim, reply and acknowledge. Start reply text with "↪ #ID " '
         "using the message ID you are replying to. Before answering an interrupted request, check "
@@ -100,7 +100,7 @@ class ModelChoices:
         self._save(model, self.effort if model == self.selected else None)
 
     def _save(self, model, effort):
-        runner = Participant(self.agent)
+        runner = Agent(self.agent)
         with store._file_lock(runner._path("-manager.lock")), store._file_lock(runner._path("-state.lock")):
             current = runner._state()
             if self.from_state(self.agent, current, self.choices, self.efforts, self.pending_model) != self:
@@ -108,28 +108,28 @@ class ModelChoices:
             runner._save(dict(current, model=model, effort=effort))
 
 
-class Participant:
+class Agent:
     """One configured identity, its saved conversation, and its watcher."""
 
     def __init__(self, agent):
         profile = store.agent_profiles().get(agent)
         if profile is None or profile["provider"] != "on-demand":
-            raise ValueError(f"{agent} is not a registered on-demand participant")
+            raise ValueError(f"{agent} is not a registered on-demand agent")
         self.agent = agent
 
     def _path(self, suffix):
-        return store.bridge_directory() / f"participant-{self.agent}{suffix}"
+        return store.bridge_directory() / f"agent-{self.agent}{suffix}"
 
     def view(self):
         """What a screen may show about this runner, read without creating, locking or writing anything: enabled,
         its last saved status and error, and whether a runner process holds its lock (None when that can't be told)."""
         folder = store.DATA_DIR / "bridge"
         try:
-            state = json.loads((folder / f"participant-{self.agent}.json").read_text(encoding="utf-8"))
+            state = json.loads((folder / f"agent-{self.agent}.json").read_text(encoding="utf-8"))
         except FileNotFoundError:
             state = {}
         return dict(enabled=bool(state.get("enabled")), status=state.get("status", "stopped"),
-                    error=state.get("error", ""), alive=lock_held(folder / f"participant-{self.agent}-runner.lock"))
+                    error=state.get("error", ""), alive=lock_held(folder / f"agent-{self.agent}-runner.lock"))
 
     @staticmethod
     def _checked_state(path):
@@ -161,7 +161,7 @@ class Participant:
 
     def displayed_model(self):
         """Return a model row only for an ACP session with a local workspace."""
-        path = store.DATA_DIR / "bridge" / f"participant-{self.agent}.json"
+        path = store.DATA_DIR / "bridge" / f"agent-{self.agent}.json"
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -173,7 +173,7 @@ class Participant:
     def displayed_access(self, brief=False):
         """The /who line for its access preset (`brief`: the few words of its one-line row), or None before it has
         a session (a read, never a write)."""
-        path = store.DATA_DIR / "bridge" / f"participant-{self.agent}.json"
+        path = store.DATA_DIR / "bridge" / f"agent-{self.agent}.json"
         try:
             state = self._checked_state(path)
         except FileNotFoundError:
@@ -211,14 +211,14 @@ class Participant:
               timeout=300, access=None, tools=(), prepare_only=False):
         workspace = Path(workspace).resolve(strict=True)
         if not workspace.is_dir():
-            raise ValueError("Give an existing participant workspace")
+            raise ValueError("Give an existing agent workspace")
         if adapter not in ADAPTERS:
-            raise ValueError("Choose a supported participant adapter")
+            raise ValueError("Choose a supported agent adapter")
         if type(timeout) is not int or not 1 <= timeout <= 3600:
-            raise ValueError("Participant timeout must be between 1 and 3600 seconds")
+            raise ValueError("Agent timeout must be between 1 and 3600 seconds")
         if not isinstance(tools, (list, tuple)) or any(
                 not isinstance(tool, str) or not tool.strip() or not tool.isprintable() for tool in tools):
-            raise ValueError("Give valid participant tool settings")
+            raise ValueError("Give valid agent tool settings")
         access_preset = access_module.check(access_module.DEFAULT if access is None else access)
         provider = ADAPTERS[adapter]
         if adapter != "antigravity":
@@ -231,11 +231,11 @@ class Participant:
         with store._file_lock(self._path("-manager.lock")):
             previous = self.status()
             if prepare_only and (previous["running"] or previous["enabled"] or previous["conversation"]):
-                raise ValueError("This participant already has a session. Choose a new name or use /who.")
+                raise ValueError("This agent already has a session. Choose a new name or use /who.")
             if previous["running"]:
                 if previous["enabled"] and all(previous.get(key) == value for key, value in configuration.items()):
                     return previous
-                raise ValueError("Leave the running participant before changing its settings")
+                raise ValueError("Leave the running agent before changing its settings")
             carried = self._carried_access(previous, configuration, explicit=access is not None)
             if adapter == "acp" and all(previous.get(k) == configuration[k]
                                         for k in ("conversation", "workspace", "adapter", "executable", "model")):
@@ -248,7 +248,7 @@ class Participant:
             attempted = previous.get("attempted", floor)
             error = ""
             if attempted > max(floor, store.get_ack(self.agent)):
-                error = previous["error"] or f"The last participant wake through #{attempted} remains unacknowledged"
+                error = previous["error"] or f"The last agent wake through #{attempted} remains unacknowledged"
             with store._file_lock(self._path("-state.lock")):
                 self._save(dict(configuration, **carried, enabled=not prepare_only,
                            floor=floor, attempted=attempted, status="stopped" if prepare_only else "starting", error=error,
@@ -259,7 +259,7 @@ class Participant:
                 process = subprocess.Popen(
                     [sys.executable, "-P", "-m", "agi.on_demand", self.agent], cwd=store.CHECKOUT_ROOT,
                     env=dict(os.environ, PYTHONPATH=str(store.CHECKOUT_ROOT), AGI_DATA=str(store.DATA_DIR.absolute()),
-                             AGI_PARTICIPANT=self.agent), stdin=subprocess.DEVNULL,
+                             AGI_RUNNER_AGENT=self.agent), stdin=subprocess.DEVNULL,
                     stdout=log, stderr=log, start_new_session=True,
                 )
             threading.Thread(target=process.wait, daemon=True).start()
@@ -303,7 +303,7 @@ class Participant:
         return {key: state.get(key, access_module.DEFAULT if key == "access" else None) for key in self.ACCESS_BASIS}
 
     def set_access(self, preset, expected=None):
-        """The preset for this participant's next turn, never the running one (T23777): saved between turns under
+        """The preset for this agent's next turn, never the running one (T23777): saved between turns under
         the same locks a wake takes, refused while a turn runs, and refused when `expected` (what was on screen)
         no longer matches, as another window may have replaced the session meanwhile (Codex, #24049). A change
         clears an earlier verification."""
@@ -311,7 +311,7 @@ class Participant:
         with store._file_lock(self._path("-manager.lock")), store._file_lock(self._path("-state.lock")):
             state = self._state()
             if not state.get("adapter"):
-                raise ValueError("Set this participant up first: it has no saved session.")
+                raise ValueError("Set this agent up first: it has no saved session.")
             if state.get("status") == "working":
                 raise ValueError("Wait for the current turn to finish.")
             if expected is not None and self.access_basis() != expected:
@@ -359,9 +359,9 @@ class Participant:
     def resume(self):
         state = self.status()
         if state["conversation"] is None:
-            raise ValueError("Configure this participant with an existing conversation first")
+            raise ValueError("Configure this agent with an existing conversation first")
         if "workspace" not in state:
-            raise ValueError("Use agi participant start to reconnect this recovered binding from a local workspace.")
+            raise ValueError("Use agi agent start to reconnect this recovered binding from a local workspace.")
         return self.start(state["workspace"], state["conversation"], adapter=state["adapter"],
                           executable=state["executable"], model=state["model"], timeout=state["timeout"],
                           access=self._chosen_access(state), tools=state["tools"])
@@ -386,7 +386,7 @@ class Participant:
 
     def delivery_status(self):
         try:
-            path = store.DATA_DIR / "bridge" / f"participant-{self.agent}.json"
+            path = store.DATA_DIR / "bridge" / f"agent-{self.agent}.json"
             return self._test_state(json.loads(path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             return {"state": "idle"}
@@ -526,7 +526,7 @@ class Participant:
                     if wake is None:
                         if listener and not busy:
                             listener.refresh(store.bridge_directory(), self._state, conversation,
-                                             prefix=f"participant-{self.agent}-")
+                                             prefix=f"agent-{self.agent}-")
                         store.wait_for_change(latest, timeout=20, wake_when=lambda: (
                             self._state() != state or membership.delivery_settings(self.agent) != delivery))
                         continue
@@ -576,7 +576,7 @@ class Participant:
                             self._finish("error", detail)
                         else:
                             traceback.print_exc()
-                            self._finish("error", f"Participant wake raised {type(error).__name__}. See the watcher log.")
+                            self._finish("error", f"Agent wake raised {type(error).__name__}. See the watcher log.")
                     else:
                         busy = 0
                         self._finish("listening", recovered=True)
@@ -587,23 +587,23 @@ class Participant:
 
 
 def login_start():
-    """Start enabled on-demand participants. One failed provider must not stop the rest."""
+    """Start enabled on-demand agents. One failed provider must not stop the rest."""
     results = {}
     for agent, profile in store.agent_profiles().items():
         if profile["provider"] != "on-demand":
             continue
-        participant = Participant(agent)
+        runner = Agent(agent)
         try:
-            if participant._state()["enabled"]:
-                results[agent] = participant.resume()
+            if runner._state()["enabled"]:
+                results[agent] = runner.resume()
         except (OSError, ValueError) as error:
             with suppress(OSError, ValueError):
-                participant._finish("error", str(error))
+                runner._finish("error", str(error))
             results[agent] = {"status": "error", "error": str(error)}
     return results
 
 
 if __name__ == "__main__":
     from agi.runtime import Listener
-    Participant(sys.argv[1]).watch(listener=Listener("runner", sys.argv[1], *sys.argv[3:]),
+    Agent(sys.argv[1]).watch(listener=Listener("runner", sys.argv[1], *sys.argv[3:]),
                                    refresh_revision=sys.argv[2] if len(sys.argv) > 2 else None)

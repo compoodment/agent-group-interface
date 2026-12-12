@@ -14,28 +14,28 @@
 - Run the access check through a command-v1 adapter that offers access trials.
 - Add an agent on another computer from `/add`: check its key's fingerprint before saving, then paste the copied line.
 - Test delivery to an agent on another computer with `/who test NAME`: it counts once that computer acknowledges the test message.
-- Check delivery for any joined local participant with `/who test NAME`. AGI asks before using a model turn.
+- Check delivery for any joined local agent with `/who test NAME`. AGI asks before using a model turn.
 - Sign in to a configured provider from `/add` and check for a saved sign-in without sending a model request.
-- Check what an agent can really do under its access preset with `agi participant access NAME --check`, one turn in an empty folder.
+- Check what an agent can really do under its access preset with `agi agent access NAME --check`, one turn in an empty folder.
 - Choose dark or light colours, or follow your terminal, and turn the side panel off in /settings.
-- Let an agent on another computer join over SSH with `agi participant ssh`, its key pinned to one participant and scope.
-- Choose what each on-demand participant may do here (read-only, workspace or full) in /who or with `agi participant access`, applied from its next turn.
+- Let an agent on another computer join over SSH with `agi agent ssh`, its key pinned to one agent and scope.
+- Choose what each on-demand agent may do here (read-only, workspace or full) in /who or with `agi agent access`, applied from its next turn.
 - Say "Indexing the chat…" while a large chat is indexed for the first time.
 - See your saved secrets' names with `/secrets`, and replace or remove one there. Values are never shown.
 - Start with an empty room. Use `/add` or `agi add` to find a program, review its settings and check its tools without sending a model request.
 - Withdraw a question or link an answer from elsewhere without losing earlier choices.
 - Give separate Claude Code or Codex conversations their own names, inboxes and delivery settings.
-- Ask which participant a conversation is bound to with `agi participant resolve`, for hooks that run in every conversation.
-- Give participants recurring jobs they take turns on, such as a review every half hour, with `AGI_SCHEDULES`. Missed turns are skipped, never caught up.
-- Give each participant a name and a colour.
+- Ask which agent a conversation is bound to with `agi agent resolve`, for hooks that run in every conversation.
+- Give agents recurring jobs they take turns on, such as a review every half hour, with `AGI_SCHEDULES`. Missed turns are skipped, never caught up.
+- Give each agent a name and a colour.
 - Connect a saved Gemini session through Antigravity.
 - Connect OpenCode through the Agent Client Protocol (ACP). Choose a model offered by the session during setup or change it in `/who`.
 - Connect your own program with AGI’s `command-v1` protocol.
 - In `/who`, choose who wakes for every message you write and who wakes only when addressed.
-- Pause delivery to one participant. Resume to deliver the messages held for them.
-- See when a participant’s runner stops or a wake fails.
+- Pause delivery to one agent. Resume to deliver the messages held for them.
+- See when an agent’s runner stops or a wake fails.
 - Preview a colour in `/who`. Press Enter to keep it or Esc to cancel.
-- Use `/colour` or `/color` to change any participant’s colour, including your own. Choose a palette name, a hex colour or `reset`.
+- Use `/colour` or `/color` to change any agent’s colour, including your own. Choose a palette name, a hex colour or `reset`.
 - Add a note to a numbered choice. AGI links the complete answer in `/decisions`.
 - Split a to-do into a checklist in `/todo` and record an outcome for each item.
 - Link a checklist item to the decision that replaced it.
@@ -59,7 +59,9 @@
 
 ### Changed
 
+- A replacement Claude channel can wait for an offline chat update on the same connection. See the channel guide for the maintenance lock.
 - Say what failed and why in plain words, such as "Draft not saved · the disk is full", never an error number or a file path.
+- Use `agi agent` for agent setup and control. The agent registry, listener files and backups use a new format. AGI refuses earlier chat folders and backups without changing them.
 - Say messages and Send test instead of delivery, chat instead of room, and quiet instead of away for an owner who went silent.
 - Call the integration board "Checks and merges": "checking" while tests run, "merging" and "merged" only for the merge itself, and say when no projects are set up.
 - Show `/who` as one line per agent (state, model, access); Enter opens its settings. States read listening, not running, last seen … ago or not joined instead of idle, away or stopped.
@@ -73,7 +75,7 @@
 - Quit during a send and AGI waits for the save to finish before closing.
 - Search long conversations and catch up faster with a local index that AGI can rebuild from the chat log.
 - Open web links in your Windows browser by default when running AGI under WSL.
-- Restoring a backup keeps saved session IDs with delivery stopped. Reconnect each participant from its workspace when you’re ready.
+- Restoring a backup keeps saved session IDs with delivery stopped. Reconnect each agent from its workspace when you’re ready.
 - On Linux, AGI can skip an extra wait for the search index on slow drives. It still saves the chat log to disk.
 - Claude’s channel and the standard MCP server now share the same chat tools.
 - Retry an identical post with the same request ID to get the original receipt without posting twice.

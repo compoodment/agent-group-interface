@@ -171,7 +171,7 @@ def _matches_agent(args, environment, agent, session):
 
 
 def _login_agents():
-    """The selected session for each native participant."""
+    """The selected session for each native agent."""
     return [(agent, profile["provider"]) for agent, profile in store.agent_profiles().items()
             if profile["provider"] in ("claude", "codex")]
 

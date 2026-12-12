@@ -1,4 +1,4 @@
-"""PNG attachments across storage, draft recovery and participant delivery."""
+"""PNG attachments across storage, draft recovery and agent delivery."""
 
 import importlib
 import io

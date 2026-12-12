@@ -1,4 +1,4 @@
-"""Run a configured participant CLI using an argv vector and a session receipt."""
+"""Run a configured agent CLI using an argv vector and a session receipt."""
 
 from contextlib import suppress
 import json
@@ -23,7 +23,7 @@ def provider_command(argv):
 def find_executable(executable):
     found = connect.find(executable)
     if found is None or not os.access(found, os.X_OK) or not Path(found).is_file():
-        raise ValueError(f"Participant command is not executable: {executable}")
+        raise ValueError(f"Agent command is not executable: {executable}")
     return str(Path(found).absolute())
 
 
@@ -76,4 +76,4 @@ def run_turn(workspace, conversation, prompt, *, executable, model=None, timeout
     env = dict(os.environ, AGI_DATA=str(store.DATA_DIR.absolute()),
                AGI_MCP_LAUNCHER=str(connect.stable_root() / "bin" / "agi-mcp"))
     return turn_receipt([executable, conversation, prompt, *([model] if model else [])],
-                        workspace, conversation, provider="Participant command", timeout=timeout, env=env)
+                        workspace, conversation, provider="Agent command", timeout=timeout, env=env)

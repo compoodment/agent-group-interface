@@ -1,4 +1,4 @@
-"""Participants on other machines, through SSH (T23531; settled in #23970-#23974).
+"""Agents on other machines, through SSH (T23531; settled in #23970-#23974).
 
 A remote agent's MCP client runs `ssh -T user@host`. The key's line in authorized_keys forces one command:
 
@@ -7,9 +7,9 @@ A remote agent's MCP client runs `ssh -T user@host`. The key's line in authorize
 so the key is the identity: whatever the remote side asks to run is ignored, and `restrict` turns off a terminal,
 forwarding and agent forwarding. AGI never edits authorized_keys; `register` prints the line for a person to add.
 
-What each registration is lives in DATA_DIR/ssh-participants.json, beside (not inside) the participant profiles:
+What each registration is lives in DATA_DIR/ssh-agents.json, beside (not inside) the agent profiles:
 
-    {"version": 1, "participants": {NAME: {"registration": RID, "scope": "relay" | "all",
+    {"version": 2, "agents": {NAME: {"registration": RID, "scope": "relay" | "all",
                                             "fingerprint": "SHA256:…", "key": "ssh-ed25519 AAAA…",
                                             "state": "pending" | "active"}}}
 
@@ -30,14 +30,14 @@ import secrets
 import time
 import uuid
 
-from agi import store
+from agi import agent_registry, store
 
-VERSION = 1
+VERSION = 2
 SCOPES = {
-    # read this participant's own messages, post, ack, wait: an inbox and a voice, nothing that acts on the room
+    # read this agent's own messages, post, ack, wait: an inbox and a voice, nothing that acts on the room
     "relay": ("chat_read", "chat_post", "chat_ack", "chat_help", "chat_release_notes", "chat_wait",
               "chat_lookup"),           # lookup: show one message for it (an oversized one), never search
-    # every chat tool a local participant has, plus the wait; never local files or commands
+    # every chat tool a local agent has, plus the wait; never local files or commands
     "all": ("chat_read", "chat_post", "chat_ack", "chat_release_notes", "chat_help", "chat_task", "chat_task_evidence",
             "chat_lookup", "chat_todo", "chat_status", "chat_wait"),
 }
@@ -49,31 +49,33 @@ REGISTRATION = re.compile(r"[0-9a-f]{32}")
 
 
 def _path():
-    return store.DATA_DIR / "ssh-participants.json"
+    return store.DATA_DIR / "ssh-agents.json"
 
 
 def _lock():
-    return store._file_lock(store.DATA_DIR / "ssh-participants.lock")
+    agent_registry.check_format(store.DATA_DIR)
+    return store._file_lock(store.DATA_DIR / "ssh-agents.lock")
 
 
 def _read():
+    agent_registry.check_format(store.DATA_DIR)
     try:
         data = json.loads(_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("participants"), dict):
-        raise ValueError("Unsupported SSH participant file; it was not changed.")
-    for agent, entry in data["participants"].items():
+    if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("agents"), dict):
+        raise ValueError("Unsupported SSH agent file; it was not changed.")
+    for agent, entry in data["agents"].items():
         if (not isinstance(entry, dict)
                 or set(entry) != {"registration", "scope", "fingerprint", "key", "state"}
                 or not isinstance(entry["registration"], str) or not REGISTRATION.fullmatch(entry["registration"])
                 or entry["scope"] not in SCOPES or entry["state"] not in ("pending", "active")):
             raise ValueError(f"Invalid SSH registration for {agent}; it was not changed.")
-    return data["participants"]
+    return data["agents"]
 
 
-def _write(participants):
-    store._atomic_json(_path(), {"version": VERSION, "participants": participants})
+def _write(agents):
+    store._atomic_json(_path(), {"version": VERSION, "agents": agents})
 
 
 def parse_key(text):
@@ -115,15 +117,14 @@ def key_line(agent, entry):
 
 def preview(agent, key, scope="relay"):
     """What register would do, for the setup screen to show before anything is saved."""
-    from agi import participant_registry
-    if not participant_registry.valid_id(agent):
-        raise ValueError("Choose a participant name: lowercase letters, digits, - and _.")
+    if not agent_registry.valid_id(agent):
+        raise ValueError("Choose an agent name: lowercase letters, digits, - and _.")
     if scope not in SCOPES:
         raise ValueError("Choose relay (its own messages only) or all (all chat tools).")
     kind, blob, fingerprint = parse_key(key)
     taken = {name for name, entry in _read().items() if entry["key"].split()[1] == blob and name != agent}
     if taken:
-        raise ValueError(f"That key is already {', '.join(sorted(taken))}'s. Each remote participant needs its own.")
+        raise ValueError(f"That key is already {', '.join(sorted(taken))}'s. Each remote agent needs its own.")
     launcher()
     return dict(agent=agent, fingerprint=fingerprint, scope=scope, scope_words=SCOPE_WORDS[scope],
                 room=str(store.DATA_DIR))
@@ -140,24 +141,24 @@ def register(agent, key, *, scope="relay", label=None, colour="cyan", new_only=F
     entry = dict(registration=secrets.token_hex(16), scope=scope, fingerprint=fingerprint, key=f"{kind} {blob}",
                  state="pending")
     with _lock():                           # the key's uniqueness decided and published under one lock (#24007)
-        participants = _read()
-        if new_only and agent in participants:  # /add never replaces a registration (Codex, #24119)
+        agents = _read()
+        if new_only and agent in agents:  # /add never replaces a registration (Codex, #24119)
             raise ValueError(f"{agent} is already an agent on another computer. Choose a new name, or "
-                             f"remove it first with agi participant ssh-remove {agent}.")
-        taken = {name for name, saved in participants.items() if saved["key"].split()[1] == blob and name != agent}
+                             f"remove it first with agi agent ssh-remove {agent}.")
+        taken = {name for name, saved in agents.items() if saved["key"].split()[1] == blob and name != agent}
         if taken:
-            raise ValueError(f"That key is already {', '.join(sorted(taken))}'s. Each remote participant needs its own.")
-        participants[agent] = entry
-        _write(participants)
+            raise ValueError(f"That key is already {', '.join(sorted(taken))}'s. Each remote agent needs its own.")
+        agents[agent] = entry
+        _write(agents)
     if agent not in profiles:               # the store's own lock, never inside ours; a refused profile takes the
         try:                                # registration back, so no orphan is left either way
             store.configure_agent(agent, label or agent.capitalize(), colour, provider="ssh")
         except Exception:
             with _lock():
-                participants = _read()
-                if participants.get(agent, {}).get("registration") == entry["registration"]:
-                    del participants[agent]
-                    _write(participants)
+                agents = _read()
+                if agents.get(agent, {}).get("registration") == entry["registration"]:
+                    del agents[agent]
+                    _write(agents)
             raise
     return dict(shown, line=key_line(agent, entry), registration=entry["registration"])
 
@@ -165,10 +166,10 @@ def register(agent, key, *, scope="relay", label=None, colour="cyan", new_only=F
 def remove(agent):
     """Forget NAME's registration: its key line stops working at once (the ID no longer matches)."""
     with _lock():
-        participants = _read()
-        if participants.pop(agent, None) is None:
+        agents = _read()
+        if agents.pop(agent, None) is None:
             raise ValueError(f"{agent} has no SSH registration.")
-        _write(participants)
+        _write(agents)
 
 
 def check(agent, registration):
@@ -182,13 +183,13 @@ def check(agent, registration):
 def activate(agent, registration):
     """The first identity readback from the remote side: pending becomes active."""
     with _lock():
-        participants = _read()
-        entry = participants.get(agent)
+        agents = _read()
+        entry = agents.get(agent)
         if entry is None or entry["registration"] != registration:
             raise ValueError("This key's AGI registration was removed or replaced. Ask for a new key line.")
         if entry["state"] != "active":
-            participants[agent] = dict(entry, state="active")
-            _write(participants)
+            agents[agent] = dict(entry, state="active")
+            _write(agents)
 
 
 def _connection_path(agent):
@@ -210,7 +211,7 @@ def current(agent, connection):
     except (FileNotFoundError, ValueError):
         saved = {}
     if saved.get("connection") != connection:
-        raise ValueError("Replaced by a newer connection for this participant. This one has stopped.")
+        raise ValueError("Replaced by a newer connection for this agent. This one has stopped.")
 
 
 TEST_SECONDS = 600                  # a remote agent wakes on its own chat_wait loop, so give it time
@@ -221,7 +222,7 @@ def _test_path(agent):
 
 
 def request_test(agent):
-    """A delivery test for a participant on another computer (T23531.8): a marker addressed to it, confirmed when
+    """A delivery test for an agent on another computer (T23531.8): a marker addressed to it, confirmed when
     it acknowledges the marker, which only its own connection can do. Nothing reaches its machine but the message."""
     entry = _read().get(agent)
     if entry is None:
@@ -274,7 +275,7 @@ def test_status(agent):
 
 
 def note_ack(agent, acked):
-    """Called by the participant's own connection after a successful chat_ack: a pending test whose marker it now
+    """Called by the agent's own connection after a successful chat_ack: a pending test whose marker it now
     covers is confirmed at this moment, in time or not, so a later read can't lose an answer given in time or
     take a late one for it (Codex, #24148)."""
     try:
