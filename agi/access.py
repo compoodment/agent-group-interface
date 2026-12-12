@@ -14,7 +14,8 @@ Each adapter enforces them its own way, and a screen says plainly where AGI can'
                   (--standalone: the shared background service ignores them): edit, shell, web fetch and directories
                   outside the workspace each allowed or denied. Any request it still sends is cancelled.
     other ACP     the agent's own settings: AGI can't enforce a preset
-    command-v1    its adapter decides; not passed until that adapter says it supports presets
+    command-v1    passed only after its adapter's transport check names the preset; each turn's receipt must name the
+                  preset it applied (T23777.2)
 
 What the screen shows is the preset *requested*. Whether the agent is really held to it is a separate fact, "verified",
 recorded only by a check that tries an edit inside and outside its workspace and a terminal command (T23777;
@@ -49,9 +50,11 @@ def is_opencode(executable):
     return bool(executable) and os.path.basename(str(executable)) == "opencode"
 
 
-def enforced(adapter, executable=None):
-    """Whether AGI applies the preset for this runner (else the screen says the agent's own settings decide)."""
-    return adapter == "antigravity" or (adapter == "acp" and is_opencode(executable))
+def enforced(adapter, executable=None, by_adapter=False):
+    """Whether this runner's preset is applied (else the screen says the agent's own settings decide). A command-v1
+    adapter applies one only after saying it supports it, recorded when the preset was saved (by_adapter)."""
+    return (adapter == "antigravity" or (adapter == "acp" and is_opencode(executable))
+            or (adapter == "command-v1" and by_adapter))
 
 
 def antigravity_flags(preset):
@@ -70,10 +73,10 @@ def acp_environment(preset, executable):
     return dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps({"permission": OPENCODE[preset]}))
 
 
-def describe(preset, adapter, executable=None, verified=None):
+def describe(preset, adapter, executable=None, verified=None, by_adapter=False):
     """One line for /who: the preset requested, and whether it was checked. `verified` is the preset a check last
     confirmed, or None."""
-    if not enforced(adapter, executable):
+    if not enforced(adapter, executable, by_adapter):
         return f"{preset} requested · not enforced: its own settings decide"
     checked = "checked" if verified == check(preset) else "not checked yet"
     return f"{preset} requested ({WORDS[preset]}) · {checked}"

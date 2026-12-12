@@ -5,6 +5,7 @@ import subprocess
 import time
 import uuid
 
+from agi import access as access_module
 from agi import connect, store
 from agi.participant_command import conversation_id, find_executable, provider_command
 from agi.provider_stdio import ProviderError, channel
@@ -107,11 +108,20 @@ def _validate(frame, request, result_fields):
             raise ProviderError(error["kind"])
     elif frame.keys() == {"version", "id", "result"}:
         result = frame["result"]
-        if isinstance(result, dict) and result.keys() == set(result_fields):
+        optional = {"access"} if request["verb"] == "transport_check" else set()   # presets it supports (T23777.2)
+        if isinstance(result, dict) and set(result_fields) <= result.keys() <= set(result_fields) | optional:
+            if "access" in result and request["verb"] == "transport_check" and (
+                    not isinstance(result["access"], list)
+                    or any(value not in access_module.PRESETS for value in result["access"])
+                    or len(set(result["access"])) != len(result["access"])):
+                raise ProviderError("invalid_response")
             if request["verb"] == "turn":
                 if _reported_conversation(result["conversation_id"]) != request["params"]["conversation_id"]:
                     raise ProviderError("wrong_session")
                 if result["status"] != "SUCCESS":
+                    raise ProviderError("invalid_response")
+                # a preset sent must come back as the one applied, or the turn doesn't count (Codex, #24046)
+                if "access" in request["params"] and result.get("access") != request["params"]["access"]:
                     raise ProviderError("invalid_response")
             return result
     raise ProviderError("invalid_response")
@@ -126,6 +136,11 @@ def _reported_conversation(value):
 
 def transport_check(workspace, *, executable, timeout=15):
     return _request(workspace, executable, timeout, "transport_check")
+
+
+def supported_access(workspace, *, executable, timeout=15):
+    """The presets this adapter says it applies, from its transport check; () when it names none."""
+    return tuple(transport_check(workspace, executable=executable, timeout=timeout).get("access", ()))
 
 
 def configure_tools(workspace, agent, *, executable, timeout=15):
@@ -149,10 +164,13 @@ def list_sessions(workspace, *, executable, timeout=15):
     return result
 
 
-def run_turn(workspace, conversation, prompt, *, executable, agent, model=None, timeout=300, tools=()):
+def run_turn(workspace, conversation, prompt, *, executable, agent, model=None, timeout=300, tools=(), access=None):
+    """One turn. `access` is sent only for a runner whose adapter said it applies presets, and the receipt must
+    name the preset it applied (T23777.2); without it the request is exactly as before."""
     validate_settings(tools)
     conversation = conversation_id(conversation)
     if not isinstance(prompt, str) or (model is not None and not isinstance(model, str)):
         raise ValueError("Give valid command-v1 prompt and model settings")
-    return _request(workspace, executable, timeout, "turn", ("conversation_id", "status"),
-                    conversation_id=conversation, prompt=prompt, model=model, mcp_server=_mcp_server(agent))
+    extra = {} if access is None else {"access": access_module.check(access)}
+    return _request(workspace, executable, timeout, "turn", ("conversation_id", "status", *extra),
+                    conversation_id=conversation, prompt=prompt, model=model, mcp_server=_mcp_server(agent), **extra)

@@ -155,7 +155,8 @@ class Participant:
         if not state.get("adapter"):
             return None
         return access_module.describe(state.get("access", access_module.DEFAULT), state["adapter"],
-                                      state.get("executable"), state.get("access_verified"))
+                                      state.get("executable"), state.get("access_verified"),
+                                      state.get("access_by_adapter", False))
 
     def models(self):
         state = self._state()
@@ -205,6 +206,7 @@ class Participant:
                 if previous["enabled"] and all(previous.get(key) == value for key, value in configuration.items()):
                     return previous
                 raise ValueError("Leave the running participant before changing its settings")
+            carried = self._carried_access(previous, configuration, explicit=access is not None)
             if adapter == "antigravity":
                 provider.configure_tools(workspace, self.agent)
             elif adapter == "command-v1":
@@ -215,7 +217,7 @@ class Participant:
             if attempted > max(floor, store.get_ack(self.agent)):
                 error = previous["error"] or f"The last participant wake through #{attempted} remains unacknowledged"
             with store._file_lock(self._path("-state.lock")):
-                self._save(dict(configuration, enabled=not prepare_only,
+                self._save(dict(configuration, **carried, enabled=not prepare_only,
                            floor=floor, attempted=attempted, status="stopped" if prepare_only else "starting", error=error,
                            reported_error=previous.get("reported_error", False)))
             if prepare_only:
@@ -229,6 +231,36 @@ class Participant:
                 )
             threading.Thread(target=process.wait, daemon=True).start()
             return self.status()
+
+    @staticmethod
+    def _chosen_access(state):
+        """The preset someone chose, or None. A command-v1 runner's saved access is a choice only with the adapter's
+        flag: start writes read-only for every runner, and that default isn't one (Codex, #24102)."""
+        if state.get("adapter") == "command-v1" and not state.get("access_by_adapter"):
+            return None
+        return state.get("access")
+
+    def _carried_access(self, previous, configuration, *, explicit):
+        """What a (re)start keeps of the access record (Codex, #24094). The same binding keeps its adapter flag and
+        its check, after asking the adapter again: a command-v1 adapter that no longer applies the saved preset
+        stops the start, never running looser. A different binding inherits nothing; a preset given for it is
+        checked with its adapter as a save would be."""
+        same = all(previous.get(key) == configuration[key]
+                   for key in ("conversation", "workspace", "adapter", "executable"))
+        carried = {}
+        if same and previous.get("access", access_module.DEFAULT) == configuration["access"]:
+            if previous.get("access_verified") == configuration["access"]:
+                carried["access_verified"] = configuration["access"]
+            if previous.get("access_by_adapter"):
+                carried["access_by_adapter"] = True
+        wanted = carried.get("access_by_adapter") or (explicit and configuration["adapter"] == "command-v1")
+        if configuration["adapter"] == "command-v1" and wanted:
+            offered = command_v1.supported_access(configuration["workspace"], executable=configuration["executable"])
+            if configuration["access"] not in offered:
+                raise ValueError(f"{self.agent}'s adapter no longer applies {configuration['access']}. "
+                                 "Choose its access again before starting it.")
+            carried["access_by_adapter"] = True
+        return carried
 
     ACCESS_BASIS = ("conversation", "workspace", "adapter", "executable", "access")
 
@@ -251,12 +283,23 @@ class Participant:
                 raise ValueError("Wait for the current turn to finish.")
             if expected is not None and self.access_basis() != expected:
                 raise ValueError("Its session changed since you looked. Open Access again.")
+            adapter_applies = False
+            if state["adapter"] == "command-v1":    # only a preset the adapter names, asked now (T23777.2)
+                offered = command_v1.supported_access(state["workspace"], executable=state["executable"])
+                if preset not in offered:
+                    raise ValueError(f"{self.agent}'s adapter doesn't apply {preset}"
+                                     + (f"; it offers {', '.join(offered)}." if offered else "; it applies no presets."))
+                adapter_applies = True
             state = {key: value for key, value in state.items() if key != "access_verified"} \
                 if state.get("access", access_module.DEFAULT) != preset else state
-            self._save(dict(state, access=preset))
-        return dict(access=preset, enforced=access_module.enforced(state["adapter"], state.get("executable")),
+            state = dict(state, access=preset)
+            if state["adapter"] == "command-v1":
+                state["access_by_adapter"] = adapter_applies    # set only here, so no earlier choice is ever sent
+            self._save(state)
+        by_adapter = state.get("access_by_adapter", False)
+        return dict(access=preset, enforced=access_module.enforced(state["adapter"], state.get("executable"), by_adapter),
                     describe=access_module.describe(preset, state["adapter"], state.get("executable"),
-                                                    state.get("access_verified")))
+                                                    state.get("access_verified"), by_adapter))
 
     def check_access(self, preset=None):
         """T23777.3: one opt-in check turn, outside its conversation, of the saved preset or of `preset` before it
@@ -288,7 +331,7 @@ class Participant:
             raise ValueError("Use agi participant start to reconnect this recovered binding from a local workspace.")
         return self.start(state["workspace"], state["conversation"], adapter=state["adapter"],
                           executable=state["executable"], model=state["model"], timeout=state["timeout"],
-                          access=state.get("access", access_module.DEFAULT), tools=state["tools"])
+                          access=self._chosen_access(state), tools=state["tools"])
 
     def stop(self):
         with store._file_lock(self._path("-manager.lock")):
@@ -436,8 +479,10 @@ class Participant:
                         store.set_presence(self.agent, "working", ttl=settings["timeout"] + 35)
                         store.woke(self.agent, through, first_id=first, queued_at=time.time())
                     try:
-                        if settings["adapter"] == "command-v1":     # its adapter decides access (T23777.2)
+                        if settings["adapter"] == "command-v1":     # its adapter applies a preset it named (T23777.2)
                             extra = {"agent": self.agent}
+                            if settings.get("access_by_adapter"):
+                                extra["access"] = settings.get("access", access_module.DEFAULT)
                         elif settings["adapter"] in ("antigravity", "acp"):
                             extra = {"access": settings.get("access", access_module.DEFAULT)}
                         else:

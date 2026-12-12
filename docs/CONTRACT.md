@@ -534,11 +534,18 @@ digits and the response echoes it. The response has either `result` or `error` a
 
 | Verb | Parameters | Successful result | Effect |
 |---|---|---|---|
-| `transport_check` | `{}` | `{}` | Check provider readiness without creating a session or running a turn. |
+| `transport_check` | `{}` | `{}`, or `{"access": [PRESET, ...]}` | Check provider readiness without creating a session or running a turn. List the access presets the adapter applies, if any. |
 | `configure_tools` | `mcp_server` | `{}` | Configure the given MCP registration. Repeating the same configuration must be safe. |
 | `new_session` | `mcp_server` | `{"conversation_id": ID}` | Create one empty session without sending a prompt. |
 | `list_sessions` | `{}` | `{"conversation_ids": [ID, ...]}` | List distinct saved session IDs available from the selected workspace. |
-| `turn` | `conversation_id`, `prompt`, `model`, `mcp_server` | `{"conversation_id": ID, "status": "SUCCESS"}` | Run one turn in the exact requested session. |
+| `turn` | `conversation_id`, `prompt`, `model`, `mcp_server`, and `access` only if set | `{"conversation_id": ID, "status": "SUCCESS"}`, plus `"access": PRESET` when one was sent | Run one turn in the exact requested session, under the requested preset. |
+
+Access presets are `read-only`, `worktree` and `full`. AGI saves one for a
+command-v1 participant only if the adapter's `transport_check` lists it at that
+moment, and only then sends `access` with each turn. The adapter applies that
+preset, files and terminal, and its receipt names the preset it applied. A
+missing or different value fails the turn. An adapter that lists no presets
+never receives `access`, and AGI shows its preset as not enforced.
 
 Session IDs are opaque printable strings of 1–160 characters with at least one
 non-whitespace character. AGI compares the complete ID, including case and spaces.

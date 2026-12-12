@@ -40,6 +40,10 @@ results = {
     "list_sessions": {"conversation_ids": ["new:demo", "session:Keep This Exact"]},
     "turn": {"conversation_id": params.get("conversation_id"), "status": "SUCCESS"},
 }
+if request["verb"] == "turn" and "access" in params and fixture.get("echo_access", True):
+    results["turn"]["access"] = fixture.get("applied", params["access"])     # the preset it says it applied
+if request["verb"] == "transport_check" and "access" in fixture:
+    results["transport_check"]["access"] = fixture["access"]
 response = {"version": 1, "id": request["id"], "result": results[request["verb"]]}
 response.update(fixture.get("frame", {}))
 for key in fixture.get("drop", []):
@@ -103,6 +107,21 @@ class CommandV1Tests(unittest.TestCase):
                 operation()
         self.assertEqual(failure.exception.kind, kind)
         self.assertEqual(str(failure.exception), f"Participant provider: {kind}")
+
+    def test_an_adapter_names_its_presets_and_must_confirm_the_one_it_applied(self):
+        # T23777.2 (Codex, #24046, #24048): sent only on request, refused unless echoed exactly
+        self.assertEqual(command_v1.supported_access(self.workspace, executable=self.executable), ())
+        with patch.dict(os.environ, AGI_COMMAND_V1_FIXTURE=json.dumps({"access": ["read-only", "full"]})):
+            self.assertEqual(command_v1.supported_access(self.workspace, executable=self.executable),
+                             ("read-only", "full"))
+        for bad in (["root"], "full", ["full", "full"]):
+            self.assert_failure("invalid_response", self.check_transport, access=bad)
+        self.turn()
+        self.assertNotIn("access", self.request()["params"])            # an adapter that never asked gets nothing
+        self.assertEqual(self.turn(access="full")["access"], "full")
+        self.assertEqual(self.request()["params"]["access"], "full")
+        self.assert_failure("invalid_response", lambda: self.turn(access="full"), applied="read-only")
+        self.assert_failure("invalid_response", lambda: self.turn(access="full"), echo_access=False)
 
     def assert_mcp_server(self, server):
         self.assertEqual(server["name"], "agi")

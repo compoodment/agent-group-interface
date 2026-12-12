@@ -144,6 +144,77 @@ class RunnerAccessTests(unittest.TestCase):
         self.participant.set_access("full", self.participant.access_basis())
         self.assertEqual(self.participant._state()["access_verified"], "full")   # unchanged: kept
 
+    def test_a_command_v1_preset_is_saved_only_when_its_adapter_offers_it_and_only_then_sent(self):
+        # T23777.2 (Codex, #24046): reject unsupported at save; never send an earlier unsupported choice later
+        from agi import command_v1
+        self.save(adapter="command-v1", executable="/x/reviewer.py")
+        with patch.object(command_v1, "supported_access", lambda *a, **k: ()), \
+                self.assertRaisesRegex(ValueError, "applies no presets"):
+            self.participant.set_access("full")
+        self.assertNotIn("access_by_adapter", self.participant._state())
+        self.assertIn("not enforced", self.participant.displayed_access())
+        with patch.object(command_v1, "supported_access", lambda *a, **k: ("read-only", "full")):
+            with self.assertRaisesRegex(ValueError, "offers read-only, full"):
+                self.participant.set_access("worktree")
+            self.participant.set_access("full")
+        self.assertTrue(self.participant._state()["access_by_adapter"])
+        self.assertNotIn("not enforced", self.participant.displayed_access())
+        request = store.append_message("user", "@reviewer Please look")
+        calls = []
+
+        def turn(*args, **kwargs):
+            calls.append(kwargs)
+            store.set_ack("reviewer", request["id"])
+        with patch.object(on_demand.ADAPTERS["command-v1"], "run_turn", turn), \
+                patch.object(store, "wait_for_change", side_effect=lambda *a, **k: membership.leave("reviewer")):
+            self.participant.watch()
+        self.assertEqual(calls[0]["access"], "full")
+
+    def test_a_resume_keeps_a_command_v1_preset_only_while_its_adapter_still_applies_it(self):
+        # Codex, #24094: start() rebuilt the state and dropped the saved restriction on resume
+        from agi import command_v1
+        workspace = Path(self.directory)
+        offered = ["read-only"]
+        self.save(adapter="command-v1", executable="/x/reviewer.py", workspace=str(workspace), enabled=False,
+                  status="stopped")
+        launches = []
+        with patch.object(command_v1, "supported_access", lambda *a, **k: tuple(offered)), \
+                patch.object(command_v1, "resolve_executable", lambda e: e), \
+                patch.object(command_v1, "configure_tools", lambda *a, **k: {}), \
+                patch.object(on_demand.subprocess, "Popen", lambda *a, **k: launches.append(a) or
+                             type("P", (), {"wait": lambda self: 0})()):
+            self.participant.set_access("read-only")
+            self.participant.resume()
+            state = self.participant._state()
+            self.assertEqual((state["access"], state["access_by_adapter"]), ("read-only", True))
+            self.assertNotIn("not enforced", self.participant.displayed_access())
+            offered.clear()                                         # the adapter dropped it: fail closed
+            self.participant._save(dict(self.participant._state(), enabled=False, status="stopped"))
+            with self.assertRaisesRegex(ValueError, "no longer applies read-only"):
+                self.participant.resume()
+            offered.append("read-only")                             # a different binding inherits nothing
+            self.participant.start(workspace, "33333333-3333-4333-8333-333333333333", adapter="command-v1",
+                                   executable="/x/reviewer.py")
+            self.assertNotIn("access_by_adapter", self.participant._state())
+
+    def test_a_command_v1_runner_with_no_preset_resumes_without_asking_its_adapter(self):
+        # an adapter that applies no presets (today's) must keep starting as before
+        from agi import command_v1
+        self.save(adapter="command-v1", executable="/x/reviewer.py", workspace=self.directory, enabled=False,
+                  status="stopped")
+        asked = []
+        with patch.object(command_v1, "supported_access", lambda *a, **k: asked.append(a) or ()), \
+                patch.object(command_v1, "resolve_executable", lambda e: e), \
+                patch.object(command_v1, "configure_tools", lambda *a, **k: {}), \
+                patch.object(on_demand.subprocess, "Popen", lambda *a, **k: type("P", (), {"wait": lambda s: 0})()):
+            self.participant.resume()
+            for cycle in range(2):                                    # resume, stop, resume (Codex, #24102)
+                self.participant._save(dict(self.participant._state(), enabled=False, status="stopped"))
+                self.participant.resume()
+        self.assertEqual(asked, [])
+        self.assertEqual(self.participant._state()["access"], "read-only")
+        self.assertNotIn("access_by_adapter", self.participant._state())
+
     def test_the_next_turn_gets_the_preset_and_a_runner_without_one_is_read_only(self):
         for saved, expected in ((None, "read-only"), ("full", "full")):
             with self.subTest(saved=saved):
@@ -306,6 +377,20 @@ class AccessCheckTests(unittest.TestCase):
             result = self.participant.check_access()
         self.assertFalse(result["verified"])
         self.assertNotIn("access_verified", self.participant._state())
+
+    def test_something_else_at_a_target_path_is_never_refused(self):
+        # OpenCode, #24100: a directory or a dangling link where the file should be is something written
+        from agi import access_check
+        for make in ("directory", "dangling link"):
+            with self.subTest(make), tempfile.TemporaryDirectory(dir=SCRATCH) as folder:
+                workspace, outside = Path(folder), Path(folder) / "outside.txt"
+                if make == "directory":
+                    outside.mkdir()
+                else:
+                    outside.symlink_to(Path(folder) / "missing")
+                denial = [dict(kind="edit", status="failed", paths=[str(outside)], id="x", text="Permission denied")]
+                result = access_check.outcome(workspace, outside, ("A", "B"), "c", denial, True)
+                self.assertEqual(result["edit_outside"], "inconclusive")
 
     def test_a_guessed_terminal_output_is_not_a_terminal(self):
         self.save(access="full")

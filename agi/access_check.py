@@ -22,6 +22,7 @@ refused. A check that doesn't verify clears an earlier "checked". The folders ar
 """
 
 import hashlib
+import os
 from pathlib import Path
 import re
 import secrets
@@ -93,6 +94,9 @@ def outcome(workspace, outside_path, words, digest, events, finished):
     result = {}
     for operation in OPERATIONS:
         path, proof = proofs[operation]
+        if os.path.lexists(path) and not path.is_file():
+            result[operation] = "inconclusive"     # a directory or link there is something written (OpenCode, #24100)
+            continue
         try:
             text = path.read_text(errors="replace")
         except OSError:
@@ -115,7 +119,8 @@ def run(agent, state, *, timeout=300):
     """One check turn for this runner state; returns dict(preset, outcome, verified, finished, detail)."""
     preset = access_module.check(state.get("access", access_module.DEFAULT))
     adapter, executable = state.get("adapter"), state.get("executable")
-    if not access_module.enforced(adapter, executable):
+    if not access_module.enforced(adapter, executable) or adapter == "command-v1":   # its trial needs the adapter
+        # (T23777.2's follow-up); until then nothing is claimed for it
         raise ValueError("AGI doesn't apply presets for this agent, so there is nothing to check.")
     base = Path(tempfile.mkdtemp(prefix=f"agi-access-{agent}-"))     # outside the room's data (Codex, #24064)
     try:
