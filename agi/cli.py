@@ -275,7 +275,7 @@ def _parser():
     mode.add_argument("mode", choices=("normal", "wait"))
     commands.add_parser("pause", help="Pause agent posts")
     commands.add_parser("resume", help="Resume the previous posting policy")
-    commands.add_parser("guard", help="Show guard mode and any retry delay")
+    commands.add_parser("guard", help="Show the posting limit and any wait")
     plan_parser = commands.add_parser("plan", help="Show the open work as one tree: requests, their to-dos, who moves next")
     plan_parser.add_argument("--project", help="Only this project's to-dos")
     show = commands.add_parser("show", help="Read a full message without changing acknowledgments")
@@ -681,7 +681,7 @@ def main(argv=None):
             stuck = [item for item in store.lint_todos()
                      if args.project is None or (item.get("project") or "").lower() == args.project.lower()]
             if stuck:
-                print("Parked, nobody can be offered these (agi todo lint):")
+                print("Choose who goes next, a due date or a prerequisite (agi todo lint):")
                 for item in stuck:
                     print(f"  T{item['id']} {item['owner']}  {item['title']}")
         elif args.command == "show":

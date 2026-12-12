@@ -540,7 +540,7 @@ def _parse_record(line, location):
                 raise ValueError("request_id is only valid for participant messages")
         if "attachments" in message:
             if message["kind"] != "msg" or message["sender"] == "system" or not _attachments(message["attachments"]):
-                raise ValueError("Attachments require a participant message")
+                raise ValueError("Only user and agent messages can have attachments.")
         if "done" in message:
             if (message.get("done") is not True or message["kind"] != "release"
                     or not participant_registry.valid_id(message["sender"]) or not TASK_KEY.fullmatch(message["text"])):
@@ -1874,7 +1874,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
     if sender == ADMIN and (kind != "msg" or images):
         raise ValueError("Admin posts require a text-only message")
     if images and (kind != "msg" or sender == "system"):
-        raise ValueError("Attachments require a participant message")
+        raise ValueError("Only user and agent messages can have attachments.")
     if request_id is not None:
         _request_id(request_id)
         if kind != "msg" or sender == "system":
