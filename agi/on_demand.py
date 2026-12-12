@@ -1,6 +1,7 @@
 """Deliver AGI wakes to configured on-demand conversations."""
 
 from contextlib import suppress
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -61,6 +62,34 @@ def turn_prompt(agent, after, through):
     )
 
 
+@dataclass(frozen=True)
+class ModelChoices:
+    agent: str
+    conversation: str
+    executable: str
+    workspace: str
+    selected: str | None
+    choices: tuple
+
+    @classmethod
+    def from_state(cls, agent, state, choices):
+        if state.get("adapter") != "acp" or not state.get("workspace"):
+            raise ValueError("This session does not offer model selection in AGI.")
+        if state.get("status") == "working":
+            raise ValueError("Wait for the current turn to finish.")
+        return cls(agent, state["conversation"], state["executable"], state["workspace"], state["model"], choices)
+
+    def choose(self, model):
+        if model is not None and model not in self.choices:
+            raise ValueError("Select a model offered by this session.")
+        runner = Participant(self.agent)
+        with store._file_lock(runner._path("-manager.lock")), store._file_lock(runner._path("-state.lock")):
+            current = runner._state()
+            if self.from_state(self.agent, current, self.choices) != self:
+                raise ValueError("Session settings changed. Open the model list again.")
+            runner._save(dict(current, model=model))
+
+
 class Participant:
     """One configured identity, its saved conversation, and its watcher."""
 
@@ -103,6 +132,23 @@ class Participant:
         if state.get("adapter") == "acp":
             state.update(isolation="provider_managed", permission_requests="cancelled")
         return dict(state, running=running)
+
+    def displayed_model(self):
+        """Return a model row only for an ACP session with a local workspace."""
+        path = store.DATA_DIR / "bridge" / f"participant-{self.agent}.json"
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        if state.get("adapter") == "acp" and state.get("workspace"):
+            return state.get("model") or "provider default"
+        return None
+
+    def models(self):
+        state = self._state()
+        query = ModelChoices.from_state(self.agent, state, ())
+        result = acp._run(query.workspace, self.agent, query.executable, 60, conversation=query.conversation)
+        return ModelChoices.from_state(self.agent, state, result["models"])
 
     def _diagnose(self, error):
         """Keep the last eight classified failures locally. Never retain provider output."""

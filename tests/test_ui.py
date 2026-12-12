@@ -2492,6 +2492,18 @@ class SetupTests(unittest.TestCase):
             screen.answer(False)
             self.assertFalse(screen.confirming)
 
+    def test_model_picker_keeps_the_selected_id_and_saves_only_on_enter(self):
+        from agi.ui.add import choose_model
+        from unittest.mock import Mock
+        screen = self.screen()
+        models = Mock(agent="writer", choices=("one", "vendor/two"), selected="vendor/two")
+        choose_model(screen, models, [])
+        self.assertEqual(screen.panel_state.chosen, ("model", "vendor/two"))
+        models.choose.assert_not_called()
+        screen.panel_state.move(-1)
+        screen.panel_state.open_chosen()
+        models.choose.assert_called_once_with("one")
+
     def test_late_setup_never_steals_a_draft(self):
         screen = self.screen()
         screen.submit("/add")

@@ -1,10 +1,12 @@
 """Explicit ACP v1 stdio sessions. Replayed messages and model output never become chat posts."""
 
+from contextlib import nullcontext
+import hashlib
 import os
 from pathlib import Path
 
 from agi import connect, store
-from agi.participant_command import conversation_id, find_executable
+from agi.participant_command import conversation_id, find_executable, provider_command
 from agi.provider_stdio import ProviderError, channel
 
 
@@ -31,6 +33,24 @@ def _error(method, error):
     if isinstance(data, dict) and data.get("type") == "quota":
         return ProviderError("quota")
     return ProviderError("failed")
+
+
+def model_ids(result):
+    """Only IDs selectable by session/set_config_option, including grouped choices."""
+    def rows(data):
+        if isinstance(data, list):
+            yield from (row for row in data if isinstance(row, dict))
+
+    models = {}
+    for option in rows(result.get("configOptions")):
+        if option.get("id") != "model":
+            continue
+        for group in rows(option.get("options")):
+            for entry in rows(group.get("options", [group])):
+                value = entry.get("value")
+                if isinstance(value, str) and value.strip() and len(value) <= 256 and value.isprintable():
+                    models[value] = None
+    return tuple(models)
 
 
 class Client:
@@ -108,18 +128,33 @@ class Client:
             raise ProviderError("incomplete")
 
 
+def _session_lock(conversation, *, query):
+    """Serialize loads across this room, including a turn arriving during a catalog query."""
+    if conversation is None:
+        return nullcontext()
+    key = hashlib.sha256(conversation.encode()).hexdigest()
+    try:
+        return store._file_lock(store.bridge_directory() / f"acp-{key}.lock", nonblocking=query)
+    except BlockingIOError:
+        raise ValueError("Session in use. Try the model list again after the turn finishes.") from None
+
+
 def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=None, model=None):
     if store.agent_profiles().get(agent, {}).get("provider") != "on-demand":
         raise ValueError("ACP needs a registered on-demand participant")
     cwd = str(Path(workspace).resolve(strict=True))
     server = dict(name="agi", command=str(connect.stable_root() / "bin" / "agi-mcp"),
                   args=["--as", agent], env=[dict(name="AGI_DATA", value=str(store.DATA_DIR.absolute()))])
-    with channel([resolve_executable(executable), "acp"], cwd, timeout) as io:
+    argv = provider_command([resolve_executable(executable), "acp"])
+    with _session_lock(conversation, query=prompt is None), channel(argv, cwd, timeout) as io:
         client = Client(io)
-        client.open(cwd, [server], conversation)
+        opened = client.open(cwd, [server], conversation)
         if prompt is not None:
             client.prompt(prompt, model)
-        return dict(conversation_id=client.session, status="SUCCESS")
+        receipt = dict(conversation_id=client.session, status="SUCCESS")
+        if prompt is None:
+            receipt["models"] = model_ids(opened)
+        return receipt
 
 
 def new_session(workspace, agent, *, executable=None, timeout=60):

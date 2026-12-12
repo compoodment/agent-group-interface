@@ -20,7 +20,8 @@ def conversation_id(value):
 def _check_saved_conversation(executable, workspace, conversation):
     try:
         listing = subprocess.run(
-            [executable, "conversations", "list", "--limit", "0"], cwd=workspace, stdin=subprocess.DEVNULL,
+            participant_command.provider_command([executable, "conversations", "list", "--limit", "0"]),
+            cwd=workspace, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, timeout=15,
         )
     except subprocess.TimeoutExpired as error:

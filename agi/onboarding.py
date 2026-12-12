@@ -5,6 +5,10 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from agi.on_demand import ModelChoices
 
 from agi import connect, membership, participant_registry, store
 
@@ -175,6 +179,12 @@ def preview(provider, *, workspace=".", executable=None, agent=None, session=Non
                 not os.path.lexists(rules), tuple(map(_signature, paths)))
 
 
+@dataclass(frozen=True)
+class Setup:
+    message: str
+    models: "ModelChoices | None" = None
+
+
 def apply(plan):
     current = preview(plan.provider, workspace=plan.workspace, executable=plan.executable,
                       agent=plan.agent, session=plan.session)
@@ -218,7 +228,21 @@ def run(args):
             return 1
     except EOFError:
         return 1
-    print(apply(selection))
+    result = apply(selection)
+    print(result.message)
+    if result.models and result.models.choices:
+        for index, name in enumerate(result.models.choices, 1):
+            print(f"{index}. {name}")
+        try:
+            number = input("Model number (Enter keeps the provider default): ").strip()
+        except EOFError:
+            number = ""
+        if number:
+            if not number.isdecimal() or not 1 <= int(number) <= len(result.models.choices):
+                raise ValueError("Setup saved with the provider default. Select a model in /who.")
+            model = result.models.choices[int(number) - 1]
+            result.models.choose(model)
+            print(f"Model saved · {model}")
     return 0
 
 
@@ -295,10 +319,11 @@ def _verify_native(plan):
 
 def _native_setup(plan):
     import subprocess
+    from agi.participant_command import provider_command
 
     def bounded(argv, **kwargs):
         try:
-            return subprocess.run(argv, timeout=20, **kwargs)
+            return subprocess.run(provider_command(argv), timeout=20, **kwargs)
         except subprocess.TimeoutExpired as error:
             raise OSError("Client setup timed out. Check the client settings before retrying.") from error
 
@@ -327,6 +352,7 @@ def _register(plan):
 
 
 def _configure(plan):
+    models = None
     if plan.provider in connect.CLIENTS:
         command = _native_setup(plan)
         action = f'Run {command} in {plan.workspace} and ask it to join as {plan.agent}.'
@@ -334,10 +360,10 @@ def _configure(plan):
             action += (" Claude Code warns about development channels. AGI is a local development channel. "
                        "Review that warning before continuing.")
     else:
-        action = _on_demand_setup(plan)
+        action, models = _on_demand_setup(plan)
     if plan.create_rules:
         bootstrap(plan.workspace)
-    return f"Config saved · Transport ready for {plan.agent}.\n{action}"
+    return Setup(f"Config saved · Transport ready for {plan.agent}.\n{action}", models)
 
 
 def _on_demand_setup(plan):
@@ -355,12 +381,14 @@ def _on_demand_setup(plan):
     workspace, session = plan.workspace, plan.session
     _check_registered_tools(plan)
     if adapter == "acp":
-        session = acp._run(workspace, plan.agent, executable, 60, conversation=session)["conversation_id"]
+        opened = acp._run(workspace, plan.agent, executable, 60, conversation=session)
+        session = opened["conversation_id"]
     elif adapter == "command-v1":
         command_v1.transport_check(workspace, executable=executable)
         if session is None:
             session = command_v1.new_session(workspace, plan.agent, executable=executable)["conversation_id"]
         elif session not in command_v1.list_sessions(workspace, executable=executable)["conversation_ids"]:
             raise ValueError("No matching saved conversation.")
-    participant.start(workspace, session, adapter=adapter, executable=executable, prepare_only=True)
-    return f"Saved session {session}. Use /join {plan.agent} to enable delivery. Replies can use model turns."
+    state = participant.start(workspace, session, adapter=adapter, executable=executable, prepare_only=True)
+    models = on_demand.ModelChoices.from_state(plan.agent, state, opened["models"]) if adapter == "acp" else None
+    return f"Saved session {session}. Use /join {plan.agent} to enable delivery. Replies can use model turns.", models

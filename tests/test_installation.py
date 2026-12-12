@@ -46,12 +46,21 @@ class InstallationTests(unittest.TestCase):
         self.install()
         self.assertEqual((self.prefix / "current").resolve(), self.installed_root)
         self.assertEqual(self.run_agi(self.installed, "--version").strip(), f"AGI {__version__}")
+        self.assertFalse(self.data.exists())
+        self.run_agi(self.commands / "agi-mcp", "--as", "codex", expected=2)
+        self.assertFalse(self.data.exists())
+        self.register_client()
+        before = (self.data / "participants.json").read_bytes()
         request = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
                    "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {}}}
         result = subprocess.run([self.commands / "agi-mcp", "--as", "codex"], input=json.dumps(request) + "\n",
                                 env=self.env, text=True, capture_output=True, timeout=15, check=True)
         self.assertEqual(json.loads(result.stdout)["result"]["serverInfo"]["version"], __version__)
-        self.assertFalse(self.data.exists())
+        self.assertEqual((self.data / "participants.json").read_bytes(), before)
+
+    def register_client(self):
+        self.run_agi(self.installed, "participant", "register", "codex", "--provider", "codex",
+                     "--label", "Codex", "--colour", "blue")
 
     def test_conflict_preserves_the_existing_launcher_and_leaves_no_install(self):
         self.commands.mkdir()
@@ -295,6 +304,7 @@ class InstallationTests(unittest.TestCase):
 
     def test_verified_update_preserves_data_and_previous_version(self):
         self.install()
+        self.register_client()
         version = "999.0.0-alpha.1"
         payload, records = self.remote(version)
         def open_url(url):

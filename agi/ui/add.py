@@ -66,8 +66,11 @@ def confirm(screen, plan):
         if isinstance(value, Exception):
             screen.note(f"Setup stopped · {value}", "error", sticky=True)
             return
-        rows = [(piece, "panel") for line in value.splitlines() for piece in textwrap.wrap(line, 44)]
-        screen.show_read("add", "Agent setup", rows)
+        rows = [(piece, "panel") for line in value.message.splitlines() for piece in textwrap.wrap(line, 44)]
+        if value.models and value.models.choices:
+            choose_model(screen, value.models, rows)
+        else:
+            screen.show_read("add", "Agent setup", rows)
 
     def save():
         screen.note("Saving settings and checking AGI tools…", sticky=True)
@@ -75,3 +78,48 @@ def confirm(screen, plan):
 
     screen.panel_state, screen.pick = None, None
     screen.ask(plan.describe() + "\nSigned in and ready to apply?", save, action="Apply", danger=True)
+
+
+def open_models(screen, agent):
+    """Ask the selected saved ACP session what it offers, without sending a prompt."""
+    from agi.on_demand import Participant
+    screen.panel_state, screen.pick = None, None
+    screen.note("Reading available models…", until_key=True)
+    before = screen.notes
+
+    def loaded(result):
+        if screen.notes != before or screen.confirming or screen.draft:
+            return
+        if isinstance(result, Exception):
+            screen.note(str(result), "error", sticky=True)
+        else:
+            choose_model(screen, result, [])
+
+    screen.in_background(lambda: Participant(agent).models(), loaded)
+
+
+def choose_model(screen, models, rows):
+    def save(item):
+        model = item[1]
+        screen.panel_state, screen.pick = None, None
+        try:
+            screen.off_thread(models.choose, model)
+        except (OSError, ValueError) as error:
+            screen.note(str(error), "error", sticky=True)
+            return
+        screen.note(f"Model for {models.agent} · {model or 'provider default'} · applies on the next turn",
+                    sticky=True)
+
+    rows.append((f"Current · {models.selected or 'provider default'}", "dim"))
+    actions = {}
+    if models.choices:
+        for model in (None, *models.choices):
+            actions[len(rows)] = (("model", model), save)
+            rows.append((model or "Provider default", "panel"))
+    else:
+        rows.append(("This session did not offer any models.", "dim"))
+    screen.show_read("models", f"Model for {models.agent}", rows, actions)
+    current = ("model", models.selected)
+    if current in screen.panel_state.choices():
+        screen.panel_state.chosen = current
+        screen.sync_panel()

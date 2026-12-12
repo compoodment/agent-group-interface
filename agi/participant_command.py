@@ -10,6 +10,16 @@ import subprocess
 from agi import connect, store
 
 
+def provider_command(argv):
+    """Optionally place the provider and its children in a user memory scope."""
+    limit = os.environ.get("AGI_PROVIDER_MEMORY_MIB")
+    if limit is None:
+        return argv
+    if not limit.isascii() or not limit.isdecimal() or len(limit) > 9 or int(limit) < 1:
+        raise ValueError("AGI_PROVIDER_MEMORY_MIB must be a positive number of MiB.")
+    return ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={int(limit)}M", "--", *argv]
+
+
 def find_executable(executable):
     found = connect.find(executable)
     if found is None or not os.access(found, os.X_OK) or not Path(found).is_file():
@@ -19,7 +29,7 @@ def find_executable(executable):
 
 def turn_receipt(command, workspace, conversation, *, provider, timeout, env=None):
     """Bound a turn and accept only a successful receipt for its configured conversation."""
-    with subprocess.Popen(command, cwd=workspace, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    with subprocess.Popen(provider_command(command), cwd=workspace, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, start_new_session=True, encoding="utf-8",
                           errors="replace") as process:
         try:

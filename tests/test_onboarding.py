@@ -4,10 +4,12 @@ import importlib
 import io
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import cli, onboarding, store
 
 
@@ -91,7 +93,7 @@ class OnboardingTests(unittest.TestCase):
                 self.executable(self.bin / provider).write_text(FAKE)
                 plan = onboarding.preview(provider, workspace=self.workspace)
                 result = onboarding.apply(plan)
-                self.assertIn("Transport ready", result)
+                self.assertIn("Transport ready", result.message)
                 self.assertFalse(membership.status(provider)["joined"])
                 self.assertIsNone(membership.status(provider)["session"])
                 self.assertTrue((self.workspace / "AGENTS.md").exists())
@@ -110,14 +112,13 @@ class OnboardingTests(unittest.TestCase):
                 onboarding.handshake(plan)
 
     def test_acp_setup_checks_the_saved_id_and_does_not_prompt_or_start(self):
-        import sys
         from agi import on_demand
         from test_acp import FAKE
         os.environ["PATH"] += ":/usr/bin:/bin"
         self.executable(self.bin / "opencode").write_text(f"#!{sys.executable}\n" + FAKE)
         plan = onboarding.preview("opencode", workspace=self.workspace, session="saved session")
         result = onboarding.apply(plan)
-        self.assertIn("Transport ready", result)
+        self.assertIn("Transport ready", result.message)
         state = on_demand.Participant("opencode").status()
         self.assertFalse(state["running"] or state["enabled"])
         self.assertEqual(state["conversation"], "saved session")
@@ -231,3 +232,75 @@ class OnboardingTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as error:
             self.assertEqual(cli.main(["delivery-test", "reviewer", "--status"]), 1)
         self.assertIn("only for native", error.getvalue())
+
+    def test_invalid_scope_never_runs_the_provider(self):
+        from agi.participant_command import provider_command
+        for invalid in ("", "0", "800M", "12 34", "-1"):
+            with self.subTest(invalid=invalid), patch.dict(os.environ, AGI_PROVIDER_MEMORY_MIB=invalid):
+                with self.assertRaisesRegex(ValueError, "positive"):
+                    provider_command(["client"])
+
+    def test_memory_scope_wraps_setup_and_catalog_without_changing_provider_arguments(self):
+        from agi import on_demand
+        from test_acp import FAKE
+        os.environ["PATH"] += ":/usr/bin:/bin"
+        os.environ.update(TEST_MODE="catalog", AGI_PROVIDER_MEMORY_MIB="768")
+        self.executable(self.bin / "systemd-run").write_text(
+            "#!/bin/sh\n"
+            'test "$1 $2 $3" = "--user --scope -q" || exit 46\n'
+            'test "$4 $5 $6" = "-p MemoryMax=768M --" || exit 47\n'
+            'shift 6\necho "$@" >> scopes\nexec "$@"\n')
+        program = self.executable(self.bin / "opencode")
+        program.write_text(f"#!{sys.executable}\n" + FAKE)
+        plan = onboarding.preview("opencode", workspace=self.workspace)
+        onboarding.apply(plan)
+        self.assertEqual(on_demand.Participant(plan.agent).models().choices, ("one", "vendor/two"))
+        self.assertEqual((self.workspace / "scopes").read_text().splitlines(), [f"{program} acp"] * 2)
+
+    def test_select_session_model_and_reject_stale_picker_without_a_turn(self):
+        from agi import on_demand
+        from test_acp import FAKE
+        os.environ["PATH"] += ":/usr/bin:/bin"
+        os.environ["TEST_MODE"] = "catalog"
+        self.executable(self.bin / "opencode").write_text(f"#!{sys.executable}\n" + FAKE)
+        plan = onboarding.preview("opencode", workspace=self.workspace)
+        result = onboarding.apply(plan)
+        self.assertIn("Transport ready", result.message)
+        options = result.models
+        self.assertEqual(options.choices, ("one", "vendor/two"))
+        participant = on_demand.Participant(plan.agent)
+        self.assertIsNone(participant.status()["model"])
+        with self.assertRaisesRegex(ValueError, "offered"):
+            options.choose("missing")
+        options.choose("vendor/two")
+        self.assertEqual(participant.status()["model"], "vendor/two")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            options.choose("one")
+        current = participant.models()
+        self.assertEqual(current.selected, "vendor/two")
+        participant._save(dict(participant._state(), status="working"))
+        with self.assertRaisesRegex(ValueError, "turn"):
+            current.choose("one")
+        participant._save(dict(participant._state(), status="stopped", conversation="another"))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            current.choose("one")
+        self.assertEqual(participant.status()["model"], "vendor/two")
+        self.assertEqual((self.workspace / "calls").read_text().splitlines(),
+                         ["initialize", "session/new", "initialize", "session/load"])
+
+    def test_cli_application_picks_from_the_provider_list_without_a_prompt_to_the_model(self):
+        from agi import on_demand
+        from test_acp import FAKE
+        os.environ["PATH"] += ":/usr/bin:/bin"
+        os.environ["TEST_MODE"] = "catalog"
+        self.executable(self.bin / "opencode").write_text(f"#!{sys.executable}\n" + FAKE)
+        with patch("builtins.input", side_effect=["yes", "2"]), redirect_stdout(io.StringIO()) as out:
+            code = cli.main(["add", "opencode", "--name", "writer", "--workspace", str(self.workspace), "--apply"])
+        self.assertEqual(code, 0)
+        self.assertIn("2. vendor/two", out.getvalue())
+        self.assertEqual(on_demand.Participant("writer").displayed_model(), "vendor/two")
+        self.assertEqual((self.workspace / "calls").read_text().splitlines(), ["initialize", "session/new"])
+
+
+if __name__ == "__main__":
+    unittest.main()

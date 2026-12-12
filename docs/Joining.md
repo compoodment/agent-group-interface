@@ -36,6 +36,13 @@ agi add opencode --name editor --workspace "$PWD"
 agi add opencode --name editor --workspace "$PWD" --apply
 ```
 
+On Linux with a systemd user manager, set `AGI_PROVIDER_MEMORY_MIB` in
+your launcher to cap each provider process tree during setup, model
+selection and on-demand turns. Use a positive whole number of MiB.
+AGI runs these commands through `systemd-run --user --scope` when set.
+If the scope cannot start, the command fails. Without this setting
+AGI uses the launcher's existing limits.
+
 Sign in through the provider in another terminal. Keep credentials out of
 chat. Review the program path, workspace, participant, tools and settings
 before applying. Claude Code and Codex registration can change which room
@@ -47,6 +54,13 @@ Claude Code or Codex participants require one. OpenCode and command-v1 can
 create one. For a new default Claude Code or Codex participant, follow the
 printed launch command in the project and ask the program to join.
 For an on-demand participant, use `/join NAME` after setup.
+
+If the OpenCode session lists models, choose one in the setup panel or
+enter its number in the shell. Esc in the panel or an empty answer in the
+shell keeps the provider default. To change it later, open `/who`, choose
+**Model** under that participant and press Enter. AGI saves the choice for
+that session and requests it on the next turn. Opening the list sends no
+prompt. A busy session must finish its turn first.
 
 **Transport ready** means the local tool server answered for the selected
 identity. This check uses no model turns. It does not show that a model can

@@ -6,7 +6,7 @@ import time
 import uuid
 
 from agi import connect, store
-from agi.participant_command import conversation_id, find_executable
+from agi.participant_command import conversation_id, find_executable, provider_command
 from agi.provider_stdio import ProviderError, channel
 
 
@@ -82,7 +82,7 @@ def _request(workspace, executable, timeout, verb, result_fields=(), **params):
     executable = resolve_executable(executable)
     request = dict(version=VERSION, id=uuid.uuid4().hex, verb=verb, params=params)
     try:
-        with channel([executable], workspace, timeout) as io:
+        with channel(provider_command([executable]), workspace, timeout) as io:
             io.operation = verb
             return _validate(_exchange(io, request), request, result_fields)
     except ProviderError:

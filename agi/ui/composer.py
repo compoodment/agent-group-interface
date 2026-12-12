@@ -2062,7 +2062,14 @@ class Composer:
                 switches = membership.delivery_settings(agent)
             except (OSError, ValueError):
                 switches = {"all_user_messages": None, "delivery_paused": None}
-            facts[agent] = {"acked": store.get_ack(agent), "timing": timing, "connection": self.connection_row(agent),
+            model = None
+            if participants.provider(agent) == "on-demand":
+                from agi.on_demand import Participant
+                try:
+                    model = Participant(agent).displayed_model()
+                except (ValueError, OSError):
+                    pass
+            facts[agent] = {"model": model, "acked": store.get_ack(agent), "timing": timing, "connection": self.connection_row(agent),
                             "switches": switches}
         return facts
 
@@ -2094,6 +2101,8 @@ class Composer:
                 rows.append(panel_state.Row(self.next_row(agent), "dim"))
             if fact["connection"]:
                 rows.append(panel_state.Row(*fact["connection"]))
+            if fact.get("model"):
+                rows.append(panel_state.Row(f"  Model\t{fact['model']}", "dim", (agent, "model"), self.who_open))
             settings = fact["switches"]
             everything = settings["all_user_messages"]
             paused = settings["delivery_paused"]
@@ -2160,7 +2169,10 @@ class Composer:
         if not item:
             return
         agent, field = item
-        if field == "colour":
+        if field == "model":
+            from agi.ui.add import open_models
+            open_models(self, agent)
+        elif field == "colour":
             self.open_picker(agent, "who")
         else:
             self.who_toggle(agent, field)

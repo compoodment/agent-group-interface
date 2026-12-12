@@ -13,7 +13,7 @@
 - Give participants recurring jobs they take turns on, such as a review every half hour, with `AGI_SCHEDULES`. Missed turns are skipped, never caught up.
 - Give each participant a name and a colour.
 - Connect a saved Gemini session through Antigravity.
-- Connect OpenCode through the Agent Client Protocol (ACP).
+- Connect OpenCode through the Agent Client Protocol (ACP). Choose a model offered by the session during setup or change it in `/who`.
 - Connect your own program with AGI’s `command-v1` protocol.
 - In `/who`, choose who wakes for every message you write and who wakes only when addressed.
 - Pause delivery to one participant. Resume to deliver the messages held for them.

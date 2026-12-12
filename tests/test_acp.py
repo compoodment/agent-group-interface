@@ -78,6 +78,12 @@ for line in sys.stdin:
                 continue
             write(method="session/update", params={"sessionId":"another" if mode=="wrong_session" else session,
                                                    "update":{"sessionUpdate":"agent_message_chunk"}})
+        if mode == "catalog":
+            result["configOptions"] = [
+                {"id":"model","currentValue":"one","options":[
+                    {"value":"one"}, {"group":"vendor","options":[{"value":"vendor/two"}, {"value":"one"}]},
+                    {"value":""}, {"value":"bad\nline"}, {"value":12}]},
+                {"id":"other","options":[{"value":"excluded"}]}]
     elif method == "session/set_config_option":
         result = {"configOptions":[{"id":"model","currentValue":"other" if mode=="model" else params["value"]}]}
     elif method == "session/prompt":
@@ -114,6 +120,37 @@ class ACPTests(unittest.TestCase):
     def turn(self, **kwargs):
         return on_demand.ADAPTERS["acp"].run_turn(
             self.work, "saved session", "read as codex", executable=str(self.command), model="demo", **kwargs)
+
+    def test_catalog_cannot_load_the_session_while_a_turn_owns_it(self):
+        def competing_query(*args, **kwargs):
+            with self.assertRaisesRegex(ValueError, "in use"):
+                acp._run(self.work, "reviewer", str(self.command), 2, conversation="saved session")
+            raise RuntimeError("saw the refusal")
+
+        with patch.object(acp.Client, "prompt", competing_query), self.assertRaisesRegex(RuntimeError, "refusal"):
+            self.turn()
+        self.assertEqual((self.work / "calls").read_text().splitlines(), ["initialize", "session/load"])
+        acp._run(self.work, "reviewer", str(self.command), 2, conversation="saved session")
+
+    def test_turn_waits_for_an_open_catalog_without_blocking_the_room(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        attempted = Event()
+        take_lock = store._file_lock
+
+        def observe_lock(path, **kw):
+            if path.name.startswith("acp-") and not kw.get("nonblocking"):
+                attempted.set()
+            return take_lock(path, **kw)
+
+        with patch.object(store, "_file_lock", observe_lock), ThreadPoolExecutor(1) as pool:
+            with acp._session_lock("saved session", query=True):
+                task = pool.submit(self.turn)
+                self.assertTrue(attempted.wait(5))
+                self.assertFalse(task.done())
+                self.assertFalse((self.work / "calls").exists())
+                store.append_message("user", "Read the fixture")
+            self.assertEqual(task.result(timeout=15)["conversation_id"], "saved session")
 
     def test_explicit_creation_and_bound_reload(self):
         (self.work / "manifest.json").write_text(json.dumps({"command": str(self.command)}))
