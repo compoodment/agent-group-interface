@@ -12,7 +12,7 @@ from agi.provider_stdio import ProviderError, channel
 
 
 VERSION = 1
-PROVIDER_ERRORS = ("signed_out", "quota", "missing_session", "unsupported")
+PROVIDER_ERRORS = ("signed_out", "quota", "missing_session", "unsupported", "busy")
 
 
 def resolve_executable(executable):

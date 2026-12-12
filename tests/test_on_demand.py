@@ -259,6 +259,101 @@ class ParticipantTests(unittest.TestCase):
         self.assertNotIn("vendor data", notice)
         self.assertEqual(store.get_ack("reviewer"), 0)
 
+    def test_busy_adapter_retries_the_same_wake_later_without_an_error(self):
+        # T24319 (#24313): a launcher waiting for other work answers busy; the messages stay unread, the wake is
+        # tried again after a growing wait, and nothing reaches the chat or the status as an error
+        from agi.provider_stdio import ProviderError
+        self.participant._save(dict(
+            enabled=True, conversation=CONVERSATION, workspace=self.directory.name, model=None,
+            adapter="command", executable="missing", timeout=1, sandbox=None, tools=[],
+            floor=0, attempted=0, status="stopped", error="",
+        ))
+        request = store.append_message("user", "@reviewer Please check the fixture")
+        waits, turns = [], []
+
+        def turn(*args, **kwargs):
+            turns.append(self.participant._state()["attempted"])
+            if len(turns) < 3:
+                raise ProviderError("busy")
+            membership.leave("reviewer")
+            raise ProviderError("busy")
+
+        with (patch.object(on_demand.Participant, "_back_off", lambda participant, seconds: waits.append(seconds)),
+              patch.object(on_demand.ADAPTERS["command"], "run_turn", side_effect=turn)):
+            self.participant.watch()
+        self.assertEqual(turns, [request["id"]] * 3)          # the same wake each time
+        self.assertEqual(waits, [15, 30, 60])                  # longer each time, never a tight loop
+        state = self.participant.status()
+        self.assertEqual((state["status"], state["error"]), ("listening", ""))
+        self.assertEqual(state["attempted"], 0)                # still unread: the next try covers it
+        self.assertEqual([m["id"] for m in store.read_messages(0)], [request["id"]])   # no notice in the chat
+
+    def test_busy_keeps_a_delivery_test_for_the_next_try(self):
+        # Codex, #24334: a delivery test as the only pending message, busy, then success: the test is confirmed
+        from agi.provider_stdio import ProviderError
+        self._listener()
+        probe = delivery_probe.request("reviewer")
+        calls = []
+
+        def turn(workspace, conversation, prompt, **kwargs):
+            calls.append(delivery_probe.status("reviewer")["state"])
+            if len(calls) == 1:
+                raise ProviderError("busy")
+            store.set_ack("reviewer", probe["through"])
+
+        waits = []
+
+        def back_off(participant, seconds):
+            waits.append(seconds)
+            self.assertEqual(delivery_probe.status("reviewer")["state"], "queued")   # waiting, not failed
+
+        with patch.object(on_demand.participant_command, "run_turn", side_effect=turn), \
+                patch.object(on_demand.Participant, "_back_off", back_off), \
+                patch.object(store, "wait_for_change", side_effect=StopIteration), self.assertRaises(StopIteration):
+            self.participant.watch()
+        self.assertEqual((calls, waits), (["sent", "sent"], [15]))
+        self.assertEqual(delivery_probe.status("reviewer")["state"], "confirmed")
+
+    def test_repeated_busy_keeps_the_first_deadline_and_a_new_test_can_follow(self):
+        # Codex, #24347: every retry used to set a fresh deadline, so a busy launcher held Send test forever
+        from agi.provider_stdio import ProviderError
+        self._listener()
+        delivery_probe.request("reviewer")
+        clock = [1000.0]
+        deadlines = []
+
+        def turn(workspace, conversation, prompt, **kwargs):
+            deadlines.append(self.participant._state()["delivery_test"]["expires_at"])
+            raise ProviderError("busy")
+
+        def back_off(participant, seconds):
+            clock[0] += seconds
+
+        with patch.object(on_demand.time, "time", lambda: clock[0]), \
+                patch.object(on_demand.participant_command, "run_turn", side_effect=turn), \
+                patch.object(on_demand.Participant, "_back_off", back_off), \
+                patch.object(store, "wait_for_change", side_effect=StopIteration), self.assertRaises(StopIteration):
+            self.participant.watch()
+        self.assertGreaterEqual(len(deadlines), 2)                   # retried, then the expired test stopped it
+        self.assertEqual(len(set(deadlines)), 1, deadlines)          # one deadline across every retry
+        with patch.object(on_demand.time, "time", lambda: clock[0]):
+            self.assertEqual(delivery_probe.status("reviewer")["state"], "expired")
+            delivery_probe.request("reviewer")                       # a new test can be sent after it
+            self.assertEqual(delivery_probe.status("reviewer")["state"], "queued")
+
+    def test_busy_back_off_returns_at_once_when_already_switched_off(self):
+        self.participant._save(dict(enabled=False, status="stopped", error=""))
+        with patch.object(store, "wait_for_change", side_effect=AssertionError("waited")):
+            self.participant._back_off(60)
+
+    def test_busy_back_off_ends_when_the_runner_is_switched_off(self):
+        self._listener()
+        started = time.monotonic()
+        with patch.object(store, "wait_for_change",
+                          side_effect=lambda *a, **k: self.participant._save(dict(enabled=False))):
+            self.participant._back_off(60)
+        self.assertLess(time.monotonic() - started, 5)
+
     def test_timeout_is_visible_once_and_recovery_is_visible(self):
         workspace = Path(self.directory.name)
         executable = workspace / "adapter"

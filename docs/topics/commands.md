@@ -190,7 +190,8 @@ Each wake loads the configured ID and supplies the AGI MCP server for that parti
 Replay stays out of the chat. The provider must acknowledge the requested messages
 through its tools. If it fails, check the thread for an existing reply before using
 `agi participant retry reviewer`. Sign in again for `signed_out`, check the allowance
-for `quota`, or check the workspace and saved ID for `missing_session`. A failed load
+for `quota`, or check the workspace and saved ID for `missing_session`. A `busy` answer
+isn't a failure: AGI tries again later on its own. A failed load
 never silently creates a new conversation.
 
 ACP status shows `provider_managed` isolation. AGI cancels permission requests and

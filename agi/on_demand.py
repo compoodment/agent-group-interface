@@ -410,11 +410,13 @@ class Participant:
             if self._test_state(current) != test:
                 return None
             if target is not None and after < target <= through:
-                current["delivery_test"] = dict(test, state="sent", expires_at=time.time() + current["timeout"] + 35)
+                # the first send sets the deadline; a busy retry keeps it, so a test can't stay pending (Codex, #24347)
+                deadline = test.get("sent_deadline") or time.time() + current["timeout"] + 35
+                current["delivery_test"] = dict(test, state="sent", expires_at=deadline, sent_deadline=deadline)
             self._save(dict(current, attempted=through, status="working", error=""))
         return current, after, through, incoming[0]["id"]
 
-    def _finish(self, status_, error="", *, recovered=False, **changes):
+    def _finish(self, status_, error="", *, recovered=False, requeue=False, **changes):
         with store._locked(exclusive=True), store._file_lock(self._path("-state.lock")):
             state = self._state()
             if not state["enabled"]:
@@ -423,6 +425,8 @@ class Participant:
             if test["state"] == "sent":
                 if recovered and store._ack(self.agent) >= test["through"]:
                     state["delivery_test"] = dict(test, state="confirmed", confirmed_at=time.time())
+                elif requeue:        # busy: no model started, so the test waits for the next try, same expiry
+                    state["delivery_test"] = dict(test, state="queued")
                 elif status_ in ("error", "listening"):
                     state["delivery_test"] = dict(test, state="failed")
             previously_reported = state.get("reported_error", False)
@@ -448,6 +452,18 @@ class Participant:
                 self._save(dict(state, attempted=max(after, state["floor"]), status="listening", error=""))
         return self.status()
 
+    BUSY_WAITS = (15, 30, 60, 120)      # seconds before trying a busy wake again: longer each time, never a tight loop
+
+    def _back_off(self, seconds):
+        """Wait out a busy adapter, ending early only when the runner is switched off or changed. New messages
+        don't end it: they join the same wake when it's tried again."""
+        deadline = time.monotonic() + seconds
+        state = self._state()
+        if not state["enabled"] or not membership.can_deliver(self.agent, state["conversation"]):
+            return                          # already off or detached: nothing to wait for (Codex, #24334)
+        while (remaining := deadline - time.monotonic()) > 0 and self._state() == state:
+            store.wait_for_change(store.last_id(), timeout=remaining, wake_when=lambda: self._state() != state)
+
     def watch(self):
         with store._file_lock(self._path("-runner.lock"), nonblocking=True):
             state = self._state()
@@ -459,6 +475,7 @@ class Participant:
             if selected["pending"] == conversation:
                 membership.resume(self.agent, conversation)
             self._finish("error" if state["error"] else "listening", state["error"], can_test_delivery=True)
+            busy = 0                            # busy answers in a row (T24319)
             try:
                 while (state := self._state())["enabled"] and membership.can_deliver(self.agent, conversation):
                     membership.observe(self.agent, conversation, ttl=state["timeout"] + 50)
@@ -497,6 +514,15 @@ class Participant:
                     except Exception as error:
                         if isinstance(error, ProviderError):
                             self._diagnose(error)
+                        if isinstance(error, ProviderError) and error.kind == "busy":
+                            # the adapter is waiting for another job on this machine (T24319): the same messages
+                            # stay unread and are tried again later, without an error on screen
+                            self._finish("listening", requeue=True, attempted=after)
+                            store.clear_presence(self.agent)
+                            self._back_off(self.BUSY_WAITS[min(busy, len(self.BUSY_WAITS) - 1)])
+                            busy += 1
+                            continue
+                        busy = 0
                         if membership.delivery_paused(self.agent):
                             self._finish("listening", attempted=after)
                         elif isinstance(error, (OSError, ValueError)):
@@ -505,6 +531,7 @@ class Participant:
                             traceback.print_exc()
                             self._finish("error", f"Participant wake raised {type(error).__name__}. See the watcher log.")
                     else:
+                        busy = 0
                         self._finish("listening", recovered=True)
                     finally:
                         store.clear_presence(self.agent)
