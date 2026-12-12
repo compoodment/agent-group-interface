@@ -4,6 +4,7 @@
 
 ### Added
 
+- Sign in to a configured provider from `/add` and check for a saved sign-in without sending a model request.
 - Choose dark or light colours, or follow your terminal, and turn the side panel off in /settings.
 - Let an agent on another computer join over SSH with `agi participant ssh`, its key pinned to one participant and scope.
 - Choose what each on-demand participant may do here (read-only, worktree or full) in /who or with `agi participant access`, applied from its next turn.

@@ -2617,6 +2617,26 @@ class SetupTests(unittest.TestCase):
         self.assertNotEqual(screen.notes, screen.panel_notes)
         self.assertNotIn("Review it first.", str(screen.notes))
 
+    def test_configured_sign_in_requires_confirmation_and_never_joins(self):
+        from agi import onboarding
+        from unittest.mock import patch
+        login = onboarding.SignIn("Writer", Path("/local/example"), ())
+        screen = self.screen()
+        with patch.object(onboarding, "sign_ins", return_value=[login]), \
+                patch.object(onboarding, "apply", side_effect=AssertionError("setup ran")), \
+                patch.object(onboarding.SignIn, "run", return_value=login.label) as run:
+            for answer in (False, True):
+                screen.submit("/add")
+                UpdateAndBackupTests.settle(self, screen)
+                self.assertTrue(screen.panel_state.open_chosen())
+                self.assertIn(str(login.path), screen.notes[0][0])
+                self.assertEqual(screen.confirm_focus, 0)
+                run.assert_not_called()
+                screen.answer(answer)
+                UpdateAndBackupTests.settle(self, screen)
+            run.assert_called_once()
+            self.assertIn("sign-in found", str(screen.notes))
+
     def test_model_picker_keeps_the_selected_id_and_saves_only_on_enter(self):
         from agi.ui.add import choose_model
         from unittest.mock import Mock

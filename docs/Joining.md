@@ -28,7 +28,15 @@ Open AGI in the project directory and type `/add`. It looks for executables
 without running them. Nothing is selected for installation. Choose a provider
 or enter a path with `/add PROVIDER --executable FILE`. Quote paths with spaces.
 
-In a shell, `agi add` lists the same choices. For example, to review OpenCode
+If you see **Sign in** next to a profile, select it and review the program
+path. Cancel is selected first. Choose **Sign in** to open the provider’s
+window and enter your credentials there. Keep them out of chat. AGI checks
+for a saved sign-in when the window closes. It takes a separate step to add
+the participant or send a model request. If you started typing during sign-in,
+open `/add` again to see the result.
+
+Room operators can [configure sign-in programs](CONTRACT.md#provider-sign-in).
+In a shell, `agi add` lists providers. For example, to review OpenCode
 for this project and then confirm the settings, run these separately.
 
 ```sh

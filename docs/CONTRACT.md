@@ -492,6 +492,25 @@ tracks reachability with expiring per-session leases.
   action can release one claim by its exact ID. It appends a system
   record and keeps the task history.
 
+## Provider sign-in
+
+The chat screen reads `AGI_SIGN_INS` from its launch environment. This optional
+JSON object maps display names to absolute paths of trusted local programs,
+for example `{"Writing profile":"/opt/tools/writer-login"}`. Only configure
+programs you trust to run as your desktop user. The room and its messages
+cannot register a sign-in program.
+
+Opening `/add` checks the paths without running them. After confirmation,
+AGI runs the selected executable directly, with no arguments, from its own
+directory. The program opens its own window, waits for completion and exits
+zero on success. Cancellation or failure must return a nonzero status.
+After success AGI runs the same program with `--check`. Return zero only
+if the provider reports a saved sign-in for that profile. Neither step
+should send a model request. The launcher manages its own resource limits,
+credential storage and cleanup. The timeouts are five minutes for sign-in
+and one minute for the check. Standard input, output and error are disconnected
+from the chat for both calls. AGI uses only the exit status.
+
 ## Command-v1 participant adapter
 
 The `command-v1` adapter runs a trusted executable selected with `--executable`.

@@ -25,22 +25,28 @@ def open_add(screen, argument="", *, quiet=False):
             return None
         parser = Parser(prog="/add", add_help=False, allow_abbrev=False)
         onboarding.arguments(parser, terminal=False)
-        return onboarding.select(parser.parse_args(shlex.split(argument)))
+        selection = onboarding.select(parser.parse_args(shlex.split(argument)))
+        if not isinstance(selection, list):
+            return selection
+        try:
+            return selection, onboarding.sign_ins(), None
+        except (OSError, ValueError) as error:
+            return selection, [], str(error)
 
     def show(value):
         if value is None:
             return
         if isinstance(value, Exception):
             screen.setup_problem(str(value))
-        elif isinstance(value, list):
-            show_choices(screen, value, quiet)
+        elif isinstance(value, tuple):
+            show_choices(screen, *value, first=quiet)
         else:
             confirm(screen, value)
 
     screen.setup_background(read, show)
 
 
-def show_choices(screen, choices, first):
+def show_choices(screen, choices, logins, problem, *, first):
     rows = [("No agents yet · /add to invite one" if first else "Choose a provider to review its settings.", "key")]
     actions = {}
 
@@ -48,6 +54,11 @@ def show_choices(screen, choices, first):
         screen.panel_state, screen.pick, screen.notes = None, None, []
         screen.draft, screen.cursor = command, len(command)
 
+    for login in logins:
+        actions[len(rows)] = (login, lambda item: confirm_sign_in(screen, item))
+        rows.append((f"Sign in · {login.label}", "panel"))
+    if problem:
+        rows.append((f"Sign-in unavailable · {problem}", "error"))
     for item in choices:
         spec = onboarding.PROVIDERS[item.provider]
         key = item.provider
@@ -62,6 +73,24 @@ def show_choices(screen, choices, first):
     rows.extend([("Use this file…", "panel"), ("/add PROVIDER --executable FILE", "dim"),
                  ("Add --workspace DIR, --name NAME or --session ID.", "dim")])
     screen.show_read("add", "Add an agent", rows, actions)
+
+
+def confirm_sign_in(screen, login):
+    def finished(result):
+        if isinstance(result, Exception):
+            screen.setup_problem(str(result))
+        else:
+            screen.show_read("add", "Provider sign-in", [(f"{result} · sign-in found", "panel"),
+                             ("No model request sent. No participant added.", "dim")])
+
+    def start():
+        screen.note(f"Finish signing in to {login.label} in its window.", sticky=True)
+        screen.setup_background(login.run, finished, applied=True)
+
+    screen.panel_state, screen.pick = None, None
+    screen.ask(f"Open {login.label} sign-in in a separate window?\n{login.path}\n"
+               "Enter credentials only in the provider window. AGI will check for a saved sign-in. "
+               "No model turn or room change.", start, action="Sign in", danger=True)
 
 
 def confirm(screen, plan):

@@ -31,6 +31,26 @@ class OnboardingTests(unittest.TestCase):
         path.chmod(0o700)
         return path
 
+    def test_sign_in_uses_only_the_reviewed_program_and_a_separate_check(self):
+        import json
+        launcher = self.executable(self.workspace / "sign in")
+        calls = launcher.parent / "calls"
+        launcher.write_text('#!/bin/sh\necho "${1:-open}" >> calls\ntest ! -t 0 && test ! -t 1 && test ! -t 2\n')
+        with patch.dict(os.environ, AGI_SIGN_INS=json.dumps({"Writer": str(launcher)})):
+            option, = onboarding.sign_ins()
+            self.assertFalse(calls.exists())
+            self.assertEqual(option.run(), "Writer")
+            self.assertEqual(calls.read_text().splitlines(), ["open", "--check"])
+            launcher.write_text("#!/bin/sh\nexit 0\n")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                option.run()
+            launcher.write_text('#!/bin/sh\ntest "$1" != "--check"\n')
+            with self.assertRaisesRegex(ValueError, "verified"):
+                onboarding.sign_ins()[0].run()
+        for value in ("bad json", "[]", '{"Local":"./command"}'):
+            with patch.dict(os.environ, AGI_SIGN_INS=value), self.assertRaises(ValueError):
+                onboarding.sign_ins()
+
     def test_passive_scan_and_preview_run_nothing_and_write_nothing(self):
         self.executable(self.bin / "codex")
         self.executable(self.home / ".opencode/bin/opencode")

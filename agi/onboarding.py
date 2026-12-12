@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import subprocess
+import threading
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -74,6 +76,63 @@ def _signature(path):
     except FileNotFoundError:
         return None
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+_signing_in = threading.Lock()
+
+
+@dataclass(frozen=True)
+class SignIn:
+    """A trusted local program that owns its login window and checks its own profile."""
+    label: str
+    path: Path
+    signature: tuple
+
+    def run(self):
+        if not _signing_in.acquire(blocking=False):
+            raise ValueError("A sign-in is already open. Finish it in the provider window.")
+        try:
+            self._launch([])
+            self._launch(["--check"])
+            return self.label
+        finally:
+            _signing_in.release()
+
+    def _launch(self, args):
+        if self.signature != _signature(self.path) or self.path.resolve() != self.path:
+            raise ValueError("Sign-in program changed. Open /add again.")
+        try:
+            result = subprocess.run([str(self.path), *args], cwd=self.path.parent,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=60 if args else 300)
+        except (OSError, subprocess.TimeoutExpired):
+            raise ValueError("Sign-in unavailable. Check the provider window before retrying /add.") from None
+        if result.returncode:
+            raise ValueError("Sign-in could not be verified. Try /add again." if args else
+                             "Sign-in cancelled or failed. Try /add again.")
+
+
+def sign_ins():
+    """Only the local launcher can offer a sign-in program. Never take a path from room data or chat input."""
+    try:
+        settings = json.loads(os.environ.get("AGI_SIGN_INS", "{}"))
+    except ValueError:
+        raise ValueError("Check the JSON in AGI_SIGN_INS.") from None
+    if not isinstance(settings, dict):
+        raise ValueError("AGI_SIGN_INS needs a map of names to sign-in programs.")
+    options = []
+    for label, name in settings.items():
+        if (not label.strip() or not label.isprintable() or not isinstance(name, str)
+                or not name.isprintable() or not Path(name).is_absolute()):
+            raise ValueError("Each sign-in needs a name and an absolute executable path.")
+        path = Path(name).resolve(strict=True)
+        if not path.is_file() or not os.access(path, os.X_OK) or not str(path).isprintable():
+            raise ValueError(f"Check the sign-in program for {label}.")
+        seen = _signature(path)
+        if seen is None:
+            raise ValueError(f"Check the sign-in program for {label}.")
+        options.append(SignIn(label, path, seen))
+    return options
 
 
 def bootstrap(workspace):
@@ -318,7 +377,6 @@ def _verify_native(plan):
 
 
 def _native_setup(plan):
-    import subprocess
     from agi.participant_command import provider_command
 
     def bounded(argv, **kwargs):
