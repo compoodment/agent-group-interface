@@ -191,6 +191,7 @@ def _parser():
     from agi.release_assets import version_display
     parser.add_argument("--version", action="version", version=version_display(store.CHECKOUT_ROOT, __version__))
     commands = parser.add_subparsers(dest="command")
+    commands.add_parser("processes", help="List running chat processes and the revisions they loaded")
     settings = commands.add_parser("settings", help="Read or change AGI settings")
     settings.add_argument("--keep-agents-working", choices=("on", "off"),
                           help="Control continuation of a marked request")
@@ -431,6 +432,10 @@ def main(argv=None):
                 except (OSError, ValueError):
                     pass  # A busy, changed or unverifiable installation keeps its old versions.
             return status
+        if args.command == "processes":
+            from agi import runtime
+            print(json.dumps(runtime.processes()))
+            return 0
         if args.command == "secret":
             from agi import secret_run
             # argparse removes the separator even with REMAINDER. Require it in the original command.

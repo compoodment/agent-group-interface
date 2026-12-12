@@ -200,6 +200,8 @@ def main():
     parser.add_argument("--scope", required=True, choices=tuple(ssh_participants.SCOPES))
     args = parser.parse_args()
     try:
+        from agi import runtime
+        runtime.record("ssh-mcp", args.agent)
         Server(args.agent, args.registration, args.scope).serve()
     except (BrokenPipeError, KeyboardInterrupt):
         return

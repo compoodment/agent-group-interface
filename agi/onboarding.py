@@ -93,8 +93,13 @@ class SignIn:
         if not _signing_in.acquire(blocking=False):
             raise ValueError("A sign-in is already open. Finish it in the provider window.")
         try:
-            self._launch([])
-            self._launch(["--check"])
+            try:
+                lock = store._file_lock(store.bridge_directory() / "sign-in.lock", nonblocking=True)
+            except BlockingIOError:
+                raise ValueError("Sign-in is busy. Try again shortly.") from None
+            with lock:
+                self._launch([])
+                self._launch(["--check"])
             return self.label
         finally:
             _signing_in.release()

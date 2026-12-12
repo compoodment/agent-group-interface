@@ -718,6 +718,8 @@ def imports_cleanly():
 
 def main():
     channel = Channel()
+    from agi import runtime
+    runtime.record("channel", channel.agent)
     if os.environ.pop("AGI_CHANNEL_RESUMED", None):   # replaced in place: the client's handshake already happened
         channel.initialized = True
         channel.resumed_from = int(os.environ.pop("AGI_CHANNEL_DELIVERED", "0") or 0)

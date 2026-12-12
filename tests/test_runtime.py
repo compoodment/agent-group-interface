@@ -1,0 +1,118 @@
+"""Fresh process identities and self-refresh without touching a model or the user's conversation."""
+import importlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agi import membership, on_demand, runtime, store
+from tests.scratch_chat import native_room
+
+
+class Runtime(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.getenv("AGI_SCRATCH"))))
+        data = self.home / "data"
+        native_room(data)
+        self.addCleanup(importlib.reload, store)
+        self.enterContext(patch.dict(os.environ, AGI_DATA=str(data)))
+        importlib.reload(store)
+        store.configure_agent("worker", "Worker", "cyan")
+        self.runner = on_demand.Participant("worker")
+        self.conversation = "fixture"
+        membership.observe("worker", self.conversation)
+        self.selected = membership.request_join("worker", self.conversation)
+        self.runner._save(dict(enabled=True, status="listening", error="", conversation=self.conversation,
+                               timeout=15, workspace=str(self.home), floor=0, attempted=0))
+        self.enterContext(patch.object(runtime, "ROOT", self.home))
+        self.old = "a" * 40
+        self.new = "b" * 40
+        (self.home / "BUILD_COMMIT").write_text(self.old)
+        self.listener = runtime.Listener("runner", "worker")
+        self.git = self.home / ".git"
+        self.git.mkdir()
+        (self.git / "agi-refresh").write_text(self.new)
+        self.rev = self.enterContext(patch.object(runtime, "revision", return_value=self.new))
+        self.replace = self.enterContext(patch.object(runtime.os, "execv", side_effect=OSError("cannot exec")))
+
+    def refresh(self):
+        self.listener.refresh(store.bridge_directory(), self.runner._state, self.conversation,
+                              prefix="participant-worker-")
+
+    def test_only_live_records_and_loaded_revision(self):
+        row, = runtime.processes()
+        self.assertEqual((row["revision"], row["pid"], row["agent"]), (self.old, os.getpid(), "worker"))
+        path = store.bridge_directory() / "processes" / f"{os.getpid()}.json"
+        data = json.loads(path.read_bytes())
+        for change in (dict(boot="previous"), dict(started=-1), dict(pid=4)):
+            path.write_text(json.dumps(dict(data, **change)))
+            self.assertEqual(runtime.processes(), [])
+        path.write_text("invalid")
+        self.assertEqual(runtime.processes(), [])
+
+    def test_exec_failure_keeps_cursor_session_and_draft_without_a_retry_loop(self):
+        before = self.runner._state()
+        message = store.append_message("claude", "Quiet")["id"]
+        store.set_ack("worker", message)
+        draft = store.DATA_DIR / "drafts" / "window.json"
+        draft.parent.mkdir()
+        draft.write_text("unsent")
+        self.refresh()
+        self.refresh()
+        self.replace.assert_called_once_with(sys.executable, [sys.executable, "-P", "-m", "agi.on_demand",
+                                                            "worker", self.selected["revision"]])
+        self.assertEqual(self.runner._state(), before)
+        self.assertEqual(store.get_ack("worker"), message)
+        self.assertEqual(membership.status("worker")["revision"], self.selected["revision"])
+        self.assertEqual(draft.read_text(), "unsent")
+        self.assertEqual(store.last_id(), message)
+
+    def test_skip_busy_unavailable_paused_stopped_or_uncertain_session(self):
+        original = self.runner._state()
+        for change in (dict(enabled=False), dict(error="quota"), dict(status="working"), dict(attempted=1),
+                       dict(conversation="different"), dict(delivery_test=dict(state="queued")),
+                       dict(status="starting"), dict(reported_error=True)):
+            self.runner._save(dict(original, **change))
+            self.refresh()
+        self.runner._save(original)
+        for path in (self.git / "agi-integration.lock", store.bridge_directory() / "sign-in.lock",
+                     self.runner._path("-manager.lock")):
+            with store._file_lock(path):
+                self.refresh()
+        membership.set_delivery_paused("worker", True)
+        self.refresh()
+        membership.set_delivery_paused("worker", False)
+        self.rev.return_value = None
+        self.refresh()
+        self.rev.return_value = self.new
+        membership.leave("worker")
+        self.refresh()
+        self.replace.assert_not_called()
+
+    def test_refresh_rechecks_membership_without_rejoining(self):
+        with patch.object(membership, "request_join", side_effect=AssertionError), \
+                patch.object(membership, "resume", side_effect=AssertionError), \
+                patch.object(self.runner, "_claim_wake", return_value=None) as claim, \
+                patch.object(store, "wait_for_change", side_effect=InterruptedError):
+            self.runner.watch(refresh_revision="other")
+            claim.assert_not_called()
+            with self.assertRaises(InterruptedError):
+                self.runner.watch(refresh_revision=self.selected["revision"])
+            claim.assert_called_once()
+
+    def test_bridge_requires_same_process_and_no_pending_delivery(self):
+        self.listener.role = "bridge"
+        current = dict(thread=self.conversation, pid=os.getpid(), enabled=True, status="listening", pending=None)
+        selected = membership.status("worker")
+        self.assertTrue(self.listener.idle(current, selected, self.conversation))
+        for change in (dict(pid=-1), dict(status="working"), dict(pending={"id": "wake"}),
+                       dict(probe_requested=True), dict(withdrawals=[1])):
+            self.assertFalse(self.listener.idle(dict(current, **change), selected, self.conversation))
+
+
+if __name__ == "__main__":
+    unittest.main()

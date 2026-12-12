@@ -481,6 +481,8 @@ def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("agi: the chat screen needs a terminal", file=sys.stderr)
         return 1
+    from agi import runtime
+    runtime.record("screen", None)
     if "AGI_THEME" in os.environ:          # set before AGI started: it controls the palette, not /settings (#23990)
         os.environ["AGI_THEME_FROM_LAUNCH"] = "1"
     elif "NO_COLOR" not in os.environ:

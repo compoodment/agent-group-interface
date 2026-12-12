@@ -1,0 +1,114 @@
+"""Diagnostic records for long-running AGI processes. Never use a record to signal a PID."""
+import atexit
+from contextlib import suppress
+import json
+import os
+import re
+import subprocess
+import sys
+
+from agi import __version__, gates, membership, store
+
+REVISION = re.compile(r"[0-9a-f]{40,64}")
+ROOT = store.CHECKOUT_ROOT
+
+
+def revision(root):
+    """Read the build identity once at startup. A release archive may have just a version."""
+    try:
+        if (root / ".git").exists():
+            value = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+                                            timeout=5, stderr=subprocess.DEVNULL, text=True).strip()
+        else:
+            value = (root / "BUILD_COMMIT").read_text(encoding="ascii").strip()
+        return value if REVISION.fullmatch(value) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def record(role, agent=None):
+    """Best effort. A read-only folder or missing /proc is no reason to stop the chat."""
+    loaded = revision(ROOT)
+    with suppress(OSError, ValueError):
+        pid = os.getpid()
+        folder = store.bridge_directory() / "processes"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        path = folder / f"{pid}.json"
+        store._atomic_json(path, dict(pid=pid, role=role, agent=agent, version=__version__, revision=loaded,
+                                     boot=gates._boot_id(), started=gates._process_start(pid)))
+        atexit.register(_forget, path)
+    return loaded
+
+
+def _forget(path):
+    with suppress(OSError):
+        path.unlink()
+
+
+def processes():
+    """Exclude stale PID files after crashes, reboots and PID reuse. Never return private process arguments."""
+    folder = store.DATA_DIR / "bridge" / "processes"
+    found = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 4096:
+                continue
+            row = json.loads(path.read_bytes())
+            pid = int(path.stem)
+            if (pid > 0 and row["pid"] == pid and row["boot"] == gates._boot_id()
+                    and row["started"] == gates._process_start(pid)):
+                found.append({key: row[key] for key in ("pid", "role", "agent", "version", "revision")})
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return found
+
+
+class Listener:
+    """Only the live listener can replace itself. A checkout marker is never a command or a path."""
+    def __init__(self, role, agent):
+        self.role, self.agent = role, agent
+        self.loaded = record(role, agent)
+        self.attempted = None
+
+    def refresh(self, directory, read_state, session, *, prefix=""):
+        git = ROOT / ".git"
+        if not self.loaded or not git.is_dir():
+            return
+        try:
+            tip = (git / "agi-refresh").read_text(encoding="ascii").strip()
+            if tip in (self.loaded, self.attempted) or not REVISION.fullmatch(tip):
+                return
+            module = "agi.bridge" if self.role == "bridge" else "agi.on_demand"
+            # Share the integration lock only while checking and replacing. All lock descriptors,
+            # including the old runner lease, close on successful exec before the new module runs.
+            with store._file_lock(git / "agi-integration.lock", exclusive=False, nonblocking=True):
+                if revision(ROOT) != tip:
+                    return
+                with store._file_lock(directory / (prefix + "manager.lock"), nonblocking=True), \
+                        store._file_lock(store.bridge_directory() / "sign-in.lock", nonblocking=True):
+                    with store._locked(), store._file_lock(directory / (prefix + "state.lock")):
+                        state = read_state()
+                        selected = membership.status(self.agent)
+                        if (not self.idle(state, selected, session)
+                                or store._projection(store._guard_state)[0]["blocked"]):
+                            return
+                        self.attempted = tip
+                        args = [sys.executable, "-P", "-m", module, self.agent]
+                        if self.role != "bridge":
+                            args.append(selected["revision"])
+                        os.execv(sys.executable, args)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            # A failed exec leaves this listener and its lease intact. Never spin on a failed revision.
+            return
+
+    def idle(self, state, selected, session):
+        if (not selected["joined"] or not selected["reachable"] or not selected["revision"]
+                or selected["pending"] or selected["delivery_paused"] or selected["session"] != session
+                or not state["enabled"] or state["status"] != "listening" or state.get("error")):
+            return False
+        if self.role == "bridge":
+            return (state["thread"] == session and state["pid"] == os.getpid() and not state["pending"]
+                    and not state.get("probe_requested") and not state.get("withdrawals"))
+        return (state["conversation"] == session and not state.get("reported_error")
+                and (state.get("delivery_test") or {}).get("state") not in ("queued", "sent")
+                and state["attempted"] <= max(state["floor"], store._ack(self.agent)))

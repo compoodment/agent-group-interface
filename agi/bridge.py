@@ -228,13 +228,14 @@ class Watcher:
             state.update(withdrawals=pending, withdrawal_error=warning)
             store._atomic_json(self.directory() / 'codex.json', state)
 
-    def run(self):
+    def run(self, listener=None):
         runner = self.directory() / 'runner.lock'
         with store._file_lock(runner, nonblocking=True) as lease:
             state = self._state()
             if not state['enabled']:
                 return
             controller, watch = Controller(CodexSession(state['thread']), watcher=self), None
+            controller.listener = listener
             self._update(pid=os.getpid(), status='listening')
             try:
                 while True:
@@ -487,6 +488,7 @@ class Watcher:
 class Controller:
     def __init__(self, session, *, watcher, enqueue=None, clock=time.time, open_session=CodexSession):
         self.watcher = watcher
+        self.listener = None
         self.session, self.clock = session, clock
         self.enqueue = enqueue or functools.partial(queue_codex, agent=watcher.agent)
         self.open_session = open_session
@@ -564,6 +566,8 @@ class Controller:
             native = self._refresh_presence(now, state['thread'], revision)
             self.watcher._update(status='working' if native == 'active' else 'listening')
             self.session.close()  # no unattended WebSocket ping/timeout while the chat is silent
+            if self.listener and native == 'idle' and self.heartbeat == now:
+                self.listener.refresh(self.watcher.directory(), self.watcher._state, state['thread'])
             return ACTIVITY_REFRESH
         if pending and pending['phase'] == 'failed':
             self._refresh_presence(now, state['thread'], revision)
@@ -655,4 +659,5 @@ class Controller:
 
 
 if __name__ == '__main__':
-    Watcher(sys.argv[1]).run()
+    from agi.runtime import Listener
+    Watcher(sys.argv[1]).run(Listener('bridge', sys.argv[1]))

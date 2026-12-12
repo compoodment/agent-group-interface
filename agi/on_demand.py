@@ -497,17 +497,22 @@ class Participant:
         while (remaining := deadline - time.monotonic()) > 0 and self._state() == state:
             store.wait_for_change(store.last_id(), timeout=remaining, wake_when=lambda: self._state() != state)
 
-    def watch(self):
+    def watch(self, *, listener=None, refresh_revision=None):
         with store._file_lock(self._path("-runner.lock"), nonblocking=True):
             state = self._state()
             if not state["enabled"]:
                 return
             conversation = state["conversation"]
-            membership.observe(self.agent, conversation, ttl=state["timeout"] + 50)
-            selected = membership.request_join(self.agent, conversation, workspace=state["workspace"])
-            if selected["pending"] == conversation:
-                membership.resume(self.agent, conversation)
-            self._finish("error" if state["error"] else "listening", state["error"], can_test_delivery=True)
+            if refresh_revision is not None:
+                # A replacement may continue its selected session, never select one itself.
+                if not membership.can_deliver(self.agent, conversation, revision=refresh_revision):
+                    return
+            else:
+                membership.observe(self.agent, conversation, ttl=state["timeout"] + 50)
+                selected = membership.request_join(self.agent, conversation, workspace=state["workspace"])
+                if selected["pending"] == conversation:
+                    membership.resume(self.agent, conversation)
+                self._finish("error" if state["error"] else "listening", state["error"], can_test_delivery=True)
             busy = 0                            # busy answers in a row (T24319)
             try:
                 while (state := self._state())["enabled"] and membership.can_deliver(self.agent, conversation):
@@ -518,6 +523,9 @@ class Participant:
                         schedules.dispatch()        # a room with only runners still keeps its schedules (T23684)
                     wake = self._claim_wake()
                     if wake is None:
+                        if listener and not busy:
+                            listener.refresh(store.bridge_directory(), self._state, conversation,
+                                             prefix=f"participant-{self.agent}-")
                         store.wait_for_change(latest, timeout=20, wake_when=lambda: (
                             self._state() != state or membership.delivery_settings(self.agent) != delivery))
                         continue
@@ -595,4 +603,6 @@ def login_start():
 
 
 if __name__ == "__main__":
-    Participant(sys.argv[1]).watch()
+    from agi.runtime import Listener
+    Participant(sys.argv[1]).watch(listener=Listener("runner", sys.argv[1]),
+                                   refresh_revision=sys.argv[2] if len(sys.argv) > 2 else None)

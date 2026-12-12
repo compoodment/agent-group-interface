@@ -64,6 +64,8 @@ def main():
     parser.add_argument('--session', help='Exact saved Codex session for a named participant')
     args = parser.parse_args()
     try:
+        from agi import runtime
+        runtime.record("codex-mcp", args.agent)
         Server(args.agent, session=args.session).serve()
     except (BrokenPipeError, KeyboardInterrupt):
         return
