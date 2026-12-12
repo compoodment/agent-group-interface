@@ -37,7 +37,11 @@ local day onward stay tracked across restarts and backups. Older questions
 remain in the list with `tracked` set to false.
 
 The user or the original asker can withdraw a question or cite a user
-message that answered it elsewhere. Read the current `revision` from the
+message that answered it elsewhere. If the user answered outside the room,
+the asker can cite their own later message relaying that answer. The journal
+names the relay author. A relay never fills in a choice.
+
+Read the current `revision` from the
 list first. A new reply or another closure makes a stale request fail.
 Refresh the list before trying again. Closing a question preserves partial
 picks and ambiguous replies. The `closure` field changes from null to a

@@ -1556,6 +1556,27 @@ class DecisionTests(StoreFixture):
         self.assertEqual((current["revision"], current["asker"], current["closure"]),
                          (second["id"], "codex", None))
 
+    def test_asker_can_cite_their_own_relay_without_filling_in_a_choice(self):
+        before = store.append_message("codex", "Earlier discussion.")["id"]
+        q = self.ask()["id"]
+        other = store.append_message("claude", "Reported elsewhere.")["id"]
+        another_question = self.ask()["id"]
+        relay = store.append_message("codex", "They confirmed option 1a in the terminal.")["id"]
+
+        def close(reference):
+            return store.close_decision("codex", q, revision=q, reason="answered_elsewhere",
+                                        reference_id=reference)
+
+        for reference in (before, q, other, another_question):
+            with self.subTest(reference=reference), self.assertRaises(ValueError):
+                close(reference)
+        result = close(relay)
+        self.assertIn(f"#{relay} (relayed by codex)", store.read_tail(1)[0]["text"])
+        importlib.reload(store)
+        row = next(item for item in store.list_decisions() if item["question_id"] == q)
+        self.assertEqual(row["closure"], result)
+        self.assertEqual(row["selections"], {})
+
     def test_close_rechecks_actor_revision_and_user_evidence(self):
         from agi import history_view
         q = self.ask()["id"]

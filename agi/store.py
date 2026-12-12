@@ -2789,12 +2789,17 @@ def close_decision(actor, question_id, *, revision, reason, reference_id=None):
         if actor not in (USER, row["asker"]):
             raise ValueError("Only the user or the person who asked can close this question")
         decisions.validate_closure(event, _latest(messages) + 1)
+        label = "withdrawn"
         if reference_id is not None:
             answer = _record_at(messages, reference_id)
-            if not answer or answer["kind"] != "msg" or answer["sender"] != USER or answer.get("removed"):
-                raise ValueError("Choose an existing user reply as evidence")
-        label = f"answered in #{reference_id}" if reference_id is not None else "withdrawn"
-        return _prepare_record("system", f"Question #{question_id} {label} by {actor}.", "system", messages,
+            if not answer or answer["kind"] != "msg" or answer.get("removed"):
+                raise ValueError("Choose an existing message as evidence")
+            label = f"answered in #{reference_id}"
+            if answer["sender"] != USER:
+                if answer["sender"] != actor or reference_id <= question_id or "decision_prompt" in answer:
+                    raise ValueError("Cite a user reply or your own later message relaying the answer")
+                label += f" (relayed by {actor})"
+        return _prepare_record("system", f"Question #{question_id} closed by {actor}: {label}.", "system", messages,
                                decision_closure=event)
 
     with _locked(exclusive=True):
