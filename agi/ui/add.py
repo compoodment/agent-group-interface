@@ -53,6 +53,8 @@ def show_choices(screen, choices, logins, problem, *, first):
     def edit(command):
         screen.panel_state, screen.pick, screen.notes = None, None, []
         screen.draft, screen.cursor = command, len(command)
+        if command.endswith(" --session "):
+            screen.note("Paste the ID from agy conversations list", sticky=True)
 
     for login in logins:
         actions[len(rows)] = (login, lambda item: confirm_sign_in(screen, item))
@@ -124,7 +126,7 @@ def open_models(screen, agent):
         else:
             choose_model(screen, result, [])
 
-    screen.setup_background(lambda: Participant(agent).models(), loaded)
+    screen.setup_background(lambda: Participant(agent).models(), loaded, applied=True)
 
 
 def choose_model(screen, models, rows):

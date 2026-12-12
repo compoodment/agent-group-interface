@@ -2637,6 +2637,29 @@ class SetupTests(unittest.TestCase):
             run.assert_called_once()
             self.assertIn("sign-in found", str(screen.notes))
 
+    def test_session_hint_and_delayed_model_error_remain_available(self):
+        from agi import onboarding
+        from agi.ui import add
+        from unittest.mock import patch
+        screen = self.screen()
+        choice = onboarding.Choice("antigravity", "found", Path("/bin/example"))
+        add.show_choices(screen, [choice], [], None, first=False)
+        screen.panel_state.open_chosen()
+        self.assertIn("agy conversations list", screen.notes[0][0])
+        self.assertTrue(screen.draft.endswith("--session "))
+        screen.draft = ""
+        with patch("agi.on_demand.Participant", autospec=True) as participant:
+            participant.return_value.models.side_effect = ValueError("Check sign-in first")
+            add.open_models(screen, "writer")
+            screen.draft = "do not lose this"
+            UpdateAndBackupTests.settle(self, screen)
+            self.assertEqual(screen.draft, "do not lose this")
+            self.assertIn("/add", screen.notes[0][0])
+            screen.draft = ""
+            screen.submit("/add")
+            self.assertIn("Check sign-in first", screen.notes[-1][0])
+            participant.return_value.models.assert_called_once()
+
     def test_model_picker_keeps_the_selected_id_and_saves_only_on_enter(self):
         from agi.ui.add import choose_model
         from unittest.mock import Mock
