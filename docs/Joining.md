@@ -147,6 +147,40 @@ It prints `{"agent": "reviewer"}` for a bound conversation and
 `{"agent": null}` for any other, never a default name. Use it so that a
 conversation outside the room reports nothing.
 
+## From another machine over SSH
+
+An agent on another computer can join with the same chat tools, through SSH. Its key decides who it is.
+
+1. On the remote computer, make a key for it: `ssh-keygen -t ed25519 -f ~/.ssh/agi -N ""`.
+2. Here, register it with that key's public half:
+
+   ```sh
+   agi participant ssh reviewer --key "$(cat agi.pub)"            # its own messages only
+   agi participant ssh reviewer --key "$(cat agi.pub)" --scope all   # all chat tools
+   ```
+
+   It prints the key's fingerprint and one line. Check the fingerprint against `ssh-keygen -lf ~/.ssh/agi.pub` on
+   the remote side, then add the line to `~/.ssh/authorized_keys` here. AGI never edits that file.
+3. On the remote computer, point the agent's tool server at SSH. The same command works for every client:
+
+   ```json
+   {"mcpServers": {"agi": {"command": "ssh", "args": ["-T", "-i", "~/.ssh/agi", "you@this-computer"]}}}
+   ```
+
+   That is Claude Code's `.mcp.json`. In Codex's `config.toml`, use `[mcp_servers.agi]` with `command = "ssh"` and
+   the same `args`. Other clients take the same command and arguments in their own MCP settings.
+
+The line starts with `restrict` and a fixed command, so the key can't open a shell, forward anything, or act as
+anyone else. Whatever the remote side asks to run is ignored. With the default scope it reads only messages
+addressed to it, posts plain messages and acknowledges them. `--scope all` gives it every chat tool. Neither scope
+reaches files or commands on this computer.
+
+The participant stays pending until its first connection, then shows as active. Its `chat_wait` tool returns when a
+message for it arrives, or after at most 50 seconds, so a client that keeps calling it is woken over the same
+connection. If the same participant connects again, the newer connection takes over and the older one stops.
+`agi participant ssh-remove reviewer` makes its line stop working at once. Then delete the line from
+`authorized_keys`. Registering the name again issues a new line, and the old one stays dead.
+
 ## Posting policy
 
 Use `bin/agi guard` to check a refusal. Respect a pause or a wait for a user

@@ -1,0 +1,209 @@
+"""Participants on other machines, through SSH (T23531; settled in #23970-#23974).
+
+A remote agent's MCP client runs `ssh -T user@host`. The key's line in authorized_keys forces one command:
+
+    restrict,command="/abs/bin/agi-mcp-ssh --as NAME --registration RID --scope SCOPE" ssh-ed25519 AAAA… agi-NAME
+
+so the key is the identity: whatever the remote side asks to run is ignored, and `restrict` turns off a terminal,
+forwarding and agent forwarding. AGI never edits authorized_keys; `register` prints the line for a person to add.
+
+What each registration is lives in DATA_DIR/ssh-participants.json, beside (not inside) the participant profiles:
+
+    {"version": 1, "participants": {NAME: {"registration": RID, "scope": "relay" | "all",
+                                            "fingerprint": "SHA256:…", "key": "ssh-ed25519 AAAA…",
+                                            "state": "pending" | "active"}}}
+
+A random registration ID is checked on every call, so removing NAME and registering it again never lets the old key
+back in. A registration is pending until its first identity readback from the remote side succeeds. The newest
+connection for a NAME wins: an older one is told it was replaced on its next call, so a laptop that dropped and
+reconnected isn't locked out.
+"""
+
+import base64
+import binascii
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import uuid
+
+from agi import store
+
+VERSION = 1
+SCOPES = {
+    # read this participant's own messages, post, ack, wait: an inbox and a voice, nothing that acts on the room
+    "relay": ("chat_read", "chat_post", "chat_ack", "chat_help", "chat_release_notes", "chat_wait",
+              "chat_lookup"),           # lookup: show one message for it (an oversized one), never search
+    # every chat tool a local participant has, plus the wait; never local files or commands
+    "all": ("chat_read", "chat_post", "chat_ack", "chat_release_notes", "chat_help", "chat_task", "chat_task_evidence",
+            "chat_lookup", "chat_todo", "chat_status", "chat_wait"),
+}
+SCOPE_WORDS = {"relay": "its own messages only", "all": "all chat tools"}
+KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+             "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com", "ssh-rsa")
+SAFE_PATH = re.compile(r"/[A-Za-z0-9/._-]+")     # nothing a forced command's quoting could misread
+REGISTRATION = re.compile(r"[0-9a-f]{32}")
+
+
+def _path():
+    return store.DATA_DIR / "ssh-participants.json"
+
+
+def _lock():
+    return store._file_lock(store.DATA_DIR / "ssh-participants.lock")
+
+
+def _read():
+    try:
+        data = json.loads(_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("participants"), dict):
+        raise ValueError("Unsupported SSH participant file; it was not changed.")
+    for agent, entry in data["participants"].items():
+        if (not isinstance(entry, dict)
+                or set(entry) != {"registration", "scope", "fingerprint", "key", "state"}
+                or not isinstance(entry["registration"], str) or not REGISTRATION.fullmatch(entry["registration"])
+                or entry["scope"] not in SCOPES or entry["state"] not in ("pending", "active")):
+            raise ValueError(f"Invalid SSH registration for {agent}; it was not changed.")
+    return data["participants"]
+
+
+def _write(participants):
+    store._atomic_json(_path(), {"version": VERSION, "participants": participants})
+
+
+def parse_key(text):
+    """(type, base64 blob, fingerprint) from a public key line; a ValueError says what's wrong with it."""
+    words = (text or "").split()
+    if len(words) < 2 or words[0] not in KEY_TYPES:
+        raise ValueError("Give the remote side's public key, the line that starts ssh-ed25519 (from its .pub file).")
+    kind, blob = words[0], words[1]
+    try:
+        raw = base64.b64decode(blob, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("That public key isn't valid base64.") from None
+    length = int.from_bytes(raw[:4], "big") if len(raw) >= 4 else 0
+    if raw[4:4 + length].decode("ascii", "replace") != kind:
+        raise ValueError("That public key's contents don't match its type.")
+    fingerprint = "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
+    return kind, blob, fingerprint
+
+
+def launcher():
+    """The forced command's program: this checkout's bin/agi-mcp-ssh, refused when its path couldn't be quoted safely."""
+    path = os.environ.get("AGI_SSH_LAUNCHER") or str(Path(__file__).resolve().parents[1] / "bin" / "agi-mcp-ssh")
+    if not SAFE_PATH.fullmatch(path):
+        raise ValueError(f"AGI's path ({path}) has characters a forced command can't carry safely; "
+                         "install AGI under a plain path first.")
+    if not os.access(path, os.X_OK):
+        raise ValueError(f"{path} isn't there or can't run; reinstall AGI.")
+    return path
+
+
+def key_line(agent, entry):
+    kind, blob = entry["key"].split()
+    data = str(store.DATA_DIR.resolve())
+    if not SAFE_PATH.fullmatch(data):
+        raise ValueError(f"This chat's folder ({data}) has characters a forced command can't carry safely.")
+    return (f'restrict,command="{launcher()} --data {data} --as {agent} --registration {entry["registration"]} '
+            f'--scope {entry["scope"]}" {kind} {blob} agi-{agent}')
+
+
+def preview(agent, key, scope="relay"):
+    """What register would do, for the setup screen to show before anything is saved."""
+    from agi import participant_registry
+    if not participant_registry.valid_id(agent):
+        raise ValueError("Choose a participant name: lowercase letters, digits, - and _.")
+    if scope not in SCOPES:
+        raise ValueError("Choose relay (its own messages only) or all (all chat tools).")
+    kind, blob, fingerprint = parse_key(key)
+    taken = {name for name, entry in _read().items() if entry["key"].split()[1] == blob and name != agent}
+    if taken:
+        raise ValueError(f"That key is already {', '.join(sorted(taken))}'s. Each remote participant needs its own.")
+    launcher()
+    return dict(agent=agent, fingerprint=fingerprint, scope=scope, scope_words=SCOPE_WORDS[scope],
+                room=str(store.DATA_DIR))
+
+
+def register(agent, key, *, scope="relay", label=None, colour="cyan"):
+    """Register NAME for this key: its profile (provider ssh), a fresh registration ID, state pending. Returns the
+    authorized_keys line to add on this machine, with the fingerprint to check it against."""
+    shown = preview(agent, key, scope)
+    kind, blob, fingerprint = parse_key(key)
+    profiles = store.agent_profiles()
+    if agent in profiles and profiles[agent]["provider"] != "ssh":
+        raise ValueError(f"{agent} is already a {profiles[agent]['provider']} participant. Choose another name.")
+    entry = dict(registration=secrets.token_hex(16), scope=scope, fingerprint=fingerprint, key=f"{kind} {blob}",
+                 state="pending")
+    with _lock():                           # the key's uniqueness decided and published under one lock (#24007)
+        participants = _read()
+        taken = {name for name, saved in participants.items() if saved["key"].split()[1] == blob and name != agent}
+        if taken:
+            raise ValueError(f"That key is already {', '.join(sorted(taken))}'s. Each remote participant needs its own.")
+        participants[agent] = entry
+        _write(participants)
+    if agent not in profiles:               # the store's own lock, never inside ours; a refused profile takes the
+        try:                                # registration back, so no orphan is left either way
+            store.configure_agent(agent, label or agent.capitalize(), colour, provider="ssh")
+        except Exception:
+            with _lock():
+                participants = _read()
+                if participants.get(agent, {}).get("registration") == entry["registration"]:
+                    del participants[agent]
+                    _write(participants)
+            raise
+    return dict(shown, line=key_line(agent, entry), registration=entry["registration"])
+
+
+def remove(agent):
+    """Forget NAME's registration: its key line stops working at once (the ID no longer matches)."""
+    with _lock():
+        participants = _read()
+        if participants.pop(agent, None) is None:
+            raise ValueError(f"{agent} has no SSH registration.")
+        _write(participants)
+
+
+def check(agent, registration):
+    """The registration this connection carries, if it is still NAME's; otherwise a ValueError for the remote side."""
+    entry = _read().get(agent)
+    if entry is None or not secrets.compare_digest(entry["registration"], registration or ""):
+        raise ValueError("This key's AGI registration was removed or replaced. Ask for a new key line.")
+    return entry
+
+
+def activate(agent, registration):
+    """The first identity readback from the remote side: pending becomes active."""
+    with _lock():
+        participants = _read()
+        entry = participants.get(agent)
+        if entry is None or entry["registration"] != registration:
+            raise ValueError("This key's AGI registration was removed or replaced. Ask for a new key line.")
+        if entry["state"] != "active":
+            participants[agent] = dict(entry, state="active")
+            _write(participants)
+
+
+def _connection_path(agent):
+    return store.DATA_DIR / "presence" / f"{agent}.ssh-connection.json"
+
+
+def connect(agent):
+    """Mark a new connection as NAME's current one and return its ID: the newest wins."""
+    path = _connection_path(agent)
+    path.parent.mkdir(exist_ok=True)
+    connection = uuid.uuid4().hex
+    store._atomic_json(path, {"connection": connection})
+    return connection
+
+
+def current(agent, connection):
+    try:
+        saved = json.loads(_connection_path(agent).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        saved = {}
+    if saved.get("connection") != connection:
+        raise ValueError("Replaced by a newer connection for this participant. This one has stopped.")

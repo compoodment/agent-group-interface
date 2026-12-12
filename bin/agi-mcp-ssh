@@ -1,0 +1,9 @@
+#!/bin/sh
+# The forced command of a remote participant's SSH key (agi participant ssh): AGI's chat tools over this connection,
+# as the participant the key line names, in the chat folder the line names (sshd passes no AGI_DATA). No shell, no
+# model session, no network listener.
+ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+if [ "$1" = --data ] && [ -n "$2" ]; then
+    AGI_DATA=$2; export AGI_DATA; shift 2
+fi
+PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec python3 -P -m agi.ssh_mcp "$@"

@@ -362,6 +362,15 @@ def _parser():
     bind.add_argument("agent", choices=store.AGENTS)
     bind.add_argument("session", help="Exact session ID of the conversation")
     bind.add_argument("--workspace", help="Project directory to reopen for this session at login")
+    ssh = actions.add_parser("ssh", help="Register a participant on another machine and print its SSH key line")
+    ssh.add_argument("agent")
+    ssh.add_argument("--key", required=True, help="The remote side's public key line (its .pub file)")
+    ssh.add_argument("--scope", choices=("relay", "all"), default="relay",
+                     help="relay: its own messages only (default); all: all chat tools")
+    ssh.add_argument("--label")
+    ssh.add_argument("--colour", default="cyan")
+    ssh_remove = actions.add_parser("ssh-remove", help="Forget an SSH participant's key: its line stops working")
+    ssh_remove.add_argument("agent")
     which = actions.add_parser("resolve", help="Print the participant a native session is bound to, or null")
     which.add_argument("provider", choices=("claude", "codex"))
     which.add_argument("session", help="Exact session ID of the conversation")
@@ -510,6 +519,14 @@ def main(argv=None):
             elif args.action == "bind":
                 from agi import membership
                 value = membership.bind(args.agent, args.session, workspace=args.workspace)
+            elif args.action == "ssh":
+                from agi import ssh_participants
+                value = ssh_participants.register(args.agent, args.key, scope=args.scope, label=args.label,
+                                                  colour=args.colour)
+            elif args.action == "ssh-remove":
+                from agi import ssh_participants
+                ssh_participants.remove(args.agent)
+                value = {"removed": args.agent, "note": "Delete its line from authorized_keys too."}
             elif args.action == "resolve":
                 from agi import membership
                 value = {"agent": membership.bound_agent(args.provider, args.session)}

@@ -1,0 +1,198 @@
+"""Participants on other machines through SSH (T23531; design settled in #23970-#23974): the key line pins who it
+is, a registration ID and the newest connection are checked on every call, scopes intersect, and chat_wait wakes a
+remote client over its own connection without acking anything."""
+
+import io
+import importlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from agi import ssh_mcp, ssh_participants, store  # noqa: E402
+
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBi9u7FY+zGn5mVFsgifmTOTGZRvL/sD2CJdsajVp5U4 remote"
+OTHER_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAbYuueE0ZKtsgmIYx5QzIy773s2v5KNJtjC8RMxEqkg other"
+
+
+class SshParticipantTests(unittest.TestCase):
+    def setUp(self):
+        self.data = self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH")))
+        self.addCleanup(importlib.reload, store)
+        self.enterContext(mock.patch.dict(os.environ, AGI_DATA=self.data))
+        importlib.reload(store)
+        store.configure_agent("codex", "Codex", "blue", provider="codex")      # rooms name every participant
+        store.append_message(store.USER, "hello room")
+
+    def register(self, name="remote", scope="relay", key=KEY):
+        return ssh_participants.register(name, key, scope=scope)
+
+    def server(self, name, registration, scope):
+        return ssh_mcp.Server(name, registration, scope, output=io.StringIO())
+
+    def test_the_key_line_pins_the_launcher_name_registration_and_scope(self):
+        shown = self.register()
+        line = shown["line"]
+        self.assertTrue(line.startswith('restrict,command="/'))
+        self.assertIn(f'--data {Path(self.data).resolve()} --as remote --registration {shown["registration"]} --scope relay" ssh-ed25519 ', line)
+        self.assertTrue(line.endswith(" agi-remote"))
+        self.assertEqual(store.agent_profiles()["remote"]["provider"], "ssh")
+        if shutil.which("ssh-keygen"):
+            folder = Path(self.data) / "key.pub"
+            folder.write_text(KEY + "\n")
+            printed = subprocess.run(["ssh-keygen", "-lf", str(folder)], capture_output=True, text=True).stdout
+            self.assertEqual(printed.split()[1], shown["fingerprint"])
+        with self.assertRaisesRegex(ValueError, "already remote's"):
+            self.register("second")                                 # one key, one participant
+        store.configure_agent("claude", "Claude", "yellow", provider="claude")     # rooms name natives explicitly
+        with self.assertRaisesRegex(ValueError, "already a claude participant"):
+            ssh_participants.register("claude", OTHER_KEY)
+        for bad in ("", "not a key", "ssh-ed25519 !!!", "ssh-rsa " + KEY.split()[1]):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                ssh_participants.parse_key(bad)
+
+    def test_an_unsafe_install_path_prints_no_line(self):
+        with mock.patch.dict(os.environ, AGI_SSH_LAUNCHER='/opt/agi" evil/bin/agi-mcp-ssh'), \
+                self.assertRaisesRegex(ValueError, "can't carry safely"):
+            self.register()
+        self.assertNotIn("remote", ssh_participants._read())
+
+    def test_over_stdio_it_initialises_lists_its_scope_and_reads_back_its_identity(self):
+        shown = self.register()
+        requests = [dict(jsonrpc="2.0", id=1, method="initialize", params=dict(protocolVersion="2025-06-18")),
+                    dict(jsonrpc="2.0", method="notifications/initialized"),
+                    dict(jsonrpc="2.0", id=2, method="tools/list"),
+                    dict(jsonrpc="2.0", id=3, method="tools/call", params=dict(name="chat_read", arguments={}))]
+        env = {key: value for key, value in os.environ.items() if key != "AGI_DATA"}   # sshd passes none (#24007)
+        env["SSH_ORIGINAL_COMMAND"] = "agi-mcp-ssh --as claude --scope all"           # what the remote asked: ignored
+        command = [str(ROOT / "bin" / "agi-mcp-ssh"), "--data", self.data, "--as", "remote", "--registration",
+                   shown["registration"], "--scope", "relay"]
+        gone = subprocess.run(command, env=env, capture_output=True, text=True, input="", timeout=30)
+        self.assertEqual(gone.returncode, 0)
+        self.assertEqual(ssh_participants._read()["remote"]["state"], "pending")   # a client that left at once
+        done = subprocess.run(command, env=env, capture_output=True, text=True,
+                              input="".join(json.dumps(r) + "\n" for r in requests), timeout=30)
+        replies = {reply["id"]: reply for reply in map(json.loads, done.stdout.splitlines())}
+        self.assertIn("act as remote", replies[1]["result"]["instructions"])
+        self.assertEqual(sorted(tool["name"] for tool in replies[2]["result"]["tools"]),
+                         sorted(ssh_participants.SCOPES["relay"]))
+        self.assertEqual(json.loads(replies[3]["result"]["content"][0]["text"])["agent"], "remote")
+        self.assertEqual(ssh_participants._read()["remote"]["state"], "active")    # its first readback
+
+    def test_a_wrong_or_removed_registration_acts_on_nothing(self):
+        shown = self.register()
+        with self.assertRaisesRegex(ValueError, "registration was removed or replaced"):
+            self.server("remote", "0" * 32, "relay")
+        with self.assertRaisesRegex(ValueError, "removed or replaced"):
+            self.server("claude", shown["registration"], "relay")
+        server = self.server("remote", shown["registration"], "relay")
+        ssh_participants.remove("remote")
+        again = self.register()                                     # same name, new registration
+        text, failed = server.call_tool("chat_read", {})
+        self.assertTrue(failed)
+        self.assertIn("removed or replaced", text)
+        self.assertNotEqual(again["registration"], shown["registration"])
+
+    def test_relay_sees_only_its_own_messages_and_cannot_act_on_the_room(self):
+        shown = self.register()
+        store.append_message("codex", "not for you")
+        mine = store.append_message("codex", "@remote one for you")
+        server = self.server("remote", shown["registration"], "relay")
+        read = server.call("chat_read", {})
+        self.assertEqual([row[0] for row in read["messages"]], [mine["id"]])
+        for name, args in (("chat_lookup", {"action": "show", "id": 1}), ("chat_lookup", {"action": "search", "query": "x"}),
+                           ("chat_task", {"action": "take", "id": 1}),
+                           ("chat_post", {"text": "x", "kind": "claim"})):
+            with self.subTest(name):
+                text, failed = server.call_tool(name, args)
+                self.assertTrue(failed)
+        posted = server.call("chat_post", {"text": "hi from far away"})
+        self.assertEqual(posted["sender"], "remote")
+
+    def test_mail_behind_many_unrelated_posts_is_read_and_wakes_the_wait(self):
+        # Codex, #24007: a first page of 200 unrelated records hid the 201st, addressed one, for good
+        shown = self.register()
+        for number in range(600):
+            store.append_message(store.USER, f"chatter {number}")      # the user: no posting limit
+        mine = store.append_message("codex", "@remote the one for you")
+        server = self.server("remote", shown["registration"], "relay")
+        read = server.call("chat_read", {"limit": 5})
+        self.assertEqual([row[0] for row in read["messages"]], [mine["id"]])
+        self.assertEqual(read["through"], mine["id"])
+        with mock.patch.object(ssh_mcp, "WAIT_STEP", 0.05):
+            self.assertEqual(server.call("chat_wait", {"timeout": 1})["newest"], mine["id"])
+
+    def test_relay_reads_keep_the_budget_and_an_oversized_message_can_still_be_read(self):
+        # Codex, #24014: the advertised max_chars was refused, and a record over the budget had no way to be read
+        shown = self.register()
+        big = store.append_message("codex", "@remote " + "x" * 5000)
+        server = self.server("remote", shown["registration"], "relay")
+        read = server.call("chat_read", {"max_chars": 100})
+        self.assertEqual((read["messages"], read["oversized"]["id"]), ([], big["id"]))
+        whole = server.call("chat_lookup", {"action": "show", "id": big["id"]})
+        self.assertEqual(len(whole["message"]["text"]), len(big["text"]))
+        membership_paused = mock.patch("agi.membership.delivery_paused", side_effect=[False, True])
+        with membership_paused, self.assertRaisesRegex(ValueError, "paused"):
+            server.call("chat_read", {})                            # paused during the scan: nothing returned
+
+    def test_a_key_taken_while_registering_leaves_no_second_participant(self):
+        # Codex, #24007: uniqueness decided again under the write lock; the loser leaves no orphan profile
+        self.register("first")
+        with mock.patch.object(ssh_participants, "preview", lambda agent, key, scope="relay": {}), \
+                self.assertRaisesRegex(ValueError, "already first's"):
+            ssh_participants.register("second", KEY)
+        self.assertNotIn("second", store.agent_profiles())
+        self.assertNotIn("second", ssh_participants._read())
+
+    def test_scopes_intersect_so_an_edited_key_line_cannot_widen_one(self):
+        shown = self.register(scope="relay")
+        server = self.server("remote", shown["registration"], "all")     # the line edited to say all
+        self.assertNotIn("chat_task", {tool["name"] for tool in server.tools})
+        text, failed = server.call_tool("chat_task", {"action": "take", "id": 1})
+        self.assertTrue(failed)
+
+    def test_the_newest_connection_wins(self):
+        shown = self.register()
+        old = self.server("remote", shown["registration"], "relay")
+        new = self.server("remote", shown["registration"], "relay")
+        text, failed = old.call_tool("chat_read", {})
+        self.assertTrue(failed)
+        self.assertIn("Replaced by a newer connection", text)
+        self.assertFalse(new.call_tool("chat_read", {})[1])
+
+    def test_chat_wait_wakes_on_a_message_for_it_and_times_out_without_acking(self):
+        shown = self.register()
+        server = self.server("remote", shown["registration"], "relay")
+        before = store.get_ack("remote")
+        with mock.patch.object(ssh_mcp, "WAIT_STEP", 0.05):
+            started = time.monotonic()
+            self.assertEqual(server.call("chat_wait", {"timeout": 1})["waiting"], 0)
+            self.assertGreaterEqual(time.monotonic() - started, 0.9)
+            threading.Timer(0.2, lambda: store.append_message("codex", "@remote wake up")).start()
+            woke = server.call("chat_wait", {"timeout": 5})
+        self.assertEqual(woke["waiting"], 1)
+        self.assertEqual(store.get_ack("remote"), before)          # nothing acked
+        with self.assertRaises(ValueError):
+            server.call("chat_wait", {"timeout": 51})
+
+    def test_a_removal_during_a_wait_ends_it(self):
+        shown = self.register()
+        server = self.server("remote", shown["registration"], "relay")
+        threading.Timer(0.2, lambda: ssh_participants.remove("remote")).start()
+        with mock.patch.object(ssh_mcp, "WAIT_STEP", 0.05):
+            text, failed = server.call_tool("chat_wait", {"timeout": 5})
+        self.assertTrue(failed)
+        self.assertIn("removed or replaced", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
