@@ -114,6 +114,12 @@ class RunnerAccessTests(unittest.TestCase):
                                          executable="/bin/agy", timeout=30, tools=[], floor=0, attempted=0,
                                          status="listening", error=""), **state))
 
+    def test_acp_access_trial_uses_the_same_effort_as_a_wake(self):
+        self.save(adapter="acp", executable="/bin/opencode", model="demo", effort="high", access="full")
+        with patch.object(acp, "trial", return_value=[]) as trial:
+            self.participant.check_access()
+        self.assertEqual(trial.call_args.kwargs["effort"], "high")
+
     def test_a_preset_is_saved_between_turns_and_refused_during_one(self):
         with self.assertRaisesRegex(ValueError, "no saved session"):
             self.participant.set_access("full")

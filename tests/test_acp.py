@@ -218,6 +218,19 @@ class ACPTests(unittest.TestCase):
         self.assertNotIn("session/new", (self.work / "calls").read_text())
         self.assertEqual(store.last_id(), 0)
 
+    def test_watcher_stops_before_prompt_when_a_saved_effort_disappears(self):
+        runner = on_demand.Participant("reviewer")
+        runner._save(dict(enabled=True, conversation="saved session", workspace=str(self.work), model="demo",
+                          effort="mid", adapter="acp", executable=str(self.command), timeout=10, tools=[],
+                          floor=0, attempted=0, status="listening", error=""))
+        store.append_message("user", "@reviewer Please check")
+        with patch.dict(os.environ, TEST_MODE="effort"), patch.object(
+                store, "wait_for_change", side_effect=lambda *a, **k: membership.leave("reviewer")):
+            runner.watch()
+        self.assertIn("/model reviewer", runner.status()["error"])
+        self.assertNotIn("session/prompt", (self.work / "calls").read_text())
+        self.assertEqual(store.get_ack("reviewer"), 0)
+
     def test_paused_retry_preserves_session_and_only_classified_diagnostics(self):
         runner = on_demand.Participant("reviewer")
         runner._save(dict(enabled=True, conversation="saved session", workspace=str(self.work), model="demo",

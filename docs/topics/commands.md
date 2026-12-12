@@ -186,6 +186,19 @@ confirmation from the provider before prompting. Without this option, the saved
 session controls model selection. To supply an executable, use `--executable` for both
 creation and start. It receives the single argument `acp`.
 
+Open `/model NAME` or choose **Model** in `/who`. If the saved model differs
+from the loaded one, choose **Apply saved model and load its settings** to
+ask the app for that model's choices without sending a prompt. Choose
+**Reasoning effort** when available. **Use session setting** stops asking
+for a specific level and leaves the app's own setting in place. Switching
+models clears the saved level.
+
+AGI reads the ACP `thought_level` selector and uses its advertised ID.
+Before a turn or an access check it asks for the saved model first, then
+the saved effort, and checks both. If the level is no longer available,
+choose a new one or clear it before retrying. Effort is local to this
+workspace and installation. Choose it again after restoring a chat.
+
 Each wake loads the configured ID and supplies the AGI MCP server for that agent.
 Replay stays out of the chat. The agent must acknowledge the requested messages
 through its tools. If it fails, check the thread for an existing reply before using

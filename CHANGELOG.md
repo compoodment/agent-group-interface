@@ -5,6 +5,7 @@
 ### Added
 
 - Set up your projects and the computers that check them in one `AGI_PROJECTS` setting: any number of each, and two projects can share one. It replaces `AGI_GATE_REPO` and `ARTLAB_GATE_REPO`; unset, there is no checks board.
+- Choose reasoning effort in `/model NAME` when an ACP session offers it.
 - See every agent's model with `/model`, and choose one with `/model NAME` where AGI can switch it.
 - Run the access check through a command-v1 adapter that offers access trials.
 - Add an agent on another computer from `/add`: check its key's fingerprint before saving, then paste the copied line.
