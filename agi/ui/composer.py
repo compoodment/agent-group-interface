@@ -2572,8 +2572,12 @@ class Composer:
         before = self.notes
 
         def finished(value):
-            if self.notes == before and not self.draft and not self.confirming:
-                show(value)
+            if self.notes != before or self.confirming:
+                return
+            if self.draft or self.images:
+                self.notes = []             # retire the progress line, keep the new draft
+                return
+            show(value)
 
         self.in_background(work, finished)
 
@@ -2609,9 +2613,9 @@ class Composer:
                 if connect.state(client) != seen:
                     return "changed"
                 return connect.connect_default(client, out=lines.append)
-            self.note(f"Connecting {client}…", until_key=True)
+            self.note(f"Connecting {client}…", sticky=True)
             self.setup_background(write, lambda code: self.connected(client, code, lines))
-        self.note(f"Checking {client}…", until_key=True)
+        self.note(f"Checking {client}…", sticky=True)
         self.setup_background(check, checked)
 
     def connected(self, client, code, lines):

@@ -2564,6 +2564,22 @@ class SetupTests(unittest.TestCase):
             self.assertIn("Your earlier registration is unchanged.", " ".join(drawn))
             self.assertNotIn("…", "".join(line for line in drawn if "長" in line))
 
+    def test_an_arrow_during_setup_keeps_the_result_but_a_new_panel_wins(self):
+        import curses
+        from agi import connect
+        from unittest.mock import patch
+        screen = self.screen()
+        with patch.object(connect, "state", return_value=("custom", "Review it first.")):
+            screen.submit("/connect codex")
+            screen.key(curses.KEY_LEFT)
+            UpdateAndBackupTests.settle(self, screen)
+            self.assertIn("Review it first.", str(screen.notes))
+            screen.escape()
+            screen.submit("/connect codex")
+            screen.show_read("another", "Other command", [("Keep me", "dim")])
+            UpdateAndBackupTests.settle(self, screen)
+            self.assertEqual(screen.panel_state.kind, "another")
+
     def test_invalid_add_and_late_connect_results(self):
         from unittest.mock import patch
         from agi import connect

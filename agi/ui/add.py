@@ -14,7 +14,7 @@ class Parser(argparse.ArgumentParser):
 def open_add(screen, argument="", *, quiet=False):
     """Ignore a late discovery result if the person moved on to another command or started typing."""
     if not quiet:
-        screen.note("Finding agent clients…", until_key=True)
+        screen.note("Finding agent clients…", sticky=True)
 
     def read():
         if quiet and store.agent_profiles():
@@ -72,7 +72,7 @@ def confirm(screen, plan):
             screen.show_read("add", "Agent setup", rows)
 
     def save():
-        screen.note("Saving settings and checking AGI tools…", until_key=True)
+        screen.note("Saving settings and checking AGI tools…", sticky=True)
         screen.setup_background(lambda: onboarding.apply(plan), finished)
 
     screen.panel_state, screen.pick = None, None
@@ -83,7 +83,7 @@ def open_models(screen, agent):
     """Ask the selected saved ACP session what it offers, without sending a prompt."""
     from agi.on_demand import Participant
     screen.panel_state, screen.pick = None, None
-    screen.note("Reading available models…", until_key=True)
+    screen.note("Reading available models…", sticky=True)
 
     def loaded(result):
         if isinstance(result, Exception):
