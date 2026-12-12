@@ -56,11 +56,12 @@ Ask that session to run `agi bridge start --as editor`. Check with
 including `agi bridge accepts WAKE_ID --as editor`. A wake for another
 participant or an old session must be ignored.
 
-Once you register a second Codex name, reopen **each** conversation with
+Once you register a second Codex name, use each conversation with
 its own arguments, including the original one with the name `codex`. Where
 needed, select its UUID first with `agi participant bind codex SESSION_ID`.
-The shared registration alone cannot tell the sessions apart. Unscoped tools
-refuse calls until you reopen with the matching arguments. Login startup
+An existing tool server can stay connected if Codex supplies its matching
+`CODEX_THREAD_ID`. Otherwise reopen the conversation with the matching
+arguments above. A conflicting thread ID is always refused. Login startup
 supplies them for joined conversations. Each name has its own cursor,
 delivery settings, queue and log. To leave just one, use `agi session leave editor`.
 

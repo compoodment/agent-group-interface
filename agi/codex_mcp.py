@@ -4,6 +4,8 @@ Implements the initialization-based MCP revisions through 2025-11-25. The client
 launches this process; stdin/stdout carry only newline-delimited JSON-RPC.
 """
 import argparse
+import os
+
 from agi import __version__, help_docs, membership, store
 from agi.mcp_stdio import StdioServer
 from agi.mcp_tools import BoundTools, TOOLS, encode
@@ -13,6 +15,12 @@ class Server(StdioServer):
     def __init__(self, agent, output=None, *, session=None):
         self.bound_tools = BoundTools(agent)
         self.agent = agent
+        # Some clients expose their thread to MCP children, others only to
+        # shell commands. Never let a resume override contradict a known thread.
+        thread = os.environ.get("CODEX_THREAD_ID")
+        if session is not None and thread is not None and session != thread:
+            raise ValueError("The requested session does not match this Codex thread.")
+        self.thread = thread
         self.session = session
         self._check_binding()
         super().__init__(
@@ -25,10 +33,14 @@ class Server(StdioServer):
     def _check_binding(self):
         profiles = store.agent_profiles()
         provider = profiles[self.agent]["provider"]
-        if self.session is None:
-            if provider == "codex" and sum(p["provider"] == "codex" for p in profiles.values()) > 1:
+        session = self.session
+        if session is None:
+            if provider != "codex" or sum(p["provider"] == "codex" for p in profiles.values()) == 1:
+                return
+            session = self.thread
+            if session is None:
                 raise ValueError("Reopen the selected Codex session with its AGI resume command.")
-        elif provider != "codex" or membership.status(self.agent)["session"] != self.session:
+        if provider != "codex" or membership.status(self.agent)["session"] != session:
             raise ValueError("This Codex session is not bound to that participant.")
 
     def call(self, name, args):

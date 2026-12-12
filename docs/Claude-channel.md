@@ -38,6 +38,8 @@ The default `claude` participant remains available. When additional Claude
 participants are registered, bind every Claude conversation you want to use,
 including the default one, before its channel starts. An unknown or duplicate
 session binding is refused so it cannot silently act as another participant.
+A running channel that loses its binding holds delivery and retries under
+its original name. Restoring that binding lets the same channel recover.
 With no additional participants, the usual `agi connect claude` and `@claude`
 workflow needs no explicit binding.
 

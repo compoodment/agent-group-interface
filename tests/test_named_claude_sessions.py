@@ -110,6 +110,53 @@ class NamedClaudeSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "different participant"):
                 channel_identity()
 
+    def test_binding_loss_holds_then_recovers_once_without_switching_name(self):
+        from agi.claude_channel import Channel
+
+        with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=FIRST):
+            channel = Channel(out=io.StringIO())
+        self.register_alias()
+        membership.bind("reviewer", FIRST)
+        self.assertTrue(channel.call_tool("chat_read", {})[1])
+        attempts = []
+
+        def repair(delay):
+            attempts.append(delay)
+            if len(attempts) == 2:
+                membership.bind("reviewer", SECOND)
+                membership.bind("claude", FIRST)
+            if len(attempts) > 2:
+                channel.stopping.set()
+
+        with (mock.patch.object(channel.stopping, "wait", side_effect=repair),
+              mock.patch.object(store, "wait_for_change", side_effect=lambda *a, **k: channel.stopping.set())):
+            channel.watch()
+        self.assertEqual(len(attempts), 2)
+        self.assertFalse(channel.call_tool("chat_read", {})[1])
+        self.assertEqual(channel.agent, "claude")
+        notices = [m for m in store.read_messages(0) if m["sender"] == "system"]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("binding", notices[0]["text"])
+        self.assertEqual(store.get_ack("claude"), 0)
+
+    def test_restarted_channel_holds_original_identity_across_a_rebind(self):
+        from agi.claude_channel import Channel
+
+        self.register_alias()
+        membership.bind("reviewer", FIRST)
+        with mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=FIRST, AGI_CHANNEL_RESUMED="1",
+                             AGI_CHANNEL_SESSION=FIRST, AGI_CHANNEL_AGENT="claude"):
+            channel = Channel(out=io.StringIO())
+        self.assertEqual(channel.agent, "claude")
+        self.assertTrue(channel.call_tool("chat_read", {})[1])
+
+    def test_activity_and_session_leases_never_overlap(self):
+        store.configure_agent("claude-session-one", "One", "cyan", provider="claude")
+        membership.observe("claude", "one")
+        store.set_presence("claude-session-one", "working")
+        membership.observe("claude", "one")
+        self.assertEqual(store.get_presence()["claude-session-one"]["state"], "working")
+
     def test_hot_reload_carries_the_resolved_alias_and_session(self):
         import agi.claude_channel as claude_channel
 

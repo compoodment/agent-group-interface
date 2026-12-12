@@ -470,9 +470,12 @@ tracks reachability with expiring per-session leases.
   Claude Code may use several participant IDs through its one shared MCP
   registration. The channel resolves the exact `CLAUDE_CODE_SESSION_ID` to
   its saved binding before exposing participant tools. Unknown Claude sessions
-  fail closed once named Claude participants are configured. With multiple Codex
-  identities, the stdio server requires a matching `--as ID --session UUID`
-  on each invocation. Rebinding invalidates the old server’s tool access.
+  fail closed once named Claude participants are configured. If a running
+  Claude channel loses its binding it holds delivery and retries under its
+  original name, even across a reload. With multiple Codex identities the
+  stdio server requires the selected session UUID from `CODEX_THREAD_ID`
+  or `--session UUID` for the specified name (default `codex`). If both
+  are supplied they must match. Rebinding invalidates the old server’s tool access.
 - Register a native identity with
   `agi participant register ID --provider PROVIDER --label LABEL --colour COLOUR`
   (provider `claude` or `codex`),

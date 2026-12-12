@@ -230,6 +230,13 @@ def channel_identity():
     actual = os.environ.get("CLAUDE_CODE_SESSION_ID")
     carried = os.environ.get("AGI_CHANNEL_SESSION")
     carried_agent = os.environ.get("AGI_CHANNEL_AGENT")
+    if os.environ.get("AGI_CHANNEL_RESUMED") and carried_agent is not None and carried is not None:
+        # The client already completed its handshake. Keep its original name
+        # even if a rebind raced exec. Tools and delivery independently check
+        # the current binding and hold until this pair is valid again.
+        if actual is not None and carried != actual:
+            raise ValueError("The restarted Claude session does not match its saved channel session.")
+        return carried_agent, membership._session(carried)
     if actual is not None:
         session = membership._session(actual)
         agent = membership.resolve_agent("claude", session)
@@ -292,16 +299,23 @@ class Channel(StdioServer):
         hold = Hold(self.agent)
         self.delivery()                             # what the settings are now, so only a change wakes the wait
 
+        warned = False
         while not self.stopping.is_set():
             try:
                 self.assert_identity()
-            except ValueError as error:
-                log(f"participant binding changed: {error}")
-                return
             except Exception as error:
-                log(f"participant binding not verified; holding delivery: {error}")
-                time.sleep(1)
+                if not warned:
+                    log(f"participant binding not verified; holding delivery: {error}")
+                    try:
+                        store.append_message("system", f"Claude delivery for {self.agent} is on hold. "
+                                             "Check the session binding in /who. AGI will retry.", "system")
+                    except Exception as notice_error:
+                        log(f"cannot report binding failure: {notice_error}")
+                    else:
+                        warned = True
+                self.stopping.wait(1)
                 continue
+            warned = False
             now = time.monotonic()
             due = None if self.paused else hold.due(time.time())   # paused: events wait, whatever their age
             wait = 25.0 if due is None else max(0.05, due - time.time())

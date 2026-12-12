@@ -95,7 +95,7 @@ def _lease_path(agent, session):
     # Opaque provider IDs may contain separators. Keep the exact ID in membership
     # and reserve a disjoint filename namespace for leases that need encoding.
     key = session if SESSION_ID.fullmatch(session) else "~" + hashlib.sha256(session.encode()).hexdigest()
-    return store.DATA_DIR / "presence" / f"{agent}-session-{key}.json"
+    return store.DATA_DIR / "presence" / f"{agent}.session.{key}.json"
 
 
 def _reachable(agent, session):

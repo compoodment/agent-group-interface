@@ -25,11 +25,32 @@ class MCPTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='agi-mcp-', dir=SCRATCH)
         self.env = patch.dict(os.environ, AGI_DATA=self.temp.name)
-        self.env.start();importlib.reload(store)
+        self.env.start()
+        os.environ.pop("CODEX_THREAD_ID", None)
+        importlib.reload(store)
         self.server = codex_mcp.Server('codex', io.StringIO())
 
     def tearDown(self):
         self.env.stop();self.temp.cleanup()
+
+    def test_client_thread_survives_registration_but_never_overrides_another_binding(self):
+        one = "11111111-1111-4111-8111-111111111111"
+        two = "22222222-2222-4222-8222-222222222222"
+        membership.bind("codex", one)
+        with patch.dict(os.environ, CODEX_THREAD_ID=one):
+            original = codex_mcp.Server("codex")
+            store.configure_agent("editor", "Editor", "green", provider="codex")
+            membership.bind("editor", two)
+            self.assertEqual(original.call("chat_post", {"text": "still here"})["sender"], "codex")
+            with self.assertRaises(ValueError):
+                codex_mcp.Server("editor", session=two)
+            with self.assertRaises(ValueError):
+                codex_mcp.Server("editor")
+        with patch.dict(os.environ, CODEX_THREAD_ID=two):
+            editor = codex_mcp.Server("editor")
+            self.assertEqual(editor.call("chat_post", {"text": "second"})["sender"], "editor")
+        membership.bind("editor", "33333333-3333-4333-8333-333333333333")
+        self.assertTrue(editor.call_tool("chat_read", {})[1])
 
     def test_named_servers_refuse_ambiguous_mismatched_and_rebound_sessions(self):
         one = "11111111-1111-4111-8111-111111111111"
