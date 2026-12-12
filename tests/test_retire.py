@@ -241,6 +241,46 @@ class RetireTests(unittest.TestCase):
         from agi.ui import agents as ui_agents
         self.assertEqual(ui_agents.label("quiet"), "Quiet One")
 
+    def test_an_agent_named_in_a_schedule_is_refused_until_the_setting_is_updated(self):
+        import agi.schedules as schedules
+
+        # the room runs a job whose turns name the agent, in the launcher's setting
+        setting = [{"name": "Check", "every": 60, "turns": ["helper", "codex"],
+                    "job": "check a change", "only_if_new": False}]
+        with mock.patch.dict(os.environ, AGI_SCHEDULES=json.dumps(setting)):
+            with self.assertRaisesRegex(ValueError, r"scheduled job Check.*AGI_SCHEDULES"):
+                retire.retire("helper", to="codex")
+        # nothing was marked or recorded: the agent can still be retired once the setting changes
+        self.assertFalse(json.loads((self.data / "agents.json").read_text())["helper"].get("retired"))
+        self.assertFalse((self.data / "retiring" / "helper.json").exists())
+
+        # a schedule that doesn't name the agent doesn't block retirement
+        with mock.patch.dict(os.environ, AGI_SCHEDULES=json.dumps(
+                [{"name": "Check", "every": 60, "turns": ["codex"], "job": "check a change",
+                  "only_if_new": False}])):
+            result = retire.retire("helper", to="codex")
+        self.assertFalse(result.get("already"))
+
+    def test_a_retry_with_a_saved_intent_rechecks_the_schedules(self):
+        # Claude, #25089: the setting may change between runs, so a retry with a saved intent rechecks too
+        self.busy_helper()
+        real_release = store.release_task
+
+        def crash_after_the_intent(*args, **kwargs):
+            raise RuntimeError("interrupted right after the mark")   # the intent and mark are already saved
+
+        with mock.patch.object(store, "release_task", crash_after_the_intent):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                retire.retire("helper", to="codex")             # intent saved, mark set, nothing moved
+        setting = [{"name": "Check", "every": 60, "turns": ["helper"], "job": "check a change",
+                    "only_if_new": False}]
+        with mock.patch.dict(os.environ, AGI_SCHEDULES=json.dumps(setting)):
+            with self.assertRaisesRegex(ValueError, r"scheduled job Check.*AGI_SCHEDULES"):
+                retire.retire("helper")                          # the retry rechecks the current setting
+        result = retire.retire("helper", to="codex")             # setting clear: it finishes
+        self.assertFalse(result.get("already"))
+        self.assertEqual(len(self.notices()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
