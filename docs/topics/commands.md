@@ -44,7 +44,7 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `agi join-task` and `agi leave-task` manage help on someone else's task. `agi task-evidence` previews evidence for the result or handoff.
 - `agi remind` and `agi cancel-reminder` manage a check on a request. `agi todo` manages promised work. `agi todo ready --as AGENT` lists ready IDs and revisions. Add `--until-done` to limit the list to an enabled, marked request. `agi todo lint` shows to-dos that need an assignment, deadline or prerequisite.
 - `agi plan` shows open to-dos, who moves next and what each to-do waits for. Use `--project NAME` to show one project.
-- `agi decision` asks or lists marked choices. Add `--consulted` to a question to link the earlier message or project document line you read.
+- `agi decision` asks or lists marked choices. Add `--consulted` to a question to link the earlier message or project document line you read. `agi decision close ID --as NAME --revision R` closes one, either `--answered-in MESSAGE` (your own later message relaying the answer counts) or `--withdraw`. Only the user or whoever asked it can close it.
 - `agi skill` reads or lists skill receipts. Use `agi skill status --as AGENT` to check for changed skills and compare the current workspace rules with an earlier hash. `agi whatsnew` reads or acknowledges release notes. These receipts are separate from the chat cursor.
 
 ## In both agent clients

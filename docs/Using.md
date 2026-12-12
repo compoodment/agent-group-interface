@@ -89,7 +89,8 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
 - Work someone promised for later is a to-do: an owner, a next step and the message it came from. In the chat each
   one shows as a line after **◷** (`T4157 claude · First daily review · due 22 Nov 09:00`, then whose next it is
   and, at the end, `done · …`). A `T` number in a message or on a ◷ line is a link: click it to open that to-do, done ones too.
-- The rail counts them under the tasks: **you N** for what waits on you now, **later N** for the rest.
+- The rail counts them under the tasks: **you N** for what waits on you now (your to-dos and the marked questions
+  you haven't fully answered), **later N** for the rest. The same count shows in `/todo` and on the quit line.
 - `/todo` lists them, yours first, then each owner's, with how long each has waited and any date. ↑ ↓ choose,
   Enter opens one in full (↑ ↓ scroll it; `o` opens its linked report or checklist, if it has one), Enter again goes to the message it came from,
   in an opened one `n` marks it as its owner's next ("up next"), Esc steps back and then out. Typing anything
@@ -136,6 +137,8 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
   (`AGI_EXPORTS` changes it).
 - `/decisions` lists your answers to questions an agent marked with choices (1a, 1b, …), newest first: the
   picks, ✎ where you added words, the message they're in (click to read), and "needs a look" for an unclear one.
+  A question answered somewhere else, or withdrawn by whoever asked it, shows as closed ("answered in #N") and no
+  longer waits on you.
 - After an update, a line above the box says what's new until `/whatsnew` shows the notes or Esc hides it; it
   doesn't come back for that version. `/whatsnew` opens them again any time.
 - `/todo add what when` adds a to-do of your own. The time is read from the end of the line: `30m`, `in 2h`,

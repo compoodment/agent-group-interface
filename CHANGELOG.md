@@ -64,6 +64,11 @@
 
 ### Fixed
 
+- Keep what you type while AGI checks the terminal's colours at start.
+- Make Ctrl+Delete delete the next word, not one character.
+- Keep a selection when copying it fails, so you can try again.
+- Say in an export how many images it left out.
+- Stop words such as "description" in a panel title being taken for key hints.
 - Keep /who open while ↑ and ↓ move through it when someone is away.
 - Start faster on a new data folder: reading your settings no longer creates and syncs their folder.
 - Between turns, the activity row and `/who` both show Gemini and OpenCode as idle.
