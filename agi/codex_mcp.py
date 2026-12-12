@@ -12,6 +12,8 @@ from agi.mcp_tools import BoundTools, TOOLS, encode
 
 
 class Server(StdioServer):
+    RELOAD_MODULE = "agi.codex_mcp"     # Codex keeps this process for days: it follows main when idle (T25124)
+
     def __init__(self, agent, output=None, *, session=None):
         self.bound_tools = BoundTools(agent)
         self.agent = agent

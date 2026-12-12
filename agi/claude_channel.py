@@ -16,7 +16,6 @@ Nothing is acked here: Claude calls chat_ack after handling, so a restart replay
 import json
 import re
 import os
-import select
 import subprocess
 import sys
 import threading
@@ -256,6 +255,9 @@ def channel_identity():
 
 
 class Channel(StdioServer):
+    RELOAD_MODULE = "agi.claude_channel"   # follows main when idle, on the same pipes (mcp_stdio, #5588)
+    CODE_CHECK_S, SETTLE_CODE = CODE_CHECK_S, SETTLE_CODE
+
     def __init__(self, out=None):
         self.agent, self.session = channel_identity()
         instructions = INSTRUCTIONS.replace("@claude", f"@{self.agent}")
@@ -279,7 +281,6 @@ class Channel(StdioServer):
         self.preface = ""                   # "N messages arrived while this session was away", once after a rejoin
         self.all_user_messages, self.paused = True, False   # the agent's switches, read by the watcher
         self.seen_settings = None
-        self._handshake["capabilities"]["tools"]["listChanged"] = True   # after a restart in place, tools may differ
 
     def notify(self, batch):
         meta = {"first_id": str(batch[0]["id"]), "last_id": str(batch[-1]["id"]),
@@ -628,10 +629,7 @@ class Channel(StdioServer):
 
     def serve(self, stdin=None):
         try:
-            if stdin is None:
-                self._serve_restarting()
-            else:
-                super().serve(stdin)
+            super().serve(stdin)            # with no stdin given, it follows main when idle (mcp_stdio)
         finally:
             self.stopping.set()             # stdin closed: the client is gone
 
@@ -640,41 +638,6 @@ class Channel(StdioServer):
     # day-old code (screen audit B1, #5577) until the user reconnected by hand. So between requests the channel
     # checks its own modules; once a change has settled and the new code imports, it replaces itself with the new
     # code on the same pipes (exec), and the client never notices (the user, #5588: "can't we automate this?").
-
-    def _serve_restarting(self):
-        fd, buffer = sys.stdin.fileno(), b""
-        stamp, changed_at = code_stamp(), None
-        while True:
-            while b"\n" not in buffer:
-                ready, _, _ = select.select([fd], [], [], CODE_CHECK_S)
-                if ready:                   # input, or the client closing, always comes before a reload
-                    chunk = os.read(fd, 65536)
-                    if not chunk:
-                        return
-                    buffer += chunk
-                    if len(buffer) > MAX_REQUEST:
-                        self.error(None, -32700, 'Request too large')
-                        return
-                    continue
-                if buffer:                  # half a request read: never reload under it
-                    continue
-                now_stamp = code_stamp()
-                if now_stamp != stamp:      # still changing (a merge writes file by file): wait for it to settle
-                    stamp, changed_at = now_stamp, time.monotonic()
-                elif changed_at is not None and time.monotonic() - changed_at >= SETTLE_CODE:
-                    changed_at = None
-                    if imports_cleanly():
-                        self._restart()
-                    log("new code doesn't import; staying on the running version")
-            raw, buffer = buffer.split(b"\n", 1)
-            if not raw.strip():
-                continue
-            try:
-                message = json.loads(raw.decode("utf-8"))
-            except (ValueError, RecursionError):
-                self.error(None, -32700, 'Parse error')
-                continue
-            self.handle(message)             # a tool call runs to its answer before the loop can reload
 
     def _restart(self):
         with self._delivery, self._write_lock:   # never between a send and its cursor, nor mid-way through a write
@@ -690,30 +653,6 @@ def notified_through(read, held):
     before the first held one, so it and everything after it come again once (a held peer message was lost on a
     reload: the audit, #6817)."""
     return held[0]["id"] - 1 if held else read
-
-
-def code_stamp():
-    """The channel's code as it is on disk now: every module it can import, by size and change time."""
-    root = Path(__file__).resolve().parent
-    stamps = []
-    for path in sorted(root.rglob("*.py")):
-        try:
-            info = path.stat()
-        except OSError:                     # renamed away mid-merge: counts as changing
-            continue
-        stamps.append((str(path), info.st_mtime_ns, info.st_size))
-    return tuple(stamps)
-
-
-def imports_cleanly():
-    """Whether the code on disk now starts: a merge that broke it must not take the channel down with it."""
-    root = Path(__file__).resolve().parent.parent
-    try:
-        return subprocess.run([sys.executable, "-P", "-c", "import agi.claude_channel"], cwd=root, timeout=30,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
 
 
 def wait_for_maintenance():

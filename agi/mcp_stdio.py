@@ -1,8 +1,13 @@
 """Shared newline-delimited MCP transport for AGI's native clients."""
 
 import json
+import os
+import select
+import subprocess
 import sys
 import threading
+import time
+from pathlib import Path
 
 SUPPORTED = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 MAX_REQUEST = 8 * 1024 * 1024
@@ -14,17 +19,52 @@ def tool(name, description, properties=None, required=()):
     return dict(name=name, description=description, inputSchema=schema)
 
 
+def code_stamp():
+    """AGI's code as it is on disk now: every module, by size and change time."""
+    root = Path(__file__).resolve().parent
+    stamps = []
+    for path in sorted(root.rglob("*.py")):
+        try:
+            info = path.stat()
+        except OSError:                     # renamed away mid-merge: counts as changing
+            continue
+        stamps.append((str(path), info.st_mtime_ns, info.st_size))
+    return tuple(stamps)
+
+
+def imports_cleanly(module):
+    """Whether the code on disk now starts: a merge that broke it must not take a running server down with it."""
+    root = Path(__file__).resolve().parent.parent
+    try:
+        return subprocess.run([sys.executable, "-P", "-c", f"import {module}"], cwd=root, timeout=30,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 class StdioServer:
+    # Staying current (T25124; the channel's way since #5588): a client keeps this process for days, so between
+    # requests a server that names its module checks AGI's code, and once a change has settled and imports, it
+    # replaces itself with the new code on the same pipes. Input is read into its own buffer, every complete line
+    # is answered first and a reload only happens with nothing buffered, so no request is lost or answered twice.
+    RELOAD_MODULE = None                # the module to re-run, e.g. "agi.codex_mcp"; None never reloads
+    CODE_CHECK_S = float(os.environ.get("AGI_MCP_CODE_CHECK_S", 5))
+    SETTLE_CODE = float(os.environ.get("AGI_MCP_SETTLE_CODE_S", 5))
+
     def __init__(self, output, tools, *, name, version, instructions, experimental=None,
                  fallback=SUPPORTED[0], require_version=True):
         self.output = sys.stdout if output is None else output
         self._write_lock = threading.Lock()
-        self.initialized = False
+        # a server that reloaded itself was initialized by the client already; it won't be asked again
+        self._resumed = os.environ.pop("AGI_MCP_RESUMED", None) == "1"
+        self.initialized = self._resumed
         self.tools = tools
         self._tool_names = {description['name'] for description in tools}
         self._fallback = fallback
         self._require_version = require_version
-        capabilities = {'tools': {}}
+        # a server that reloads itself may come back with different tools, and says so (Codex, #25132)
+        capabilities = {'tools': {'listChanged': True} if self.RELOAD_MODULE is not None else {}}
         if experimental is not None:
             capabilities['experimental'] = experimental
         self._handshake = dict(capabilities=capabilities, serverInfo=dict(name=name, version=version),
@@ -87,6 +127,8 @@ class StdioServer:
         self.send(dict(jsonrpc='2.0', id=ident, result=value))
 
     def serve(self, source=None):
+        if source is None and self.RELOAD_MODULE is not None:
+            return self._serve_reloading()
         source = sys.stdin.buffer if source is None else source
         while raw := source.readline(MAX_REQUEST + 1):
             if len(raw) > MAX_REQUEST:
@@ -100,3 +142,51 @@ class StdioServer:
                 self.error(None, -32700, 'Parse error')
                 continue
             self.handle(message)
+
+    def _serve_reloading(self):
+        fd, buffer = sys.stdin.fileno(), b""
+        stamp, changed_at = code_stamp(), None
+        if self._resumed:                   # the new code's tools may differ: the client reads them again
+            self.send(dict(jsonrpc="2.0", method="notifications/tools/list_changed"))
+        while True:
+            while b"\n" not in buffer:
+                ready, _, _ = select.select([fd], [], [], self.CODE_CHECK_S)
+                if ready:                   # input, or the client closing, always comes before a reload
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        return
+                    buffer += chunk
+                    # the limit is per request: the unfinished line on its own (Codex, #25132)
+                    if len(buffer) - buffer.rfind(b"\n") - 1 > MAX_REQUEST:
+                        self.error(None, -32700, 'Request too large')
+                        return
+                    continue
+                if buffer:                  # half a request read: never reload under it
+                    continue
+                now_stamp = code_stamp()
+                if now_stamp != stamp:      # still changing (a merge writes file by file): wait for it to settle
+                    stamp, changed_at = now_stamp, time.monotonic()
+                elif changed_at is not None and time.monotonic() - changed_at >= self.SETTLE_CODE:
+                    changed_at = None
+                    if imports_cleanly(self.RELOAD_MODULE):
+                        self._restart()
+            raw, buffer = buffer.split(b"\n", 1)
+            if len(raw) + 1 > MAX_REQUEST:   # each request with its newline, as readline's cap counted it
+                self.error(None, -32700, 'Request too large')
+                return
+            if not raw.strip():
+                continue
+            try:
+                message = json.loads(raw.decode("utf-8"))
+            except (ValueError, RecursionError):
+                self.error(None, -32700, 'Parse error')
+                continue
+            self.handle(message)             # a call runs to its answer before the loop can reload
+
+    def _restart_env(self):
+        return dict(os.environ, AGI_MCP_RESUMED="1" if self.initialized else "0")
+
+    def _restart(self):
+        with self._write_lock:              # never part-way through a write
+            sys.stdout.flush()
+            os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], self._restart_env())
