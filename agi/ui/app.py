@@ -23,6 +23,20 @@ WATCH_TIMEOUT = 300         # seconds per wait_for_change call; only bounds thre
 MODIFIED_KEYS = os.environ.get("AGI_KEYS") != "legacy"   # ask terminals to report Shift+Enter and friends
 
 
+def open_questions(records):
+    """Marked questions that still wait on the user (T23638): asked since this room began tracking them, not closed,
+    with a number not yet answered or a reply that needs a look; oldest first. The selections stay as given."""
+    waiting = []
+    for record in records:
+        if not record.get("tracked") or record.get("closure") is not None:
+            continue
+        asked = sorted({code[:-1] for code in record["choices"]}, key=int)
+        missing = [number for number in asked if number not in record["selections"]]
+        if missing or record["review_answer_id"]:
+            waiting.append(dict(record, missing=missing))
+    return sorted(waiting, key=lambda record: record["question_id"])
+
+
 # -- background watcher -----------------------------------------------------
 
 def with_membership(presence):
@@ -119,6 +133,7 @@ class StatusThread(threading.Thread):
         self.todo_collector = None
         self.board = None                   # store.window_status's board, handed back so an unchanged log is reused
         self.look = None                    # the colours the screen is drawn in as saved now (participants.current_look)
+        self.questions = None               # marked questions still waiting on the user (T23638)
 
     def read_status(self):
         """One pass: (guard, claims, presence, latest id, tasks, to-dos, acks, wakes)."""
@@ -126,9 +141,12 @@ class StatusThread(threading.Thread):
         # from the store's board, rebuilt only when its record snapshot changes, removals under the same id included
         # (Codex, #22264, #22268). Reading them on every pass was most of an idle window's CPU at 22k messages
         # (the user, #22255); the same objects come back, so the screen compares them by identity.
+        board = self.board
         guard, claims, latest, self.board = store.window_status(self.board)
+        if self.board is not board or self.questions is None:     # only when the log moved, as the board
+            self.questions = open_questions(store.list_decisions())
         return (guard, claims, with_membership(store.get_presence()), latest, self.board.tasks, self.board.todos,
-                read_acks(), read_wakes())
+                read_acks(), read_wakes(), self.questions)
 
     def run(self):
         # The first pass parses the whole log in pure Python and competes with typing for the GIL
@@ -377,7 +395,7 @@ def goodbye_line(screen, colour=None):
     waits on you and where you were, plain when the terminal shows no colour."""
     if colour is None:
         colour = sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
-    needs = sum(1 for todo in screen.todo_list or () if todo.get("next_actor") == store.USER)
+    needs = screen.needs_you()
     waiting = f"{needs} {'needs' if needs == 1 else 'need'} you"
     last = next((m["id"] for m in reversed(list(screen.messages)) if m["kind"] == "msg"), None)
     if not colour:

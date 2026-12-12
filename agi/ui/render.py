@@ -1792,17 +1792,32 @@ class Renderer:
                           "message" if found.group(1) == "#" else "todo", int(found.group(2))))
         return spots
 
+    def open_questions(self):
+        """Marked questions waiting on the user that no to-do carries: a to-do asked by one (`asked_id`) stands for
+        it, and stops it counting once that to-do moves back to an agent or closes (Codex, #23720)."""
+        carried = {todo.get("asked_id") for todo in getattr(self, "todo_all", None) or () if todo.get("asked_id")}
+        return [question for question in getattr(self, "questions", None) or ()
+                if question["question_id"] not in carried]
+
+    def needs_you(self):
+        """What waits on the user: to-dos whose next step is theirs and open questions, one count for the rail,
+        /todo and the line left on quit (Codex, #23687)."""
+        return (sum(1 for todo in self.todo_list or () if todo.get("next_actor") == store.USER)
+                + len(self.open_questions()))
+
     def rail_todo(self):
         """Under the tasks, two short lines (#4099, #4100): how many to-dos the user can act on now, in their colour,
         only when there are some; and how many wait on the agents, with the command that lists them all."""
-        if not self.todo_list:
+        if not self.todo_list and not self.open_questions():
             return []
         dim = self.attr["dim"]
-        yours = sum(1 for todo in self.todo_list if todo.get("next_actor") == store.USER)
+        todos = self.todo_list or []
+        mine = sum(1 for todo in todos if todo.get("next_actor") == store.USER)
+        yours = self.needs_you()
         rows = [("", 0, None), ("to-do", dim, None)]   # its own heading, not under tasks (the user, #11039)
-        waiting = sum(1 for todo in self.todo_list if todo.get("next_actor") != store.USER
+        waiting = sum(1 for todo in todos if todo.get("next_actor") != store.USER
                       and (todo.get("wait_for") or not todo.get("next_actor")))
-        ours = len(self.todo_list) - yours - waiting   # the list's own groups (T6712, #10785)
+        ours = len(todos) - mine - waiting   # the list's own groups (T6712, #10785)
         if yours:
             rows.append((f"needs you {yours}", self.attr.get(store.USER, 0), ("todo",)))   # a click opens /todo
         if ours or waiting:

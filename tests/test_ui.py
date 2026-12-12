@@ -1666,6 +1666,71 @@ class JoinLeaveTests(unittest.TestCase):
                 self.assertEqual(screen.participant_state("gemini"), word)
 
 
+class QuestionCountTests(unittest.TestCase):
+    """T23638: marked questions that wait on the user count once, beside the user's to-dos, in /todo, the rail and
+    the line left on quit, from the store's decision records (Codex, #23720, #23727)."""
+
+    def record(self, number, choices=("1a", "1b"), selections=None, review=None, tracked=True, closure=None):
+        return {"question_id": number, "project": "AGI", "choices": list(choices), "selections": selections or {},
+                "review_answer_id": review, "tracked": tracked, "asker": "claude", "revision": number + 1,
+                "closure": closure}
+
+    def screen(self, questions, todos=()):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from agi import ui
+        from agi.ui import app
+        screen = ui.Screen.__new__(ui.Screen)
+        screen.questions = app.open_questions(questions)
+        screen.todo_all = list(todos)
+        screen.todo_list = [todo for todo in todos if todo.get("result") is None]
+        screen.attr = {"user": 7, "dim": 0}
+        return screen
+
+    def test_only_tracked_open_unclosed_questions_count(self):
+        records = [
+            self.record(10),                                                         # nothing answered: counts
+            self.record(11, ("1a", "1b", "2a", "2b"), {"1": {"letter": "a"}}),      # 2 still open: counts
+            self.record(12, selections={"1": {"letter": "b"}}),                     # answered: no
+            self.record(13, selections={"1": {"letter": "a"}}, review=14),          # an unclear reply: counts
+            self.record(15, tracked=False),                                         # before tracking: no
+            self.record(16, closure={"actor": "user", "reason": "withdrawn", "reference_id": None, "id": 17}),
+        ]
+        screen = self.screen(records)
+        self.assertEqual([q["question_id"] for q in screen.open_questions()], [10, 11, 13])
+        self.assertEqual([q["missing"] for q in screen.open_questions()], [["1"], ["2"], []])
+        self.assertEqual(screen.needs_you(), 3)
+
+    def test_a_to_do_asked_by_a_question_stands_for_it(self):
+        # counted once, as the to-do; back with an agent or closed, it leaves the user's count (Codex, #23720)
+        todo = {"id": 50, "title": "Pick a quit screen", "next_actor": "user", "owner": "claude", "asked_id": 10,
+                "result": None, "created_at": "2026-12-12T08:00:00+01:00"}
+        self.assertEqual(self.screen([self.record(10)], [todo]).needs_you(), 1)
+        self.assertEqual(self.screen([self.record(10)], [dict(todo, next_actor="claude")]).needs_you(), 0)
+        self.assertEqual(self.screen([self.record(10)], [dict(todo, result="done")]).needs_you(), 0)
+
+    def test_the_rail_and_todo_show_questions_and_ctrl_d_closes_one(self):
+        from unittest import mock
+        from agi import store
+        screen = self.screen([self.record(10)])
+        screen.attr = collections.defaultdict(int, {"user": 7, "dim": 0})
+        self.assertIn("needs you 1", [row[0] for row in screen.rail_todo()])
+        screen.todo_filter, screen.todo_lines, screen.todo_open, screen.todo_focus = None, {}, None, None
+        entries = screen.todo_entries()
+        self.assertEqual(entries[0][0], "Needs you · 1")
+        self.assertTrue(entries[1][0].startswith("  #10 AGI · 1 to answer\tasked by claude"), entries)
+        screen.todo_focus, screen.background_reads = -10, False
+        with mock.patch.object(store, "close_decision", create=True) as close:
+            self.assertTrue(screen.todo_key("\x04"))
+        close.assert_called_once_with(store.USER, 10, revision=11, reason="withdrawn")
+        self.assertEqual(screen.needs_you(), 0)
+        screen.questions = screen.questions or []
+        with mock.patch.object(screen, "go_to") as go, mock.patch.object(screen, "leave_todo"):
+            screen.questions = self.screen([self.record(10)]).questions
+            screen.todo_focus = -10
+            self.assertTrue(screen.todo_key("\r"))
+        go.assert_called_once_with(10)
+
 class CatchUpAndFindTests(unittest.TestCase):
     """/catchup and /find's list (#6052, #6054): records only, links to open, and nothing marked read."""
 
@@ -4710,17 +4775,17 @@ class ChatScreenTests(ScreenCase):
         from types import SimpleNamespace
         sys.path.insert(0, str(ROOT))
         from agi.ui import app
-        screen = SimpleNamespace(todo_list=[{"next_actor": "user"}, {"next_actor": "user"}, {"next_actor": "codex"}],
+        screen = SimpleNamespace(needs_you=lambda: 2,                  # the shared count (QuestionCountTests)
                                  messages=[{"id": 41, "kind": "msg"}, {"id": 42, "kind": "msg"},
                                            {"id": 43, "kind": "claim"}])
         self.assertEqual(app.goodbye_line(screen, colour=False), "●●● AGI closed · 2 need you · last #42 · agi to reopen")
         coloured = app.goodbye_line(screen, colour=True)
         self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", coloured), "●●● AGI closed · 2 need you · last #42 · agi to reopen")
         self.assertTrue(coloured.endswith("\x1b[0m"))                   # the terminal's own colours come back
-        one = SimpleNamespace(todo_list=[{"next_actor": "user"}], messages=[])
+        one = SimpleNamespace(needs_you=lambda: 1, messages=[])
         self.assertEqual(app.goodbye_line(one, colour=False), "●●● AGI closed · 1 needs you · agi to reopen")
         self.assertIn("1 needs you", re.sub(r"\x1b\[[0-9;]*m", "", app.goodbye_line(one, colour=True)))
-        empty = SimpleNamespace(todo_list=None, messages=[])
+        empty = SimpleNamespace(needs_you=lambda: 0, messages=[])
         self.assertEqual(app.goodbye_line(empty, colour=False), "●●● AGI closed · agi to reopen")
 
 

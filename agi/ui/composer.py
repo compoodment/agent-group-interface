@@ -2561,10 +2561,11 @@ class Composer:
         keeps; its next step follows and the whole of it is one Enter away (Codex, #4125)."""
         if self.todo_list is None:
             return [("Checking to-dos…", "dim", None)]
-        if not self.todo_list:
+        questions = [self.question_item(question) for question in self.open_questions()]
+        if not self.todo_list and not questions:
             return [("Nothing promised for later: agents record it with agi todo before saying later", "dim", None)]
         wanted = (getattr(self, "todo_filter", None) or "").casefold()
-        shown = [todo for todo in self.todo_list
+        shown = [todo for todo in self.todo_list + questions
                  if wanted in f"{todo.get('name') or ''} {todo['title']}".casefold()]
 
         def group(todo):
@@ -2579,16 +2580,31 @@ class Composer:
             if not todos:
                 continue
             entries.append((f"{label} · {len(todos)}", colour if colour in self.attr else "dim", None))
-            for todo in sorted(todos, key=lambda todo: (not todo.get("is_next"), todo.get("due_at") or 1e12,
-                                                        timestamp(todo["created_at"]))):
+            # marked questions after the to-dos of their group, oldest first (T23638)
+            for todo in sorted(todos, key=lambda todo: ("question" in todo, not todo.get("is_next"),
+                                                        todo.get("due_at") or 1e12,
+                                                        todo["question"]["question_id"] if "question" in todo
+                                                        else timestamp(todo["created_at"]))):
                 entries.append((self.todo_row(todo, number),
                                 todo["owner"] if todo.get("is_next") and todo["owner"] in self.attr else "dim", todo))
         if wanted and not shown:
             entries.append((f"Nothing named or titled “{self.todo_filter}”", "dim", None))
         return entries
 
+    def question_item(self, question):
+        """A marked question waiting on the user as a /todo row (T23638): its own negative id, so it moves with the
+        to-dos and never collides with one; Enter goes to the question, Ctrl+D closes it as no longer needed."""
+        missing = question.get("missing") or []
+        what = (f"{len(missing)} to answer" if missing else "") or f"needs a look: #{question['review_answer_id']}"
+        return {"id": -question["question_id"], "question": question, "next_actor": store.USER,
+                "owner": question.get("asker") or "", "name": None, "result": None,
+                "title": f"#{question['question_id']} {question.get('project') or ''} · {what}".replace("  ", " "),
+                "created_at": question.get("ts") or "", "due_at": None}
+
     def todo_row(self, todo, group):
         """Draw a compact to-do row. The focused detail shows its ID and metadata."""
+        if "question" in todo:              # a marked question: what's open, who asked
+            return f"  {todo['title']}\tasked by {todo['owner'] or '?'}"
         name = " ".join(clean(todo.get("name") or todo["title"]).split())
         if group == 2:
             who = ("on " + todo_state.wait_label(todo["wait_for"])) if todo.get("wait_for") else "no next step"
@@ -2805,6 +2821,15 @@ class Composer:
         items = [todo for _, _, todo in self.todo_entries() if todo]
         ids = [todo["id"] for todo in items]
         everything = {todo["id"]: todo for todo in self.todo_all or items}
+        everything.update((todo["id"], todo) for todo in items if "question" in todo)
+        chosen = everything.get(self.todo_focus) if self.todo_open is None else None
+        if chosen is not None and "question" in chosen and key in ("\r", curses.KEY_ENTER, "\x04"):
+            if key == "\x04":              # Ctrl+D: no longer needed; the asker's or your own close (Codex, #23727)
+                self.close_question(chosen["question"])
+            else:
+                self.leave_todo()
+                self.go_to(chosen["question"]["question_id"])
+            return True
         if self.todo_open not in everything:   # removed meanwhile (Codex, #4147): back to the list
             self.todo_open, self.todo_scroll = None, 0
         waiting = getattr(self, "todo_filter", None) is not None or getattr(self, "todo_list", None) is None   # no match,
@@ -2866,6 +2891,21 @@ class Composer:
             return True
         self.leave_todo()                   # typing goes back to the box
         return False
+
+    def close_question(self, question):
+        """Close a marked question as no longer needed, off the input thread; a stale view reloads (T23638)."""
+        try:
+            self.off_thread(store.close_decision, store.USER, question["question_id"],
+                            revision=question["revision"], reason="withdrawn")
+        except ValueError as error:
+            self.todo_said = (f"Not closed: {error} · the list will reload", "error")
+            self.request_status()
+            return
+        except OSError as error:
+            self.todo_said = (f"Not closed: {error}", "error")
+            return
+        self.questions = [q for q in self.questions or () if q["question_id"] != question["question_id"]]
+        self.todo_said = (f"#{question['question_id']} closed: it no longer counts", "dim")
 
     def request_check(self, argument):
         """/todo #N 30m [note], /todo #N gate PROJECT SHA [note], /todo #N off: a to-do that follows request N to

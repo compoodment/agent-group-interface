@@ -126,6 +126,7 @@ class Screen(Renderer, Composer):
         self.todo_filter = None     # /todo's find field (Ctrl+F), None when closed (T6712)
         self.todo_history = {}      # an opened to-do's history from the store, read once it opens (T6712)
         self.todo_all = None        # every to-do, done ones too, so a clicked T number opens whatever it is
+        self.questions = None       # marked questions still waiting on the user, from the status pass (T23638)
         self.board = None           # the notes /tasks or /todo put up: refreshed with each status pass while shown
         self.board_kind = "tasks"
         self.gate_board = None      # /gates notes, refreshed only while visible
@@ -996,8 +997,10 @@ class Screen(Renderer, Composer):
         if isinstance(result, Exception):
             self.note(f"Store error: {result}", "error")
             return True
-        guard, claims, presence, latest, tasks, todos, acks, wakes = result
-        before = (self.guard, self.claims, self.presence, self.task_list, self.todo_all, self.acks, self.wakes)
+        guard, claims, presence, latest, tasks, todos, acks, wakes, questions = result
+        before = (self.guard, self.claims, self.presence, self.task_list, self.todo_all, self.acks, self.wakes,
+                  self.questions)
+        self.questions = questions
         self.set_guard(guard)
         self.claims, self.presence, self.task_list, self.todo_all = claims, presence, tasks, todos
         self.todo_list = None if todos is None else [todo for todo in todos if todo["result"] is None]
@@ -1005,7 +1008,7 @@ class Screen(Renderer, Composer):
             items = [todo["id"] for _, _, todo in self.todo_entries() if todo]     # came: its first row (#10931)
             self.todo_focus = items[0] if items else 0
         self.acks, self.wakes = acks, wakes
-        changed = (guard, claims, presence, tasks, todos, acks, wakes) != before
+        changed = (guard, claims, presence, tasks, todos, acks, wakes, questions) != before
         if (acks, wakes) != before[5:]:     # read marks move
             self.update_marks()
         if changed and self.board and self.notes == self.board:   # still showing a board (by value: the notes
@@ -1084,6 +1087,13 @@ class Screen(Renderer, Composer):
                 line += " · in " + " ".join(f"#{answer}" for answer in where)
             if record["review_answer_id"]:
                 line += f" · needs a look: #{record['review_answer_id']}"
+            closure = record.get("closure")
+            if closure:                     # closed without a pick: who closed it and why, never shown as an answer
+                reference = closure.get("reference_id")
+                line += " · closed: " + (f"answered in #{reference}" if closure.get("reason") == "answered_elsewhere"
+                                         and reference else "no longer needed")
+            elif record.get("tracked") is False:   # asked before this room counted questions (T23638)
+                line += " · from before tracking"
             elif open_ and chosen:
                 line += " · open: " + " ".join(open_)
             rows.append((line, "dim"))
