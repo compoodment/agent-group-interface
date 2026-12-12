@@ -1501,8 +1501,8 @@ class Composer:
             self.note(f"#{number} isn't a message you or an agent posted", "error")
             return False
         if message.get("removed"):
-            self.note(f"#{number} is already removed", "error")
-            return False
+            self.check_removed_copies(int(number))
+            return True
         words = " ".join(clean(message["text"]).split())
         pictures = len(message.get("attachments") or ())
         what = f"{message['sender']}: {words[:60]}{'…' if len(words) > 60 else ''}" + \
@@ -1522,10 +1522,14 @@ class Composer:
             else:
                 self.note(f"#{number} not removed: {error}", "error")
             return
+        self.request_status()
+        self.check_removed_copies(number)
+
+    def check_removed_copies(self, number):
         self.show_read("removal", "Message removed", [
             (f"Removed #{number} from this chat. Checking older backups…", "dim"),
+            (f"Use /remove {number} again to recheck copies.", "dim"),
             ("Copies may remain in participant logs or with a provider.", "dim")])
-        self.request_status()
         pending = self.panel_state
 
         def finished(notes):
@@ -1558,6 +1562,7 @@ class Composer:
             (f"Removed #{number} and any pictures used only there from this chat. "
              "The next backup will exclude them.", "dim"),
             *((text, style) for text, style, _ in notes),
+            *([] if notes else [("No copies found in AGI’s default backups.", "dim")]),
             ("Copies may remain in participant logs or with a provider. AGI cannot remove those copies.", "dim")])
 
     SECRET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")

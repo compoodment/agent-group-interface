@@ -1525,8 +1525,15 @@ class JoinLeaveTests(unittest.TestCase):
             self.assertTrue(rows[1].startswith("Removed #900"))
             self.assertIn("participant logs", rows[-1])
             self.assertIn("Still in older backups: agi-backup-2026-11-25.zip · left as they are", rows)
+            message.update(removed=True, text="(removed)")
+            with mock.patch.object(screen, "in_background", lambda work, then: then(work())):
+                self.run_command(screen, "/remove #900")
+                self.assertEqual(removed, [900])
+                self.assertFalse(screen.confirming)
+                self.assertEqual([note[0] for note in screen.notes], rows)
             self.run_command(screen, "/remove #901")
             self.assertIn("#901 isn't a message", screen.notes[0][0])
+        message.pop("removed")
         def incomplete(number):
             raise OSError("Message removal cleanup incomplete; retry recovery.")
         with mock.patch.object(store, "read_messages", lambda after, limit: [message] if after == 899 else []), \
