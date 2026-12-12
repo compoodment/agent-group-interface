@@ -8,10 +8,12 @@ import os
 import sqlite3
 import sys
 import tempfile
+from pathlib import Path
 from threading import Barrier
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import history_view, store
 from agi.journal_index import Store
 
@@ -101,3 +103,7 @@ class IndexFaultTests(unittest.TestCase):
         self.assertEqual(indexed[3][1:], replayed[3][1:])
         self.assertEqual(indexed[3].tasks[0]["helper_todos"], {"claude": todo["id"]})
         self.assertNotIn("reminder_due", indexed[3].tasks[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

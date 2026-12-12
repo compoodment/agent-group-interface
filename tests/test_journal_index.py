@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import history_view, store
 from agi.journal_index import Store
 
@@ -169,3 +170,7 @@ class IndexedJournalTests(unittest.TestCase):
             self.assertEqual(history_view.catch_up(0), catch_up)
             self.assertEqual([m["id"] for m in store.search_messages("TASK:")], [2, 3])
             self.assertEqual([m["id"] for m in store.search_messages("TASK:", kind="claim")], [2])
+
+
+if __name__ == "__main__":
+    unittest.main()

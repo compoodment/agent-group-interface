@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import command_v1, on_demand, store
 from agi.provider_stdio import ProviderError
 
@@ -222,3 +223,7 @@ class CommandV1Tests(unittest.TestCase):
     def test_success_receipt_without_exit_still_times_out(self):
         self.assert_failure("timeout", lambda: self.check_transport(timeout=1), mode="hang_after_frame")
         self.assertEqual(self.request()["verb"], "transport_check")
+
+
+if __name__ == "__main__":
+    unittest.main()

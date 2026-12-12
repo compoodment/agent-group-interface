@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import acp, membership, on_demand, store
 from agi.provider_stdio import ProviderError
 
@@ -182,3 +183,7 @@ class ACPTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.turn(sandbox=True)
         self.assertFalse((self.work / "calls").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
