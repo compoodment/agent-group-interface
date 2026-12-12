@@ -74,8 +74,12 @@ class Server(StdioServer):
         if name == "chat_wait":
             return self.wait(args)
         if _narrower(self.scope, entry["scope"]) == "relay":
-            return self.relay(name, args)
-        return self.bound_tools.call(name, args)
+            result = self.relay(name, args)
+        else:
+            result = self.bound_tools.call(name, args)
+        if name == "chat_ack":              # a delivery test is settled when it answers, not when someone looks
+            ssh_participants.note_ack(self.agent, result.get("acked", 0))
+        return result
 
     def call_tool(self, name, arguments):
         try:

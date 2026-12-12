@@ -254,8 +254,8 @@ def test_status(agent):
         return dict(test, state="cancelled")
     if test.get("state") in ("confirmed", "expired"):
         return test
-    now = time.time()
-    if now < test["expires_at"] and store.get_ack(agent) >= test["through"]:
+    now = time.time()                       # an ack through its connection settles it at once (note_ack); this
+    if now < test["expires_at"] and store.get_ack(agent) >= test["through"]:   # covers an ack by any other path
         settled = dict(test, state="confirmed", confirmed_at=now)
     elif now >= test["expires_at"]:
         settled = dict(test, state="expired")
@@ -271,3 +271,26 @@ def test_status(agent):
         if saved.get("through") == test["through"]:
             store._atomic_json(_test_path(agent), settled)
     return settled
+
+
+def note_ack(agent, acked):
+    """Called by the participant's own connection after a successful chat_ack: a pending test whose marker it now
+    covers is confirmed at this moment, in time or not, so a later read can't lose an answer given in time or
+    take a late one for it (Codex, #24148)."""
+    try:
+        test = json.loads(_test_path(agent).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return
+    if test.get("state") != "sent" or acked < test.get("through", 0):
+        return
+    now = time.time()
+    with _lock():
+        try:
+            saved = json.loads(_test_path(agent).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return
+        if saved.get("state") != "sent" or saved.get("through") != test["through"]:
+            return
+        settled = (dict(saved, state="confirmed", confirmed_at=now) if now < saved["expires_at"]
+                   else dict(saved, state="expired"))
+        store._atomic_json(_test_path(agent), settled)

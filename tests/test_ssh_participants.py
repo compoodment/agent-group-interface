@@ -219,6 +219,21 @@ class SshParticipantTests(unittest.TestCase):
         self.register()                                            # a new key: the old test doesn't count
         self.assertEqual(delivery_probe.status("remote")["state"], "cancelled")
 
+    def test_an_ack_in_time_stays_confirmed_however_late_it_is_looked_at(self):
+        # Codex, #24148: ack at once, look after ten minutes: it was expired; and a later ack moved the cursor on
+        from agi import delivery_probe
+        shown = self.register()
+        ssh_participants.activate("remote", shown["registration"])
+        test = delivery_probe.request("remote")
+        server = self.server("remote", shown["registration"], "relay")
+        server.call("chat_ack", {"id": test["through"]})
+        store.append_message(store.USER, "@remote later")
+        server.call("chat_ack", {"id": store.last_id()})
+        with mock.patch.object(ssh_participants.time, "time", return_value=time.time() + 2000):
+            settled = delivery_probe.status("remote")
+        self.assertEqual(settled["state"], "confirmed")
+        self.assertLess(settled["confirmed_at"], test["expires_at"])
+
     def test_a_removal_during_a_wait_ends_it(self):
         shown = self.register()
         server = self.server("remote", shown["registration"], "relay")
