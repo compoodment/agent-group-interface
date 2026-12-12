@@ -13,7 +13,7 @@ from unittest import mock
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import backup, cli, membership, store, ui_state
+from agi import backup, cli, membership, on_demand, store, ui_state
 
 
 class BackupTests(unittest.TestCase):
@@ -106,7 +106,7 @@ class BackupTests(unittest.TestCase):
             record = json.loads(contents.read("backup.json"))
             self.assertNotIn("ui/sounds.log", record["files"])
             self.assertIn("admin-mentions/cursor.json", record["files"])
-        recovered = self.root / "recovered chat"
+        recovered = self.root / "recoveries" / "today" / "recovered chat"
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(["restore", str(archive), "--into", str(recovered)]), 0)
         self.assertIn(f"AGI_DATA='{recovered}'", output.getvalue())
@@ -122,6 +122,7 @@ class BackupTests(unittest.TestCase):
             self.assertEqual(membership.status("claude")["session"], "selected-session")
             self.assertEqual(membership.workspace("claude", "selected-session"), str(self.data.parent))
             self.assertFalse(membership.status("claude")["reachable"])
+            self.assertFalse(membership.can_deliver("claude", "selected-session"))
             self.assertFalse(json.loads((recovered / "ui/settings.json").read_text())["notifications"])
             draft = ui_state.DraftSession()
             try:
@@ -131,6 +132,46 @@ class BackupTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["restore", str(archive), "--into", str(recovered)]), 1)
 
+    def test_on_demand_binding_restores_detached_with_only_portable_fields(self):
+        store.configure_agent("reviewer", "Reviewer", "violet")
+        store.configure_agent("former", "Former reviewer", "violet")
+        historical = store.append_message("former", "Historical review.")
+        store.set_ack("reviewer", self.first)
+        participant = on_demand.Participant("reviewer")
+        participant._save(dict(
+            adapter="command", conversation="saved-fixture", model="model-fixture", floor=self.first,
+            attempted=historical["id"], enabled=True, status="working", error="runtime only",
+            workspace="/private/workspace", executable="/private/executable", tools=["private"],
+        ))
+        membership.observe("reviewer", "saved-fixture")
+        membership.request_join("reviewer", "saved-fixture")
+        with store._locked(exclusive=True):
+            profiles = store.agent_profiles()
+            del profiles["former"]
+            store._atomic_json(store.DATA_DIR / "participants.json", profiles)
+        original = participant._path(".json").read_bytes()
+
+        archive = backup.create()
+        with zipfile.ZipFile(archive) as contents:
+            manifest = json.loads(contents.read("backup.json"))
+            self.assertEqual(manifest["participant_bindings"], {
+                "reviewer": dict(adapter="command", conversation="saved-fixture", model="model-fixture", floor=self.first),
+            })
+            self.assertFalse(any(name.startswith("conversation/bridge/") for name in contents.namelist()))
+        restored = backup.restore(archive, self.root / "recoveries" / "today" / "restored")
+        self.assertEqual(participant._path(".json").read_bytes(), original)
+        with self.use_conversation(restored):
+            recovered = on_demand.Participant("reviewer")
+            state = recovered.status()
+            self.assertEqual((state["enabled"], state["status"], state["conversation"]), (False, "stopped", "saved-fixture"))
+            self.assertEqual((state["floor"], state["attempted"], store.get_ack("reviewer")),
+                             (self.first, self.first, self.first))
+            self.assertEqual(store.read_messages(historical["id"] - 1)[0], historical)
+            self.assertFalse(membership.can_deliver("reviewer", "saved-fixture"))
+            self.assertEqual(on_demand.login_start(), {})
+            with self.assertRaisesRegex(ValueError, "reconnect this recovered binding"):
+                recovered.resume()
+
     def test_refuses_moving_snapshot_and_keeps_previous_backup(self):
         target = self.root / "existing.zip"
         target.write_bytes(b"earlier copy")
@@ -138,15 +179,18 @@ class BackupTests(unittest.TestCase):
             backup.create(target)
         self.assertEqual(target.read_bytes(), b"earlier copy")
         target = self.root / "new.zip"
-        original = backup._collect
-        def changes(source):
-            files = original(source)
-            if changes.called:
-                files.pop(Path("seq"))
-            changes.called = True
-            return files
-        changes.called = False
-        with mock.patch.object(backup, "_collect", side_effect=changes):
+        draft = ui_state.DraftSession()
+        self.addCleanup(draft.close)
+        draft.save("First draft", 11)
+        original_inode = draft.path.stat().st_ino
+        copy_file = backup.shutil.copyfileobj
+
+        def copy_with_atomic_rewrite(source, destination):
+            if os.fstat(source.fileno()).st_ino == original_inode:
+                draft.save("Edited draft", 12)
+            copy_file(source, destination)
+
+        with mock.patch.object(backup.shutil, "copyfileobj", side_effect=copy_with_atomic_rewrite):
             with self.assertRaisesRegex(ValueError, "changed during backup"):
                 backup.create(target)
         self.assertFalse(target.exists())
@@ -156,10 +200,10 @@ class BackupTests(unittest.TestCase):
         archive = self.root / "incomplete.zip"
         with zipfile.ZipFile(archive, "w") as contents:
             contents.writestr("backup.json", json.dumps({"format": 1, "files": {"seq": 0}}))
-        destination = self.root / "restored"
+        destination = self.root / "missing-parent" / "restored"
         with self.assertRaisesRegex(ValueError, "does not match"):
             backup.restore(archive, destination)
-        self.assertFalse(destination.exists())
+        self.assertFalse(destination.parent.exists())
         self.assertEqual(list(self.root.glob(".agi-restore-*")), [])
 
 

@@ -30,8 +30,12 @@ def _read():
         data = json.loads(_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
+    return _validate(data, store.agent_profiles())
+
+
+def _validate(data, profiles):
     if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
-            or not isinstance(data.get("agents"), dict) or set(data["agents"]) - store.agent_profiles().keys()):
+            or not isinstance(data.get("agents"), dict) or set(data["agents"]) - profiles.keys()):
         raise ValueError("Invalid AGI session membership.")
     for entry in data["agents"].values():
         if (not isinstance(entry, dict) or entry.keys() != EMPTY.keys()
@@ -43,6 +47,12 @@ def _read():
                 _session(entry[key])
         store._request_id(entry["revision"])
     return data["agents"]
+
+
+def detached_snapshot(data, profiles):
+    ""
+    agents = _validate(data, profiles)
+    return dict(version=1, agents={agent: dict(entry, joined=False, pending=None) for agent, entry in agents.items()})
 
 
 def _lease_path(agent, session):

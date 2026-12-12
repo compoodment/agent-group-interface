@@ -132,6 +132,8 @@ class Participant:
         state = self.status()
         if state["conversation"] is None:
             raise ValueError("Configure this participant with an existing conversation first")
+        if "workspace" not in state:
+            raise ValueError("Use agi participant start to reconnect this recovered binding from a local workspace.")
         return self.start(state["workspace"], state["conversation"], adapter=state["adapter"],
                           executable=state["executable"], model=state["model"], timeout=state["timeout"],
                           sandbox=None if state["adapter"] == "command" else state["sandbox"], tools=state["tools"])
