@@ -3,7 +3,7 @@
 import math
 import re
 
-from agi import gate_reminders
+from agi import gate_reminders, projects
 from agi import participant_registry
 
 
@@ -42,7 +42,7 @@ def wait_target(value):
         if kind == "gate":
             gate_reminders.validate_target_format(project, target)
             return kind, project, target
-        if kind == "release" and gate_reminders.project_id(project) == project and RELEASE_TAG.fullmatch(target):
+        if kind == "release" and projects.ID.fullmatch(project) and RELEASE_TAG.fullmatch(target):
             return kind, project, target
     raise ValueError("Prerequisite must name a to-do, a full main commit or a public release tag")
 

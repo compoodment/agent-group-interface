@@ -22,7 +22,7 @@ def project_id(label):
     return found.id
 
 
-def _project_name(project):
+def configured_project(project):
     found = projects.find(project)
     if found is None or found.id != project:
         raise ValueError(f"Project must be {projects.names()}")
@@ -30,7 +30,7 @@ def _project_name(project):
 
 
 def _repository(project):
-    _project_name(project)
+    configured_project(project)
     repo = projects.find(project).repo
     if not repo.is_dir():
         raise ValueError(f"The local {display_name(project)} repository is unavailable")
@@ -38,8 +38,9 @@ def _repository(project):
 
 
 def validate_target_format(project, commit):
-    """Validate the project selector and exact revision shape without running Git."""
-    _project_name(project)
+    """Journal data must be readable even on a machine without these projects."""
+    if not isinstance(project, str) or not projects.ID.fullmatch(project):
+        raise ValueError("Invalid recorded project id")
     if not isinstance(commit, str) or FULL_COMMIT.fullmatch(commit) is None:
         raise ValueError("Commit must be a full 40-character lowercase SHA-1")
     return project, commit

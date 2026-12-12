@@ -1155,6 +1155,28 @@ class TodoTests(StoreFixture):
         store.complete_todo('claude', first['id'], first['revision'], 'Passed.')
         self.assertEqual(store.dispatch_todo_waiters(), [])
 
+    def test_project_history_replays_without_machine_settings_but_new_waits_require_them(self):
+        commit = "d" * 40
+        task = self.user("check this commit")["id"]
+        store.take_task("codex", task)
+        with mock.patch.object(store.gate_reminders, "validate_commit"):
+            store.schedule_gate_reminder("user", task, "AGI", commit)
+            self.add_item(wait_for=f"gate:AGI:{commit}")
+        self.add_item(wait_for="release:ArtLab:v1")
+        records = store.read_messages()
+        with mock.patch.dict(os.environ, AGI_PROJECTS=""), mock.patch.object(store.release_tags, "published") as fetch:
+            for record in records:
+                store._parse_record(json.dumps(record), str(record["id"]))
+            self.assertEqual(store.dispatch_todo_waiters(), [])
+            self.assertEqual(store.dispatch_gate_reminders(), [])
+            fetch.assert_not_called()
+            for wait in ("release:ArtLab:v1", f"gate:AGI:{commit}"):
+                with self.assertRaisesRegex(ValueError, "configured project"):
+                    self.add_item(wait_for=wait)
+            for wait in ("release:../bad:v1", "release:ArtLab:../bad", f"gate:../bad:{commit}", "gate:AGI:abc"):
+                with self.assertRaises(ValueError):
+                    store.todo.wait_target(wait)
+
     def test_todo_gate_revalidates_revision_and_release_requires_a_published_tag(self):
         sha = 'a' * 40
         with mock.patch.object(store.gate_reminders, 'validate_commit', return_value=sha):

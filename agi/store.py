@@ -2325,6 +2325,8 @@ def _write_todo(actor, item_id, revision, changes, request_id):
         kind, project, target = todo.wait_target(wait)
         if kind == "gate":
             gate_reminders.validate_commit(project, target)
+        elif kind == "release":
+            gate_reminders.configured_project(project)
     with _locked(exclusive=True):
         if actor not in todo.participants():
             raise ValueError("To-do actor must be a registered participant or the user")
@@ -3469,6 +3471,7 @@ def dispatch_todo_waiters():
                         heads[project] = gate_reminders.main_head(project)
                     readiness[wait] = gate_reminders.is_ancestor(project, target, heads[project])
                 else:
+                    gate_reminders.configured_project(project)
                     readiness[wait] = release_tags.published(project, target)
             except (OSError, ValueError, KeyError):
                 readiness[wait] = False
