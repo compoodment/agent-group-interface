@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 from agi.ui import clipboard_owner
-from agi.ui.pixbuf import ADDRESS_SPACE, NO_GTK, TIMEOUT_S, ImageSupportMissing, load_gtk
+from agi.ui.pixbuf import ADDRESS_SPACE, NO_GTK, TIMEOUT_S, ImageSupportMissing, cap_address_space, load_gtk
 
 
 def _helper(arguments, data=b"", timeout=TIMEOUT_S):
@@ -96,8 +96,7 @@ def _gtk():
     not use the clipboard; never the accessibility bus, which can hang a windowless process."""
     os.environ["GDK_BACKEND"] = "x11"
     os.environ["NO_AT_BRIDGE"] = "1"
-    import resource
-    resource.setrlimit(resource.RLIMIT_AS, (ADDRESS_SPACE, ADDRESS_SPACE))
+    cap_address_space()
     Gdk, Gtk = load_gtk(("Gdk", "3.0"), ("Gtk", "3.0"))
     if not Gtk.init_check([])[0] or Gdk.Display.get_default() is None:
         raise ValueError("no desktop display to read from")

@@ -100,6 +100,8 @@ def _own(data, report, address_space):
     or the display closes."""
     import resource
     import select
+    inherited = [value for value in resource.getrlimit(resource.RLIMIT_AS) if value != resource.RLIM_INFINITY]
+    address_space = min([address_space, *inherited])   # never above a limit it was started under (#24212, #24219)
     resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
     if not os.environ.get("DISPLAY"):
         raise ValueError("no desktop display to copy to (DISPLAY isn't set)")

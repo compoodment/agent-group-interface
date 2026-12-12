@@ -4046,6 +4046,27 @@ class DurationTests(unittest.TestCase):
                          ["5s", "2m", "2h 03m", "1d 1h", "29d 1h", "400d"])
 
 
+class AddressSpaceTests(unittest.TestCase):
+    def test_a_helper_keeps_a_lower_limit_it_was_started_under(self):
+        # Codex, #24212: raising the hard limit to 1536 MiB failed under an 800 MiB parent and dropped every image
+        import resource
+        import subprocess
+        code = ("import resource, sys; sys.path.insert(0, sys.argv[1]); from agi.ui.pixbuf import cap_address_space;"
+                " print(cap_address_space() >> 20)")
+        for soft, hard, expected in ((800, 800, "800"), (640, 800, "640")):     # the soft limit too (#24219)
+            done = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT)], capture_output=True, text=True,
+                                  preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (soft << 20, hard << 20)),
+                                  timeout=30)
+            self.assertEqual(done.stdout.strip(), expected, done.stderr)
+        owner = ("import resource, sys; sys.path.insert(0, sys.argv[1]); from agi.ui import clipboard_owner as o;"
+                 " import os; os.environ.pop('DISPLAY', None)\ntry: o._own(b'', None, 1536 << 20)\nexcept ValueError: pass"
+                 "\nprint(resource.getrlimit(resource.RLIMIT_AS)[0] >> 20)")
+        done = subprocess.run([sys.executable, "-I", "-c", owner, str(ROOT)], capture_output=True, text=True,
+                              preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (640 << 20, 800 << 20)),
+                              timeout=30)
+        self.assertEqual(done.stdout.strip(), "640", done.stderr)     # the standalone copy follows the same rule
+
+
 class CtrlDeleteTests(unittest.TestCase):
     """Ctrl+Delete removes the next word, never only a character (T22907; OpenCode's reading, #23936)."""
 

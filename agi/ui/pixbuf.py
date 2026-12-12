@@ -56,9 +56,18 @@ def _png(pixbuf):
     return bytes(buffer) if ok else b""
 
 
-def _main(command, *args):
+def cap_address_space(limit=ADDRESS_SPACE):
+    """Lower this process's address space to `limit`, or keep a lower limit it was started under: a process may
+    not raise its hard limit, and trying failed every image under a parent capped at 800 MiB (Codex, #24212)."""
     import resource
-    resource.setrlimit(resource.RLIMIT_AS, (ADDRESS_SPACE, ADDRESS_SPACE))
+    inherited = [value for value in resource.getrlimit(resource.RLIMIT_AS) if value != resource.RLIM_INFINITY]
+    limit = min([limit, *inherited])        # the soft limit too: 640/800 must not become 800/800 (Codex, #24219)
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+    return limit
+
+
+def _main(command, *args):
+    cap_address_space()
     _, GdkPixbuf = load_gtk(("Gdk", "3.0"), ("GdkPixbuf", "2.0"))
     info, width, height = GdkPixbuf.Pixbuf.get_file_info(args[0])     # the header only: no decode yet
     if info is None or width * height > MAX_PIXELS:
