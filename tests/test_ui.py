@@ -3622,6 +3622,21 @@ class ColourProbeTests(unittest.TestCase):
         self.assertEqual(self.probe(b"", b"\x1b]11;rgb:0000/0000/0000\x1b\\"), ("dark", ""))
 
 
+class PanelKeyWordTests(unittest.TestCase):
+    """A title part is a key hint only for whole key words (#22905, T22907)."""
+
+    def test_key_words_match_whole_words_only(self):
+        sys.path.insert(0, str(ROOT))
+        from agi.ui import panel_style
+        for hint in ("Esc closes", "Enter opens", "↑↓ choose", "Ctrl+D done", "click a row", "Tab back"):
+            self.assertTrue(panel_style._keys_part(hint), hint)
+        for words in ("description", "feedback", "Escape room", "Backend notes", "Entered by you"):
+            self.assertFalse(panel_style._keys_part(words), words)
+        title, _, keys, _ = panel_style.shape([("── Feedback description · Esc closes ", "rule")])
+        self.assertIn("Feedback description", title)
+        self.assertEqual(keys, "Esc closes")
+
+
 class CtrlDeleteTests(unittest.TestCase):
     """Ctrl+Delete removes the next word, never only a character (T22907; OpenCode's reading, #23936)."""
 

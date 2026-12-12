@@ -2,6 +2,8 @@
 with the rail on a band beside it, the user's pick of B and C (#10785, research in
 Reports/Development/AGI/2026-11-29-ui-overhaul-research). Also the words and layout panels share: dates as people say
 them, labelled fields, two-column rows and a to-do's history in sentences."""
+import re
+
 from .text import cell_width, fit, text_width
 
 
@@ -45,8 +47,15 @@ def cut_cells(text, start, end):
 KEY_WORDS = ("esc", "enter", "↑", "↓", "←", "→", "ctrl+", "tab", "choose", "closes", "back", "click")
 
 
+_ARROWS = set("↑↓←→")
+_WORD = re.compile(r"[a-z]+\+?|[↑↓←→]")
+
+
 def _keys_part(part):
-    return any(word in part.casefold() for word in KEY_WORDS)
+    """A hint about keys: one of KEY_WORDS as a whole word or an arrow, never inside another word ("description"
+    held "esc", "feedback" held "back", and such a title lost its words to the key row; #22905, T22907)."""
+    words = set(_WORD.findall(part.casefold()))
+    return bool(words & set(KEY_WORDS)) or any(word.startswith("ctrl+") or word in _ARROWS for word in words)
 
 
 NAMES = {"/todo": ("To-do", "to-do"), "/tasks": ("Tasks", "tasks"), "/who": ("Who's here", "who"),
