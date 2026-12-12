@@ -50,7 +50,8 @@ class ThreadView:
         back, self.command_place = self.command_place or self.here(), None
         self.nav += 1
         self.thread_removed = {}             # removals that land while it is read, applied before it shows
-        asked = self.thread_pending = (self.nav, self.here(), back)
+        # the newest message this screen knew when asking: what arrives after it has to be caught up on opening
+        asked = self.thread_pending = (self.nav, self.here(), back, getattr(self, "last_id", 0))
         self.read_store(lambda: thread(int(target)),
                         lambda result: self.thread_read(int(target), asked, result))
         return True
@@ -80,6 +81,14 @@ class ThreadView:
                        for m in messages]       # removed while it was read: never its old words (Codex, #24819)
         self.thread_removed = {}
         newest = max((message["id"] for message in messages), default=0)
+        asked_at = asked[3]
+        kept = min(getattr(self, "by_id", {}) or [asked_at + 1])
+        if kept > asked_at + 1:
+            # more arrived while it was read than this screen keeps (T22885.5; Codex, #24827): the replies that
+            # left the window are only in the chat, so read the thread again rather than open it short
+            self.thread_pending = asked = (*asked[:3], getattr(self, "last_id", 0))
+            self.read_store(lambda: thread(picked), lambda again: self.thread_read(picked, asked, again))
+            return
         for number in sorted(n for n in getattr(self, "by_id", {}) if n > newest):
             self._join_thread(messages, self.by_id[number])   # arrived while it was read (Codex, #24811)
         back = asked[2]

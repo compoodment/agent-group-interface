@@ -66,7 +66,8 @@ class ThreadScreenTests(unittest.TestCase):
 
     def open(self, screen, picked, rows):
         screen.nav += 1
-        asked = screen.thread_pending = (screen.nav, screen.here(), screen.here())   # as show_thread records it
+        asked = screen.thread_pending = (screen.nav, screen.here(), screen.here(),
+                                         getattr(screen, "last_id", 0))       # as show_thread records it
         screen.thread_read(picked, asked, (rows[0]["id"], rows, True))
 
     def test_reading_a_thread_never_moves_the_read_marker_even_through_esc(self):
@@ -238,6 +239,29 @@ class ThreadLiveTests(ThreadScreenTests):
         held[0]((1, [dict(row) for row in rows], True))
         self.assertEqual([m["text"] for m in screen.view], ["hello", "(removed)"])
         self.assertNotIn("erasethis", str(screen.view))
+
+    def test_a_burst_bigger_than_the_screen_keeps_during_a_read_rereads_the_thread(self):
+        # T22885.5 (Codex, #24827): 1,200 messages arrived while /thread 3 was read; the first replies left the
+        # screen's 1,000 before the read landed, so catching up from memory would have opened the thread short
+        from agi.ui.screen import HISTORY
+        screen = self.screen()
+        screen.last_id = 50
+        held = []
+        screen.read_store = lambda work, then: held.append(then)
+        screen.show_thread("3")
+        first = self.rows(1, 3)
+        first[1]["reply_to"] = 1
+        early = {"id": 51, "sender": "codex", "kind": "msg", "text": "↪ #3 early answer", "ts": "x", "reply_to": 3}
+        # the screen keeps the newest HISTORY messages: the early answer and everything before it have left
+        screen.by_id = {number: {"id": number, "sender": "codex", "kind": "msg", "text": "noise", "ts": "x"}
+                        for number in range(52 + 200, 52 + HISTORY + 200)}
+        screen.last_id = 51 + HISTORY + 200
+        held[0]((1, first, True))
+        self.assertIsNone(screen.thread_target(), "not opened short")
+        self.assertEqual(len(held), 2, "the thread is read again")
+        held[1]((1, [*first, early], True))                   # the chat itself has the early answer
+        self.assertEqual([m["id"] for m in screen.view], [1, 3, 51])
+        self.assertEqual(screen.thread_target(), 3)
 
     def test_another_thread_or_history_never_shows_it(self):
         screen = self.screen()
