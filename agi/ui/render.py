@@ -40,9 +40,11 @@ HELP = [("Writing", None),
         ("Shift+↑ ↓", "your sent messages, to send again"),
         ("PgUp PgDn, wheel", "scroll the chat"),
         ("Esc", "back to the latest message"),
+        ("Alt+T", "the thread of the message you answer, or the newest"),
         ("Copy and paste", None),
         ("drag", "select text in the chat"),
         ("Ctrl+C", "copy the selection"),
+        ("Alt+Y", "copy that message, or its one code block"),
         ("Ctrl+V", "paste text or an image"),
         ("drop a file", "attach it"),
         ("Backspace at the start", "drop the last attachment"),
@@ -189,6 +191,18 @@ def _tables(lines):
             continue
         number += 1
     return found
+
+
+def code_blocks(text):
+    """The text of each fenced block, by the same line rule the screen draws and its Copy button uses: a line that
+    starts with ``` opens or closes a block (Codex, #24865: a ``` inside a string isn't a fence)."""
+    blocks, start, lines = [], None, clean(text).split("\n")
+    for number, line in enumerate(lines):
+        if line.lstrip().startswith("```"):
+            if start is not None:
+                blocks.append("\n".join(lines[start + 1:number]))
+            start = number if start is None else None
+    return blocks
 
 
 def _sourced(body, info, lines, code_rows=None):
@@ -743,7 +757,7 @@ class Renderer:
         side = max(2, (width - text_width(label)) // 2)
         return ([("─" * side + label + "─" * (width - side - text_width(label)), attr)], None, False)
 
-    def blocks_backward(self, width):
+    def blocks_backward(self, width, drawing=False):
         """Yield (message, rows) from newest to oldest; rows include the separator above the message."""
         # a header dates messages not from today, so a new local day redraws them as a new width does (Codex, #20362)
         day = datetime.now().astimezone().date()
@@ -755,28 +769,60 @@ class Renderer:
         tail = self._outgoing_message()
         if tail is not None:
             messages = [*messages, tail]
+        runs = self._fold_runs(self.messages, width) if self.view is None else {}   # the tail is never routine
+        # a run a selection or a press touches stays open until it ends, so a copy never loses a line (#24860), but
+        # only a run that wasn't folded when it began: pressing a folded row leaves it folded (#24865)
+        folded_now = {run["key"] for run in runs.values() if run["key"] not in self.unfolded}
+        touched = {spot[0] for spot in (*(self.selection or ()), (getattr(self, "press", None) or (0, 0, None))[2])
+                   if spot}
+        if not touched:
+            self.fold_snapshot = None
+        elif getattr(self, "fold_snapshot", None) is None:
+            # what the screen last showed folded, not what arrived since: a line you pressed while it showed
+            # stays (Codex, #24875)
+            self.fold_snapshot = set(getattr(self, "folds_displayed", folded_now))
+        held = {run["key"] for number, run in runs.items() if number in touched} - (self.fold_snapshot or set())
+        if drawing:
+            self.folds_displayed = folded_now - held   # what this draw shows folded
+        self.folded_away = {number for number, run in runs.items()       # what Alt+T and Alt+Y must skip
+                            if run["key"] in folded_now and run["key"] not in held}
         for index in range(len(messages) - 1, -1, -1):
             message = messages[index]
-            block = self.block(message, width)
-            if not block:
+            run = runs.get(message["id"])
+            folded = run is not None and run["key"] not in self.unfolded and run["key"] not in held
+            if folded and message["id"] != run["newest"]:
+                continue                    # folded into the run's one row: never wrapped (Codex, #24860)
+            block = None if folded else self.block(message, width)
+            if not folded and not block:
                 continue
+            first = index
+            if folded:
+                first = run["first"]        # the row sits where the run starts: its separator is the oldest's
+                link = LinkAttr(self.attr["dim"], ("fold", run["key"]))   # the ▸ too (#24860)
+                block = [([("▸ ", link), (f"{run['count']} task and to-do updates", link)], None, False)]
+            elif run is not None and message["id"] == run["key"] and run["key"] in self.unfolded:
+                # only a run you opened gets its ▾ row: one held open by a selection looks exactly as before, so
+                # no row moves under the selection (Codex, #24860)
+                link = LinkAttr(self.attr["dim"], ("fold", run["key"]))
+                block = [([("▾ ", link), (f"hide these {run['count']} updates", link)], None, False), *block]
             previous = None
-            for back in range(index - 1, -1, -1):
+            for back in range(first - 1, -1, -1):
                 if self.block(messages[back], width):
                     previous = messages[back]
                     break
+            shown = messages[first]                  # the message the separator answers to
             if (self.view is None and previous is not None and self.new_after is not None
-                    and previous["id"] <= self.new_after < message["id"]):
-                day = [self._date_rule(message, width)] if previous["ts"][:10] != message["ts"][:10] else []
+                    and previous["id"] <= self.new_after < shown["id"]):
+                day = [self._date_rule(shown, width)] if previous["ts"][:10] != shown["ts"][:10] else []
                 # a new day that starts where you stopped reading keeps its date (times show only HH:MM)
                 separator = [([], None, False), *day,       # a click on it opens /catchup (#6054)
                              self._rule("new", LinkAttr(self.attr["user"], ("catchup", 0)), width),
                              ([], None, False)]
-            elif previous is None or previous["ts"][:10] != message["ts"][:10]:
-                separator = [([], None, False), self._date_rule(message, width), ([], None, False)]
-            elif self._continues(previous, message):    # the same agent again: a blank line, no repeated name
+            elif previous is None or previous["ts"][:10] != shown["ts"][:10]:
+                separator = [([], None, False), self._date_rule(shown, width), ([], None, False)]
+            elif self._continues(previous, shown) and first == index:    # the same agent again: a blank line, no repeated name
                 separator, block = [([], None, False)], self._without_header(block, width)
-            elif previous["kind"] == "msg" or message["kind"] == "msg":   # protocol rows sit together
+            elif previous["kind"] == "msg" or shown["kind"] == "msg":   # protocol rows sit together
                 separator = [([], None, False)]
             else:
                 separator = []
@@ -806,6 +852,62 @@ class Renderer:
             return False
         return 0 <= gap.total_seconds() <= self.GROUP_SECONDS
 
+    ROUTINE = ("todo_event", "task_helper", "todo_next")   # system lines that only record task and to-do bookkeeping
+
+    def _routine(self, message):
+        """A line that only records bookkeeping: a claim, a release, a to-do or helper event. Anything addressed to
+        you, a decision, an error and every message stay out of folds (#22863)."""
+        kind = message["kind"]              # the kind first: most rows are messages, decided without more work
+        if not (kind in ("claim", "release") or (kind == "system" and any(key in message for key in self.ROUTINE))):
+            return False
+        return not (message.get("outgoing") or message["sender"] == store.USER or self.addressed_to_me(message))
+
+    def _fold_runs(self, messages, width):
+        """Runs of two or more routine lines next to each other, by message id: {id: run}. A run is keyed by its
+        oldest id, so lines arriving after it never change the key, and an opened run stays open (#22863). The
+        new line and a new day end a run."""
+        key = (id(messages), len(messages), messages[0]["id"] if messages else 0,
+               messages[-1]["id"] if messages else 0, self.new_after, len(self.by_id))
+        saved = getattr(self, "fold_runs_cache", None)
+        if saved is not None and saved[0] == key:
+            return saved[1]                 # unchanged since the last draw: no scan (Codex, #24860)
+        runs, current, previous = {}, [], None
+
+        def close():
+            if len(current) >= 2:
+                run = dict(key=current[0][1]["id"], first=current[0][0], newest=current[-1][1]["id"],
+                           count=len(current))
+                for _, message in current:
+                    runs[message["id"]] = run
+        for index, message in enumerate(messages):
+            if message["kind"] in ("claim", "release") and self._folded(message, self.by_id):
+                continue                    # shown under its task, not as a row: no text is wrapped to know it
+                                            # (Codex, #24860: wrapping every message cost 1.1 s on 1,000)
+            breaks = (previous is None or not self._routine(message)
+                      or previous["ts"][:10] != message["ts"][:10]
+                      or (self.new_after is not None and previous["id"] <= self.new_after < message["id"]))
+            if breaks:
+                close()
+                current = []
+            if self._routine(message):
+                current.append((index, message))
+            previous = message
+        close()
+        self.fold_runs_cache = (key, runs)
+        return runs
+
+    def toggle_fold(self, key):
+        self.unfolded ^= {key}
+        self.note("Opened · click ▾ to fold it again" if key in self.unfolded else "Folded")
+
+    def unfold_for(self, message_id):
+        """Open the fold that hides `message_id`, so a jump to it lands on the line itself (#22863)."""
+        if self.view is not None:
+            return
+        run = self._fold_runs(self.messages, self.cache_width or 80).get(message_id)
+        if run is not None:
+            self.unfolded.add(run["key"])
+
     def _without_header(self, block, width):
         """Drop the '● sender' row, moving '#id time' onto the first text row when it fits."""
         header, body = block[0], block[1:]
@@ -821,7 +923,7 @@ class Renderer:
         """Rows ending at the bottom of the transcript, enough for `height` + scroll."""
         need = height + self.scroll
         rows, owners, offsets, exhausted = [], [], [], True
-        for message, block in self.blocks_backward(width):
+        for message, block in self.blocks_backward(width, drawing=True):
             rows[:0] = block
             owners[:0] = [message["id"]] * len(block)
             offsets[:0] = range(len(block))
@@ -943,6 +1045,9 @@ class Renderer:
                 if isinstance(target, tuple) and target[0] == "catchup":   # the new line: what waits for you
                     self.show_catchup()
                     return True
+                if isinstance(target, tuple) and target[0] == "fold":      # ▸ N task and to-do updates
+                    self.toggle_fold(target[1])
+                    return True
                 if isinstance(target, tuple):   # a message number: there, as a quote does; a to-do: opened
                     self.open_todo(target[1]) if target[0] == "todo" else self.go_to(target[1])
                     return True
@@ -1050,6 +1155,7 @@ class Renderer:
         The next draw settles it against the real height: the note this jump adds (Found #N) takes a row,
         which cut the message's header off when measured now (UI bug hunt, 2026-11-18)."""
         rows = self.body_height - (0 if self.hint_shown else 1)   # once scrolled, the hint takes a row
+        self.unfold_for(message_id)
         scroll = self._scroll_to(message_id, rows, needle)
         if scroll is None:
             return False

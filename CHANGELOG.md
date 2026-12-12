@@ -5,6 +5,8 @@
 ### Added
 
 - `agi agent retire` stops an agent for good, hands its work on and keeps its name in the history.
+- Alt+T shows a message's thread and Alt+Y copies it, or its one code block.
+- Task and to-do updates in a row fold into one line you can open.
 - Watch flags an agent that has ready to-dos but hasn't posted or worked for 20 minutes.
 - An open thread shows new replies as they arrive, and your own reply while it's being saved.
 - Read one conversation on its own with `/thread N`; what you send there answers message N, and the rest of the chat stays unread.

@@ -359,7 +359,44 @@ class Composer:
     def alt_keys(self):
         newline = self.newline
         return {"\r": newline, "\n": newline, curses.KEY_ENTER: newline, "b": self.word_left,
-                "f": self.word_right, "\x7f": self.delete_word, curses.KEY_BACKSPACE: self.delete_word}
+                "f": self.word_right, "\x7f": self.delete_word, curses.KEY_BACKSPACE: self.delete_word,
+                "t": self.thread_key, "y": self.copy_key}   # one-key thread and copy (T22885, #22863)
+
+    def focus_message(self):
+        """The message Alt+T and Alt+Y act on: the one you're replying to, else the newest one on screen."""
+        typed = REPLY_DRAFT.match(self.draft) if self.draft.startswith("/reply") else None
+        number = int(typed.group(1)) if typed and typed.group(1) else addressing.reply_id(self.draft)
+        if number is None and getattr(self, "thread_target", None) and self.thread_target() is not None:
+            number = self.thread_target()
+        if number is None:                  # the newest line you can see: never one folded away (Codex, #24865)
+            hidden = getattr(self, "folded_away", set())
+            number = next((owner for owner in reversed(getattr(self, "row_owners", None) or [])
+                           if owner and owner not in hidden), None)
+        if number is None:
+            return None
+        pool = self.view if self.view is not None else ()
+        return self.by_id.get(number) or next((m for m in pool if m["id"] == number), None)
+
+    def thread_key(self):
+        message = self.focus_message()
+        if message is None:
+            self.note("No message to show a thread for")
+            return
+        self.show_thread(str(message["id"]))
+
+    def copy_key(self):
+        """Alt+Y: the message's only code block when it has exactly one (a command to paste), else the whole
+        message; the note says which."""
+        message = self.focus_message()
+        if message is None:
+            self.note("No message to copy")
+            return
+        from agi.ui.render import code_blocks
+        blocks = code_blocks(message["text"])            # the screen's own fence rule (Codex, #24865)
+        text = blocks[0] if len(blocks) == 1 else REPLY.sub("", message["text"], count=1)
+        if self.copy_text(text):
+            what = "its code block" if len(blocks) == 1 else "the message"
+            self.note(f"#{message['id']}: copying {what}")
 
     def more_input(self):
         """Wait briefly for the rest of an escape sequence. True if more keys arrived."""

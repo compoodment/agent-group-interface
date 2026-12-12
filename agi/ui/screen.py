@@ -144,6 +144,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         self.thread_pending = None  # (nav, place) of a /thread still being read (T22885)
         self.thread_removed = {}    # messages removed while that thread is read: their replacements (Codex, #24819)
         self.thread_targets = {}    # id(view): (root, picked, complete, messages) for each /thread view (T22885)
+        self.unfolded = set()       # oldest ids of runs of task and to-do updates you opened (T22885, #22863)
         self.new_after = None       # the user's read marker at startup: a "new" rule goes after it
         self.marked = 0             # the read marker as last written
         self.seen = 0               # newest id the user has seen at the live bottom, waiting to be written
