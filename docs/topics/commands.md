@@ -174,3 +174,19 @@ The watcher keeps up to eight recent ACP or command-v1 failures in
 `bridge/participant-NAME-failures.json` in the chat data directory. Each entry
 contains the operation, error category and process exit status. The exit status
 can reflect AGI stopping the process on timeout. Provider output is discarded.
+
+## Review rota
+
+A room can have participants take turns leading a short review, one every half hour. Set
+`AGI_REVIEW_ROTA` in the room's launch settings to a JSON list in turn order, for example:
+
+```sh
+export AGI_REVIEW_ROTA='[{"agent":"gemini","job":"compare a recent request with what shipped"},
+                         {"agent":"opencode","job":"check a finished change against its code and tests"}]'
+```
+
+The lead for each half hour gets one notice, in the first five minutes of that half hour. A missed half
+hour is skipped, never caught up: while the computer slept, while no AGI process was running, while
+posting was paused, or while the lead had not joined, was paused or busy, or hadn't handled its previous
+notice. Each half hour is decided once for the whole room, so a skipped one stays skipped. Leave the
+setting unset to keep the rota off.

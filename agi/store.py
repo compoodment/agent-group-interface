@@ -121,7 +121,8 @@ def _recorded_agent(agent, record):
     if agent in (change.get("actor"), payload.get("owner"), payload.get("next_actor")):
         return True
     if any(agent in (event.get("owner"), event.get("recipient"), event.get("agent"))
-           for key in ("todo_next", "task_helper", "task_revocation", "idle_nudge", "idle_triage", "todo_answer")
+           for key in ("todo_next", "task_helper", "task_revocation", "idle_nudge", "idle_triage", "todo_answer",
+                       "review_shift")
            if (event := record.get(key)) is not None):
         return True
     checks = _todo_check_entries(record)
@@ -297,6 +298,8 @@ def _copy_message(message):
         copied["idle_nudge"] = dict(message["idle_nudge"])
     if "idle_triage" in copied:
         copied["idle_triage"] = dict(message["idle_triage"])
+    if "review_shift" in copied:
+        copied["review_shift"] = dict(message["review_shift"])
     if "todo_answer_targets" in copied:
         copied["todo_answer_targets"] = [dict(target) for target in message["todo_answer_targets"]]
     if "todo_answer" in copied:
@@ -717,6 +720,14 @@ def _parse_record(line, location):
                     or (explicit and receipt["todo_id"] == receipt[basis])
                     or not message["text"].startswith(f"@{receipt['owner']} T{receipt['todo_id']} is {word}.\n")):
                 raise ValueError("Idle nudge must identify earlier work")
+        if "review_shift" in message:              # the room's review rota (agi/review_rota.py, T23684)
+            receipt = message["review_shift"]
+            if (message["kind"] != "msg" or message["sender"] != "system"
+                    or not isinstance(receipt, dict) or receipt.keys() != {"owner", "window"}
+                    or not participant_registry.valid_id(receipt["owner"])
+                    or type(receipt["window"]) is not int or receipt["window"] < 0
+                    or not message["text"].startswith(f"@{receipt['owner']} Review shift: ")):
+                raise ValueError("Invalid review shift")
         if "idle_triage" in message:
             receipt = message["idle_triage"]
             if (message["kind"] != "msg" or message["sender"] != "system" or "idle_nudge" in message
@@ -1334,7 +1345,8 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
-                  check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, idle_triage=None, until_done=None,
+                  check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, idle_triage=None,
+                  review_shift=None, until_done=None,
                   primary_answer=None, removal_of=None, task_name=None, todo_name=None, todo_pause=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
@@ -1408,6 +1420,8 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
         message["idle_nudge"] = idle_nudge
     if idle_triage is not None:
         message["idle_triage"] = idle_triage
+    if review_shift is not None:
+        message["review_shift"] = review_shift
     if decision_prompt is not None:
         message["decision_prompt"] = decision_prompt
     if removal_of is not None:
@@ -1746,6 +1760,8 @@ def addressed_to(message, recipient, *, lookup=None):
         return message["idle_nudge"]["owner"] == recipient
     if "idle_triage" in message:
         return message["idle_triage"]["owner"] == recipient
+    if "review_shift" in message:
+        return message["review_shift"]["owner"] == recipient
     names = USER_ALIASES if recipient == USER else (recipient, "all")
     if mentioned(message["text"], names):
         return True
