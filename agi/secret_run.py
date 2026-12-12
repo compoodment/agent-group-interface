@@ -1,5 +1,5 @@
 """Local operator command. A grant names a consumer, never a secret value or an agent-supplied shell."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -42,6 +42,7 @@ def configured_names(agent):
     return sorted({name for who, name, _ in _grants() if who == agent})
 
 
+@contextmanager
 def _program(path):
     program = Path(path)
     if not program.is_absolute() or str(program.resolve(strict=True)) != path:
@@ -56,7 +57,8 @@ def _program(path):
     with program.open("rb") as stream:
         for chunk in iter(lambda: stream.read(65536), b""):
             digest.update(chunk)
-    return digest.hexdigest()
+        stream.seek(0)
+        yield digest.hexdigest(), stream.fileno()
 
 
 def _binding(runner, name, argv, content):
@@ -81,8 +83,7 @@ def _binding(runner, name, argv, content):
     return [agent, name, digest]
 
 
-def _approved(name, argv, *, audit):
-    content = _program(argv[0])
+def _approved(name, argv, content, *, audit):
     with store._locked(exclusive=True), ExitStack() as locks:
         grants = _grants()
         matches = []
@@ -110,21 +111,26 @@ def command(action, agent, name, tail):
         raise ValueError("Give a valid secret name followed by -- and the absolute program path.")
     argv = tail[1:]
     if action == "plan":
-        content = _program(argv[0])
         runner = on_demand.Participant(agent)
-        with store._locked(), store._file_lock(runner._path("-state.lock")):
+        with _program(argv[0]) as (content, _), store._locked(), store._file_lock(runner._path("-state.lock")):
             return " ".join(_binding(runner, name, argv, content))
     # Avoid accidental noninteractive use. A full-login process can itself create a terminal.
     if "AGI_PARTICIPANT" in os.environ or not sys.stdin.isatty():
         raise ValueError("Use your own interactive terminal while the agent is listening.")
-    grant = _approved(name, argv, audit=True)
+    with _program(argv[0]) as (content, _):
+        grant = _approved(name, argv, content, audit=True)
     from agi.ui import secrets
     try:
         value = secrets.for_consumer(name)
-        if not value or grant != _approved(name, argv, audit=False):
+        if not value:
             raise ValueError
-        result = subprocess.run(argv, input=value.encode(), env={}, cwd="/", timeout=30,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        # Run the file we just hashed even if an update replaces its directory entry.
+        with _program(argv[0]) as (content, fd):
+            if grant != _approved(name, argv, content, audit=False):
+                raise ValueError
+            result = subprocess.run(argv, executable=f"/proc/self/fd/{fd}", pass_fds=(fd,),
+                                    input=value.encode(), env={}, cwd="/", timeout=30,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         if result.returncode:
             raise ValueError
     except Exception:

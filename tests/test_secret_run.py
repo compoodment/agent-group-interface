@@ -75,7 +75,9 @@ class SecretRunTests(unittest.TestCase):
         real = subprocess.run
         with patch.object(secret_run.subprocess, "run", wraps=real) as run:
             self.call("run", *self.argv)
-            run.assert_any_call(self.argv[2:], input=b"dummy-canary", env={}, cwd="/", timeout=30,
+            fd, = run.call_args.kwargs["pass_fds"]
+            run.assert_any_call(self.argv[2:], executable=f"/proc/self/fd/{fd}", pass_fds=(fd,),
+                                input=b"dummy-canary", env={}, cwd="/", timeout=30,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.assertNotIn("dummy-canary", str(store.read_messages()))
 
@@ -84,7 +86,7 @@ class SecretRunTests(unittest.TestCase):
         for argv in (["bad name", *self.argv[1:]], ["other", *self.argv[1:]], self.argv[:-1],
                      self.argv + ["more"], ["token", self.argv[2], "--fixed"], ["token", "--", "true"]):
             self.call("run", *argv, status=1)
-        with patch.object(secret_run, "_program", return_value="changed"):
+        with patch.object(secret_run, "_program", return_value=contextlib.nullcontext(("changed", 1))):
             self.call("run", *self.argv, status=1)
         state = self.runner._state()
         for change in (dict(access="read-only"), dict(access="full"), dict(enabled=False),
@@ -129,6 +131,16 @@ class SecretRunTests(unittest.TestCase):
         program.chmod(0o755)
         self.call("plan", "worker", "token", "--", str(program), status=1)
         self.keyring.assert_not_called()
+
+    def test_program_replaced_during_unlock(self):
+        self.grant()
+        program = secret_run._program
+        with patch.object(secret_run, "_program", side_effect=[
+                program(self.argv[2]), contextlib.nullcontext(("changed", 1))]), patch.object(
+                    secret_run.subprocess, "run") as run:
+            self.call("run", *self.argv, status=1)
+            self.keyring.assert_called_once_with("token")
+            run.assert_not_called()
 
     def test_recheck_after_unlock_and_never_report_provider_details(self):
         self.grant()
