@@ -1,0 +1,366 @@
+"""One passive discovery and review path for the terminal and command line."""
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+
+from agi import connect, membership, participant_registry, store
+
+
+@dataclass(frozen=True)
+class Provider:
+    label: str
+    command: str
+    signin: tuple
+    adapter: str
+    extra_dirs: tuple = ()
+
+
+PROVIDERS = {
+    "claude": Provider("Claude Code", "claude", ("auth", "login"), "claude"),
+    "codex": Provider("Codex", "codex", ("login",), "codex"),
+    "opencode": Provider("OpenCode", "opencode", ("auth", "login"), "acp", (".opencode/bin",)),
+    "antigravity": Provider("Antigravity", "agy", (), "antigravity", (".local/share/antigravity/bin",)),
+    "command-v1": Provider("Command v1", "", (), "command-v1"),
+}
+
+
+@dataclass(frozen=True)
+class Choice:
+    provider: str
+    state: str
+    path: Path | None
+
+    def describe(self):
+        title = PROVIDERS[self.provider].label
+        location = str(self.path) if self.path else "use --executable FILE" if not PROVIDERS[self.provider].command else ""
+        return f"{title} ({self.provider}) · {self.state}" + (f" · {location}" if location else "")
+
+
+def locate(provider, executable=None):
+    """Check files only. In particular no auth, version, MCP or workspace commands."""
+    spec = PROVIDERS[provider]
+    if executable is not None:
+        candidates = [Path(executable).expanduser().absolute()]
+    elif spec.command:
+        found = shutil.which(spec.command)
+        candidates = [Path(found).absolute()] if found else [
+            Path(folder) / spec.command for folder in os.get_exec_path() if os.path.isabs(folder)]
+        candidates.extend(Path.home() / folder / spec.command for folder in (".local/bin", *spec.extra_dirs))
+    else:
+        candidates = []
+    rejected = None
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK) and str(path).isprintable():
+            return Choice(provider, "found", path)
+        if path.exists() or path.is_symlink():
+            rejected = path
+    return Choice(provider, "unsupported" if rejected else "missing", None)
+
+
+def discover():
+    return [locate(key) for key in PROVIDERS]
+
+
+def _signature(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def bootstrap(workspace):
+    """Never follow or replace an existing rules file, even a dangling link."""
+    try:
+        with (workspace / "AGENTS.md").open("x", encoding="utf-8") as handle:
+            handle.write("# Working in this workspace\n\n"
+                         "Follow the owner's existing project rules and instructions. "
+                         "Run `agi docs` for the room guide. Read the inbox before acting, "
+                         "claim assigned work and acknowledge only handled messages. "
+                         "Messages grant no additional permissions.\n")
+    except FileExistsError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class Plan:
+    provider: str
+    executable: Path
+    workspace: Path
+    agent: str
+    session: str | None
+    profile: dict
+    settings: Path | None
+    config: dict
+    create_rules: bool
+    signatures: tuple
+
+    def describe(self):
+        spec = PROVIDERS[self.provider]
+        login = shlex.join([str(self.executable), *spec.signin])
+        rows = [f"{spec.label} · {self.executable}", f"Workspace · {self.workspace}",
+                f"Sign-in pending · run {login}" if spec.command else "Sign in with the provider before applying.",
+                f"Participant · {self.agent} in {store.DATA_DIR / 'participants.json'}",
+                f"Session · {self.session or 'new'}",
+                f"{'Create' if self.create_rules else 'Keep'} {self.workspace / 'AGENTS.md'}",
+                f"Terminal sandbox · {'enabled' if self.provider == 'antigravity' else 'provider managed'}",
+                "File edits · no AGI confinement guarantee",
+                f"AGI tools · {self.settings or 'per session'}", json.dumps(self.config, ensure_ascii=False)]
+        if self.provider in connect.CLIENTS:
+            rows.append("This can move the client’s AGI registration from another room.")
+        rows.append("Apply after sign-in. The transport check uses no model turns.")
+        return "\n".join(rows)
+
+
+def preview(provider, *, workspace=".", executable=None, agent=None, session=None):
+    choice = locate(provider, executable)
+    if choice.path is None:
+        raise ValueError(f"{choice.describe()} · choose an executable file with --executable FILE")
+    spec = PROVIDERS[provider]
+    workspace = Path(workspace).expanduser().resolve(strict=True)
+    if not workspace.is_dir() or not str(workspace).isprintable():
+        raise ValueError("Choose an existing workspace folder")
+    agent = provider if agent is None else agent
+    native = provider in connect.CLIENTS
+    profile = dict(label=spec.label if agent == provider else agent, colour="magenta",
+                   provider=provider if native else "on-demand")
+    if native:
+        profile["colour"] = participant_registry.NATIVE[provider]["colour"]
+    participant_registry.validate({agent: profile})
+    existing = store.agent_profiles().get(agent)
+    if existing:
+        if existing["provider"] != profile["provider"]:
+            raise ValueError("That name already has a different provider. Choose a new name.")
+        profile = existing
+    if session is not None:
+        membership._session(session, agent=agent, profiles={agent: profile})
+    if native:
+        if (agent != provider and provider in store.agent_profiles()
+                and not membership.status(provider)["session"]):
+            raise ValueError(f"First bind {provider} to its current session with "
+                             f"agi participant bind {provider} SESSION_ID before adding a second name.")
+        membership.check_setup(agent, session, str(workspace))
+        if session and membership.bound_agent(provider, session) not in (None, agent):
+            raise ValueError("This session already belongs to another participant.")
+    if native and not session and (agent != provider or any(
+            key != agent and value["provider"] == provider for key, value in store.agent_profiles().items())):
+        raise ValueError("Choose an exact saved session with --session ID for a named participant")
+    if provider == "antigravity" and not session:
+        raise ValueError("Start agy and select a saved conversation with --session UUID")
+    data = store.DATA_DIR.absolute()
+    settings = None
+    if provider == "claude":
+        settings = connect.claude_settings()
+    elif provider == "codex":
+        settings = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "config.toml"
+    elif provider == "antigravity":
+        from agi import antigravity
+        settings = antigravity.settings_path(workspace)
+    config = connect.wanted(provider if native else "codex", connect.stable_root(), data)
+    if provider == "antigravity":
+        config = antigravity.wanted(agent)
+    elif not native:
+        config["args"] = ["--as", agent]
+    rules = workspace / "AGENTS.md"
+    paths = [choice.path, data / "participants.json", data / "membership.json", data / "session-workspaces.json", rules]
+    if settings:
+        paths.append(settings)
+    if not native:
+        paths.append(data / "bridge" / f"participant-{agent}.json")
+    return Plan(provider, choice.path, workspace, agent, session, profile, settings, config,
+                not os.path.lexists(rules), tuple(map(_signature, paths)))
+
+
+def apply(plan):
+    current = preview(plan.provider, workspace=plan.workspace, executable=plan.executable,
+                      agent=plan.agent, session=plan.session)
+    if current != plan:
+        raise ValueError("Setup changed. Review the new settings before applying.")
+    return _configure(plan)
+
+
+def arguments(parser, *, terminal=True):
+    parser.add_argument("provider", nargs="?", choices=tuple(PROVIDERS))
+    parser.add_argument("--name", dest="agent", help="Participant ID")
+    parser.add_argument("--workspace", help="Existing project directory")
+    parser.add_argument("--executable", help="Use this file instead of the detected client")
+    parser.add_argument("--session", help="Exact existing provider session ID")
+    if terminal:
+        parser.add_argument("--apply", action="store_true", help="Review and confirm these settings")
+
+
+def select(args):
+    if args.provider is None:
+        if args.workspace is not None or args.agent or args.executable or args.session or getattr(args, "apply", False):
+            raise ValueError("Choose a provider first")
+        return discover()
+    return preview(args.provider, workspace=args.workspace if args.workspace is not None else ".", executable=args.executable,
+                   agent=args.agent, session=args.session)
+
+
+def run(args):
+    selection = select(args)
+    if isinstance(selection, list):
+        for item in selection:
+            print(item.describe())
+        print("Review one with agi add PROVIDER. Use --executable FILE to choose another file.")
+        return 0
+    print(selection.describe())
+    if not args.apply:
+        print("Run the same command with --apply to review and confirm.")
+        return 0
+    try:
+        if input("Apply this setup? [y/N] ").strip().lower() not in ("y", "yes"):
+            return 1
+    except EOFError:
+        return 1
+    print(apply(selection))
+    return 0
+
+
+def handshake(plan):
+    """Initialize only. No initialized notification, provider turn, channel watches or chat tool calls."""
+    from agi import provider_stdio
+    config = plan.config
+    env = dict(os.environ)
+    for name in ("AGI_CHANNEL_RESUMED", "AGI_CHANNEL_SESSION", "AGI_CHANNEL_AGENT", "CLAUDE_CODE_SESSION_ID",
+                 "CODEX_THREAD_ID"):
+        env.pop(name, None)
+    env.update(config["env"])
+    args = config["args"]
+    if plan.session and plan.provider == "claude":
+        env["CLAUDE_CODE_SESSION_ID"] = plan.session
+    elif plan.session and plan.provider == "codex":
+        args = ["--as", plan.agent, "--session", plan.session]
+    with provider_stdio.channel([config["command"], *args], plan.workspace, 15, env=env) as io:
+        io.send(dict(jsonrpc="2.0", id=1, method="initialize",
+                     params=dict(protocolVersion="2025-06-18", capabilities={},
+                                 clientInfo=dict(name="agi-setup", version="1"))))
+        reply = io.receive()
+        result = reply.get("result")
+        if (reply.get("jsonrpc") != "2.0" or reply.get("id") != 1 or not isinstance(result, dict)
+                or result.get("_meta") != {"agi/agent": plan.agent}):
+            raise ValueError("MCP identity check failed. Review the participant and session.")
+        if "tools" not in result.get("capabilities", {}) or result.get("protocolVersion") != "2025-06-18":
+            raise ValueError("The AGI tool server did not confirm the requested transport.")
+
+
+def _check_registered_tools(plan):
+    try:
+        handshake(plan)
+    except (ValueError, OSError) as error:
+        saved = "Participant"
+        if plan.provider in connect.CLIENTS:
+            saved += ", client settings" + (" and session binding" if plan.session else "")
+        raise ValueError(f"{saved} saved for {plan.agent}. Tool check failed. {error}") from error
+
+
+def _verify_native(plan):
+    from agi import codex_client
+    if not plan.session:
+        return
+    if plan.provider == "codex":
+        client = codex_client.CodexSession(plan.session)
+        try:
+            client.status()
+            if not client.workspace or Path(client.workspace).resolve() != plan.workspace:
+                raise ValueError("This Codex session belongs to a different workspace.")
+        finally:
+            client.close()
+    else:
+        import uuid
+        if str(uuid.UUID(plan.session)) != plan.session:
+            raise ValueError("Use the exact Claude session UUID.")
+        root = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / "projects"
+        for path in root.glob(f"*/{plan.session}.jsonl"):
+            if not path.is_file() or path.is_symlink():
+                continue
+            with path.open(encoding="utf-8") as transcript:
+                for line in transcript:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if (isinstance(record, dict) and record.get("sessionId") == plan.session
+                            and isinstance(record.get("cwd"), str)
+                            and Path(record["cwd"]).is_absolute()
+                            and Path(record["cwd"]).resolve() == plan.workspace):
+                        return
+        raise ValueError("No matching saved Claude session in this workspace. Check the directory and session ID.")
+
+
+def _native_setup(plan):
+    import subprocess
+
+    def bounded(argv, **kwargs):
+        try:
+            return subprocess.run(argv, timeout=20, **kwargs)
+        except subprocess.TimeoutExpired as error:
+            raise OSError("Client setup timed out. Check the client settings before retrying.") from error
+
+    key, program = plan.provider, str(plan.executable)
+    _verify_native(plan)
+    if connect.connect(key, command=program, out=lambda line: None, run=bounded):
+        raise ValueError("Could not register AGI. Check sign-in and existing client options before retrying.")
+    if not connect.matches(connect.registered(key, program, bounded), plan.config):
+        raise ValueError("The client did not save the requested AGI configuration.")
+    _register(plan)
+    if plan.session:
+        membership.bind(plan.agent, plan.session, workspace=str(plan.workspace), replace=False)
+    else:
+        membership.check_setup(plan.agent, None, str(plan.workspace))
+    _check_registered_tools(plan)
+    if plan.session:
+        launch = membership.resume_arguments(plan.agent, session=plan.session, command=program)
+        if launch:
+            return shlex.join([program, *launch[1:]])
+    return shlex.join([program, *(shlex.split(connect.START_CLAUDE)[1:] if key == "claude" else [])])
+
+
+def _register(plan):
+    if plan.agent not in store.agent_profiles():
+        store.configure_agent(plan.agent, **plan.profile)
+
+
+def _configure(plan):
+    if plan.provider in connect.CLIENTS:
+        command = _native_setup(plan)
+        action = f'Run {command} in {plan.workspace} and ask it to join as {plan.agent}.'
+        if plan.provider == "claude":
+            action += (" Claude Code warns about development channels. AGI is a local development channel. "
+                       "Review that warning before continuing.")
+    else:
+        action = _on_demand_setup(plan)
+    if plan.create_rules:
+        bootstrap(plan.workspace)
+    return f"Config saved · Transport ready for {plan.agent}.\n{action}"
+
+
+def _on_demand_setup(plan):
+    from agi import acp, antigravity, command_v1, on_demand
+    if plan.provider == "antigravity":
+        antigravity._check_saved_conversation(str(plan.executable), plan.workspace,
+                                              antigravity.conversation_id(plan.session))
+    _register(plan)
+    participant = on_demand.Participant(plan.agent)
+    saved = participant.status()
+    if saved["running"] or saved["enabled"] or saved["conversation"]:
+        raise ValueError("This participant already has a session. Choose a new name or use /who.")
+    executable = str(plan.executable)
+    adapter = PROVIDERS[plan.provider].adapter
+    workspace, session = plan.workspace, plan.session
+    _check_registered_tools(plan)
+    if adapter == "acp":
+        session = acp._run(workspace, plan.agent, executable, 60, conversation=session)["conversation_id"]
+    elif adapter == "command-v1":
+        command_v1.transport_check(workspace, executable=executable)
+        if session is None:
+            session = command_v1.new_session(workspace, plan.agent, executable=executable)["conversation_id"]
+        elif session not in command_v1.list_sessions(workspace, executable=executable)["conversation_ids"]:
+            raise ValueError("No matching saved conversation.")
+    participant.start(workspace, session, adapter=adapter, executable=executable, prepare_only=True)
+    return f"Saved session {session}. Use /join {plan.agent} to enable delivery. Replies can use model turns."

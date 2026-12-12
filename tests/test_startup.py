@@ -34,7 +34,9 @@ class StartupTests(unittest.TestCase):
         self.path = self.config / "autostart/agi-startup.desktop"
 
     def membership(self, *, claude=True, codex=True, workspaces=True):
-        self.data.mkdir()
+        from tests.scratch_chat import native_room
+        native_room(self.data)
+        store._refresh_participants()
         store._atomic_json(self.data / "membership.json", {
             "version": 1,
             "agents": {

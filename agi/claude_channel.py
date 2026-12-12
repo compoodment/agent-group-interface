@@ -247,7 +247,7 @@ def channel_identity():
         agent = membership.resolve_agent("claude", session)
     else:
         profiles = store.agent_profiles()
-        if sum(profile["provider"] == "claude" for profile in profiles.values()) != 1:
+        if [agent for agent, profile in profiles.items() if profile["provider"] == "claude"] != ["claude"]:
             raise ValueError("CLAUDE_CODE_SESSION_ID is required when named Claude participants are registered.")
         agent, session = "claude", session_id(None)
     if carried_agent is not None and carried_agent != agent:
@@ -262,6 +262,7 @@ class Channel(StdioServer):
         instructions = instructions.replace("acts as claude", f"acts as {self.agent}")
         super().__init__(out, TOOLS, name="agi", version=__version__, instructions=instructions,
                          experimental={"claude/channel": {}}, fallback="2025-06-18", require_version=False)
+        self._handshake["_meta"] = {"agi/agent": self.agent}
         self.bound = mcp_tools.BoundTools(self.agent)   # the shared tools always act as this process's participant
         self.started = False
         self.reached = 0.0                  # when reachability was last renewed (monotonic)

@@ -272,8 +272,7 @@ def _restore_bindings(root, bindings):
     if not isinstance(bindings, dict):
         raise ValueError("Invalid saved AGI participant bindings.")
     profiles_path = root / "participants.json"
-    saved = participant_registry.validate(json.loads(profiles_path.read_text(encoding="utf-8"))) if profiles_path.is_file() else {}
-    profiles = {**participant_registry.NATIVE, **saved}
+    profiles = participant_registry.validate(json.loads(profiles_path.read_text(encoding="utf-8"))) if profiles_path.is_file() else {}
     path = root / "membership.json"
     if path.is_file():
         selections = membership.detached_snapshot(json.loads(path.read_text(encoding="utf-8")), profiles)

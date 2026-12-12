@@ -35,12 +35,12 @@ def registry(extra=None):
     """The registry in this process's scratch chat with `extra` participants, then as it was."""
     path = store.DATA_DIR / "participants.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(extra if extra is not None else GEMINI))
+    path.write_text(json.dumps({**participant_registry.NATIVE, **(extra if extra is not None else GEMINI)}))
     store._refresh_participants()
     try:
         yield
     finally:
-        path.unlink(missing_ok=True)
+        path.write_text(json.dumps(participant_registry.NATIVE))
         (store.DATA_DIR / "delivery-settings.json").unlink(missing_ok=True)
         store._refresh_participants()
 
@@ -788,8 +788,7 @@ class ParticipantScreenTests(ScreenCase):
 
     def setUp(self):
         super().setUp()
-        os.makedirs(self.data)
-        Path(self.data, "participants.json").write_text(json.dumps(GEMINI))
+        Path(self.data, "participants.json").write_text(json.dumps({**participant_registry.NATIVE, **GEMINI}))
 
     def saved_profile(self, agent="gemini"):
         return json.loads(Path(self.data, "participants.json").read_text())[agent]

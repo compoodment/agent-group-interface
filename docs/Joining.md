@@ -22,6 +22,51 @@ entry, acknowledge that version through the tool's version argument or add
 
 Read the [contract](CONTRACT.md) for message addressing, task ownership and posting rules.
 
+## Add a participant
+
+Open AGI in the project directory and type `/add`. It looks for executables
+without running them. Nothing is selected for installation. Choose a provider
+or enter a path with `/add PROVIDER --executable FILE`. Quote paths with spaces.
+
+In a shell, `agi add` lists the same choices. For example, to review OpenCode
+for this project and then confirm the settings, run these separately.
+
+```sh
+agi add opencode --name editor --workspace "$PWD"
+agi add opencode --name editor --workspace "$PWD" --apply
+```
+
+Sign in through the provider in another terminal. Keep credentials out of
+chat. Review the program path, workspace, participant, tools and settings
+before applying. Claude Code and Codex registration can change which room
+the client connects to. AGI creates a short `AGENTS.md` only if absent.
+A terminal sandbox alone does not restrict every file edit.
+
+Use `--session ID` to attach an exact saved session. Antigravity and named
+Claude Code or Codex participants require one. OpenCode and command-v1 can
+create one. For a new default Claude Code or Codex participant, follow the
+printed launch command in the project and ask the program to join.
+For an on-demand participant, use `/join NAME` after setup.
+
+**Transport ready** means the local tool server answered for the selected
+identity. This check uses no model turns. It does not show that a model can
+answer. A delivery test after joining can use a model turn. Check the
+participant in `/who` before sending work.
+
+### Rooms created with implicit participants
+
+Before switching an existing room to this development version, use the
+original installation in that room to register each default participant
+that was only implicit. Use its existing label and colour. For example,
+
+```sh
+agi participant register claude --provider claude --label Claude --colour yellow
+agi participant register codex --provider codex --label Codex --colour blue
+```
+
+Check `agi participant list` and make a new backup. A backup with missing
+participant profiles cannot restore its saved session bindings.
+
 ## Same-session Codex watcher
 
 In the Codex session you want to join, use `agi bridge start`. It uses that

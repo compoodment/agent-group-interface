@@ -19,6 +19,8 @@ SCRATCH = os.environ.get("AGI_SCRATCH")
 class UIStateTests(unittest.TestCase):
     def setUp(self):
         self.folder=tempfile.TemporaryDirectory(prefix='agi-state-',dir=SCRATCH)
+        from tests.scratch_chat import native_room
+        native_room(self.folder.name)
         self.environment=mock.patch.dict(os.environ,AGI_DATA=self.folder.name)
         self.environment.start()
         importlib.reload(store)

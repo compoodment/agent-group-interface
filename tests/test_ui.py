@@ -33,7 +33,7 @@ SCRATCH = os.environ.get("AGI_SCRATCH") or tempfile.gettempdir()
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the scratch chat helper, beside these tests
-from scratch_chat import setUpModule, tearDownModule  # noqa: E402,F401  (no test touches the live chat)
+from scratch_chat import native_room, setUpModule, tearDownModule  # noqa: E402,F401  (no test touches the live chat)
 
 def _cells(ch):
     if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
@@ -2476,6 +2476,30 @@ class SetupTests(unittest.TestCase):
     def screen(self):
         return UpdateAndBackupTests.screen(self)
 
+    def test_add_from_composer_shows_selection_and_declines_without_running_any_client(self):
+        from unittest.mock import patch
+        from agi import onboarding
+        screen = self.screen()
+        with patch("subprocess.Popen", side_effect=AssertionError("setup ran a client")), \
+                patch.object(onboarding, "locate", lambda key, path=None: onboarding.Choice(key, "found", Path("/bin/sh"))):
+            screen.submit("/add")
+            UpdateAndBackupTests.settle(self, screen)
+            self.assertEqual(screen.panel_state.kind, "add")
+            self.assertTrue(screen.panel_state.open_chosen())
+            UpdateAndBackupTests.settle(self, screen)
+            self.assertIn("AGI_DATA", screen.notes[0][0])
+            self.assertEqual(screen.confirm_focus, 0)
+            screen.answer(False)
+            self.assertFalse(screen.confirming)
+
+    def test_late_setup_never_steals_a_draft(self):
+        screen = self.screen()
+        screen.submit("/add")
+        screen.draft = "still typing"
+        UpdateAndBackupTests.settle(self, screen)
+        self.assertEqual(screen.draft, "still typing")
+        self.assertFalse(getattr(screen, "panel_state", None))
+
     def test_the_list_says_what_each_client_needs(self):
         from unittest import mock
         from agi import connect, membership
@@ -3294,10 +3318,12 @@ class TaskTests(unittest.TestCase):
         import importlib, os, tempfile, time
         from unittest import mock
         from agi import store
-        with tempfile.TemporaryDirectory(prefix="agi-test-", dir=SCRATCH) as folder, \
-                mock.patch.dict(os.environ, AGI_DATA=folder):
-            importlib.reload(store)
-            try:
+        try:
+            with tempfile.TemporaryDirectory(prefix="agi-test-", dir=SCRATCH) as folder, \
+                    mock.patch.dict(os.environ, AGI_DATA=folder):
+                native_room(folder)
+                importlib.reload(store)
+                store._refresh_participants()
                 source = store.append_message(store.USER, "record the backup decision")
                 store.add_todo("codex", source if isinstance(source, int) else source["id"], "Storage",
                                "Second copy of live data", "codex", "the user picks a place", next_actor=store.USER,
@@ -3306,8 +3332,9 @@ class TaskTests(unittest.TestCase):
                 screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4}
                 screen.todo_list = store.list_todos()
                 rows = [text for text, _ in screen.todo_rows()]
-            finally:
-                importlib.reload(store)
+        finally:
+            importlib.reload(store)
+            store._refresh_participants()
         self.assertEqual(rows[0], "Needs you · 1")
         self.assertEqual(rows[1], "  Second copy of live data\tyou · tomorrow " + time.strftime(
             "%H:%M", time.localtime(time.time() + 86400)))        # its due time as people say it (T6712)
@@ -3317,10 +3344,12 @@ class TaskTests(unittest.TestCase):
         import importlib, os, tempfile, time
         from unittest import mock
         from agi import store
-        with tempfile.TemporaryDirectory(prefix="agi-test-", dir=SCRATCH) as folder, \
-                mock.patch.dict(os.environ, AGI_DATA=folder):
-            importlib.reload(store)
-            try:
+        try:
+            with tempfile.TemporaryDirectory(prefix="agi-test-", dir=SCRATCH) as folder, \
+                    mock.patch.dict(os.environ, AGI_DATA=folder):
+                native_room(folder)
+                importlib.reload(store)
+                store._refresh_participants()
                 source = store.append_message(store.USER, "check the backup next week")
                 source = source if isinstance(source, int) else source["id"]
                 added = store.add_todo("claude", source, "AGI", "Check the backup", "claude", "look at the logs",
@@ -3328,8 +3357,9 @@ class TaskTests(unittest.TestCase):
                 store.set_next_todo("claude", added["id"])
                 store.complete_todo("claude", added["id"], store.list_todos()[0]["revision"], "logs fine, 7 of 7 days")
                 records = [m for m in store.read_messages(0, limit=50) if m.get("todo_event") or m.get("todo_next")]
-            finally:
-                importlib.reload(store)
+        finally:
+            importlib.reload(store)
+            store._refresh_participants()
         screen = self.screen()
         lines = [screen._proto_text(record)[0] for record in records]
         number = added["id"]
@@ -3875,6 +3905,7 @@ class ScreenCase(unittest.TestCase):
     """Starts bin/agi in a pty with its own throwaway data. Holds no tests itself."""
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix="agi-ui-", dir=SCRATCH)
+        native_room(os.path.join(self.folder.name, "data"))
         self.data = os.path.join(self.folder.name, "data")
         self.screen = None
         self.others = []                    # extra screens a test opens; stopped before the folder goes
@@ -3910,6 +3941,23 @@ class ScreenCase(unittest.TestCase):
 
 class ChatScreenTests(ScreenCase):
     """Functional screen tests; safe to run alongside other suites."""
+    def test_empty_room_offers_add_without_registering_detected_clients(self):
+        (Path(self.data) / "participants.json").unlink()
+        home = Path(self.folder.name)
+        program = home / "claude"
+        program.write_text("#!/bin/sh\ntouch " + str(home / "ran") + "\n")
+        program.chmod(0o700)
+        screen = self.open(AGI_SETUP_NOTICE="1", HOME=str(home), PATH=f"{home}:/usr/bin:/bin")
+        self.assertTrue(screen.until(lambda: "Claude Code · found" in screen.term.text()))
+        self.assertIn("No agents yet", screen.term.text())
+        screen.type("\r")
+        self.assertTrue(screen.until(lambda: "Apply" in screen.term.text()))
+        screen.type("\r")
+        self.assertFalse((Path(self.data) / "participants.json").exists())
+        self.assertFalse((home / "ran").exists())
+        screen.type("/add\r")
+        self.assertTrue(screen.until(lambda: "Choose a provider" in screen.term.text()))
+
     def test_short_task_board_keeps_the_handoff_and_composer_visible(self):
         screen = self.open()
         request = screen.chat("say", "--from", "user", "Verify the new build")["id"]

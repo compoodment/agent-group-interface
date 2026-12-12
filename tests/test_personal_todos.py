@@ -17,6 +17,8 @@ class PersonalTodoTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="agi-personal-todo-", dir=SCRATCH)
         self.addCleanup(directory.cleanup)
+        from tests.scratch_chat import native_room
+        native_room(directory.name)
         environment = mock.patch.dict(os.environ, AGI_DATA=directory.name)
         environment.start()
         self.addCleanup(environment.stop)

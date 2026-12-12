@@ -11,7 +11,7 @@ from test_store import StoreFixture, store
 PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 
 
-class CitedTest(unittest.TestCase):
+class CitedTest(StoreFixture):
     def test_strings_that_are_not_commits_are_skipped(self):
         # shapes from the 2026-11-28 replay of 564 agent posts (Maintenance/Temporary/2026-11-28-t9939)
         for text in ("DEB `5e5e92bd…929c`", "the release SHA-256 25b31bce…620e", "(sha256 e0eb7514…)",

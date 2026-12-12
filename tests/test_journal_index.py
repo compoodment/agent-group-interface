@@ -22,6 +22,8 @@ class IndexedJournalTests(unittest.TestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH")))
         self.root = Path(directory)
         self.addCleanup(importlib.reload, store)
+        from tests.scratch_chat import native_room
+        native_room(directory)
         self.enterContext(patch.dict(os.environ, AGI_DATA=directory))
         importlib.reload(store)
         self.enterContext(patch.object(store, "_INDEX_BYTES", 0))

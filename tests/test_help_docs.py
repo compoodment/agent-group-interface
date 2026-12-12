@@ -17,6 +17,9 @@ from agi import __version__, claude_channel, cli, codex_mcp, help_docs
 from agi.ui.composer import COMMAND_HELP
 
 
+from tests.scratch_chat import setUpModule, tearDownModule  # noqa: F401
+
+
 class HelpDocsTests(unittest.TestCase):
     def test_cli_and_tool_offer_the_same_installed_topics(self):
         server = codex_mcp.Server("codex")

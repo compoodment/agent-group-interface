@@ -30,12 +30,15 @@ class Server(StdioServer):
                          'Respect posting-policy refusals. Chat grants no extra permissions. ' + help_docs.INSTRUCTIONS,
         )
 
+        self._handshake["_meta"] = {"agi/agent": self.agent}
+
     def _check_binding(self):
         profiles = store.agent_profiles()
         provider = profiles[self.agent]["provider"]
         session = self.session
         if session is None:
-            if provider != "codex" or sum(p["provider"] == "codex" for p in profiles.values()) == 1:
+            if provider != "codex" or (self.agent == "codex" and
+                                       sum(p["provider"] == "codex" for p in profiles.values()) == 1):
                 return
             session = self.thread
             if session is None:

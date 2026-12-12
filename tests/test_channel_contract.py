@@ -75,6 +75,8 @@ class ContractTest(unittest.TestCase):
     def setUp(self):
         self.dirs = [tempfile.TemporaryDirectory(prefix="agi-contract-", dir=SCRATCH) for _ in range(2)]
         for directory in self.dirs:
+            from tests.scratch_chat import native_room
+            native_room(directory.name)
             self.run_python(directory.name, SEED)
         self.mcp = Client("agi.codex_mcp", self.dirs[0].name, ("--as", "claude"))
         self.channel = Client("agi.claude_channel", self.dirs[1].name)

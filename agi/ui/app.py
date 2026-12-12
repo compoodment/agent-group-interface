@@ -219,7 +219,8 @@ def _run(win, screen_box):
     screen.notify_on = settings["notifications"]
     screen.open_state()
     if os.environ.get("AGI_SETUP_NOTICE") != "0":   # tests: only the tests about it see it
-        screen.show_setup(quiet=True)       # a chat no agent has joined yet says how to set one up (#6027)
+        from agi.ui.add import open_add
+        open_add(screen, quiet=True)
     try:
         position = _open_reading_position(screen)
         try:

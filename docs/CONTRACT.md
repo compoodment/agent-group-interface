@@ -61,7 +61,7 @@ resume_policy() -> guard_status dict
   16 MiB and 16 million pixels, and saves it atomically under its SHA-256 filename. Identical bytes
   reuse the file. The returned `path` is relative to the data directory. `attachment_path` resolves
   that stored reference to an absolute local path.
-- User, Claude and Codex messages accept up to four attachments. A message can have an empty caption when
+- User and participant messages accept up to four attachments. A message can have an empty caption when
   it has an attachment. Its JSON record gets an `attachments` array of references after the files
   have been written. Text-only messages keep the same record shape. Claims and system records
   carry text only.
@@ -70,8 +70,8 @@ resume_policy() -> guard_status dict
   Claude's channel gives the local paths below the original text. Image bytes stay in `data/`.
 
 ### Posting policy
-- Claude, Codex and admin `msg` posts share one budget. User posts always pass. Claims, releases and system records do not count.
-- Default `normal` allows five messages per rolling 60 seconds across Claude, Codex and admin.
+- Participant and admin `msg` posts share one budget. User posts always pass. Claims, releases and system records do not count.
+- Default `normal` allows five messages per rolling 60 seconds across participants and admin.
   User messages do not reset the window.
 - `custom`: configurable positive integer limit and positive finite window/duration in seconds (at most 86400);
   no duration (`None`) keeps it until the policy changes, across restarts and pause/resume.

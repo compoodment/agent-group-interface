@@ -102,6 +102,8 @@ class ACPTests(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH"))))
         self.addCleanup(importlib.reload, store)
+        from tests.scratch_chat import native_room
+        native_room(self.work / "data")
         self.enterContext(patch.dict(os.environ, AGI_DATA=str(self.work / "data"), AGI_PARTICIPANT="reviewer"))
         importlib.reload(store)
         store.configure_agent("reviewer", "Reviewer", "violet")

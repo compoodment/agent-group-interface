@@ -158,5 +158,7 @@ def sentence(names):
 def placeholder():
     """The empty box's hint: who a message reaches."""
     names = [label(agent) for agent in agents()]
-    who = sentence(names) if 0 < len(names) <= 3 else "everyone"
+    if not names:
+        return "No agents yet · /add to invite one"
+    who = sentence(names) if len(names) <= 3 else "everyone"
     return f"Message {who} · @ to mention"

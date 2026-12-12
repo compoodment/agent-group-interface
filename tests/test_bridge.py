@@ -29,6 +29,8 @@ SCRATCH = os.environ.get("AGI_SCRATCH")
 class BridgeTests(unittest.TestCase):
     def setUp(self):
         self.folder=tempfile.TemporaryDirectory(prefix='agi-bridge-',dir=SCRATCH)
+        from tests.scratch_chat import native_room
+        native_room(self.folder.name)
         self.env=mock.patch.dict(os.environ,AGI_DATA=self.folder.name,CODEX_THREAD_ID=THREAD,AGI_CODEX_SOCKET=str(Path(self.folder.name)/'absent.sock'));self.env.start();importlib.reload(store)
         self.watcher = bridge.Watcher('codex')
         self.watcher._update(enabled=True,thread=THREAD)
@@ -715,6 +717,8 @@ class ProcessDeliveryTests(unittest.TestCase):
         address = resources.enter_context(socket_address(directory, 'native.sock'))
         self.native = NativeFixture(directory, THREAD, address)
         resources.callback(self.native.close)
+        from tests.scratch_chat import native_room
+        native_room(directory)
         resources.enter_context(mock.patch.dict(os.environ, AGI_DATA=directory,
             CODEX_THREAD_ID=THREAD, AGI_CODEX_SOCKET=str(self.native.path),
             FAKE_NATIVE_ROOT=directory, PATH=str(self.native.bin)+os.pathsep+os.environ['PATH']))

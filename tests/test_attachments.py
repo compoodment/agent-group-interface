@@ -36,6 +36,8 @@ class AttachmentTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.data = self.root / 'chat data'
+        from tests.scratch_chat import native_room
+        native_room(self.data)
         self.enterContext(mock.patch.dict(os.environ, AGI_DATA=str(self.data)))
         importlib.reload(store)
 

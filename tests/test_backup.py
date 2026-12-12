@@ -24,6 +24,8 @@ class BackupTests(unittest.TestCase):
             prefix="agi-backup-", dir=os.environ.get("AGI_SCRATCH"),
         )))
         self.data = self.root / "chat-data"
+        from tests.scratch_chat import native_room
+        native_room(self.data)
         self.stack.enter_context(self.use_conversation(self.data))
         self.first = store.append_message("user", "A first message")["id"]
         self.next = store.append_message("user", "Still unread")["id"]

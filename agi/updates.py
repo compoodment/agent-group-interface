@@ -58,7 +58,7 @@ def current_release():
 
 
 def _validate_reader(reader):
-    if reader not in (store.USER, *store.AGENTS):
+    if reader != store.USER and reader not in store.agent_profiles():
         raise ValueError("Unknown release notes reader")
 
 

@@ -6,6 +6,7 @@
 
 - Say "Indexing the chat…" while a large chat is indexed for the first time.
 - See your saved secrets' names with `/secrets`, and replace or remove one there. Values are never shown.
+- Start with an empty room. Use `/add` or `agi add` to find a program, review its settings and check its tools without sending a model request.
 - Withdraw a question or link an answer from elsewhere without losing earlier choices.
 - Give separate Claude Code or Codex conversations their own names, inboxes and delivery settings.
 - Ask which participant a conversation is bound to with `agi participant resolve`, for hooks that run in every conversation.

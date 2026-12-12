@@ -50,7 +50,7 @@ USER_ALIASES = tuple(dict.fromkeys((USER, "you", "all", *(
     alias.strip().casefold() for alias in os.environ.get("AGI_USER_ALIASES", "").split(",") if alias.strip()
 ))))
 ADMIN = "admin"
-AGENTS = tuple(participant_registry.NATIVE)
+AGENTS = ()
 GUARDED_SENDERS = (*AGENTS, ADMIN)
 SENDERS = (USER, "system", *GUARDED_SENDERS)
 KINDS = ("msg", "claim", "release", "system")
@@ -138,7 +138,7 @@ def configure_agent(agent, label, colour, *, provider=None):
             saved = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             saved = {}
-        existing = saved.get(agent, participant_registry.NATIVE.get(agent, {"provider": "on-demand"}))
+        existing = saved.get(agent, {"provider": "on-demand"})
         selected_provider = existing["provider"] if provider is None else provider
         if provider is not None and provider != existing["provider"] and agent in saved:
             raise ValueError(f"Participant {agent} already has a provider. Choose a new participant ID.")

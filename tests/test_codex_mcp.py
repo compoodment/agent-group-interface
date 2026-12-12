@@ -24,6 +24,8 @@ TOOL_NAMES = {"chat_read", "chat_post", "chat_ack", "chat_release_notes", "chat_
 class MCPTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='agi-mcp-', dir=SCRATCH)
+        from tests.scratch_chat import native_room
+        native_room(self.temp.name)
         self.env = patch.dict(os.environ, AGI_DATA=self.temp.name)
         self.env.start()
         os.environ.pop("CODEX_THREAD_ID", None)

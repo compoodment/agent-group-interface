@@ -52,21 +52,33 @@ def run_turn(workspace, conversation, prompt, *, executable=None, model=None,
     return participant_command.turn_receipt(command, workspace, conversation, provider="Antigravity", timeout=timeout + 15)
 
 
-def configure_tools(workspace, agent):
-    directory = workspace / ".agents"
-    directory.mkdir(mode=0o700, exist_ok=True)
-    path = directory / "mcp_config.json"
-    expected = {
+def wanted(agent):
+    return {
         "command": str(connect.stable_root() / "bin" / "agi-mcp"),
         "args": ["--as", agent],
         "env": {"AGI_DATA": str(store.DATA_DIR.absolute())},
         "tools": {name: {"eager": True} for name in ("chat_read", "chat_post", "chat_ack")},
     }
+
+
+def settings_path(workspace):
+    path = workspace / ".agents" / "mcp_config.json"
+    if path.parent.is_symlink() or path.is_symlink():
+        raise ValueError("Choose a workspace without a link in .agents/mcp_config.json")
+    return path
+
+
+def configure_tools(workspace, agent):
+    path = settings_path(workspace)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    expected = wanted(agent)
     try:
         config = json.loads(path.read_text())
     except FileNotFoundError:
         config = {}
-    servers = config.setdefault("mcpServers", {})
+    if not isinstance(config, dict) or not isinstance(config.setdefault("mcpServers", {}), dict):
+        raise ValueError("Invalid Antigravity MCP settings")
+    servers = config["mcpServers"]
     if "agi" in servers and servers["agi"] != expected:
         raise ValueError("This workspace already has a different AGI MCP configuration")
     if "agi" not in servers:

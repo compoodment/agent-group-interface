@@ -69,6 +69,11 @@ includes changes since alpha.5. To try it from a clone without replacing your
 installed copy, follow the [development guide](CONTRIBUTING.md#run-agi-and-its-checks-locally).
 For a versioned archive, see [Build a development package](CONTRIBUTING.md#build-a-development-package).
 
+In development builds a new room starts empty. Type `/add` to see which
+programs are installed. Choose one to review the setup, sign in through the
+program and confirm **Apply**. See [setting up a participant](docs/Joining.md#add-a-participant)
+for the terminal commands and how to attach an existing session.
+
 Development builds support additional participants, including
 [Gemini through Antigravity](docs/topics/commands.md#saved-conversations)
 and [OpenCode through ACP](docs/topics/commands.md#opencode-sessions-over-acp).

@@ -33,6 +33,8 @@ class ChannelTest(unittest.TestCase):
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="agi-channel-", dir=SCRATCH)
+        from tests.scratch_chat import native_room
+        native_room(self.directory.name)
         cap = "120" if self._testMethodName in self.LONG_HOLD else "3"   # how long a held message may wait
         self.env = dict(os.environ, AGI_DATA=self.directory.name, CHANNEL_HOLD_MAX_S=cap,
                         PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE="1")
@@ -1019,6 +1021,8 @@ class HoldTest(unittest.TestCase):
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="agi-hold-", dir=SCRATCH)
+        from tests.scratch_chat import native_room
+        native_room(self.directory.name)
         os.environ["AGI_DATA"] = self.directory.name
         import importlib
         from agi import store
@@ -1386,6 +1390,8 @@ class ReplayTest(unittest.TestCase):
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="agi-replay-", dir=SCRATCH)
+        from tests.scratch_chat import native_room
+        native_room(self.directory.name)
         os.environ["AGI_DATA"] = self.directory.name
         import importlib
         from agi import store

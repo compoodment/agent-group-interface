@@ -21,6 +21,8 @@ class TaskEvidenceTests(unittest.TestCase):
             prefix="agi-evidence-", dir=os.environ.get("AGI_SCRATCH"),
         )))
         data = self.root / "chat-data"
+        from tests.scratch_chat import native_room
+        native_room(data)
         stack.enter_context(mock.patch.multiple(store, DATA_DIR=data, CHAT_DIR=data / "chat",
                                                CURSOR_DIR=data / "cursors"))
         stack.enter_context(mock.patch.dict(os.environ, AGI_SKILLS_DIR=str(self.root / "skills")))

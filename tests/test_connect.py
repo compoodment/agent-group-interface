@@ -114,6 +114,7 @@ class ConnectTest(unittest.TestCase):
         self.assertEqual(self.registration("codex"), {
             "command": str(ROOT / "bin" / "agi-mcp"), "args": ["--as", "codex"], "env": {"AGI_DATA": str(self.data)}})
         self.assertIn("reopen Codex", done.stdout)
+        self.assertEqual(list(json.loads((self.data / "participants.json").read_text())), ["codex"])
 
     def test_a_matching_registration_is_left_alone(self):
         for client in ("claude", "codex"):

@@ -22,6 +22,8 @@ class UsabilityServicesTests(unittest.TestCase):
         self.data = Path(stack.enter_context(tempfile.TemporaryDirectory(
             prefix="agi-usability-", dir=os.environ.get("AGI_SCRATCH"),
         )))
+        from tests.scratch_chat import native_room
+        native_room(self.data)
         stack.enter_context(mock.patch.multiple(
             store, DATA_DIR=self.data, CHAT_DIR=self.data / "chat", CURSOR_DIR=self.data / "cursors",
         ))

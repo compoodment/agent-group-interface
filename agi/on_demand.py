@@ -118,7 +118,7 @@ class Participant:
             store._atomic_json(path, entries[-8:])
 
     def start(self, workspace, conversation, *, adapter, executable=None, model=None,
-              timeout=300, sandbox=None, tools=()):
+              timeout=300, sandbox=None, tools=(), prepare_only=False):
         workspace = Path(workspace).resolve(strict=True)
         if not workspace.is_dir():
             raise ValueError("Give an existing participant workspace")
@@ -140,6 +140,8 @@ class Participant:
                              executable=executable, model=model, timeout=timeout, sandbox=sandbox, tools=list(tools))
         with store._file_lock(self._path("-manager.lock")):
             previous = self.status()
+            if prepare_only and (previous["running"] or previous["enabled"] or previous["conversation"]):
+                raise ValueError("This participant already has a session. Choose a new name or use /who.")
             if previous["running"]:
                 if previous["enabled"] and all(previous.get(key) == value for key, value in configuration.items()):
                     return previous
@@ -154,9 +156,11 @@ class Participant:
             if attempted > max(floor, store.get_ack(self.agent)):
                 error = previous["error"] or f"The last participant wake through #{attempted} remains unacknowledged"
             with store._file_lock(self._path("-state.lock")):
-                self._save(dict(configuration, enabled=True,
-                           floor=floor, attempted=attempted, status="starting", error=error,
+                self._save(dict(configuration, enabled=not prepare_only,
+                           floor=floor, attempted=attempted, status="stopped" if prepare_only else "starting", error=error,
                            reported_error=previous.get("reported_error", False)))
+            if prepare_only:
+                return self.status()
             with self._path(".log").open("ab") as log:
                 process = subprocess.Popen(
                     [sys.executable, "-P", "-m", "agi.on_demand", self.agent], cwd=store.CHECKOUT_ROOT,

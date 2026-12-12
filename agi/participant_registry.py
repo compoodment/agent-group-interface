@@ -34,10 +34,9 @@ def validate(value):
         if not isinstance(profile["colour"], str) or not COLOUR.fullmatch(profile["colour"]):
             raise ValueError(f"Invalid display colour for {agent}")
         provider = profile["provider"]
-        expected = NATIVE.get(agent, {}).get("provider")
-        if expected is not None and provider != expected:
-            raise ValueError(f"Participant {agent} uses provider {expected}")
-        if expected is None and (not isinstance(provider, str) or provider not in CUSTOM_PROVIDERS):
+        if agent in NATIVE and provider != NATIVE[agent]["provider"]:
+            raise ValueError(f"Participant {agent} is reserved for its own provider. Choose a different name.")
+        if not isinstance(provider, str) or provider not in CUSTOM_PROVIDERS:
             raise ValueError(f"Participant {agent} uses an unsupported provider")
     return value
 
@@ -54,10 +53,11 @@ def load(data_dir):
     if _cached is not None and _cached[:2] == (path, signature):
         return _cached[2]
     saved = validate(json.loads(path.read_text(encoding="utf-8"))) if signature is not None else {}
-    profiles = {**NATIVE, **saved}
-    _cached = (path, signature, profiles)
-    return profiles
+    # Keep explicitly registered native defaults first in the UI, regardless of registration order.
+    saved = {**{key: saved[key] for key in NATIVE if key in saved}, **saved}
+    _cached = (path, signature, saved)
+    return saved
 
 
 def ids():
-    return tuple(_cached[2] if _cached is not None else NATIVE)
+    return tuple(_cached[2] if _cached is not None else ())

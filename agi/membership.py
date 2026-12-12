@@ -41,8 +41,17 @@ def _read():
 
 def _validate(data, profiles):
     if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
-            or not isinstance(data.get("agents"), dict) or set(data["agents"]) - profiles.keys()):
+            or not isinstance(data.get("agents"), dict)):
         raise ValueError("Invalid AGI session membership.")
+    missing = set(data["agents"]) - profiles.keys()
+    if missing:
+        from agi import participant_registry
+        if not all(participant_registry.valid_id(key) for key in missing):
+            raise ValueError("Invalid AGI session membership.")
+        names = ", ".join(sorted(missing))
+        raise ValueError(f"Missing explicit participant profiles for {names}. In the original installation, "
+                         "register the missing names with agi participant register before switching versions. "
+                         "For a restore, create a fresh backup there after registration.")
     bindings = {}
     for agent, entry in data["agents"].items():
         if (not isinstance(entry, dict) or entry.keys() != EMPTY.keys()
@@ -238,7 +247,7 @@ def resume_command(agent):
     return shlex.join(arguments) if arguments else None
 
 
-def resume_arguments(agent, *, session):
+def resume_arguments(agent, *, session, command=None):
     """Build provider arguments without shell quoting for an exact saved conversation."""
     from agi import connect
 
@@ -250,13 +259,13 @@ def resume_arguments(agent, *, session):
     provider = store.agent_profiles()[agent]["provider"]
     if provider == "on-demand":
         return None
-    command = connect.find(provider)
+    command = command or connect.find(provider)
     if command is None:
         return None
     if provider == "claude":
         return [command, "--resume", session, "--dangerously-load-development-channels", "server:agi"]
     args = [command, "resume", session]
-    if sum(p["provider"] == "codex" for p in store.agent_profiles().values()) > 1:
+    if agent != "codex" or sum(p["provider"] == "codex" for p in store.agent_profiles().values()) > 1:
         # A separate invocation override leaves the shared client registration untouched.
         options = json.dumps(["--as", agent, "--session", session])
         args.extend(["-c", "mcp_servers.agi.args=" + options])
@@ -315,7 +324,17 @@ def _request_join(agent, session, *, workspace=None):
         return previous, _change(agents, agent, entry, pending=session)
 
 
-def bind(agent, session, *, workspace=None):
+def check_setup(agent, session, workspace):
+    """Adding a client must never replace a selected session or confirm a pending move."""
+    entry = _read().get(agent, EMPTY)
+    if entry["pending"]:
+        raise ValueError(f"{agent} has a pending session. Resolve it in /who first.")
+    if entry["session"] and (entry["session"] != session
+                             or _workspaces().get(agent, {}).get(session) not in (None, workspace)):
+        raise ValueError(f"{agent} already has a session. Choose another name or use /who.")
+
+
+def bind(agent, session, *, workspace=None, replace=True):
     """Save an explicit native session-to-participant binding without joining it."""
     store._agent(agent)
     session = _session(session, agent=agent)
@@ -327,6 +346,8 @@ def bind(agent, session, *, workspace=None):
             session_id(session)
         elif provider != "claude":
             raise ValueError("Only native sessions can be bound by this command.")
+        if not replace:
+            check_setup(agent, session, workspace)
         agents = _read()
         for other, entry in agents.items():
             if (other != agent and profiles[other]["provider"] == provider

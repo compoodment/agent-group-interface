@@ -216,6 +216,8 @@ def _parser():
     restore = commands.add_parser("restore", help="Recover a backup into a new conversation directory")
     restore.add_argument("backup", metavar="BACKUP")
     restore.add_argument("--into", required=True, metavar="PATH", help="New conversation directory")
+    from agi import onboarding
+    onboarding.arguments(commands.add_parser("add", help="Find providers and review a participant setup"))
     connect = commands.add_parser("connect", help="Register AGI with an installed agent")
     connect.add_argument("provider", choices=("claude", "codex"))
     connect.add_argument("--dry-run", action="store_true", help="Show the registration command")
@@ -227,9 +229,7 @@ def _parser():
     startup = commands.add_parser("startup", help="Manage optional AGI startup at Linux desktop login")
     startup.add_argument("action", choices=("status", "enable", "disable", "launch"))
     test_delivery = commands.add_parser("delivery-test", help="Run one agent delivery test or check its result")
-    test_delivery.add_argument("agent", choices=tuple(
-        agent for agent, profile in store.agent_profiles().items()
-        if profile["provider"] in ("claude", "codex")))
+    test_delivery.add_argument("agent", choices=store.AGENTS)
     test_delivery.add_argument("--status", action="store_true", help="Read the result of the requested test")
     evidence = commands.add_parser("task-evidence", help="Suggest evidence for a task you hold")
     evidence.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
@@ -393,8 +393,8 @@ def main(argv=None):
     try:
         # Only arguments that accept a participant ID need the registry before parsing.
         identity_options = {"--as", "--from", "--owner", "--next-actor", "--to"}
-        if arguments and (arguments[0] in ("session", "participant", "delivery-test") or any(
-                argument.partition("=")[0] in identity_options for argument in arguments[1:])):
+        if (not arguments or arguments[0] in ("session", "participant", "delivery-test", "bridge", "startup")
+                or any(argument.partition("=")[0] in identity_options for argument in arguments[1:])):
             store._refresh_participants()
         args = _parser().parse_args(arguments)
         if args.command is None:
@@ -433,6 +433,9 @@ def main(argv=None):
             recovered = backup.restore(args.backup, args.into)
             print(f"Open the recovered copy with AGI_DATA={shlex.quote(str(recovered))} agi")
             print("Agent registrations still point at their original conversation.")
+        elif args.command == "add":
+            from agi import onboarding
+            return onboarding.run(args)
         elif args.command == "connect":
             from agi import connect
             return connect.main([args.provider] + (["--dry-run"] if args.dry_run else []))

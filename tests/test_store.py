@@ -35,9 +35,12 @@ class PolicyClock(datetime):
 class StoreFixture(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='agi-test-', dir=SCRATCH)
+        from tests.scratch_chat import native_room
+        native_room(self.directory.name)
         self.environment = mock.patch.dict(os.environ, AGI_DATA=self.directory.name)
         self.environment.start()
         importlib.reload(store)
+        store._refresh_participants()
 
     def tearDown(self):
         self.environment.stop()

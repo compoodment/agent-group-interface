@@ -69,6 +69,8 @@ class GateReminderTests(unittest.TestCase):
         self.git('switch', 'main')
         data = Path(self.temporary.name) / 'chat'
         self.addCleanup(importlib.reload, store)
+        from tests.scratch_chat import native_room
+        native_room(data)
         self.enterContext(mock.patch.dict(os.environ, AGI_DATA=str(data)))
         importlib.reload(store)
 

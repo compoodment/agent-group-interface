@@ -21,6 +21,8 @@ class ParticipantTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="agi-participant-", dir=SCRATCH)
         self.addCleanup(self.directory.cleanup)
+        from tests.scratch_chat import native_room
+        native_room(Path(self.directory.name) / "data")
         environment = patch.dict(os.environ, AGI_DATA=str(Path(self.directory.name) / "data"))
         environment.start()
         self.addCleanup(importlib.reload, store)

@@ -18,6 +18,8 @@ class SkillReceiptsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='agi-skill-', dir=SCRATCH) as scratch:
             folder = Path(scratch)
             data = folder / 'data'
+            from tests.scratch_chat import native_room
+            native_room(data)
             source = folder / 'workspace' / 'receipt-fixture' / 'SKILL.md'
             source.parent.mkdir(parents=True)
             env = dict(os.environ, AGI_DATA=str(data), AGI_SKILLS_DIR=str(source.parents[1]))
@@ -27,7 +29,7 @@ class SkillReceiptsTests(unittest.TestCase):
                                       capture_output=True, timeout=10).stdout
 
             self.assertEqual(json.loads(skill('list', '--as', 'codex')), [])
-            self.assertFalse(data.exists())
+            self.assertEqual([p.name for p in data.iterdir()], ["participants.json"])
             first = b'# Initial skill\r\n\r\nRead the selected file.\r\n'
             source.write_bytes(first)
             (folder / 'AGENTS.md').write_text('Workspace rules', encoding='utf-8')
@@ -35,7 +37,7 @@ class SkillReceiptsTests(unittest.TestCase):
             index.write_text('Skill index', encoding='utf-8')
             rules = json.loads(skill('status', '--as', 'codex'))['rules_sha256']
             self.assertRegex(rules, r'^[0-9a-f]{64}$')
-            self.assertFalse(data.exists())
+            self.assertEqual([p.name for p in data.iterdir()], ["participants.json"])
             self.assertEqual(skill('read', '--as', 'codex', 'receipt-fixture'), first)
             before, = json.loads(skill('list', '--as', 'codex'))
             self.assertEqual(before['sha256'], hashlib.sha256(first).hexdigest())

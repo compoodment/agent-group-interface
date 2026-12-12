@@ -21,6 +21,8 @@ class ScheduleTests(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH")))
         self.addCleanup(importlib.reload, store)
+        from tests.scratch_chat import native_room
+        native_room(directory)
         self.enterContext(patch.dict(os.environ, AGI_DATA=directory, AGI_SCHEDULES=json.dumps([REVIEW])))
         importlib.reload(store)
         store.append_message(store.USER, "a request")
@@ -145,6 +147,8 @@ class ScheduleTests(unittest.TestCase):
     def test_only_if_new_posts_nothing_in_a_room_where_nobody_has_written(self):
         # Codex, #23852: an empty room has nothing to review
         directory = self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH")))
+        from tests.scratch_chat import native_room
+        native_room(directory)
         with patch.dict(os.environ, AGI_DATA=directory,
                         AGI_SCHEDULES=json.dumps([dict(REVIEW, only_if_new=True)])):
             importlib.reload(store)

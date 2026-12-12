@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import claude_channel, cli, codex_mcp, help_docs, store, updates
+from tests.scratch_chat import native_room
 
 
 VERSION = "0.1.0-alpha.3"
@@ -48,11 +49,12 @@ class ReleaseNotesTests(unittest.TestCase):
         )
         expected = {"version": VERSION, "date": "2026-11-18", "markdown": "### Added\n\n- A test release."}
         self.assertEqual(updates.current_release(), expected)
-        self.assertEqual(updates.unread_release("codex"), expected)
-        self.assertEqual(updates.unread_release("codex"), expected)   # Delivery alone writes nothing.
+        self.assertEqual(updates.unread_release("user"), expected)
+        self.assertEqual(updates.unread_release("user"), expected)   # Delivery alone writes nothing.
         self.assertFalse(self.data.exists())
 
     def test_receipts_are_independent_and_do_not_advance_chat(self):
+        native_room(self.data)
         self.assertEqual(updates.acknowledge_release("codex", VERSION), VERSION)
         self.assertIsNone(updates.unread_release("codex"))
         self.assertIsNotNone(updates.unread_release("claude"))
@@ -66,6 +68,7 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertEqual(list(store.CURSOR_DIR.iterdir()), [])
 
     def test_provider_tools_acknowledge_only_the_current_reader(self):
+        native_room(self.data)
         codex = codex_mcp.Server("codex")
         claude = claude_channel.Channel()
         def claude_notes(args):
@@ -85,6 +88,7 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertEqual(store.get_ack("codex"), 0)
 
     def test_cli_can_read_and_acknowledge_the_release_separately(self):
+        native_room(self.data)
         from contextlib import redirect_stdout
         from io import StringIO
 
@@ -99,6 +103,7 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertEqual(store.get_ack("codex"), 0)
 
     def test_a_stale_ack_does_not_hide_a_new_release(self):
+        native_room(self.data)
         updates.acknowledge_release("codex", VERSION)
         newer = "0.1.0-alpha.5"
         self.write_changelog(f"## {newer} — 2026-11-22\n\nA later release.\n\n" + ENTRY)

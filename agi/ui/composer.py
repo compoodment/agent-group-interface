@@ -42,6 +42,7 @@ COMMAND_HELP = {            # the / menu: command -> (argument hint, what it doe
     "/sound": ("away | always | off", "a sound when you're mentioned"),
     "/claim": ("path", "claim a shared file"), "/release": ("path", "release a claimed file"),
     "/claims": ("", "list claimed files"), "/tasks": ("", "requests in hand, and the latest done"),
+    "/add": ("", "find an agent and review its setup"),
     "/connect": ("", "set up {clients} for this chat"),
     "/join": ("{agents}", "deliver the chat to that agent again"),
     "/leave": ("{agents}", "stop delivering to that agent; its claims stay"),
@@ -2503,7 +2504,7 @@ class Composer:
             def write():                    # the setup you confirmed, checked again just before writing
                 if connect.state(client) != seen:
                     return "changed"
-                return connect.connect(client, out=lines.append)
+                return connect.connect_default(client, out=lines.append)
             self.note(f"Connecting {client}…", sticky=True)
             self.in_background(write, lambda code: self.connected(client, code, lines))
         self.in_background(check, checked)
@@ -2517,8 +2518,12 @@ class Composer:
             self.note(" ".join(lines) or f"Not connected: {code}", "error", sticky=True)
             return
         text = "\n".join(lines)
-        self.notes = [(" ".join(line.split()), "key" if n == 0 else "dim", UNTIL_KEY)
-                      for n, line in enumerate(text.splitlines()) if line.strip()]
+        rows = [(piece, "key" if n == 0 else "dim") for n, line in enumerate(text.splitlines())
+                for piece in textwrap.wrap(line, 44)]
+        if len(rows) > 1:
+            self.show_read("connect", "Connect an agent", rows)
+        else:
+            self.notes = [(line, style, UNTIL_KEY) for line, style in rows]
 
     def bridge_row(self, agent):
         """A bridged participant's delivery, from its watcher's own state: what's wrong, and the one
@@ -3311,6 +3316,9 @@ class Composer:
                 self.enter_todo()
             elif command == "/gates":
                 self.show_gates()
+            elif command == "/add":
+                from agi.ui.add import open_add
+                open_add(self, argument)
             elif command == "/connect" and argument in participants.clients():
                 self.connect_client(argument)
             elif command == "/connect":

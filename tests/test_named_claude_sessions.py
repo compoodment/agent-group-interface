@@ -34,6 +34,8 @@ class NamedClaudeSessionTests(unittest.TestCase):
         stack.enter_context(mock.patch.multiple(
             store, DATA_DIR=data, CHAT_DIR=data / "chat", CURSOR_DIR=data / "cursors",
         ))
+        from tests.scratch_chat import native_room
+        native_room(data)
         self.data = data
         self.processes = []
         self.addCleanup(self.close_processes)

@@ -13,6 +13,7 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 - `/find` searches messages. `/catchup` shows replies, decisions and tasks waiting for you.
 - `/export` saves chat messages as Markdown. `/backup` saves a ZIP of the chat.
 - `/remove` removes one message for good after you confirm: it stays in place as "(removed)", and its words and any pictures only it used leave the chat files and the next backup. Older backups are listed, not changed. `/secret` types a password or key into your login keyring instead of the chat; `/secrets` lists the saved names (never their values): Enter replaces one, Delete removes it after asking.
+- `/add` finds providers and previews a setup before you choose Apply. Use `/add PROVIDER --executable FILE` for another location.
 - `/connect` shows the current setup or connects an agent. `/join` resumes an agent's session. `/leave` stops sending it messages while keeping its task claims.
 - `/who` shows whether the agents can receive messages and when they last did. Use Enter to change wake and delivery settings or press `c` to choose a colour.
 - `/colour` changes the colour of a name. Try `/colour claude blue` or `/color claude reset`.
@@ -32,6 +33,7 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 
 - `agi` opens the chat. `agi docs` lists topics or reads one installed page.
 - `agi install`, `agi update` and `agi uninstall` manage the program. `agi backup` and `agi restore` copy or recover a chat.
+- `agi add` lists installed providers. Add a provider name to review its setup. Use `--apply` to confirm in the terminal.
 - `agi connect` sets up Claude Code or Codex for a chat. `agi session` shows, resumes or pauses delivery. `agi delivery-test` asks for a delivery check or reads its result. `agi bridge` manages the Codex watcher for an existing session.
 - `agi participant` registers named participants, binds Claude Code and Codex sessions, starts saved on-demand conversations, and checks or retries their wakes.
 - `agi startup` checks, enables or disables starting AGI and its joined sessions at Linux desktop login. It starts off.

@@ -1,0 +1,233 @@
+"""Exercise the same first-run choices the screen and command line present."""
+from contextlib import redirect_stdout
+import importlib
+import io
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from agi import cli, onboarding, store
+
+
+class OnboardingTests(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.getenv("AGI_SCRATCH"))))
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        self.workspace = self.home / "two words"
+        self.workspace.mkdir()
+        self.addCleanup(importlib.reload, store)
+        self.enterContext(patch.dict(os.environ, HOME=str(self.home), PATH=str(self.bin),
+                                     AGI_DATA=str(self.home / "data"), CODEX_HOME=str(self.home / ".codex")))
+        importlib.reload(store)
+
+    def executable(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 94\n")
+        path.chmod(0o700)
+        return path
+
+    def test_passive_scan_and_preview_run_nothing_and_write_nothing(self):
+        self.executable(self.bin / "codex")
+        self.executable(self.home / ".opencode/bin/opencode")
+        (self.bin / "claude").write_text("not executable")
+        with patch("subprocess.Popen", side_effect=AssertionError("ran a client before Apply")):
+            choices = {item.provider: item for item in onboarding.discover()}
+            self.assertEqual(choices["claude"].state, "unsupported")
+            self.assertEqual(choices["codex"].state, "found")
+            self.assertEqual(choices["opencode"].state, "found")
+            self.assertEqual(choices["antigravity"].state, "missing")
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(["add", "codex", "--workspace", str(self.workspace)]), 0)
+            for detail in ("config.toml", "AGI_DATA", "AGENTS.md", "codex login", "Terminal", "File edits"):
+                self.assertIn(detail, out.getvalue())
+        self.assertFalse(store.DATA_DIR.exists())
+        self.assertFalse(list(self.workspace.iterdir()))
+
+    def test_path_choice_pinned_and_changed_file_fails_before_writes(self):
+        path = self.executable(self.home / "chosen cli")
+        plan = onboarding.preview("codex", workspace=self.workspace, executable=str(path))
+        self.assertIn(str(path), plan.describe())
+        path.rename(self.home / "other")
+        self.executable(path)
+        with self.assertRaisesRegex(ValueError, "changed"):
+            onboarding.apply(plan)
+        self.assertFalse(store.DATA_DIR.exists())
+        self.assertFalse(list(self.workspace.iterdir()))
+
+    def test_bootstrap_preserves_existing_rules_and_dangling_links(self):
+        rules = self.workspace / "AGENTS.md"
+        onboarding.bootstrap(self.workspace)
+        self.assertIn("agi docs", rules.read_text())
+        rules.write_text("owner rules")
+        onboarding.bootstrap(self.workspace)
+        self.assertEqual(rules.read_text(), "owner rules")
+        rules.unlink()
+        target = self.home / "absent"
+        rules.symlink_to(target)
+        onboarding.bootstrap(self.workspace)
+        self.assertFalse(target.exists())
+
+    def test_no_registration_with_an_unreviewed_settings_change(self):
+        self.executable(self.bin / "codex")
+        plan = onboarding.preview("codex", workspace=self.workspace)
+        config = self.home / ".codex/config.toml"
+        config.parent.mkdir()
+        config.write_text('model = "new"\n')
+        with self.assertRaisesRegex(ValueError, "changed"):
+            onboarding.apply(plan)
+        self.assertFalse(store.DATA_DIR.exists())
+        self.assertFalse(list(self.workspace.iterdir()))
+
+    def test_apply_registers_and_handshakes_without_joining_or_spending_a_turn(self):
+        from test_connect import FAKE
+        from agi import membership
+        os.environ["PATH"] += ":/usr/bin:/bin"
+        os.environ["CALLS"] = str(self.home / "calls")
+        for provider in ("codex", "claude"):
+            with self.subTest(provider=provider):
+                self.executable(self.bin / provider).write_text(FAKE)
+                plan = onboarding.preview(provider, workspace=self.workspace)
+                result = onboarding.apply(plan)
+                self.assertIn("Transport ready", result)
+                self.assertFalse(membership.status(provider)["joined"])
+                self.assertIsNone(membership.status(provider)["session"])
+                self.assertTrue((self.workspace / "AGENTS.md").exists())
+        import json
+        self.assertTrue(all(json.loads(line)[1] == "mcp" for line in (self.home / "calls").read_text().splitlines()))
+        self.assertFalse(store.read_messages())
+
+    def test_fails_closed_on_wrong_handshake_identity(self):
+        from unittest.mock import MagicMock
+        plan = onboarding.preview("codex", executable=self.executable(self.bin / "codex"), workspace=self.workspace)
+        fake = MagicMock()
+        fake.receive.return_value = {"id": 1, "jsonrpc": "2.0", "result": {"_meta": {"agi/agent": "somebody-else"}}}
+        with patch("agi.provider_stdio.channel") as channel:
+            channel.return_value.__enter__.return_value = fake
+            with self.assertRaisesRegex(ValueError, "identity"):
+                onboarding.handshake(plan)
+
+    def test_acp_setup_checks_the_saved_id_and_does_not_prompt_or_start(self):
+        import sys
+        from agi import on_demand
+        from test_acp import FAKE
+        os.environ["PATH"] += ":/usr/bin:/bin"
+        self.executable(self.bin / "opencode").write_text(f"#!{sys.executable}\n" + FAKE)
+        plan = onboarding.preview("opencode", workspace=self.workspace, session="saved session")
+        result = onboarding.apply(plan)
+        self.assertIn("Transport ready", result)
+        state = on_demand.Participant("opencode").status()
+        self.assertFalse(state["running"] or state["enabled"])
+        self.assertEqual(state["conversation"], "saved session")
+        self.assertEqual((self.workspace / "calls").read_text().splitlines(), ["initialize", "session/load"])
+
+    def test_new_room_starts_empty_and_one_choice_adds_only_one_identity(self):
+        from agi.ui import participants
+        self.assertEqual(store.agent_profiles(), {})
+        self.assertIn("/add", participants.placeholder())
+        self.assertFalse(store.DATA_DIR.exists())
+        store.configure_agent("client_one", "Client One", "cyan", provider="codex")
+        self.assertEqual(tuple(store.agent_profiles()), ("client_one",))
+        self.assertIn("Client One", participants.placeholder())
+        self.assertNotIn("Claude", participants.placeholder())
+
+    def test_existing_or_pending_session_cannot_be_replaced_by_add(self):
+        from agi import membership
+        agent = "codex"
+        saved = "11111111-1111-4111-8111-111111111111"
+        other = "22222222-2222-4222-8222-222222222222"
+        self.executable(self.bin / agent)
+        store.configure_agent(agent, "Writer", "blue", provider=agent)
+        membership.bind(agent, saved, workspace=str(self.workspace))
+        for session, folder in [(None, self.workspace), (other, self.workspace), (saved, self.home)]:
+            with self.assertRaisesRegex(ValueError, "already"):
+                onboarding.preview(agent, workspace=folder, session=session)
+        membership.observe(agent, saved)
+        membership.observe(agent, other)
+        membership.request_join(agent, saved)
+        membership.request_join(agent, other)
+        with self.assertRaisesRegex(ValueError, "pending"):
+            onboarding.preview(agent, workspace=self.workspace, session=saved)
+        self.assertEqual(membership.status(agent)["pending"], other)
+        self.assertEqual(membership.status(agent)["session"], saved)
+
+    def test_named_only_codex_needs_exact_session_even_for_first_client(self):
+        from agi import codex_mcp, membership
+        saved = "11111111-1111-4111-8111-111111111111"
+        self.executable(self.bin / "codex")
+        store.configure_agent("writer", "Writer", "blue", provider="codex")
+        membership.bind("writer", saved, workspace=str(self.workspace))
+        self.assertIn("--session", membership.resume_command("writer"))
+        with patch.dict(os.environ):
+            os.environ.pop("CODEX_THREAD_ID", None)
+            with self.assertRaisesRegex(ValueError, "resume"):
+                codex_mcp.Server("writer")
+
+    def test_antigravity_refuses_settings_link_outside_workspace(self):
+        (self.workspace / ".agents").symlink_to(self.home, target_is_directory=True)
+        self.executable(self.bin / "agy")
+        with self.assertRaisesRegex(ValueError, "link"):
+            onboarding.preview("antigravity", workspace=self.workspace,
+                               session="11111111-1111-4111-8111-111111111111")
+
+    def test_native_defaults_require_explicit_registration_and_keep_their_order(self):
+        from agi import participant_registry
+        store.configure_agent("reviewer", "Reviewer", "cyan")
+        self.assertEqual(list(store.agent_profiles()), ["reviewer"])
+        for name in ("codex", "claude"):
+            store.configure_agent(name, **participant_registry.NATIVE[name])
+        self.assertEqual(list(store.agent_profiles()), ["claude", "codex", "reviewer"])
+        with patch("agi.ui.main", return_value=1) as launch:
+            store.AGENTS = ()
+            cli.main([])
+            launch.assert_called_once()
+            self.assertEqual(store.AGENTS, ("claude", "codex", "reviewer"))
+
+    def test_unknown_saved_membership_refuses_room_and_restore_before_any_write(self):
+        import json
+        from agi import membership, backup
+        store.DATA_DIR.mkdir()
+        path = store.DATA_DIR / "membership.json"
+        original = json.dumps({"version": 1, "agents": {"codex": dict(membership.EMPTY, revision="a"*32)}})
+        path.write_text(original)
+        for check in (membership._read, lambda: backup._restore_bindings(store.DATA_DIR, {})):
+            with self.assertRaisesRegex(ValueError, "explicit.*codex.*register"):
+                check()
+            self.assertEqual(path.read_text(), original)
+            self.assertEqual(store.agent_profiles(), {})
+
+    def test_setup_refuses_an_alias_if_the_default_has_no_binding(self):
+        from agi import participant_registry
+        for key in ("claude", "codex"):
+            self.executable(self.bin / key)
+            store.configure_agent(key, **participant_registry.NATIVE[key])
+            with self.assertRaisesRegex(ValueError, f"bind {key}"):
+                onboarding.preview(key, workspace=self.workspace, agent="reviewer",
+                                   session="11111111-1111-4111-8111-111111111111")
+            self.assertNotIn("reviewer", store.agent_profiles())
+
+    def test_provider_name_cannot_be_taken_by_another_provider(self):
+        self.executable(self.bin / "opencode")
+        with self.assertRaisesRegex(ValueError, "provider"):
+            onboarding.preview("opencode", workspace=self.workspace, agent="claude")
+
+    def test_failed_handshake_explains_what_was_saved(self):
+        from test_connect import FAKE
+        os.environ["PATH"] += ":/usr/bin:/bin"
+        os.environ["CALLS"] = str(self.home / "calls")
+        self.executable(self.bin / "codex").write_text(FAKE)
+        plan = onboarding.preview("codex", workspace=self.workspace)
+        with patch.object(onboarding, "handshake", side_effect=ValueError("identity mismatch")):
+            with self.assertRaisesRegex(ValueError, "saved.*codex.*identity mismatch"):
+                onboarding.apply(plan)
+        self.assertIn("codex", store.agent_profiles())
+        self.assertFalse((self.workspace / "AGENTS.md").exists())
+
+    def test_on_demand_delivery_error_explains_support_in_a_custom_room(self):
+        from contextlib import redirect_stderr
+        store.configure_agent("reviewer", "Reviewer", "cyan")
+        with redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(cli.main(["delivery-test", "reviewer", "--status"]), 1)
+        self.assertIn("only for native", error.getvalue())

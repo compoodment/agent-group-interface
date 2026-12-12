@@ -20,6 +20,8 @@ class NamedCodexTests(unittest.TestCase):
         self.addCleanup(stack.close)
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory(
             prefix='agi-two-watchers-', dir=os.environ.get('AGI_SCRATCH'))))
+        from tests.scratch_chat import native_room
+        native_room(self.root / "room")
         self.clients = {}
         for agent, number in [('writer', '1'), ('editor', '2')]:
             folder = self.root / agent

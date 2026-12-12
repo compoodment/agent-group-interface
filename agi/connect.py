@@ -179,8 +179,8 @@ def custom_options(client, registration, config):
     return None
 
 
-def connect(client, dry_run=False, run=subprocess.run, out=print):
-    command = find(client)
+def connect(client, dry_run=False, run=subprocess.run, out=print, *, command=None):
+    command = command or find(client)
     if command is None:
         out(f"{CLIENTS[client]} isn't installed here, or `{client}` isn't on your PATH. Install it, sign in once, "
             f"then run `agi connect {client}` again.")
@@ -267,12 +267,24 @@ def disconnect(client, root=None, run=subprocess.run):
     return f"Removed AGI from {CLIENTS[client]}."
 
 
+def connect_default(client, dry_run=False, *, out=print):
+    """The direct connect command registers just the named client after its config succeeds."""
+    from agi import participant_registry
+    profile = store.agent_profiles().get(client)
+    if profile and profile["provider"] != client:
+        raise ValueError(f"{client} is already in use. Choose another name with agi add.")
+    code = connect(client, dry_run=True, out=out) if dry_run else connect(client, out=out)
+    if not code and not dry_run and not profile:
+        store.configure_agent(client, **participant_registry.NATIVE[client])
+    return code
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="agi connect", description="Connect Claude Code or Codex to this chat.")
     parser.add_argument("client", choices=sorted(CLIENTS))
     parser.add_argument("--dry-run", action="store_true", help="print the client commands instead of running them")
     args = parser.parse_args(argv)
-    return connect(args.client, args.dry_run)
+    return connect_default(args.client, args.dry_run)
 
 
 if __name__ == "__main__":

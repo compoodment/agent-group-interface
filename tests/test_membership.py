@@ -24,6 +24,8 @@ class MembershipTests(unittest.TestCase):
         data = Path(stack.enter_context(tempfile.TemporaryDirectory(
             prefix="agi-membership-", dir=os.environ.get("AGI_SCRATCH"),
         )))
+        from tests.scratch_chat import native_room
+        native_room(data)
         stack.enter_context(mock.patch.multiple(
             store, DATA_DIR=data, CHAT_DIR=data / "chat", CURSOR_DIR=data / "cursors",
         ))
