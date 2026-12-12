@@ -259,7 +259,8 @@ They cannot authenticate a person sharing the same login.
 The fingerprint covers the local login, chat directory, joined session, workspace, adapter, executable,
 access level, secret name and exact consumer arguments and file contents. Review and plan again after
 a change or a new join. A paused agent or blocked posting stops use. AGI checks again after unlocking.
-The program gets an empty environment, starts in `/`, has 30 seconds to finish and its output is discarded.
+The program starts in `/` with an empty environment. Give it absolute paths.
+It has 30 seconds to finish and its output is discarded.
 Verify the result before retrying. An error cannot undo a program’s side effects.
 
 Use only on a trusted local login. The policy controls what this command does. A process with your full

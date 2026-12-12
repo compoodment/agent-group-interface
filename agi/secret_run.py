@@ -74,7 +74,7 @@ def _binding(runner, name, argv, content):
             or str(directory) != state.get("workspace") or membership.workspace(agent, session) != str(directory)
             or runner._chosen_access(state) not in ("worktree", "full")
             or not access.enforced(state["adapter"], state["executable"], state.get("access_by_adapter", False))):
-        raise ValueError("Use the joined agent’s own workspace with active worktree or full access.")
+        raise ValueError("Use the joined agent's own workspace with active worktree or full access.")
     identity = [str(store.DATA_DIR.resolve()), os.getuid(), agent, current["revision"],
                 [state[k] for k in runner.ACCESS_BASIS], name, argv, content]
     digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
