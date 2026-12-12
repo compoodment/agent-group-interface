@@ -3073,6 +3073,13 @@ class Composer:
                     return                          # a paste of only whitespace: nothing to send
                 if self.writer:                 # write off the input thread: the message shows at once, dimmed, and the
                     if self.outgoing is not None:   # box is free for the next one; one send at a time
+                        if self.sending is self.outgoing and self.sending.get("id") is not None:
+                            # the last one is already saved (its row shows): only its cleanup is left, so this
+                            # one goes the moment that finishes rather than being refused (Codex, #23645): this
+                            # exact box, so an edit after Enter is never sent unasked (Codex, #23664)
+                            self.send_queued = self._draft_state()
+                            self.note("sends when the last message has finished saving", "dim")
+                            return
                         self.note("still saving your last message…" if self.sending else
                                   "an earlier message was not sent · empty the box and press ↑ to bring it back", "error")
                         return

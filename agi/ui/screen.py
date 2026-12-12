@@ -164,6 +164,8 @@ class Screen(Renderer, Composer):
         self.nav = 0                # bumped by each jump and by Esc: a late history read for an older one is dropped
         self.sending_since = None
         self.sending = None         # the outgoing message while its send is in flight (else None)
+        self.send_queued = None     # the box as it was at an Enter pressed while only the last send's cleanup was
+                                    # left: sent then, only if the box is still exactly that
         self.outgoing = None        # your message not yet shown as saved, or one that did not go (see show_outgoing)
         self.closing = False        # quit asked while a write was in flight: waiting for it, visibly
         self.force_quit = False     # quit anyway: the unsaved text is printed on exit
@@ -757,6 +759,7 @@ class Screen(Renderer, Composer):
             if out is None:                 # a send nobody is waiting for (it was dropped): nothing to show
                 continue
             if error:
+                self.send_queued = None     # a failed send never sends the next one by itself
                 self._send_failed(out, error)
                 continue
             self.notes = [n for n in self.notes if n[1] != "error"]
@@ -768,6 +771,13 @@ class Screen(Renderer, Composer):
             except (ValueError, OSError) as error:
                 self.note(f"Sent · the screen couldn't refresh yet: {error}", "error", sticky=True)
             self._settle_outgoing()
+            queued, self.send_queued = self.send_queued, None
+            if queued is not None:
+                self.notes = [n for n in self.notes if n[0] != "sends when the last message has finished saving"]
+                if queued == self._draft_state() and (self.draft.strip() or self.images):
+                    self.submit(self.draft)     # the Enter pressed while the last send was finishing
+                else:                           # edited since: never send what Enter wasn't pressed on
+                    self.note("Edited after Enter · press Enter to send")
         return changed
 
     def _take_receipt(self, receipt):
@@ -1041,12 +1051,14 @@ class Screen(Renderer, Composer):
 
     def acknowledge_release(self, version=None):
         version = version or (self.whatsnew or {}).get("version")
-        self.whatsnew = None
         if version:
             try:
                 self.off_thread(updates.acknowledge_release, store.USER, version)
             except (ValueError, OSError) as error:
                 self.note(f"Couldn't record that you've read it: {error}", "error")
+        # hidden once the choice is saved, so a quit right after the line goes can't bring it back next time
+        # (the gate's test_esc_hides_the_new_version_line_for_good quit in that gap, 12 Dec)
+        self.whatsnew = None
 
     def show_decisions(self):
         """/decisions (T4178): each marked question, newest first, with the picks and where they were given, so

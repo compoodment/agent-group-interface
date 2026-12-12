@@ -5,7 +5,9 @@ A shim in the screen's process holds every store read, the watcher's wait and th
 exists, so a row that appears then can only have come from the send's own receipt. Run: python3 -I tests/test_ui_instant_send.py
 """
 
+import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -125,7 +127,8 @@ class InstantSendTests(ScreenCase):
         screen.type("instant words\r", 0)
         self.assertTrue(screen.until(lambda: self.rows(screen, "instant words") == 1, 6), screen.term.text())
         self.assertLess(time.monotonic() - started, 6)
-        self.assertEqual([m["text"] for m in screen.messages()][-1], "instant words")
+        # since 1a the row shows before the record is durable: wait for the log rather than read it at once
+        self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()][-1:] == ["instant words"], 6))
         self.assertTrue(os.path.exists(self.read_gate))              # still stalled: the row came from the receipt
         self.assertTrue(screen.until(lambda: "sending…" not in screen.term.text(), 6))
         screen.type("next", 0)                                       # and the screen takes keys meanwhile
@@ -138,12 +141,57 @@ class InstantSendTests(ScreenCase):
         Path(self.save_gate).touch()                                 # the save that empties the draft stalls
         screen.type("early row\r", 0)
         self.assertTrue(screen.until(lambda: self.rows(screen, "early row") == 1, 6), screen.term.text())
-        self.assertIn("sending…", screen.term.text())                # the send itself is still finishing
+        # since 1a the row shows at once with sending…; it turns into the numbered record as soon as that is
+        # durable, while the save that empties the draft is still held (checking for sending… here raced the
+        # append: the gate failed it twice on 12 Dec)
+        numbered = lambda: re.search(r"early row\s+#\d+ \d\d:\d\d", self.transcript(screen))
+        self.assertTrue(screen.until(numbered, 6), screen.term.text())
+        self.assertTrue(os.path.exists(self.save_gate))             # the emptied draft's save is still held
         os.remove(self.save_gate)
         self.assertTrue(screen.until(lambda: "sending…" not in screen.term.text(), 6))
         screen.pump(0.5)
         self.assertEqual(self.rows(screen, "early row"), 1, screen.term.text())
         self.assertNotIn("early row", "\n".join(screen.term.text().splitlines()[-4:]))   # the box emptied
+
+    def test_enter_after_the_row_is_saved_but_before_its_cleanup_sends_once_the_cleanup_finishes(self):
+        # Codex, #23645: the first message is durable (numbered row) while the save that empties the draft is
+        # still held; an Enter then must not be dropped
+        screen = self.open()
+        self.loaded(screen)
+        screen.type("first one", 0)
+        screen.pump(1.6)                    # autosaved first, so the send's cleanup must empty the saved draft
+        Path(self.save_gate).touch()
+        screen.type("\r", 0)
+        numbered = lambda: re.search(r"first one\s+#\d+ \d\d:\d\d", self.transcript(screen))
+        self.assertTrue(screen.until(numbered, 6), screen.term.text())
+        screen.type("second one", 0)
+        self.assertTrue(screen.until(lambda: "❯ second one" in screen.term.text(), 3))
+        screen.type("\r", 0.3)
+        self.assertIn("second one", "\n".join(screen.term.text().splitlines()[-4:]))   # waits in the box
+        os.remove(self.save_gate)
+        self.assertTrue(screen.until(lambda: [m["text"] for m in screen.messages()][-2:] == ["first one", "second one"],
+                                     20), screen.term.text())
+        self.assertTrue(screen.until(lambda: "second one" not in "\n".join(screen.term.text().splitlines()[-4:]), 5))
+        self.assertEqual([m["text"] for m in screen.messages()].count("second one"), 1)
+
+    def test_an_edit_after_a_held_enter_cancels_it_and_nothing_unasked_is_sent(self):
+        # Codex, #23664: the held Enter is bound to the box as it was; typing more afterwards must not send
+        screen = self.open()
+        self.loaded(screen)
+        screen.type("first one", 0)
+        screen.pump(1.6)
+        Path(self.save_gate).touch()
+        screen.type("\r", 0)
+        numbered = lambda: re.search(r"first one\s+#\d+ \d\d:\d\d", self.transcript(screen))
+        self.assertTrue(screen.until(numbered, 6), screen.term.text())
+        screen.type("second", 0)
+        screen.type("\r", 0.3)                                       # held: the cleanup is still going
+        screen.type(" and more", 0.3)                                # then an edit
+        os.remove(self.save_gate)
+        self.assertTrue(screen.until(lambda: "Edited after Enter · press Enter to send" in screen.term.text(), 10), screen.term.text())
+        screen.pump(0.5)
+        self.assertEqual([m["text"] for m in screen.messages()][-1], "first one")   # nothing unasked went out
+        self.assertIn("second and more", "\n".join(screen.term.text().splitlines()[-4:]))
 
     def test_a_failing_early_hand_over_is_not_a_failed_send_and_the_row_shows_once(self):
         screen = self.open(AGI_TEST_POST_FAILS="1")
@@ -263,6 +311,17 @@ class SendWhileTheDriveStallsTests(ScreenCase):
     def unsent_files(self):
         return list(Path(self.data, "ui", "drafts").glob("*.unsent.json"))
 
+    def box_saved(self, text):
+        """The box draft holds `text` on disk (its autosave runs on the writer, about a second after typing)."""
+        for path in Path(self.data, "ui", "drafts").glob("*.json"):
+            if not path.name.endswith(".unsent.json"):
+                try:
+                    if json.loads(path.read_text()).get("draft") == text:
+                        return True
+                except (OSError, ValueError):
+                    pass
+        return False
+
     def test_the_row_shows_dimmed_at_once_the_box_clears_and_the_real_row_replaces_it(self):
         screen = self.open()
         self.hold_store()
@@ -349,7 +408,7 @@ class SendWhileTheDriveStallsTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "Not sent" in screen.term.text(), 20), screen.term.text())
         self.assertTrue(screen.until(lambda: "/reply 999 only one" in self.box(screen), 3), screen.term.text())
         self.assertNotIn("❯ only one", self.above(screen))           # no row left: it is in the box
-        self.assertEqual(self.unsent_files(), [])
+        self.assertTrue(screen.until(lambda: self.unsent_files() == [], 5))   # its file goes on the writer, after
 
     def test_killed_after_the_append_before_the_cleanup_leaves_no_ghost_and_no_duplicate(self):
         shim = os.path.join(self.folder.name, "shim")
@@ -492,12 +551,14 @@ class SendWhileTheDriveStallsTests(ScreenCase):
         os.remove(self.intent_fail)                                  # the drive recovers: the file alone is retried
         self.assertTrue(screen.until(lambda: len(self.unsent_files()) == 1, 10), screen.term.text())
         self.assertTrue(screen.until(lambda: "Not saved to disk" not in screen.term.text(), 5))
-        screen.pump(1.5)                                             # the box draft is saved too
+        # the box draft is saved too before the forced quit, which skips the final save (a fixed 1.5 s pump raced
+        # the autosave under load)
+        self.assertTrue(screen.until(lambda: self.box_saved("next"), 10))
         screen.type("\x03\x03", 0)
         self.assertEqual(screen.quit_wait(10), 0)
         again = self.reopen()
         self.assertTrue(again.until(lambda: "❯ first words" in self.above(again), 20), again.term.text())
-        self.assertIn("❯ next", self.box(again))
+        self.assertTrue(again.until(lambda: "❯ next" in self.box(again), 5), again.term.text())
         self.assertEqual(self.texts(again), [])
 
     def test_quitting_with_a_message_no_file_keeps_waits_and_prints_both_texts_on_the_second_ctrl_c(self):
