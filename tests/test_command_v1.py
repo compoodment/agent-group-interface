@@ -42,10 +42,9 @@ results = {
 }
 if request["verb"] == "turn" and "access" in params and fixture.get("echo_access", True):
     results["turn"]["access"] = fixture.get("applied", params["access"])     # the preset it says it applied
-if request["verb"] == "transport_check" and "access" in fixture:
-    results["transport_check"]["access"] = fixture["access"]
-if request["verb"] == "transport_check" and "access_trial" in fixture:
-    results["transport_check"]["access_trial"] = fixture["access_trial"]
+if request["verb"] == "transport_check":
+    results["transport_check"] = {key: fixture[key] for key in ("access", "access_labels", "access_trial")
+                                  if key in fixture}
 results["access_trial"] = {"status": "SUCCESS", "events": fixture.get("events", [])}
 response = {"version": 1, "id": request["id"], "result": results[request["verb"]]}
 response.update(fixture.get("frame", {}))
@@ -125,10 +124,9 @@ class CommandV1Tests(unittest.TestCase):
 
     def test_an_adapter_names_its_presets_and_must_confirm_the_one_it_applied(self):
         # T23777.2 (Codex, #24046, #24048): sent only on request, refused unless echoed exactly
-        self.assertEqual(command_v1.supported_access(self.workspace, executable=self.executable), ())
+        self.assertNotIn("access", self.check_transport())
         with patch.dict(os.environ, AGI_COMMAND_V1_FIXTURE=json.dumps({"access": ["read-only", "full"]})):
-            self.assertEqual(command_v1.supported_access(self.workspace, executable=self.executable),
-                             ("read-only", "full"))
+            self.assertEqual(self.check_transport()["access"], ["read-only", "full"])
         for bad in (["root"], "full", ["full", "full"]):
             self.assert_failure("invalid_response", self.check_transport, access=bad)
         self.turn()
@@ -138,11 +136,19 @@ class CommandV1Tests(unittest.TestCase):
         self.assert_failure("invalid_response", lambda: self.turn(access="full"), applied="read-only")
         self.assert_failure("invalid_response", lambda: self.turn(access="full"), echo_access=False)
 
+    def test_access_labels_are_short_printable_descriptions_for_offered_levels_only(self):
+        offer = dict(access=["read-only", "full"], access_labels={"full": "Edit projects · terminal on"})
+        with patch.dict(os.environ, AGI_COMMAND_V1_FIXTURE=json.dumps(offer)):
+            self.assertEqual(self.check_transport(), offer)
+        for bad in ([], {"workspace": "Edit"}, *({"full": value} for value in
+                    (None, 42, "", " leading", "trailing ", "a\nb", "a\x1bb", "a\u202eb", "a" * 49))):
+            self.assert_failure("invalid_response", self.check_transport, access=["full"], access_labels=bad)
+
     def test_an_access_trial_is_offered_explicitly_and_its_evidence_is_checked(self):
         # Codex, #24184: unavailable until advertised; only well-formed evidence of attempts is accepted
-        self.assertFalse(command_v1.supports_trial(self.workspace, executable=self.executable))
+        self.assertNotIn("access_trial", self.check_transport())
         with patch.dict(os.environ, AGI_COMMAND_V1_FIXTURE=json.dumps({"access_trial": True})):
-            self.assertTrue(command_v1.supports_trial(self.workspace, executable=self.executable))
+            self.assertTrue(self.check_transport()["access_trial"])
         self.assert_failure("invalid_response", self.check_transport, access_trial="yes")
         good = [{"id": "c1", "kind": "edit", "status": "failed", "paths": ["/w/outside.txt"],
                  "text": "permission denied", "denied": True}]

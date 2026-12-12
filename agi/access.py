@@ -76,12 +76,21 @@ def acp_environment(preset, executable):
 LABELS = {"read-only": "read only", "workspace": "edits its workspace", "full": "full"}
 
 
-def describe(preset, adapter, executable=None, verified=None, by_adapter=False):
+def valid_label(value):
+    return isinstance(value, str) and 1 <= len(value) <= 48 and value == value.strip() and value.isprintable()
+
+
+def scope(label):
+    return label if valid_label(label) else "Launcher sets the limits"
+
+
+def describe(preset, adapter, executable=None, verified=None, by_adapter=False, label=None):
     """One line for /who: what the preset allows, plainly, and a warning only when AGI couldn't confirm it (#24291).
     `verified` is the preset a check last confirmed, or None."""
     if not enforced(adapter, executable, by_adapter):
         return f"{LABELS[preset]} · not enforced: its own settings decide"
-    return f"{LABELS[preset]} ({WORDS[preset]})" + ("" if verified == check(preset) else " · not confirmed yet")
+    words = scope(label) if adapter == "command-v1" else WORDS[preset]
+    return f"{LABELS[preset]} ({words})" + ("" if verified == check(preset) else " · not confirmed yet")
 
 
 def short(preset, adapter, executable=None, verified=None, by_adapter=False):

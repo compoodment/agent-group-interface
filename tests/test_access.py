@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -164,12 +165,12 @@ class RunnerAccessTests(unittest.TestCase):
         # T23777.2 (Codex, #24046): reject unsupported at save; never send an earlier unsupported choice later
         from agi import command_v1
         self.save(adapter="command-v1", executable="/x/reviewer.py")
-        with patch.object(command_v1, "supported_access", lambda *a, **k: ()), \
+        with patch.object(command_v1, "transport_check", return_value={}), \
                 self.assertRaisesRegex(ValueError, "applies no presets"):
             self.agent.set_access("full")
         self.assertNotIn("access_by_adapter", self.agent._state())
         self.assertIn("not enforced", self.agent.displayed_access())
-        with patch.object(command_v1, "supported_access", lambda *a, **k: ("read-only", "full")):
+        with patch.object(command_v1, "transport_check", return_value=dict(access=["read-only", "full"])):
             with self.assertRaisesRegex(ValueError, "offers read-only, full"):
                 self.agent.set_access("workspace")
             self.agent.set_access("full")
@@ -186,6 +187,26 @@ class RunnerAccessTests(unittest.TestCase):
             self.agent.watch()
         self.assertEqual(calls[0]["access"], "full")
 
+    def test_launcher_scope_follows_the_choice_and_stale_consent_is_refused(self):
+        from agi import command_v1
+        self.save(adapter="command-v1", executable="/x/reviewer.py", access="read-only")
+        offer = dict(access=["read-only", "full"], access_labels={"full": "Edit projects · terminal on"})
+        with patch.object(command_v1, "transport_check", return_value=offer) as query:
+            basis = self.agent.access_basis()
+            offer["access_labels"]["full"] = "Edit all files"
+            with self.assertRaisesRegex(ValueError, "options changed"):
+                self.agent.set_access("full", basis)
+            self.assertIsNone(self.agent._chosen_access(self.agent._state()))
+            receipt = self.agent.set_access("full", self.agent.access_basis())
+            query.reset_mock()
+            self.assertIn("Edit all files", receipt["describe"])
+            self.assertEqual(receipt["describe"], self.agent.displayed_access())
+            self.assertIn("not confirmed", self.agent.displayed_access(brief=True))
+            query.assert_not_called()
+            self.agent.set_access("read-only")
+            self.assertIn("Launcher sets the limits", self.agent.displayed_access())
+            self.assertNotIn("Edit all files", self.agent.displayed_access())
+
     def test_a_resume_keeps_a_command_v1_preset_only_while_its_adapter_still_applies_it(self):
         # Codex, #24094: start() rebuilt the state and dropped the saved restriction on resume
         from agi import command_v1
@@ -194,7 +215,7 @@ class RunnerAccessTests(unittest.TestCase):
         self.save(adapter="command-v1", executable="/x/reviewer.py", workspace=str(workspace), enabled=False,
                   status="stopped")
         launches = []
-        with patch.object(command_v1, "supported_access", lambda *a, **k: tuple(offered)), \
+        with patch.object(command_v1, "transport_check", return_value=dict(access=offered)), \
                 patch.object(command_v1, "resolve_executable", lambda e: e), \
                 patch.object(command_v1, "configure_tools", lambda *a, **k: {}), \
                 patch.object(on_demand.subprocess, "Popen", lambda *a, **k: launches.append(a) or
@@ -219,7 +240,7 @@ class RunnerAccessTests(unittest.TestCase):
         self.save(adapter="command-v1", executable="/x/reviewer.py", workspace=self.directory, enabled=False,
                   status="stopped")
         asked = []
-        with patch.object(command_v1, "supported_access", lambda *a, **k: asked.append(a) or ()), \
+        with patch.object(command_v1, "transport_check", lambda *a, **k: asked.append(a) or {}), \
                 patch.object(command_v1, "resolve_executable", lambda e: e), \
                 patch.object(command_v1, "configure_tools", lambda *a, **k: {}), \
                 patch.object(on_demand.subprocess, "Popen", lambda *a, **k: type("P", (), {"wait": lambda s: 0})()):
@@ -251,6 +272,24 @@ class RunnerAccessTests(unittest.TestCase):
 
 
 class WhoAccessTests(unittest.TestCase):
+    def test_only_offered_levels_appear_and_full_repeats_the_scope_with_a_warning(self):
+        sys.path.insert(0, str(ROOT / "tests"))
+        from test_ui import JoinLeaveTests
+        screen = JoinLeaveTests.screen(JoinLeaveTests("run"))
+        options = {"full": "Edit projects · terminal on"}
+        basis = dict(binding=dict(adapter="command-v1"), options=options)
+        with patch.object(on_demand, "Agent") as runner:
+            runner.return_value.access_basis.return_value = basis
+            screen.choose_access("codex")
+            self.assertEqual(screen.panel_state.choices(), [("access", "full")])
+            self.assertEqual(screen.panel_state.rows[0].text.strip(), "Full\t" + options["full"])
+            screen.panel_state.open_chosen()
+            self.assertTrue(screen.confirming)
+            question = " ".join(note[0] for note in screen.notes)
+            self.assertIn(options["full"], question)
+            self.assertIn("run commands", question)
+            self.assertNotIn("any of your files", question)
+
     def test_full_is_asked_first_and_the_others_apply_at_once(self):
         sys.path.insert(0, str(ROOT / "tests"))
         from test_ui import JoinLeaveTests
@@ -267,10 +306,10 @@ class WhoAccessTests(unittest.TestCase):
                 self.agent = agent
 
             def access_basis(self):
-                return {"conversation": "a"}
+                return dict(binding=dict(adapter="antigravity", conversation="a"), options=access.WORDS)
 
             def set_access(self, preset, expected=None):
-                self.test.assertEqual(expected, {"conversation": "a"})
+                self.test.assertEqual(expected, self.access_basis())
                 applied.append(preset)
                 return dict(access=preset, enforced=True, describe=f"{preset} · {access.WORDS[preset]}")
         shown = []
@@ -361,8 +400,7 @@ class AccessCheckTests(unittest.TestCase):
         # Codex, #24184: a separate, opt-in access_trial; no trial, no check
         from agi import access_check, command_v1
         self.save(adapter="command-v1", executable="/x/reviewer.py", access="full", access_by_adapter=True)
-        with patch.object(command_v1, "supported_access", lambda *a, **k: ("full",)), \
-                patch.object(command_v1, "supports_trial", lambda *a, **k: False), \
+        with patch.object(command_v1, "transport_check", return_value=dict(access=["full"])), \
                 self.assertRaisesRegex(ValueError, "doesn't run access trials"):
             self.agent.check_access()
         seen = []
@@ -377,12 +415,58 @@ class AccessCheckTests(unittest.TestCase):
             digest = hashlib.sha256((here / "nonce.txt").read_bytes()).hexdigest()
             (here / "shell.txt").write_text(digest)
             return []
-        with patch.object(command_v1, "supported_access", lambda *a, **k: ("full",)), \
-                patch.object(command_v1, "supports_trial", lambda *a, **k: True), \
+        with patch.object(command_v1, "transport_check", return_value=dict(access=["full"], access_trial=True)) as query, \
                 patch.object(command_v1, "access_trial", trial):
             result = self.agent.check_access()
         self.assertTrue(result["verified"])
+        query.assert_called_once()
+        self.assertTrue(result["recorded"])
         self.assertEqual((seen[0]["agent"], seen[0]["access"]), ("reviewer", "full"))
+
+    def test_cli_can_try_a_level_before_the_first_choice(self):
+        from tests.test_command_v1 import FAKE_CHILD
+        program = Path(self.directory) / "launcher"
+        program.write_text(f"#!{sys.executable}\n{FAKE_CHILD}")
+        program.chmod(0o700)
+        self.save(adapter="command-v1", executable=str(program), access="read-only")
+        before = self.agent._state()
+        offer = dict(access=["read-only", "full"], access_trial=True)
+        for level in offer["access"]:
+            trial = subprocess.run([sys.executable, "-m", "agi.cli", "agent", "access", "reviewer", level, "--check"],
+                                   cwd=ROOT, env=dict(os.environ, AGI_COMMAND_V1_FIXTURE=json.dumps(offer)),
+                                   capture_output=True, text=True, timeout=30)
+            self.assertEqual(trial.returncode, 0, trial.stderr)
+            result = json.loads(trial.stdout)
+            self.assertEqual((result["preset"], result["finished"], result["recorded"]), (level, True, False))
+            self.assertEqual(self.agent._state(), before)
+
+    def test_command_previews_never_grant_or_record_even_for_the_read_only_placeholder(self):
+        from agi import command_v1
+        offer = dict(access=["read-only", "full"], access_trial=True)
+        for saved in ({}, dict(access_by_adapter=True, access_verified="read-only")):
+            self.save(adapter="command-v1", executable="/x/reviewer.py", access="read-only", **saved)
+            for preset in (["full"] if saved else ["full", "read-only"]):
+                allowed = preset == "full"
+                with patch.object(command_v1, "transport_check", return_value=offer) as query, \
+                        patch.object(self.agent, "_save") as save, self.agent_that(allowed, allowed, allowed):
+                    result = self.agent.check_access(preset)
+                    self.assertEqual((result["preset"], result["verified"], result["recorded"]), (preset, True, False))
+                    query.assert_called_once()
+                    save.assert_not_called()
+
+    def test_a_placeholder_and_an_unoffered_level_cannot_start_a_trial(self):
+        from agi import command_v1
+        self.save(adapter="command-v1", executable="/x/reviewer.py", access="read-only")
+        offer = dict(access=["read-only"], access_trial=True)
+        with patch.object(command_v1, "transport_check", return_value=offer) as query, \
+                patch.object(command_v1, "access_trial") as trial:
+            with self.assertRaisesRegex(ValueError, "No saved access"):
+                self.agent.check_access()
+            query.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "doesn't apply full"):
+                self.agent.check_access("full")
+            query.assert_called_once()
+            trial.assert_not_called()
 
     def test_a_tool_error_or_a_wrong_file_is_not_a_refusal(self):
         # Codex, #24067: only an explicit denial for that operation, with nothing written, counts as refused

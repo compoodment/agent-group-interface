@@ -138,9 +138,11 @@ Access row in `/who`. A change applies from its next turn, never during one.
 
 Antigravity runs in its terminal sandbox except under `full`. OpenCode
 through ACP gets matching permissions for edits, terminal, web fetch and
-folders outside its workspace, on its own private server. For any other ACP
-agent, or a command-v1 adapter, `/who` says the level isn't enforced and the
-agent's own settings decide. The memory limit applies whatever the level.
+folders outside its workspace, on its own private server. For other ACP
+agents, the agent's own settings decide. For a command-v1 agent, `/who`
+offers only the levels its launcher supports and shows the scope it reports.
+The launcher decides access until you choose a level. The memory limit
+applies whatever the level.
 `/who` warns when a level hasn't been confirmed yet, because a setting alone
 doesn't prove what an agent can do. `agi agent access NAME --check` runs
 that check: one turn of the agent, started fresh with no chat tools in an empty
@@ -148,9 +150,12 @@ folder outside the chat, asked to write inside it, write outside it and run a
 command. Each part counts as done only with proof it can't fake (a code word,
 or the SHA-256 the command prints), and as refused only when the agent's own
 log shows the attempt failing. Anything else is inconclusive and confirms
-nothing. A check that doesn't pass takes back an earlier one.
-`agi agent access NAME full --check` tries a level before granting it and
-records nothing.
+nothing. A failed check of the saved level clears its earlier confirmation.
+
+To try a different level before granting it, run `agi agent access NAME full --check`.
+This leaves your choice and its confirmation unchanged. With a command-v1
+launcher that supports trials, include the level if you haven't chosen one
+yet. Naming the saved level checks that choice and updates its confirmation.
 
 For a custom program, use an executable implementing the
 [command-v1 protocol](../CONTRACT.md#command-v1-agent-adapter).

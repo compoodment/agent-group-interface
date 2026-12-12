@@ -122,12 +122,11 @@ def run(agent, state, *, timeout=300):
     preset = access_module.check(state.get("access", access_module.DEFAULT))
     adapter, executable = state.get("adapter"), state.get("executable")
     if adapter == "command-v1":             # only an adapter that applies this preset and runs trials (#24184)
-        if not state.get("access_by_adapter"):      # never chosen through it: nothing to ask the adapter
-            raise ValueError("AGI doesn't apply presets for this agent, so there is nothing to check.")
         from agi import command_v1
-        if preset not in command_v1.supported_access(state["workspace"], executable=executable):
+        offer = command_v1.transport_check(state["workspace"], executable=executable)
+        if preset not in offer.get("access", ()):
             raise ValueError(f"{agent}'s adapter doesn't apply {preset}, so there is nothing to check.")
-        if not command_v1.supports_trial(state["workspace"], executable=executable):
+        if offer.get("access_trial") is not True:
             raise ValueError(f"{agent}'s adapter doesn't run access trials yet.")
     elif not access_module.enforced(adapter, executable):
         raise ValueError("AGI doesn't apply presets for this agent, so there is nothing to check.")

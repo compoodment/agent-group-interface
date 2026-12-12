@@ -276,7 +276,7 @@ class WhoPanel:
         return True
 
     def choose_access(self, agent):
-        """/who → Access (T23777): the three presets; full is asked once in plain words, the others apply from the
+        """/who → Access (T23777): the available presets; full is asked once in plain words, the others apply from the
         next turn at once. Never during a turn: set_access refuses that."""
         from agi import access
         from agi.on_demand import Agent
@@ -285,6 +285,11 @@ class WhoPanel:
             basis = self.off_thread(Agent(agent).access_basis)    # what this choice is about (#24049)
         except (OSError, ValueError) as error:
             self.note(f"Access · {reason(error)}", "error", sticky=True)
+            return
+
+        options = basis["options"]
+        if not options:
+            self.note("This launcher offers no access levels. Its own settings decide.", "error", sticky=True)
             return
 
         def apply(preset):
@@ -303,12 +308,16 @@ class WhoPanel:
             if preset != "full":
                 apply(preset)
                 return
-            self.ask(f"Give {agents.label(agent)} full access? From its next turn it can edit any of your files "
-                     "and run commands as you on this computer, within the memory limit. You can set it back here.",
+            if basis["binding"]["adapter"] == "command-v1":
+                warning = f"From its next turn it can edit files and run commands. {options[preset]}"
+            else:
+                warning = ("From its next turn it can edit any of your files and run commands as you on this "
+                           "computer, within the memory limit. You can set it back here.")
+            self.ask(f"Give {agents.label(agent)} full access? {warning}",
                      lambda: apply("full"), lambda: self.show_who((agent, "access")), action="Give full access",
                      danger=True)
-        rows = [panel_state.Row(f"  {preset}\t{access.WORDS[preset]}", "user", ("access", preset), pick)
-                for preset in access.PRESETS]
+        rows = [panel_state.Row(f"  {access.LABELS[preset].capitalize()}\t{words}", "user", ("access", preset), pick)
+                for preset, words in options.items()]
         panel = self.panel_state = panel_state.Panel("access", f"Access · {agents.label(agent)}", rows)
         panel.choose_first()
         panel.actions = [panel_state.Action("Esc closes", (), None, 0),

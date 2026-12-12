@@ -180,9 +180,11 @@ class Agent:
             return None
         if not state.get("adapter"):
             return None
-        return (access_module.short if brief else access_module.describe)(
-            state.get("access", access_module.DEFAULT), state["adapter"], state.get("executable"),
-            state.get("access_verified"), state.get("access_by_adapter", False))
+        args = (state.get("access", access_module.DEFAULT), state["adapter"], state.get("executable"),
+                state.get("access_verified"), state.get("access_by_adapter", False))
+        if brief:
+            return access_module.short(*args)
+        return access_module.describe(*args, label=state.get("access_label"))
 
     def models(self, *, apply=None):
         state = self._state()
@@ -288,19 +290,34 @@ class Agent:
                 carried["access_by_adapter"] = True
         wanted = carried.get("access_by_adapter") or (explicit and configuration["adapter"] == "command-v1")
         if configuration["adapter"] == "command-v1" and wanted:
-            offered = command_v1.supported_access(configuration["workspace"], executable=configuration["executable"])
+            offered = self._access_options(configuration)
             if configuration["access"] not in offered:
                 raise ValueError(f"{self.agent}'s adapter no longer applies {configuration['access']}. "
                                  "Choose its access again before starting it.")
-            carried["access_by_adapter"] = True
+            carried.update(access_by_adapter=True, access_label=offered[configuration["access"]])
         return carried
 
+    @staticmethod
+    def _access_options(state):
+        if state.get("adapter") != "command-v1":
+            return access_module.WORDS
+        offer = command_v1.transport_check(state["workspace"], executable=state["executable"])
+        labels = offer.get("access_labels", {})
+        return {key: access_module.scope(labels.get(key)) for key in offer.get("access", ())}
+
+    # The ordered fields used by secret_run when binding a grant to an agent.
     ACCESS_BASIS = ("conversation", "workspace", "adapter", "executable", "access")
 
+    @classmethod
+    def _access_basis(cls, state):
+        """Compare local state without querying the launcher or treating its words as evidence."""
+        keys = cls.ACCESS_BASIS + ("model", "effort", "access_by_adapter")
+        return {key: state.get(key) for key in keys}
+
     def access_basis(self):
-        """What an Access choice is made about: shown with the choice and compared again when it is saved."""
+        """The binding and the options shown when someone opens Access."""
         state = self._state()
-        return {key: state.get(key, access_module.DEFAULT if key == "access" else None) for key in self.ACCESS_BASIS}
+        return dict(binding=self._access_basis(state), options=self._access_options(state))
 
     def set_access(self, preset, expected=None):
         """The preset for this agent's next turn, never the running one (T23777): saved between turns under
@@ -314,43 +331,47 @@ class Agent:
                 raise ValueError("Set this agent up first: it has no saved session.")
             if state.get("status") == "working":
                 raise ValueError("Wait for the current turn to finish.")
-            if expected is not None and self.access_basis() != expected:
+            if expected is not None and self._access_basis(state) != expected["binding"]:
                 raise ValueError("Its session changed since you looked. Open Access again.")
-            adapter_applies = False
-            if state["adapter"] == "command-v1":    # only a preset the adapter names, asked now (T23777.2)
-                offered = command_v1.supported_access(state["workspace"], executable=state["executable"])
+            if state["adapter"] == "command-v1":
+                offered = self._access_options(state)
+                if expected is not None and offered != expected["options"]:
+                    raise ValueError("Its access options changed. Open Access again.")
                 if preset not in offered:
                     raise ValueError(f"{self.agent}'s adapter doesn't apply {preset}"
                                      + (f"; it offers {', '.join(offered)}." if offered else "; it applies no presets."))
-                adapter_applies = True
-            state = {key: value for key, value in state.items() if key != "access_verified"} \
-                if state.get("access", access_module.DEFAULT) != preset else state
-            state = dict(state, access=preset)
+            if self._chosen_access(state) != preset:
+                state.pop("access_verified", None)
+            state["access"] = preset
             if state["adapter"] == "command-v1":
-                state["access_by_adapter"] = adapter_applies    # set only here, so no earlier choice is ever sent
+                state.update(access_by_adapter=True, access_label=offered[preset])
             self._save(state)
         by_adapter = state.get("access_by_adapter", False)
         return dict(access=preset, enforced=access_module.enforced(state["adapter"], state.get("executable"), by_adapter),
                     describe=access_module.describe(preset, state["adapter"], state.get("executable"),
-                                                    state.get("access_verified"), by_adapter))
+                                                    state.get("access_verified"), by_adapter, state.get("access_label")))
 
     def check_access(self, preset=None):
         """T23777.3: one opt-in check turn, outside its conversation, of the saved preset or of `preset` before it
         is granted (Codex, #24059). Only a check of the saved preset records access_verified, and only if the
         session and preset are still what was checked."""
         from agi import access_check
-        basis = self.access_basis()
         state = self._state()
+        basis = self._access_basis(state)
         if state.get("status") == "working":
             raise ValueError("Wait for the current turn to finish.")
-        trial = preset is not None and preset != basis["access"]
+        chosen = self._chosen_access(state)
+        if chosen is None and preset is None and state.get("adapter") == "command-v1":
+            raise ValueError("No saved access level, so there is nothing to check. Include a level to try it.")
+        trial = preset is not None and preset != chosen
         result = access_check.run(self.agent, dict(state, access=preset) if trial else state)
         result["recorded"] = False
         if not trial:
             with store._file_lock(self._path("-manager.lock")), store._file_lock(self._path("-state.lock")):
-                if self.access_basis() != basis:
+                current = self._state()
+                if self._access_basis(current) != basis:
                     raise ValueError("Its session or preset changed during the check. Run it again.")
-                kept = {key: value for key, value in self._state().items() if key != "access_verified"}
+                kept = {key: value for key, value in current.items() if key != "access_verified"}
                 # a check that doesn't verify takes back an earlier "checked" (Codex, #24064)
                 self._save(dict(kept, access_verified=result["preset"]) if result["verified"] else kept)
                 result["recorded"] = result["verified"]

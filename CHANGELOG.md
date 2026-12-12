@@ -11,7 +11,8 @@
 - Set up your projects and the computers that check them in one `AGI_PROJECTS` setting: any number of each, and two projects can share one. It replaces `AGI_GATE_REPO` and `ARTLAB_GATE_REPO`; unset, there is no checks board.
 - Choose reasoning effort in `/model NAME` when an ACP session offers it.
 - See every agent's model with `/model`, and choose one with `/model NAME` where AGI can switch it.
-- Run the access check through a command-v1 adapter that offers access trials.
+- See the access levels and descriptions a command-v1 launcher offers in `/who`.
+- Try an access level before granting it with a command-v1 launcher that supports trials.
 - Add an agent on another computer from `/add`: check its key's fingerprint before saving, then paste the copied line.
 - Test delivery to an agent on another computer with `/who test NAME`: it counts once that computer acknowledges the test message.
 - Check delivery for any joined local agent with `/who test NAME`. AGI asks before using a model turn.

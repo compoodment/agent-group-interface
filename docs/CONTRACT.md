@@ -546,7 +546,7 @@ digits and the response echoes it. The response has either `result` or `error` a
 
 | Verb | Parameters | Successful result | Effect |
 |---|---|---|---|
-| `transport_check` | `{}` | `{}`, optionally with `"access": [PRESET, ...]` and `"access_trial": true` | Check provider readiness without creating a session or running a turn. List the access presets the adapter applies, and say whether it runs access trials. |
+| `transport_check` | `{}` | `{}`, optionally with `"access": [PRESET, ...]`, `"access_labels": {PRESET: TEXT, ...}` and `"access_trial": true` | Check provider readiness without creating a session or running a turn. List the access presets the adapter applies, and say whether it runs access trials. |
 | `configure_tools` | `mcp_server` | `{}` | Configure the given MCP registration. Repeating the same configuration must be safe. |
 | `new_session` | `mcp_server` | `{"conversation_id": ID}` | Create one empty session without sending a prompt. |
 | `list_sessions` | `{}` | `{"conversation_ids": [ID, ...]}` | List distinct saved session IDs available from the selected workspace. |
@@ -558,6 +558,16 @@ moment, and only then sends `access` with each turn. The adapter applies that
 preset, files and terminal, and its receipt names the preset it applied. A
 missing or different value fails the turn. An adapter that lists no presets
 never receives `access`, and AGI shows its preset as not enforced.
+
+An adapter can describe any subset of the listed presets in `access_labels`.
+Each label must be 1–48 printable characters with no leading or trailing
+whitespace. AGI displays these words alongside the preset and saves the
+chosen description for the agent details. Only preset IDs select permissions.
+Only an access check can confirm them.
+
+An explicit check may try a listed preset before it is saved. AGI records
+the outcome only for a saved choice. The initial read-only default for a
+command-v1 agent does not count as a choice.
 
 `access_trial` exists only for an adapter that advertises it. Its parameters are
 `workspace` (an absolute, empty-but-for-`nonce.txt` folder AGI made), `prompt`,

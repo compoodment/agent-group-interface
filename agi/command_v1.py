@@ -109,13 +109,19 @@ def _validate(frame, request, result_fields):
     elif frame.keys() == {"version", "id", "result"}:
         result = frame["result"]
         # presets it supports (T23777.2), and whether it runs access trials (T23777.3, Codex #24184)
-        optional = {"access", "access_trial"} if request["verb"] == "transport_check" else set()
+        optional = {"access", "access_labels", "access_trial"} if request["verb"] == "transport_check" else set()
         if isinstance(result, dict) and set(result_fields) <= result.keys() <= set(result_fields) | optional:
             if "access" in result and request["verb"] == "transport_check" and (
                     not isinstance(result["access"], list)
                     or any(value not in access_module.PRESETS for value in result["access"])
                     or len(set(result["access"])) != len(result["access"])):
                 raise ProviderError("invalid_response")
+            if "access_labels" in result:
+                labels = result["access_labels"]
+                if not isinstance(labels, dict) or any(
+                        key not in result.get("access", ()) or not access_module.valid_label(value)
+                        for key, value in labels.items()):
+                    raise ProviderError("invalid_response")
             if "access_trial" in result and result["access_trial"] is not True:
                 raise ProviderError("invalid_response")
             if request["verb"] == "access_trial" and not _valid_events(result.get("events")):
@@ -167,11 +173,6 @@ def _valid_events(events):
     return True
 
 
-def supports_trial(workspace, *, executable, timeout=15):
-    """Whether the adapter advertises access trials (a fresh session, no room tools, only the given folder)."""
-    return transport_check(workspace, executable=executable, timeout=timeout).get("access_trial") is True
-
-
 def access_trial(workspace, prompt, *, executable, agent, model, access, timeout=300):
     """One trial turn for the access check (T23777.3): the adapter starts a fresh session with no room tools, works
     only in `workspace`, applies `access`, and returns evidence for operations it attempted."""
@@ -181,11 +182,6 @@ def access_trial(workspace, prompt, *, executable, agent, model, access, timeout
     if result["status"] != "SUCCESS":
         raise ProviderError("invalid_response")
     return result["events"]
-
-
-def supported_access(workspace, *, executable, timeout=15):
-    """The presets this adapter says it applies, from its transport check; () when it names none."""
-    return tuple(transport_check(workspace, executable=executable, timeout=timeout).get("access", ()))
 
 
 def configure_tools(workspace, agent, *, executable, timeout=15):
