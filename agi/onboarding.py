@@ -172,7 +172,7 @@ class Plan:
                 f"Session · {self.session or 'new'}",
                 f"{'Create' if self.create_rules else 'Keep'} {self.workspace / 'AGENTS.md'}",
                 f"Terminal limits · {'enabled' if self.provider == 'antigravity' else 'set by the app'}",
-                "File edits · AGI may allow edits outside this workspace",
+                "File edits · AGI doesn't limit which files the agent can change",
                 f"AGI tools · {self.settings or 'per session'}", json.dumps(self.config, ensure_ascii=False)]
         if self.provider in connect.CLIENTS:
             rows.append("This can switch the app from its previous chat to this one.")
@@ -328,7 +328,7 @@ def handshake(plan):
         result = reply.get("result")
         if (reply.get("jsonrpc") != "2.0" or reply.get("id") != 1 or not isinstance(result, dict)
                 or result.get("_meta") != {"agi/agent": plan.agent}):
-            raise ValueError("AGI could not confirm the agent’s identity. Check the name and session ID.")
+            raise ValueError("AGI could not confirm the agent's identity. Check the name and session ID.")
         if "tools" not in result.get("capabilities", {}) or result.get("protocolVersion") != "2025-06-18":
             raise ValueError("AGI could not connect to its tools. Check the program and settings.")
 
@@ -430,8 +430,9 @@ def _configure(plan):
 
 def _setup_failure(plan, kind):
     """Explain how to recover without echoing any provider output or retrying session creation."""
+    app = "the app" if plan.provider == "command-v1" else PROVIDERS[plan.provider].label
     reasons = {
-        "signed_out": "Sign in to the app before trying again.",
+        "signed_out": f"Sign in to {app} before trying again.",
         "quota": "The app reported a usage limit. Check your quota.",
         "missing_session": "Open the saved session in the app and check its ID.",
         "wrong_session": "The app returned a different session. Check the saved session ID.",

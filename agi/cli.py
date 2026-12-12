@@ -370,7 +370,7 @@ def _parser():
                      help="relay: its own messages only (default); all: all chat tools")
     ssh.add_argument("--label")
     ssh.add_argument("--colour", default="cyan")
-    ssh_remove = actions.add_parser("ssh-remove", help="Remove an agent’s SSH key to stop new connections")
+    ssh_remove = actions.add_parser("ssh-remove", help="Remove an agent's SSH key to stop new connections")
     ssh_remove.add_argument("agent")
     access = actions.add_parser("access", help="Choose what an agent can do here starting next turn")
     access.add_argument("agent", choices=store.AGENTS)
