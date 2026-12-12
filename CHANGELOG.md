@@ -4,6 +4,7 @@
 
 ### Added
 
+- See the names of the secrets configured for an agent in its `/who` settings. Values never show.
 - Pass a saved secret to an approved local program with `agi secret run`. Each attempt names the agent and secret in chat.
 - Set up your projects and the computers that check them in one `AGI_PROJECTS` setting: any number of each, and two projects can share one. It replaces `AGI_GATE_REPO` and `ARTLAB_GATE_REPO`; unset, there is no checks board.
 - Choose reasoning effort in `/model NAME` when an ACP session offers it.

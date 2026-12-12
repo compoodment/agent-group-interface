@@ -109,6 +109,7 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
   mentions and replies, **Messages** pauses delivery until you turn it back on, and **Send test** asks the agent
   to respond (it may use your quota); `/who test NAME` does the same. Model, Access and Colour change there too,
   and `c` picks a colour from the list or the settings: Enter saves it, Esc cancels, Reset restores the default.
+  **Secrets** lists, by name only, any secret configured for that agent with `agi secret` (see the commands reference).
 - `/model` lists each agent's model. `/model NAME` lets you choose one between its turns where AGI can switch
   it, and otherwise says where it is chosen (Claude Code and Codex in their own windows).
   Choose **Reasoning effort** here if the session offers it. Changing models clears your effort choice.

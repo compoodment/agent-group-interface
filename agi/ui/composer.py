@@ -2196,6 +2196,14 @@ class Composer:
         if fact.get("access"):
             rows.append(panel_state.Row(f"Access\t{fact['access']}", "panel", (agent, "access"), self.who_open))
         rows.append(panel_state.Row(f"Colour\t{self.colour_word(agent)}", "panel", (agent, "colour"), self.who_open))
+        try:                                    # names only: never a value or a command (T24527, Codex #24503)
+            from agi import secret_run
+            names = self.off_thread(secret_run.configured_names, agent)
+        except (OSError, ValueError):
+            rows.append(panel_state.Row("Secrets\tcan't read the grants file", "dim"))
+        else:
+            if names:
+                rows.append(panel_state.Row("Secrets\t" + ", ".join(names), "dim"))
         if participants.has_delivery_test(agent):
             rows.append(panel_state.Row("Send test\tmay use your quota", "panel",
                                         (agent, "test"), self.who_open))

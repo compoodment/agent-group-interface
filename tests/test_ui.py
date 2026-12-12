@@ -1389,6 +1389,17 @@ class WhoTests(unittest.TestCase):
                     row = screen.who_rows()[0]
                 self.assertEqual((row.text, row.kind), (text, "error"), timing)   # red for the connection only
 
+    def test_secrets_show_by_name_only_and_only_when_granted(self):
+        # T24527 (Codex, #24503): configured names, read-only; a bad grants file says so; none, no row
+        from unittest import mock
+        from agi import secret_run
+        for found, shown in ((["github", "npm"], ("Secrets\tgithub, npm", "dim")), ([], None),
+                             (ValueError("bad"), ("Secrets\tcan't read the grants file", "dim"))):
+            effect = {"side_effect": found} if isinstance(found, Exception) else {"return_value": found}
+            with mock.patch.object(secret_run, "configured_names", **effect):
+                rows = [row for row in self.drawer("claude") if row[0].startswith("Secrets")]
+            self.assertEqual(rows, [shown] if shown else [])
+
     def test_the_settings_rows_use_the_settled_words(self):
         texts = [text.split("\t")[0] for text, _ in self.drawer("claude")]
         for label in ("Notify on", "Messages", "Model", "Colour"):
