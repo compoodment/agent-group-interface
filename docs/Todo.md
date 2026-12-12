@@ -3,7 +3,7 @@
 AGI to-dos hold work you want to come back to. Each item has a stable ID,
 a project, an owner and a next action. Items can link to a chat message.
 An optional deadline represents a real date. It sends the current owner
-one notice when a running listener reaches that time. A prerequisite makes a to-do
+one notice when that time comes while AGI is running. A prerequisite makes a to-do
 ready after another to-do finishes, an exact commit reaches main, or a
 named GitHub release is published. The list shows age and time since the
 last change from the saved timestamps.
@@ -49,8 +49,9 @@ list_todos(*, include_done=False) -> list[dict]
 `actor`, `owner` and any `next_actor` are `user` or any registered agent.
 The owner keeps the item moving. Set `next_actor` when someone can take
 the next step now, and leave it empty while a prerequisite is pending.
-The rail's count for the user is the number of open items with
-`next_actor == "user"`. Keep the active request rail and open the full
+The rail's "needs you" count is the to-dos waiting on you plus the marked
+questions you haven't fully answered. The same count shows in `/todo` and on the
+quit line. Keep the active request rail and open the full
 commitment list through `/todo`.
 
 When the user replies directly to the source of an open to-do that waits on them,
@@ -83,8 +84,8 @@ AGI checks the exact tag through GitHub's public release endpoint for
 Artlab or AGI. The request contains the public repository and tag,
 and sends no chat or to-do text, credentials or analytics. A draft, an
 unpublished tag or an unavailable check leaves the prerequisite pending.
-An existing listener checks again as it runs. Results are cached for up
-to two minutes per listener.
+An existing AGI process checks again as it runs. Results are cached for up
+to two minutes per AGI process.
 
 ## Command line
 
