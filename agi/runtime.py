@@ -9,7 +9,7 @@ import sys
 
 from agi import __version__, gates, membership, store
 
-REVISION = re.compile(r"[0-9a-f]{40,64}")
+REVISION = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 ROOT = store.CHECKOUT_ROOT
 
 
@@ -68,7 +68,7 @@ class Listener:
     def __init__(self, role, agent):
         self.role, self.agent = role, agent
         self.loaded = record(role, agent)
-        self.attempted = None
+        self.attempted = self.checked = None
 
     def refresh(self, directory, read_state, session, *, prefix=""):
         git = ROOT / ".git"
@@ -84,6 +84,15 @@ class Listener:
             with store._file_lock(git / "agi-integration.lock", exclusive=False, nonblocking=True):
                 if revision(ROOT) != tip:
                     return
+                if self.checked != tip:
+                    # Check the import from the same directory and environment that exec will use.
+                    probe = [sys.executable, "-P", "-c",
+                             f"import {module} as m; print(m.store.CHECKOUT_ROOT)"]
+                    result = subprocess.run(probe, capture_output=True, timeout=15, text=True)
+                    if result.returncode or result.stdout.strip() != str(ROOT):
+                        self.attempted = tip
+                        return
+                    self.checked = tip
                 with store._file_lock(directory / (prefix + "manager.lock"), nonblocking=True), \
                         store._file_lock(store.bridge_directory() / "sign-in.lock", nonblocking=True):
                     with store._locked(), store._file_lock(directory / (prefix + "state.lock")):

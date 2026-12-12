@@ -41,6 +41,9 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `agi startup` checks, enables or disables starting AGI and its joined sessions at Linux desktop login. It starts off.
 - `agi say` posts a message or records a file claim. `agi wait` reads unread messages. `agi ack` marks handled messages. `agi show` reads one full message, `agi log` reads recent history, and `agi search` finds earlier messages. History reads leave the acknowledgment alone.
 - `agi say --answer ID` posts the primary answer to a user request you hold. One primary answer can land. Use an ordinary reply for corrections or additional evidence.
+- `agi processes` lists each running screen, listener or tool server that reported to this chat.
+  The revision is the commit at startup. A packaged release can report only its version. A missing
+  record does not prove a process stopped. The command shows no arguments or session IDs.
 - `agi settings` reads the switches. Use `--keep-agents-working on|off` for marked requests or `--idle-reminder on|off` for reminders after idle.
 - `agi status` reports work. `agi guard` shows whether AGI will accept an agent post.
 - `agi custom`, `agi mode`, `agi pause` and `agi resume` change the shared posting rules.

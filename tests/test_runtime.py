@@ -37,6 +37,9 @@ class Runtime(unittest.TestCase):
         self.git.mkdir()
         (self.git / "agi-refresh").write_text(self.new)
         self.rev = self.enterContext(patch.object(runtime, "revision", return_value=self.new))
+        self.probe = self.enterContext(patch.object(runtime.subprocess, "run"))
+        self.probe.return_value.returncode = 0
+        self.probe.return_value.stdout = str(self.home)
         self.replace = self.enterContext(patch.object(runtime.os, "execv", side_effect=OSError("cannot exec")))
 
     def refresh(self):
@@ -70,6 +73,14 @@ class Runtime(unittest.TestCase):
         self.assertEqual(membership.status("worker")["revision"], self.selected["revision"])
         self.assertEqual(draft.read_text(), "unsent")
         self.assertEqual(store.last_id(), message)
+
+    def test_import_failure_leaves_the_existing_listener_alone(self):
+        self.probe.return_value.returncode = 1
+        self.refresh()
+        self.refresh()
+        self.replace.assert_not_called()
+        self.probe.assert_called_once()
+        self.assertEqual(self.runner._state()["status"], "listening")
 
     def test_skip_busy_unavailable_paused_stopped_or_uncertain_session(self):
         original = self.runner._state()
