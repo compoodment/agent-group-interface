@@ -80,7 +80,7 @@ class Participant:
         return dict(state, running=running)
 
     def start(self, workspace, conversation, *, adapter, executable=None, model=None,
-              timeout=300, sandbox=True, tools=()):
+              timeout=300, sandbox=None, tools=()):
         workspace = Path(workspace).resolve(strict=True)
         if not workspace.is_dir():
             raise ValueError("Give an existing participant workspace")
@@ -88,11 +88,13 @@ class Participant:
             raise ValueError("Choose a supported participant adapter")
         if type(timeout) is not int or not 1 <= timeout <= 3600:
             raise ValueError("Participant timeout must be between 1 and 3600 seconds")
-        if type(sandbox) is not bool or not isinstance(tools, (list, tuple)) or any(
+        if (sandbox is not None and type(sandbox) is not bool) or not isinstance(tools, (list, tuple)) or any(
                 not isinstance(tool, str) or not tool.strip() or not tool.isprintable() for tool in tools):
             raise ValueError("Give valid participant sandbox and tool settings")
-        if adapter == "command" and (not sandbox or tools):
-            raise ValueError("Configure tools and sandboxing in the command adapter executable")
+        if adapter == "command":
+            participant_command.validate_settings(sandbox, tools)
+        elif sandbox is None:
+            sandbox = True
         provider = ADAPTERS[adapter]
         executable = provider.resolve_executable(executable)
         conversation = provider.conversation_id(conversation)
@@ -131,7 +133,7 @@ class Participant:
             raise ValueError("Configure this participant with an existing conversation first")
         return self.start(state["workspace"], state["conversation"], adapter=state["adapter"],
                           executable=state["executable"], model=state["model"], timeout=state["timeout"],
-                          sandbox=state["sandbox"], tools=state["tools"])
+                          sandbox=None if state["adapter"] == "command" else state["sandbox"], tools=state["tools"])
 
     def stop(self):
         with store._file_lock(self._path("-manager.lock")):
@@ -227,7 +229,7 @@ class Participant:
                         )
                         if store.get_ack(self.agent) < through:
                             raise OSError(f"{self.agent} ended before acknowledging message #{through}")
-                    except OSError as error:
+                    except (OSError, ValueError) as error:
                         if membership.delivery_paused(self.agent):
                             self._finish("listening", attempted=after)
                         else:

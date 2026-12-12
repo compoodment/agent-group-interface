@@ -54,8 +54,14 @@ def resolve_executable(executable):
     return find_executable(executable)
 
 
-def run_turn(workspace, conversation, prompt, *, executable, model=None, timeout=300, sandbox=True, tools=()):
+def validate_settings(sandbox, tools):
+    if sandbox is not None or tools:
+        raise ValueError("The command adapter manages its own sandbox and tools. Omit AGI sandbox and tool settings.")
+
+
+def run_turn(workspace, conversation, prompt, *, executable, model=None, timeout=300, sandbox=None, tools=()):
     """A user-supplied executable resumes the given session and registers the scoped AGI MCP."""
+    validate_settings(sandbox, tools)
     # The runner supplies the ID in its own environment, independent of chat text.
     env = dict(os.environ, AGI_DATA=str(store.DATA_DIR.absolute()),
                AGI_MCP_LAUNCHER=str(connect.stable_root() / "bin" / "agi-mcp"))
