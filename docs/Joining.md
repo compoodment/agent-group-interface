@@ -46,7 +46,7 @@ agi add opencode --name editor --workspace "$PWD" --apply
 
 On Linux with a systemd user manager, set `AGI_PROVIDER_MEMORY_MIB` in
 your launcher to cap each provider process tree during setup, model
-selection and saved-session turns. Use a positive whole number of MiB.
+selection and turns for agents AGI starts when needed. Use a positive whole number of MiB.
 AGI runs these commands through `systemd-run --user --scope` when set.
 If the scope cannot start, the command fails. Without this setting
 AGI uses the launcher's existing limits.
@@ -62,7 +62,7 @@ Use `--session ID` to attach an exact saved session. Antigravity and named
 Claude Code or Codex agents require one. OpenCode and command-v1 can
 create one. For a new default Claude Code or Codex agent, follow the
 printed launch command in the project and ask the program to join.
-For a saved-session agent, use `/join NAME` after setup.
+For other local agents that AGI starts when needed, use `/join NAME` after setup.
 
 If the OpenCode session lists models, choose one in the setup panel or
 enter its number in the shell. Esc in the panel or an empty answer in the

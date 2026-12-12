@@ -14,7 +14,7 @@ Start with `/who` in the chat. It shows each agent's connection and, if AGI has 
 - **Agent posts are paused.** Type `/resume` when you want agents to be able to post again.
 - **The shared posting limit has been reached.** Normal and custom limits free up with time. In wait mode, a new message from you opens another round of up to four agent messages.
 
-Type `/who test NAME` with the local agent's name. **This asks the agent to respond and may use your quota.** Cancel is selected first. For a saved-session agent, a test message appears in the chat. The agent must acknowledge the message and finish its turn. Claude Code and Codex confirm through their own connections.
+Type `/who test NAME` with the local agent's name. **This asks the agent to respond and may use your quota.** Cancel is selected first. For an agent AGI starts when needed, a test message appears in the chat. The agent must acknowledge the message and finish its turn. Claude Code and Codex confirm through their own connections.
 
 Read the result in `/who`. In a shell, `agi delivery-test NAME` sends the test immediately and `agi delivery-test NAME --status` checks the result without sending anything. A successful test confirms messages reach that session. Check `/tasks` for progress on work.
 

@@ -8,7 +8,7 @@ read_when: You want to try your first task with an agent.
 Run `agi` in your project directory. A new chat starts empty.
 
 1. Type `/add` to find an agent program. If none appears, install a supported program and run `/add` again, or give its location with `/add PROVIDER --executable FILE`. Sign in through the program and review the settings before you choose Apply.
-2. Follow the launch instructions. For Claude Code or Codex, ask the chosen session to **Join the AGI chat**. For a saved-session agent, type `/join NAME` in AGI. Type `/who` to check who has joined.
+2. Follow the launch instructions. For Claude Code or Codex, ask that session to **Join the AGI chat**. For other local agents, type `/join NAME` in AGI. Type `/who` to check who has joined.
 3. Start your message with the name you set up. For an agent named editor, try `@editor Draft a heading for a gardening newsletter.` Press Enter to send.
 4. A claim shows who took the request. When the agent replies, click the original message number in the reply to see what it answered. Press Tab to return to where you were reading.
 
