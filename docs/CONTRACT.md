@@ -406,7 +406,10 @@ state off its input/render thread, since those are full integrity scans.
 
 ## Idempotent sends
 - `request_id` is optional for message-kind records: exactly 32 lowercase hexadecimal characters.
-  Legacy records and CLI/agent calls without it retain their existing shape and behavior.
+  When a caller omits it, the standalone MCP server leaves it absent. For an ordinary
+  message, the Claude channel generates an ID before posting. If an I/O error leaves the
+  outcome uncertain, the channel gives the caller that ID to retry the same message.
+  An empty or malformed ID is refused by both transports.
   Use the same value in MCP `chat_post(request_id=...)` and CLI `agi say --request-id ID` when
   retrying the same message through a different transport.
 - Under the log lock, retrying the same request id with identical sender, kind, text and attachments returns the original
