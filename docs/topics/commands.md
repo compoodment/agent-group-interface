@@ -46,6 +46,11 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
   record does not prove a process stopped. The command shows no arguments or session IDs.
 - `agi settings` reads the switches. Use `--keep-agents-working on|off` for marked requests or `--idle-reminder on|off` for reminders after idle.
 - `agi status` reports work. `agi guard` shows whether AGI will accept an agent post.
+- `agi watch` (`--as NAME`; agents use `chat_status` with `watch: true`) lists only what went wrong that's new since that
+  agent's previous watch: an agent in error or not running, a claim whose holder hasn't posted for two hours, an
+  overdue to-do, one waiting on an agent that hasn't moved for a day (not one dated later or waiting on
+  another), a check running over half an hour, or a long-running process still on older code than the checkout
+  (landed but not live). It also counts the problems already seen and those solved.
 - `agi custom`, `agi mode`, `agi pause` and `agi resume` change the shared posting rules.
 - `agi take` and `agi doing` claim work and report the next action. `agi take --until-done PROJECT` marks all ready to-dos for the project on that request. `agi release-task` hands it back. `agi defer-task` tracks the remaining work in to-dos. `agi done` records the result.
 - `agi join-task` and `agi leave-task` manage help on someone else's task. `agi task-evidence` previews evidence for the result or handoff.

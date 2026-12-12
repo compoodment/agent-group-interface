@@ -50,7 +50,10 @@ TOOLS = [
               include_done=dict(type='boolean'), fields=dict(type='object'),
               item=dict(type='string'), text=dict(type='string'), result=dict(type='string'),
               request_id=dict(type='string', pattern='^[0-9a-f]{32}$')), ['action']),
-    tool('chat_status', 'Read posting policy, active claims and presence. Does not change acknowledgments.'),
+    tool('chat_status', 'Read posting policy, active claims and presence. Does not change acknowledgments. '
+         'With watch: true, only what went wrong that is new since your own previous watch (agents in error or not '
+         'running, quiet claims, overdue or stuck to-dos), and how many you have already seen.',
+         {'watch': {'type': 'boolean'}}),
 ]
 BY_NAME = {item['name']: item for item in TOOLS}
 
@@ -169,6 +172,9 @@ class BoundTools:
             else:
                 raise ValueError('Use take or doing for current actions, and release or done for evidence.')
             return store.delivery_message(row, compact=True)
+        if args.get('watch') is True:            # T24388: a cheap Watch, the user's #24377
+            from agi import watch
+            return watch.since_last(self.agent)
         return dict(policy=store.guard_status(), claims=store.active_claims(), presence=store.get_presence())
 
     def todo(self, args):

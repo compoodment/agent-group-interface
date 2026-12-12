@@ -1,0 +1,107 @@
+"""What went wrong, cheaply (T24388, the user's #24377): one short list of problems for a scheduled Watch turn,
+instead of whole status and to-do lists. Each problem has a stable key, so a caller can ask for only what is new
+since its own previous look. Reads only; never fixes anything."""
+from datetime import datetime
+import json
+import time
+
+from agi import membership, store
+
+QUIET_CLAIM = 2 * 3600          # a claim with no post from its holder for this long
+STALE_TODO = 24 * 3600          # a to-do untouched for this long while it waits on an agent
+RECENT = 2000                   # how many recent messages to read for the holders' last posts
+LONG_CHECK = 30 * 60            # a check or merge still running after this long
+
+
+def _seconds(stamp):
+    try:
+        return datetime.fromisoformat(stamp).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def problems(now=None):
+    """[{key, owner, text}], most urgent kinds first."""
+    now = time.time() if now is None else now
+    found = []
+    profiles = store.agent_profiles()
+    claimed = [task for task in store.list_tasks() if task.get("state") == "claimed"]
+    holding = {task["owner"] for task in claimed}
+    for agent, profile in profiles.items():
+        if profile.get("provider") == "on-demand":
+            from agi.on_demand import Participant
+            try:
+                state = Participant(agent).status()
+            except (OSError, ValueError):
+                found.append(dict(key=f"agent:{agent}:unreadable", owner=agent, text=f"{agent}'s runner state can't be read"))
+                continue
+            if state.get("enabled") and not state.get("running"):
+                found.append(dict(key=f"agent:{agent}:not-running", owner=agent, text=f"{agent} is not running"))
+            elif state.get("status") == "error":
+                found.append(dict(key=f"agent:{agent}:error", owner=agent,
+                                  text=f"{agent} couldn't finish its turn: {state.get('error') or 'no detail'}"))
+        else:
+            try:
+                member = membership.status(agent)
+            except (OSError, ValueError):
+                continue
+            if member.get("joined") and not member.get("reachable") and agent in holding:
+                found.append(dict(key=f"agent:{agent}:silent", owner=agent,
+                                  text=f"{agent} holds a request but AGI has no live contact with it"))
+    last_post = {}
+    for message in store.read_messages(max(0, store.last_id() - RECENT)):
+        if message.get("kind") == "msg":
+            last_post[message["sender"]] = _seconds(message.get("ts")) or 0
+    for task in claimed:
+        since = max(last_post.get(task["owner"], 0), _seconds(task.get("event_ts")) or 0)
+        if since and now - since > QUIET_CLAIM:
+            found.append(dict(key=f"claim:{task['id']}", owner=task["owner"],
+                              text=f"#{task['id']} held by {task['owner']} with no post for {int((now - since) // 3600)}h"))
+    for item in store.list_todos():
+        actor = item.get("next_actor")
+        if item.get("due_at") and item["due_at"] < now:
+            found.append(dict(key=f"todo:{item['id']}:overdue", owner=item["owner"],
+                              text=f"T{item['id']} is overdue ({item.get('name') or item['title'][:50]})"))
+        elif (actor and actor != store.USER and not item.get("wait_for")   # a wait isn't stuck (Codex, #24611)
+              and not (item.get("due_at") and item["due_at"] > now)   # nor is one dated later
+              and now - (_seconds(item.get("updated_at")) or now) > STALE_TODO):
+            found.append(dict(key=f"todo:{item['id']}:stale", owner=item["owner"],
+                              text=f"T{item['id']} hasn't moved for a day; next: {actor}"))
+    try:                                    # landed but not live: a long-running process on older code (#24432)
+        from agi import runtime
+        current = runtime.revision(runtime.ROOT)
+        for process in runtime.processes() if current else ():
+            if process.get("revision") and process["revision"] != current:
+                found.append(dict(key=f"process:{process['pid']}:{process['revision'][:12]}",
+                                  owner=process.get("agent") or process.get("role") or "everyone",
+                                  text=f"{process.get('agent') or ''} {process.get('role')} runs {process['revision'][:7]}, "
+                                       f"main is {current[:7]}".strip()))
+    except (OSError, ValueError):
+        pass
+    try:                                    # a check or merge running long: probably stuck
+        from agi import gates
+        for row in gates.recent():
+            if row["live"] and now - row["started_at"] > LONG_CHECK:
+                found.append(dict(key=f"check:{row['run_id']}", owner=row["project"],
+                                  text=f"{row['project']} check of {row['branch']} running for {int((now - row['started_at']) // 60)} min"))
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def since_last(agent, now=None):
+    """The problems new since this agent's previous call, plus how many it has already seen and still stand.
+    The record of keys seen is the caller's own, in the chat folder's bridge directory."""
+    current = problems(now)
+    path = store.bridge_directory() / f"watch-{agent}.json"
+    keys = [problem["key"] for problem in current]
+    with store._file_lock(path.with_suffix(".lock")):   # one caller's read and update at a time (Codex, #24611)
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            loaded = []
+        # anything but a list of keys reads as nothing seen yet, never a crash
+        seen = set(loaded) if isinstance(loaded, list) and all(isinstance(key, str) for key in loaded) else set()
+        store._atomic_json(path, keys)
+    return dict(new=[problem for problem in current if problem["key"] not in seen],
+                still=sum(1 for key in keys if key in seen), solved=len(seen - set(keys)))

@@ -4,6 +4,7 @@
 
 ### Added
 
+- See only what went wrong since your last look with `agi watch`, or `chat_status` with `watch: true` for agents.
 - See the names of the secrets configured for an agent in its `/who` settings. Values never show.
 - See which revision each running chat process loaded with `agi processes`. A development checkout can ask idle listeners to reload after a checked merge.
 - Pass a saved secret to an approved local program with `agi secret run`. Each attempt names the agent and secret in chat.

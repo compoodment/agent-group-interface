@@ -255,6 +255,8 @@ def _parser():
     ack = commands.add_parser("ack", help="Acknowledge messages after handling them")
     ack.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     ack.add_argument("id", type=int)
+    watch = commands.add_parser("watch", help="What went wrong that's new since your last watch (T24388)")
+    watch.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     status = commands.add_parser("status", help="Show whether an agent is working or idle")
     status.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     status.add_argument("state", choices=("working", "idle"))
@@ -659,6 +661,9 @@ def main(argv=None):
             value = (dict(acked=updates.acknowledge_release(args.reader, args.ack)) if args.ack is not None
                      else help_docs.release_notes(args.reader))
             print(json.dumps(value, ensure_ascii=False))
+        elif args.command == "watch":
+            from agi import watch
+            print(json.dumps(watch.since_last(args.agent), ensure_ascii=False))
         elif args.command == "status":
             binding = (args.session, args.membership_revision)
             if args.turn_working or args.turn_end:
