@@ -581,7 +581,8 @@ The provider reads, posts and acknowledges through MCP. A successful turn receip
 does not acknowledge any chat messages.
 
 An application error has the form `{"error":{"kind":"signed_out"}, ...}`. The error
-kind can be `signed_out`, `quota`, `missing_session`, `unsupported` or `busy`. Answer
+kind can be `signed_out`, `quota`, `missing_session`, `unsupported`, `busy` or `timeout`
+(the turn ran out of time; a turn already started is never retried on its own). Answer
 `busy` when the turn can't start yet because of other work on the machine: AGI keeps the
 messages unread and tries the same wake again after 15, 30, 60, then every 120 seconds,
 without showing an error. AGI also

@@ -458,7 +458,7 @@ class Participant:
                 # The underlying provider output stays private. Publish only one transition while it is failing.
                 label = store.agent_profiles()[self.agent]["label"]
                 detail = " ".join(error.split())[:260]
-                store._write_record("system", f"{label} could not complete its wake. {detail}",
+                store._write_record("system", f"{label} could not finish its turn: {detail}",
                                     "system", store._records())
                 changes["reported_error"] = True
             elif recovered and previously_reported:

@@ -238,7 +238,7 @@ class ParticipantTests(unittest.TestCase):
         self.assertEqual(store.get_ack("reviewer"), 0)
         self.assertEqual(store.get_presence()["reviewer"]["state"], "unknown")
         self.assertEqual(len([m for m in store.read_messages(request["id"])
-                              if "could not complete its wake" in m["text"]]), 1)
+                              if "could not finish its turn" in m["text"]]), 1)
 
     def test_unexpected_adapter_exception_keeps_watcher_running(self):
         self.participant._save(dict(

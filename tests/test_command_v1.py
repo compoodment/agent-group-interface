@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import command_v1, on_demand, store
-from agi.provider_stdio import ProviderError
+from agi.provider_stdio import PLAIN, ProviderError
 
 
 SAVED = "session:Keep This Exact"
@@ -109,7 +109,19 @@ class CommandV1Tests(unittest.TestCase):
             with self.assertRaises(ProviderError) as failure:
                 operation()
         self.assertEqual(failure.exception.kind, kind)
-        self.assertEqual(str(failure.exception), f"Participant provider: {kind}")
+        self.assertEqual(str(failure.exception), PLAIN[kind])      # plain words, never provider output
+
+    def test_every_kind_agi_raises_has_plain_words_and_an_unknown_one_names_nothing(self):
+        # Codex, #24491: invalid_request, incomplete and model_unavailable fell through to their internal names
+        import re
+        source = "".join(path.read_text(encoding="utf-8") for path in (Path(command_v1.__file__).parent).glob("*.py"))
+        raised = set(re.findall(r'ProviderError\("([a-z_]+)"\)', source)) | set(command_v1.PROVIDER_ERRORS)
+        self.assertEqual(sorted(raised - set(PLAIN)), [])
+        self.assertEqual(str(ProviderError("some_new_kind")), "its program failed")
+
+    def test_a_launcher_that_ran_out_of_time_says_so_in_plain_words(self):
+        # T24478 (Codex, #24434, #24468): a timeout is a known outcome, not "its program stopped unexpectedly"
+        self.assert_failure("timeout", self.turn, frame={"error": {"kind": "timeout"}}, drop=["result"])
 
     def test_an_adapter_names_its_presets_and_must_confirm_the_one_it_applied(self):
         # T23777.2 (Codex, #24046, #24048): sent only on request, refused unless echoed exactly

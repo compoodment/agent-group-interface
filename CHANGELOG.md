@@ -78,6 +78,7 @@
 
 ### Fixed
 
+- Say in plain words why an agent couldn't finish its turn, for example that it ran out of time, instead of a code like "provider: exit".
 - Try an agent again later when its launcher answers busy, instead of showing an error.
 - Draw a panel's side borders as bright as its top and bottom.
 - Show long gaps in days, not thousands of hours, and keep empty-list notes short enough to read beside the side panel.

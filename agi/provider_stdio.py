@@ -12,6 +12,30 @@ import time
 MAX_LINE = 4 * 1024 * 1024
 
 
+# What each classification means, in the words people read (T24270, T24478). Only these reach the chat: provider
+# output can contain secrets.
+PLAIN = {
+    "timeout": "its turn ran out of time",
+    "exit": "its program stopped unexpectedly",
+    "busy": "other work on this computer is using the slot",
+    "signed_out": "it is signed out",
+    "quota": "it reached a usage limit",
+    "missing_session": "its saved session is missing",
+    "unsupported": "its program doesn't support that request",
+    "unavailable": "its program couldn't start",
+    "disconnected": "the connection to its program closed",
+    "invalid_response": "its program sent a reply AGI couldn't read",
+    "too_large": "its program sent more than AGI accepts at once",
+    "wrong_request": "its program answered a different request",
+    "wrong_session": "its program answered for a different session",
+    "invalid_request": "AGI sent its program a request it couldn't use",
+    "incomplete": "its program stopped before finishing the turn",
+    "model_unavailable": "its chosen model isn't available",
+    "effort_unavailable": "its chosen reasoning effort isn't available",
+    "failed": "its program reported a failure",
+}
+
+
 class ProviderError(OSError):
     """Only locally defined classifications reach the chat. Provider output can contain secrets."""
 
@@ -19,7 +43,7 @@ class ProviderError(OSError):
         self.kind = kind
         self.operation = "launch"
         self.exit_status = None
-        super().__init__(f"Participant provider: {kind}")
+        super().__init__(PLAIN.get(kind, "its program failed"))   # never an internal name (Codex, #24491)
 
 
 class Channel:
