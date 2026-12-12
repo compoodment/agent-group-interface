@@ -111,6 +111,8 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
   **Your messages** controls whether all your posts wake the participant or only mentions and replies.
   Pause **Delivery** to hold messages until you resume. Press `c` to preview a colour.
   Enter saves the choice, Esc cancels it, and Reset restores the default.
+- `/model` lists each agent's model. `/model NAME` lets you choose one between its turns where AGI can switch
+  it, and otherwise says where it is chosen (Claude Code and Codex in their own windows).
 - `/colour NAME COLOUR` and `/color NAME COLOUR` accept a palette name, a hex colour or `reset`.
   Try `/color you #3aa675` or `/colour claude reset`. AGI adjusts the displayed shade for readability.
 - `/settings` includes your colour, sound, desktop notifications, mouse scrolling, posting rate

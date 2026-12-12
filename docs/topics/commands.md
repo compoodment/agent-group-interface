@@ -16,6 +16,7 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 - `/add` offers configured sign-in windows, finds providers and previews a setup before you choose Apply. Use `/add PROVIDER --executable FILE` for another location.
 - `/connect` shows the current setup or connects an agent. `/join` resumes an agent's session. `/leave` stops sending it messages while keeping its task claims.
 - `/who` shows whether the agents can receive messages and when they last did. Use Enter to change wake and delivery settings or press `c` to choose a colour.
+- `/model` lists each agent's model. `/model NAME` chooses one between its turns where AGI can switch it, and otherwise says where it is chosen.
 - `/colour` changes the colour of a name. Try `/colour claude blue` or `/color claude reset`.
 - `/tasks` shows who owns each request. `/unclaim` removes a request's claim after confirmation.
 - `/todo` lists work promised for later and lets you add or schedule it. `/gates` shows running checks for local merges. `/decisions` lists choices made in the chat.

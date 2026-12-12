@@ -2752,6 +2752,28 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(screen.confirming)
         self.assertIn("ssh-ed25519", " ".join(note[0] for note in screen.notes))
 
+    def test_model_lists_every_agent_and_opens_choices_only_where_agi_can_switch(self):
+        # T22848 (#23768 point 4): one list of models; /model NAME opens the session's choices, else says where
+        from unittest.mock import patch
+        from agi.ui import add
+        screen = self.screen()
+        facts = [("claude", "chosen in its own window", "switch it in Claude itself", False),
+                 ("opencode", "vendor/two", "/model opencode chooses from what its session offers", True),
+                 ("gemini", "gemini-4", "set when it was added; its adapter doesn't list models", False)]
+        opened = []
+        with patch.object(type(screen), "model_facts", lambda self: facts), \
+                patch.object(add, "open_models", lambda s, agent: opened.append(agent)):
+            self.assertTrue(screen.model_command(""))
+            shown = " ".join(note[0] for note in screen.notes)
+            for word in ("chosen in its own window", "vendor/two", "gemini-4"):
+                self.assertIn(word, shown)
+            self.assertTrue(screen.model_command("opencode"))
+            self.assertEqual(opened, ["opencode"])
+            self.assertTrue(screen.model_command("gemini"))
+            self.assertIn("set when it was added", screen.notes[-1][0])
+            self.assertFalse(screen.model_command("nobody"))
+        self.assertEqual(opened, ["opencode"])
+
     def test_model_picker_keeps_the_selected_id_and_saves_only_on_enter(self):
         from agi.ui.add import choose_model
         from unittest.mock import Mock

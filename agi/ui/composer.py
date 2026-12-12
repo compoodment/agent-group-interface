@@ -37,6 +37,7 @@ COMMAND_HELP = {            # the / menu: command -> (argument hint, what it doe
     "/custom": ("N M [D]", "set a custom posting rate or reset with off"),
     "/mode": ("normal | wait", "default rate, or wait for you"), "/pause": ("", "stop agent posts"),
     "/resume": ("", "let agents post again"), "/who": ("", "who is here: status, response times, colour and delivery settings"),
+    "/model": ("NAME", "each agent's model; with a name, choose one between its turns where AGI can"),
     "/colour": ("(or /color) NAME COLOUR", "change a colour live, yours (you) or a participant's: a name or #rrggbb"),
     "/mouse": ("on | off", "scroll the chat, or select text normally"),
     "/sound": ("away | always | off", "a sound when you're mentioned"),
@@ -87,6 +88,8 @@ def argument_choices(command):
                      for agent in participants.agents() if participants.has_delivery_test(agent))
     if command in ("/join", "/leave"):
         return tuple((agent, f"{participants.label(agent)}'s session") for agent in participants.agents())
+    if command == "/model":
+        return tuple((agent, f"{participants.label(agent)}'s model") for agent in participants.agents())
     return ARGUMENT_CHOICES.get(command, ())
 
 
@@ -2226,6 +2229,54 @@ class Composer:
         else:
             self.who_toggle(agent, field)
 
+    def model_facts(self):
+        """(agent, model shown, how it changes, whether /model can switch it) for every participant, read off the
+        input thread."""
+        from agi.on_demand import Participant
+        facts = []
+        for agent in participants.agents():
+            kind, switchable = participants.provider(agent), False
+            if kind == "on-demand":
+                state = Participant(agent)._state()
+                model = state.get("model") or "provider default"
+                if state.get("adapter") == "acp" and state.get("workspace"):
+                    how, switchable = f"/model {agent} chooses from what its session offers", True
+                elif state.get("adapter"):
+                    how = "set when it was added; its adapter doesn't list models"
+                else:
+                    model, how = "not set up yet", f"/add sets it up"
+            elif participants.is_native(agent):     # the client's own window chooses it
+                model, how = "chosen in its own window", f"switch it in {participants.label(agent)} itself"
+            else:
+                model, how = "chosen on its own computer", "AGI doesn't see it"
+            facts.append((agent, model, how, switchable))
+        return facts
+
+    def model_command(self, argument):
+        """/model (T22848, settled in #23768): each agent's model in one list; /model NAME opens the model choices
+        where AGI can switch it (an ACP session, between turns), and otherwise says where it is chosen."""
+        try:
+            facts = self.off_thread(self.model_facts)
+        except (OSError, ValueError) as error:
+            self.note(f"Models: {error}", "error")
+            return False
+        if not argument:
+            rows = [(f"{participants.label(agent)}\t{model}", "panel") for agent, model, _, _ in facts]
+            rows.append(("/model NAME chooses one where AGI can", "dim"))
+            self.show_read("models-all", "Models", rows)
+            return True
+        found = next((fact for fact in facts if fact[0] == argument), None)
+        if found is None:
+            self.note(f"No participant called {argument} · /model lists them", "error")
+            return False
+        agent, model, how, switchable = found
+        if switchable:
+            from agi.ui.add import open_models
+            open_models(self, agent)
+            return True
+        self.note(f"{participants.label(agent)}: {model} · {how}")
+        return True
+
     def choose_access(self, agent):
         """/who → Access (T23777): the three presets; full is asked once in plain words, the others apply from the
         next turn at once. Never during a turn: set_access refuses that."""
@@ -3489,6 +3540,9 @@ class Composer:
                     return
             elif command == "/secrets":
                 if not self.show_secrets():
+                    return
+            elif command == "/model":
+                if not self.model_command(argument.strip()):
                     return
             elif command == "/who":
                 self.show_who()                     # ↑↓ choose, Enter changes a switch, c a colour, Esc closes

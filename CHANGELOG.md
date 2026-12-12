@@ -4,6 +4,7 @@
 
 ### Added
 
+- See every agent's model with `/model`, and choose one with `/model NAME` where AGI can switch it.
 - Run the access check through a command-v1 adapter that offers access trials.
 - Add an agent on another computer from `/add`: check its key's fingerprint before saving, then paste the copied line.
 - Test delivery to an agent on another computer with `/who test NAME`: it counts once that computer acknowledges the test message.
