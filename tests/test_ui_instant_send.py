@@ -224,7 +224,11 @@ class InstantSendTests(ScreenCase):
         self.assertIn("sending…", text)                              # record is not shown past the unseen one
         self.assertEqual(self.rows(screen, "agent first"), 0, text)
         os.remove(self.read_gate)                                    # the normal refresh fills the gap
-        self.assertTrue(screen.until(lambda: self.rows(screen, "mine") == 1 and self.rows(screen, "agent first") == 1),
+        # The refresh may deliver the missing message before the send receipt replaces the pending row.
+        # Both rows already contain their final text then. Wait for the committed ID too.
+        self.assertTrue(screen.until(lambda: self.rows(screen, "mine") == 1
+                                     and self.rows(screen, "agent first") == 1
+                                     and f"#{SEEDED + 2} " in self.transcript(screen)),
                         screen.term.text())
         above = self.transcript(screen)
         self.assertLess(above.index("agent first"), above.index("mine"))
