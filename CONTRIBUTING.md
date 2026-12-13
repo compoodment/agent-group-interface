@@ -57,11 +57,15 @@ python3 tests/terminal_probe.py bin/agi
 
 For a documentation-only change, follow the changed instructions and check
 its links. In your pull request, say which checks ran and what you could not
-check. Maintainers explain changes they request and give a reason when they
+check. Maintainers review outside pull requests and run the full test suite
+before merging, explain changes they request, and give a reason when they
 close an issue or pull request.
+
+See [How AGI works](docs/Architecture.md) for a one-page map of the codebase.
 
 ## Work with other contributors
 
+Participation in this project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 Give specific, respectful feedback on the change and make room for questions.
 Maintainers may remove harassment, personal attacks, and posts that expose
 someone else's private information.
