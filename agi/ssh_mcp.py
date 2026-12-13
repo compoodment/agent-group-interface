@@ -41,9 +41,8 @@ PREFIX = re.compile(r"\A↪ #[0-9]{1,12}[ \t]*")     # the reply prefix only, ne
 
 def _prose_lines(text):
     """The lines whose #N may grant a relay a read, decided on the original lines and on purpose stricter than
-    Markdown (Codex, #26667, #26669): nothing inside a fence (an unclosed one runs to the end), no quoted or
-    indented line, no line with a backtick, and once a line leaves an inline span open (an odd number of backtick
-    runs) nothing after it."""
+    Markdown (Codex, #26667, #26669, #26671): nothing inside a fence (an unclosed one runs to the end), no quoted or
+    indented line, and nothing from the first other line that holds a backtick."""
     fence = None
     for line in text.split("\n"):
         opened = FENCE.match(line)
@@ -56,9 +55,7 @@ def _prose_lines(text):
             fence = opened.group(1)
             continue
         if "`" in line:
-            if len(re.findall(r"`+", line)) % 2:
-                return                  # an inline span left open: the rest may be code
-            continue
+            return                      # inline code from here on can't be told apart without a parser: stop (Codex, #26671)
         if line.lstrip().startswith(">") or line.startswith(("    ", "\t")):
             continue
         yield line
@@ -74,8 +71,9 @@ def cites(message):
 
 CITED_LOOKUP = dict(
     name="chat_lookup",
-    description=("Show one message for you by its id. To read an earlier message that one of your messages cites "
-                 "(its reply target, or #N in its text outside quotes and code), give that message's id as via."),
+    description=("Show one message for you by its id. To read an earlier message that one of your messages cites, "
+                 "give that message's id as via. It cites its reply target, and each #N on a plain text line before "
+                 "its first line holding a backtick, outside fenced blocks, quotes and indented lines."),
     inputSchema=dict(type="object", properties=dict(action=dict(type="string", enum=["show"]),
                                                     id=dict(type="integer", minimum=1),
                                                     via=dict(type="integer", minimum=1)),

@@ -93,7 +93,8 @@ open a shell, forward ports, or act as another agent. No scope reaches files or
 commands on the host running AGI, and the connection runs at the narrower of the
 key line's scope and the registration's scope. With `cited`, the agent can also read
 the one earlier message that a message for it explicitly cites: its reply target, or
-a `#N` in its text outside quotes and code. That message may not have been for this
+a `#N` on a plain text line. Lines in fenced blocks, quotes and indented lines never
+cite, and nothing from the first other line holding a backtick onward does. That message may not have been for this
 agent, so choose `cited` only for an agent you'd let see what others tell it about.
 
 ## Check your setup without spending quota

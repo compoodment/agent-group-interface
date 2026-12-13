@@ -198,7 +198,9 @@ class SshAgentTests(unittest.TestCase):
                  f"@remote x:\n```\nnever closed\n#{other['id']}",
                  f"@remote x:\n~~~\n#{other['id']}\n```\nstill in the tilde fence",
                  f"@remote `` a ` b ``\n    #{other['id']} indented",
-                 f"@remote > quoted\n> #{other['id']}")
+                 f"@remote > quoted\n> #{other['id']}",
+                 f"@remote ``a` b\nthen #{other['id']}",                    # unequal runs: two, not closed (#26671)
+                 f"@remote `x` and #{other['id']} on one line")
         mixed = [store.append_message("codex", text) for text in mixed]
         for source in (spanning, fenced, unmatched, *mixed):                       # Codex, #26667
             with self.subTest(source=source["text"]):
