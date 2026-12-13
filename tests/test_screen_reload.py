@@ -183,6 +183,11 @@ class ReloadInTheTerminalTests(unittest.TestCase):
         self.log = os.path.join(self.folder.name, "reload.log")    # why it didn't, if it doesn't (T26151)
         screen = ChatScreen(self.data, **FAST, AGI_RELOAD_LOG=self.log)
         self.assertTrue(screen.until(lambda: "Waiting for an agent" in screen.term.text()))
+        # the watcher's starting point must be taken before the code changes, or the change is its starting point
+        # and nothing ever differs: under a loaded gate its thread started after the touch below (T26151, the log
+        # showed "watching" and no change)
+        logged = lambda: os.path.exists(self.log) and "watching" in Path(self.log).read_text()
+        self.assertTrue(screen.until(logged, 20), "the watcher never started")
         source = ROOT / "agi" / "ui" / "reload.py"
         before = source.stat()
         self.addCleanup(os.utime, source, ns=(before.st_atime_ns, before.st_mtime_ns))
