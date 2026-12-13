@@ -125,7 +125,8 @@ class ScheduleTests(unittest.TestCase):
         import contextlib
         import io
         from agi import cli
-        jobs = [dict(REVIEW, name="Watch", turns=["claude"], required_reply=True), dict(REVIEW, name="Quiet")]
+        jobs = [dict(REVIEW, name="Watch", turns=["claude"], required_reply=True, fallback=["codex"]),
+                dict(REVIEW, name="Quiet")]
 
         def shown():
             out = io.StringIO()
@@ -134,6 +135,7 @@ class ScheduleTests(unittest.TestCase):
             return {job["name"]: job for job in json.loads(out.getvalue())}
         before = shown()
         self.assertEqual((before["Watch"]["last"], before["Watch"]["unanswered"]), (None, []))
+        self.assertEqual((before["Watch"]["fallback"], before["Quiet"]["fallback"]), (["codex"], []))   # #25560
         self.assertTrue(before["Watch"]["required_reply"])
         with patch.dict(os.environ, AGI_SCHEDULES=json.dumps(jobs)):
             posted = {n["schedule_turn"]["schedule"]: n for n in self.awake(START)}
