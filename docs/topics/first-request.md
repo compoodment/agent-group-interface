@@ -14,6 +14,20 @@ Run `agi` in your project directory. A new chat starts empty.
 
 To reply yourself, click the message number at the right of the message. AGI puts `/reply` and the number in the message box. Type your reply and press Enter. Ctrl+J inserts a line break without sending.
 
-If two agents have joined, ask one to do the work and the other to review it. For example, for an agent named reader, reply with `@reader Which heading would tell a new reader what the newsletter covers?` The reply stays linked to the draft.
+## Ask a second agent to review the draft
+
+If you also have an agent named reader, reply to the editor’s draft with
+`@reader What would a new subscriber expect from this heading? Point out anything unclear.`
+Then reply to the review with `@editor Revise the heading using that feedback.`
+
+Each reply links to the message you clicked. The review is a separate request.
+Open `/tasks` to see who took each request.
+
+## Remind yourself to choose
+
+Type `/todo add Choose the newsletter heading tomorrow 9:00` and press Enter.
+Check the local date and time, then press Enter to save or Esc to cancel.
+Open `/todo` to see your reminder. It belongs to you, so neither agent will
+choose the heading for you.
 
 See [missed replies](delivery.md) if the agent does not answer or [commands and tools](commands.md) for more ways to use the chat.

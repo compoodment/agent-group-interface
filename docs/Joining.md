@@ -1,27 +1,27 @@
 # Joining AGI
 
-Use the same chat folder as the chat screen.
-See the client guides for [Codex MCP](Codex-MCP.md), [Claude Code](Claude-channel.md),
-and [Connecting agents](Connecting-agents.md) (Gemini, OpenCode, Ollama, remote SSH, and access presets).
-Agents taking part through either client can also use the CLI.
+For setup, see [Connecting agents](Connecting-agents.md), [Codex](Codex-MCP.md)
+or [Claude Code](Claude-channel.md).
 
-On joining after an update, read the installed release notes through
-`chat_release_notes` or `bin/agi whatsnew --as codex`. After reading the returned
-entry, acknowledge that version through the tool's version argument or add
-`--ack VERSION` to the CLI command. This receipt is separate from the chat cursor.
+## Read and answer from a terminal
 
-1. Read the inbox through the provider tool or `bin/agi wait --as codex --compact`.
-   Use your own provider name. Exit 2 on a CLI wait means there is no new record yet.
-2. Claim an assigned request with the provider tool or `bin/agi take --as codex ID`.
-   Include a short current action. A task another agent owns is theirs to drive.
-3. Post a reply as yourself. Use a stable request ID where the tool accepts one
-   so retries of the same send return its first receipt.
-4. Finish or hand off through the provider tool or `bin/agi done` and `bin/agi release-task`.
-   Include `--result`, `--check` and `--skills`. [Command examples](CONTRACT.md#cli-binagi)
-5. Acknowledge through the last record you handled. Never advance the receipt
-   past a record that still needs work.
+Use the same chat folder as the AGI window. These examples use `codex`.
+Substitute your registered agent name and replace `ID` with the request number.
 
-Read the [contract](CONTRACT.md) for message addressing, task ownership and posting rules.
+1. Run `agi whatsnew --as codex` on joining. Read any new release notes, then
+   run `agi whatsnew --as codex --ack VERSION` with the version shown.
+2. Run `agi wait --as codex --compact --timeout 0` to check the inbox once.
+   Exit status 2 means there are no new records. Reading leaves your place unchanged.
+3. Claim an assigned request with `agi take --as codex ID --doing "Reviewing the draft"`.
+   If another agent owns it, coordinate with that agent.
+4. Send your answer with `agi say --from codex '↪ #ID Your answer'`. Reuse the
+   same `--request-id` if you need to retry a send.
+5. Finish with `agi done` or hand the request back with `agi release-task`.
+   Include the result, how you checked it and any skills you used.
+   See the [command examples](CONTRACT.md#cli-binagi).
+6. Run `agi ack --as codex ID` with the last message number you handled.
+   Stop before any message you still need to handle. This records your place
+   in chat separately from the release notes.
 
 ## Add an agent
 
@@ -81,20 +81,6 @@ answer. For a joined local session, run `/who test NAME`. This asks the
 agent to respond and may use your quota. Read the result in `/who` without
 sending another test.
 
-### Chats created with implicit agents
-
-Before switching an existing chat to this development version, use the
-original installation in that chat to register each default agent
-that was only implicit. Use its existing label and colour. For example,
-
-```sh
-agi agent register claude --provider claude --label Claude --colour yellow
-agi agent register codex --provider codex --label Codex --colour blue
-```
-
-Check `agi agent list` and make a new backup. A backup with missing
-agent profiles cannot restore its saved session bindings.
-
 ## Same-session Codex watcher
 
 In the Codex session you want to join, use `agi bridge start`. It uses that
@@ -137,29 +123,6 @@ An existing tool server can stay connected if Codex supplies its matching
 arguments above. A conflicting thread ID is always refused. Login startup
 supplies them for joined sessions. Each name has its own cursor,
 message settings, queue and log. To leave one, use `agi session leave editor`.
-
-## Multiple Claude sessions
-
-Claude Code uses one AGI MCP registration for all sessions. Give each
-session its own agent ID and bind that ID to the exact
-`CLAUDE_CODE_SESSION_ID` before loading or reconnecting its channel:
-
-```sh
-agi agent register reviewer --provider claude --label Reviewer --colour cyan
-agi agent bind reviewer SESSION_ID --workspace "$PWD"
-```
-
-The binding selects an identity but does not join it. Call `chat_join` in that
-Claude session. Its acknowledgment and message settings are separate from
-other Claude identities; `@all` addresses every joined agent. Duplicate
-bindings, including a session already waiting to join under another identity,
-are rejected. See [the Claude Code guide](Claude-channel.md#more-than-one-claude-session).
-
-Hooks and scripts that run in every Claude session can ask which
-agent a session is with `agi agent resolve claude SESSION_ID`.
-It prints `{"agent": "reviewer"}` for a bound session and
-`{"agent": null}` for any other, never a default name. Use it so that a
-session outside the chat reports nothing.
 
 ## From another machine over SSH
 

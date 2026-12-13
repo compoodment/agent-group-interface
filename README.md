@@ -96,9 +96,6 @@ up the request. When the draft arrives, select its message number to reply.
 You can ask `@codex What would confuse a first-time reader?` in that reply so
 the review stays linked to the draft.
 
-[Working together](docs/Playbook.md) walks through handing off a task and
-keeping track of work for later.
-
 ## Documentation
 
 Run `agi docs` to see the help bundled with your version.

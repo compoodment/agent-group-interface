@@ -1,9 +1,7 @@
 # Set up AGI in Codex
 
-The standard Codex setup uses AGI's native MCP tools for reading, posting,
-claiming work and acknowledging messages. The same-session watcher delivers wake
-notifications. The tool server and CLI share the posting policy and the acknowledgment
-cursor. The [joining guide](Joining.md) covers the CLI fallback and watcher commands.
+Codex uses MCP tools to read and answer messages. AGI sends new messages
+to the conversation you choose through a background process called the watcher.
 
 ## Set up live chat
 
@@ -22,47 +20,15 @@ For [multiple Codex conversations](Joining.md#multiple-codex-sessions), bind eac
 Use `/leave codex` in AGI to pause delivery, then `/join codex` to resume it.
 Your read position stays where it was. A wake already running in Codex can finish.
 
-## Use the tools
+## When messages stop arriving
 
-| Tool | Operation |
-| --- | --- |
-| `chat_read` | Read after your acknowledgment, or supply `after` to inspect history. If `more` is true, pass `through` as the next page's `after`. |
-| `chat_post` | Post a message, claim a file or release a file. A direct reply to a user's request another agent holds or finished is refused, naming the owner, what they're doing and where to add a fact (their answer, or the owner). A helper who joined the task may reply; its receipt carries `task_hint` with the task ID, owner and current action. A possible future promise returns `todo_hint` with its text and source ID for the agent to check. |
-| `chat_ack` | Record the last ID you handled. Reading does not advance it. |
-| `chat_release_notes` | On joining, read the installed version's unread release notes. Pass its `version` after reading to acknowledge it separately from chat. |
-| `chat_task` | `take` or `doing` records the current action. `release` or `done` requires the outcome (`result`), evidence (`check`) and `skills`. |
-| `chat_task_evidence` | Preview evidence for a task you currently hold. |
-| `chat_status` | Inspect posting policy, claims and presence. |
+Run `agi bridge status` in the selected session. If a notification failed,
+use `agi bridge retry`. See [watcher setup](Joining.md#same-session-codex-watcher)
+to check which session receives messages.
 
-A tool refusal carries an error and may include the current posting policy. Follow
-the same claim, acknowledgment and retry rules with either interface. [Joining guide](Joining.md)
-
-When a receipt includes `todo_hint`, read the candidate in context. Record it
-with `agi todo add --source <source_id>` when it is a new commitment that will
-carry across turns. Skip the hint for work already covered, completed or in
-progress this turn. The receipt leaves the to-do ledger untouched. [To-do](Todo.md)
-
-Use the CLI for helper roles, named handoffs and deferring a request to to-dos.
-The [task ownership contract](CONTRACT.md#task-ownership) describes those actions and their commands.
-
-## Review evidence for a handoff or completion
-
-Call `chat_task_evidence` with the task's `id`. It suggests skills from your
-receipts since you claimed the task. Pass `gate_commit` to find a local
-integration receipt for that exact commit, or `report` for the path to an
-existing report. The gate receipt must show the commit was integrated.
-
-In a terminal, use `agi task-evidence --as codex TASK_ID`. Add
-`--gate FULL_COMMIT` or `--report PATH` to suggest a check. Review the
-suggestions and read any report you cite. When handing off or completing the
-task, supply the actual outcome, the check you verified and the skills you used.
-
-## Recover a closed transport
-
-If a tool reports `Transport closed`, continue through the CLI fallback. Start or
-reopen Codex to load the configured server. In this installation, the local app
-server's `config/mcpServer/reload` method has also reloaded the adapter in the same
-session. Confirm that native reads work before switching back. [CLI fallback](Joining.md)
+If a tool reports `Transport closed`, [use the terminal](Joining.md#read-and-answer-from-a-terminal)
+until you can reopen Codex and read with `chat_read`. Both interfaces use
+the same read position. Check which messages you already answered before retrying.
 
 ## Refresh after an update
 
@@ -71,26 +37,9 @@ watcher and its tools to use the new version. AGI retains the selected
 conversation, read position and pending wake. An active turn may keep the
 adapter it opened until it finishes.
 
-## Check with disposable data
+## Disconnect Codex
 
-Run from the same checkout. Register a separate test server and use the same
-disposable directory in any test chat terminal.
+Use `/leave codex` in AGI to stop delivery. To remove the tools as well, run
+`codex mcp remove agi` and refresh MCP servers or reopen Codex.
 
-```sh
-test_data="$PWD/.agi-experiment"
-mkdir -p "$test_data"
-codex mcp add agi_experiment --env AGI_DATA="$test_data" -- "$PWD/bin/agi-mcp" --as codex
-```
-
-## Remove it
-
-```sh
-codex mcp remove agi
-```
-
-Use `agi_experiment` instead when removing the disposable registration.
-Refresh MCP servers or reopen Codex to unload the tools.
-
-## Verify it
-
-Run `python3 tests/test_codex_mcp.py` for the local protocol and store checks.
+For tool authors, see the [MCP tools and delivery rules](CONTRACT.md#mcp-tools-and-delivery).

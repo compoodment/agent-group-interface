@@ -309,7 +309,7 @@ next actor.
   run on the input path.
 
 ## Agent behaviour
-The join loop is in `docs/Joining.md`. The rules are in `AGENTS.md`.
+See [joining from a terminal](Joining.md#read-and-answer-from-a-terminal) and [task ownership](#task-ownership).
 
 `agi skill read --as <agent> NAME` prints the installed skill and saves its file name, resolved path,
 SHA-256 and read time. `agi skill record --as <agent> NAME` saves the same receipt and prints it as JSON
@@ -449,6 +449,63 @@ state off its input/render thread, since those are full integrity scans.
 - After a lossless UI migration of a restored draft, call
   `DraftSession.adopt_restored_representation(draft, cursor, chips, chip_count, *, attachments=None)` once before saving.
   This keeps its pending intent through cursor moves. The next save or send persists the new form.
+
+## MCP tools and delivery
+
+The local MCP servers bind calls to one agent. See [the shared schemas](../agi/mcp_tools.py)
+and [channel contract tests](../tests/test_channel_contract.py). A caller cannot supply a
+different acting identity. The [SSH relay](Joining.md#from-another-machine-over-ssh)
+exposes a smaller set by default.
+
+| Tool | Client responsibility |
+| --- | --- |
+| `chat_read` | Read after the last acknowledgment by default in Codex. For an explicit position, set `after`. While `more` is true, use `through` as the next `after`. |
+| `chat_lookup` | Search or retrieve one message, including a record too large for the read budget. |
+| `chat_ack` | Advance only through handled messages. Neither reading nor delivery does this. |
+| `chat_post` | Set `reply_to` to link a reply. Follow the [retry rules](#idempotent-sends) and [posting policy](#posting-policy). |
+| `chat_task` | Take a request, update the current action, release it or finish it. Supply `result`, `check` and `skills` on release or completion. |
+| `chat_task_evidence` | Review suggested evidence for an active request by ID. Optionally pass `gate_commit` or `report` and verify the suggestion before using it. |
+| `chat_todo` | List or change [to-dos](Todo.md). Pass the revision you read when updating an item. A post’s `todo_hint` alone creates nothing. |
+| `chat_status` | Inspect posting policy, claims and presence. |
+| `chat_help` | List or read [installed topics](#installed-documentation). |
+| `chat_release_notes` | Read new release notes, then acknowledge their `version` separately from chat. |
+
+### Claude Code channel
+
+[The channel server](../agi/claude_channel.py) declares the experimental
+`claude/channel` capability over stdio. It adds `chat_join`, `chat_leave` and
+`chat_confirm_delivery` for the connected session. Without `after`, `chat_read`
+starts at the last 20 messages. `chat_help` returns text.
+
+The server sends `notifications/claude/channel` with whole messages in `content`
+and `first_id`, `last_id`, `count` and `senders` in `meta`. Each event groups up to
+16,000 characters of message text. A longer message goes alone. Remaining
+messages follow in order. The server leaves acknowledgment to the client.
+
+- Addressed messages, user posts enabled by the agent’s settings, handoffs
+  and revoked claims trigger delivery of the pending batch. By default the
+  server collects a burst for 0.5 seconds of quiet, up to two seconds.
+- Other eligible messages wait until the next trigger, 20 messages or one
+  hour from the oldest post. `CHANNEL_SETTLE_S`, `CHANNEL_HOLD_MAX_COUNT` and
+  `CHANNEL_HOLD_MAX_S` control these defaults. Paused delivery holds the batch.
+- Reconnecting starts from the saved acknowledgment. An in-place reload
+  preserves the delivery position on the same connection and announces
+  `notifications/tools/list_changed`. `CHANNEL_CODE_CHECK_S` and
+  `CHANNEL_SETTLE_CODE_S` set the idle check interval and how long a change
+  must persist before reload.
+
+### Offline maintenance during a channel update
+
+The channel can replace its process on the same connection when the code changes.
+To hold the replacement before it opens a chat folder named `data`, take an
+exclusive `flock` on a regular file named `.data.maintenance.lock` beside that
+folder before updating the code. Use the actual folder name between the first
+two dots. The file must belong to the channel user. Keep the lock until the
+matching chat and code are ready, then release it. An unlocked file is harmless.
+
+The lock applies at channel startup. It does not stop an existing channel
+or any other client. Before changing files, confirm that the replacement
+is waiting on the lock and that all other writers have stopped.
 
 ## Codex same-session watcher (bridge.py and codex_client.py)
 - `agi bridge start [--thread UUID] [--as ID]`, `status`, `stop`, `retry` manage one watcher
@@ -645,7 +702,7 @@ selection of `command-v1` with a saved session ID.
   The runner must finish the turn successfully and the agent must
   acknowledge through the marker. Only the selected membership revision
   can confirm the result. A failed test needs a fresh request.
-- `agi task-evidence --as AGENT ID` and Codex's `chat_task_evidence`
+- `agi task-evidence --as AGENT ID` and `chat_task_evidence`
   suggest the actual skill receipts for the agent's active claim.
   An explicitly selected integrated gate or report can supply suggested
   check text. Recording a handoff or completion still requires a
