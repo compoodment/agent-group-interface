@@ -8,6 +8,10 @@ permissions:
   contents: read
 jobs:
   tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [ui, core]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -21,6 +25,7 @@ jobs:
           sudo apt-get install -y xvfb python3-gi gir1.2-gtk-3.0 libx11-6
       - name: Test in a disposable home
         env:
+          CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PATH_FOR_TESTS: /usr/bin:/bin
         run: |
           export PATH="$PATH_FOR_TESTS"
@@ -29,18 +34,4 @@ jobs:
           # Running a file puts tests/ on sys.path. Both agi and tests.scratch_chat
           # also need the checkout root. Isolated UI probes ignore PYTHONPATH.
           export PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1
-          failed=0
-          for test in tests/test_*.py; do
-            echo "Running $test"
-            case "$test" in
-              tests/test_ui.py) python3 -I "$test" --functional ;;
-              tests/test_ui_state.py) python3 "$test" -q ;;
-              tests/test_ui*.py) python3 -I "$test" -q ;;
-              *) python3 "$test" -q ;;
-            esac || {
-              echo "::error file=$test::Test suite failed"
-              failed=1
-            }
-          done
-          python3 tests/terminal_probe.py bin/agi || failed=1
-          exit "$failed"
+          python3 -I tools/hosted_checks.py "${{ matrix.group }}"
