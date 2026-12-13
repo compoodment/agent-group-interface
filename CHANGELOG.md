@@ -6,6 +6,10 @@
 
 - A question you've answered leaves your list, whatever else you reply under it; a reply in words goes to the agent who asked.
 
+### Fixed
+
+- A note longer than the line above the typing box shows whole, in a small box over the newest messages, until your next key; the chat doesn't move.
+
 ### Added
 
 - Finishing a request whose to-dos still have open checklist rows warns about them in the receipt.

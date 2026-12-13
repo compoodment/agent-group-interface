@@ -25,6 +25,7 @@ LINK = re.compile(r"\[([^\[\]\n]+)\]\(((?:https?://|/|~/)[^)\s]+)\)")   # [label
 ITALIC = getattr(curses, "A_ITALIC", curses.A_DIM)    # older curses builds: dim instead
 STYLE_BITS = curses.A_BOLD | curses.A_UNDERLINE | ITALIC   # what a selection keeps of a span: its look, not its colour
 COMPOSER_ROWS = 5           # the composer grows up to this many rows, then scrolls
+NOTE_BOX_ROWS = 3           # a note longer than the rule shows whole in up to this many rows over the chat (#24961)
 FRAME_START = b"\x1b[?2026h\x1b[?25l"   # begin synchronized output, hide the cursor (unknown modes are ignored)
 FRAME_END = b"\x1b[?25h\x1b[?2026l"
 # a heading is (name, None). The site's Guide shows the same list (site/build.py help_overlay).
@@ -1019,6 +1020,9 @@ class Renderer:
             if y == row and start <= x < end:                                 # "waits T4326", a #request
                 self.open_todo(number) if kind == "todo" else self.go_to(number)
                 return True
+        box = getattr(self, "note_box", None)
+        if box and box[0] <= y <= box[1] and x >= 0:   # the long note's box covers the chat: a click there is its own,
+            return True                                 # never the hidden message's link or button (Codex, #25408)
         spot = getattr(self, "hint_spot", None)
         if spot and y == spot[0] and spot[1] <= x < spot[2]:   # "▼ 3 new · Esc to jump": go to the latest
             self.jump_to_latest()
@@ -1684,10 +1688,45 @@ class Renderer:
             x += text_width(text) + 3
         if rule_note is None and getattr(self, "whatsnew", None) and x + 6 < width:   # until /whatsnew or Esc (T4270)
             rule_note = (f"new in AGI {self.whatsnew['version']} · /whatsnew · Esc hides it", "key")
+        long_note = self.note_box = None
+        if rule_note is None:
+            self.boxed_note = None
         if rule_note is not None and x + 6 < width:
-            text = fit(rule_note[0], width - x - 3)
-            self._put(y, x, f" {text} ", self.attr[rule_note[1]])
-            self.note_spots += [(y, *spot) for spot in self.note_links(text, x + 1)]
+            inner = width - 6
+            fits = text_width(rule_note[0]) <= width - x - 3
+            wrapped = [[(rule_note[0], None)]] if fits else wrap([], "", [(rule_note[0], None)], inner)
+            # longer than its line: whole, in up to NOTE_BOX_ROWS rows in a box over the newest messages until the
+            # next key, so the chat never moves and nothing is cut (the user's 1b, #24961; T22907.2)
+            # one boxed row too, when a status took part of the rule and the note fits a row of its own (Codex, #25408)
+            # a message arriving after the box appeared ends it: the box sits over the newest messages, and a live
+            # reply (a thread's, a send's) must never land hidden under it (the gate's thread and send tests)
+            newest = max((owner for owner in getattr(self, "row_owners", ()) if owner), default=0)
+            boxed = getattr(self, "boxed_note", None)
+            if boxed is None or boxed[0] != rule_note[0]:
+                boxed = self.boxed_note = (rule_note[0], newest)
+            # just above the newest message, never over it: a note is often about that message ("Not saved", a
+            # thread's reply), so it stays readable; no room above it, and the note is cut on the rule as before
+            owners = list(getattr(self, "row_owners", ()))
+            start = next((index for index, owner in enumerate(owners) if owner == newest), len(owners)) if newest else len(owners)
+            box_bottom = self.rows_top + start - 1          # the row above the newest message's first row
+            if (not fits and 1 <= len(wrapped) <= NOTE_BOX_ROWS and newest <= boxed[1]
+                    and box_bottom - len(wrapped) - 1 >= 0):
+                long_note = ["".join(text for text, _ in row) for row in wrapped]
+            else:
+                text = fit(rule_note[0], width - x - 3)
+                self._put(y, x, f" {text} ", self.attr[rule_note[1]])
+                self.note_spots += [(y, *spot) for spot in self.note_links(text, x + 1)]
+        if long_note is not None:
+            attr = self.attr[rule_note[1]]
+            box_top = box_bottom - len(long_note) - 1
+            for covered in range(box_top, box_top + len(long_note) + 2):
+                self._put(covered, 0, " " * width)  # the rows under the box, edges too: nothing of the chat pokes out
+            self._put(box_top, 1, "┌" + "─" * (width - 4) + "┐", attr)
+            for number, line in enumerate(long_note):
+                self._put(box_top + 1 + number, 1, "│ " + line + " " * (width - 6 - text_width(line)) + " │", attr)
+                self.note_spots += [(box_top + 1 + number, *spot) for spot in self.note_links(line, 3)]
+            self._put(box_top + 1 + len(long_note), 1, "└" + "─" * (width - 4) + "┘", attr)
+            self.note_box = (box_top, box_top + 1 + len(long_note))
         y += 1
         composer_top = y
         for number in range(shown):

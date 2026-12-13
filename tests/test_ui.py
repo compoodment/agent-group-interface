@@ -999,6 +999,26 @@ class SelectionTests(unittest.TestCase):
             self.assertTrue(screen.clicked(screen.rows_top + row, button.column))
             copy.assert_called_once_with(script)
 
+    def test_a_click_on_a_long_notes_box_never_reaches_the_message_under_it(self):
+        # Codex, #25408: the box over the newest messages (T22907.2) swallowed no clicks, so plain text in it ran the
+        # hidden copy button; once the note clears, the button works again
+        from unittest import mock
+        from agi.ui import render
+
+        screen = self.screen(("user", "How do I run it?"), ("codex", "↪ #1 ```bash\nmake check\n```"), width=36)
+        screen.shown_rows = next(block for message, block in screen.blocks_backward(36) if message["id"] == 2)
+        screen.rows_top = 1
+        button, row = next((segments, i) for i, (segments, _, _) in enumerate(screen.shown_rows)
+                           if isinstance(segments, render.CodeCopy))
+        y = screen.rows_top + row
+        screen.note_box = (y - 1, y + 1)
+        with mock.patch("agi.ui.clipboard.copy") as copy:
+            self.assertTrue(screen.clicked(y, button.column), "the box takes the click")
+            copy.assert_not_called()
+            screen.note_box = None                          # the note cleared: the next frame drew no box
+            self.assertTrue(screen.clicked(y, button.column))
+            copy.assert_called_once_with("make check")
+
     def test_only_what_the_screen_adds_copies_nothing_and_ctrl_c_still_quits(self):
         from unittest import mock
         from agi.ui import clipboard
@@ -3464,8 +3484,9 @@ class ChatScreenTests(ScreenCase):
 
     def test_a_note_goes_on_the_rule_and_moves_nothing_above_it(self):
         # the user's screen (#5491): "Copied 1 line" took a row of its own, so the chat jumped up a row and back
-        # when it cleared, and a click right after landed a row off
-        screen = self.open()
+        # when it cleared, and a click right after landed a row off. Wide enough for the note to fit its rule: a
+        # longer one shows in a box over the chat (the next test)
+        screen = self.open(cols=160)
         screen.chat("say", "--from", "codex", "steady line")
         self.assertTrue(screen.until(lambda: "steady line" in screen.term.text()))
         before = screen.term.text().splitlines()
@@ -3476,6 +3497,27 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("steady line", after[row])                                  # nothing moved
         noted = next(line for line in after if "Scrolling moves the chat" in line)
         self.assertIn("─", noted)                                                 # it sits on the rule
+
+    def test_a_note_longer_than_the_rule_shows_whole_above_the_newest_message_until_the_next_key(self):
+        # the user's 1b (#24961, T22907.2): cut on the rule, the note's end was lost; a row of its own would move the
+        # chat (#5491). Whole, in a box over the newest messages, the composer and everything above staying put
+        screen = self.open(cols=55)
+        for number in range(12):
+            screen.chat("say", "--from", "user", f"filler line {number}")
+        self.assertTrue(screen.until(lambda: "filler line 11" in screen.term.text()))
+        before = screen.term.text().splitlines()
+        screen.type("/mouse on\r")               # its note is longer than a 55-column rule
+        self.assertTrue(screen.until(lambda: "┌" in screen.term.text()))
+        after = screen.term.text().splitlines()
+        noted = " ".join(line.strip("│ ") for line in after if line.lstrip().startswith("│"))
+        self.assertIn("drag selects, Ctrl+C copies", " ".join(noted.split()), "nothing is cut")
+        top = next(n for n, line in enumerate(after) if "┌" in line)
+        self.assertEqual(after[:top - 1], before[:top - 1], "nothing above the box moved")
+        self.assertEqual(after[-3:], before[-3:], "the composer and footer stay")
+        self.assertIn("filler line 11", "\n".join(after[top:]), "the newest message stays readable below the box")
+        screen.type("x")                         # the next key clears it
+        self.assertTrue(screen.until(lambda: "┌" not in screen.term.text()))
+        self.assertEqual(screen.quit(), 0)
 
     def test_the_message_a_reply_answers_keeps_a_row_of_its_own(self):
         # the user (#5517): on the rule, the long quoted message read as part of the chat
