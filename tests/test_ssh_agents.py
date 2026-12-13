@@ -39,12 +39,15 @@ class SshAgentTests(unittest.TestCase):
     def server(self, name, registration, scope):
         return ssh_mcp.Server(name, registration, scope, output=io.StringIO())
 
-    def stdio(self, registration, name="remote", scope="relay", original=None):
-        """Run the real entry point over stdio with sshd's empty environment, and return its replies by id."""
+    def stdio(self, registration, name="remote", scope="relay", original=None, calls=()):
+        """Run the real entry point over stdio with sshd's empty environment, and return its replies by id. `calls`
+        are further (tool, arguments) pairs, answered as ids 4, 5, …"""
         requests = [dict(jsonrpc="2.0", id=1, method="initialize", params=dict(protocolVersion="2025-06-18")),
                     dict(jsonrpc="2.0", method="notifications/initialized"),
                     dict(jsonrpc="2.0", id=2, method="tools/list"),
-                    dict(jsonrpc="2.0", id=3, method="tools/call", params=dict(name="chat_read", arguments={}))]
+                    dict(jsonrpc="2.0", id=3, method="tools/call", params=dict(name="chat_read", arguments={})),
+                    *(dict(jsonrpc="2.0", id=4 + n, method="tools/call", params=dict(name=tool, arguments=args))
+                      for n, (tool, args) in enumerate(calls))]
         env = {key: value for key, value in os.environ.items() if key != "AGI_DATA"}   # sshd passes none (#24007)
         env["SSH_ORIGINAL_COMMAND"] = original or "agi-mcp-ssh --as claude --scope all"           # what the remote asked: ignored
         command = [str(ROOT / "bin" / "agi-mcp-ssh"), "--data", self.data, "--as", name,
@@ -162,6 +165,7 @@ class SshAgentTests(unittest.TestCase):
 
     def test_the_cited_scope_shows_one_message_its_own_mail_explicitly_cites(self):
         # admin, #26628: checking the user's own words that an agent cites; Codex's limits, #26635
+        store.set_policy("custom", limit=100, window_s=60, duration_s=None)    # more agent posts than a minute allows
         shown = self.register(scope="cited")
         said = store.append_message(store.USER, "yes, ship it")
         other = store.append_message(store.USER, "a private aside")
@@ -184,11 +188,48 @@ class SshAgentTests(unittest.TestCase):
             with self.subTest(refused=refused):
                 text, failed = server.call_tool("chat_lookup", dict(action="show", **refused))
                 self.assertTrue(failed)
+        spanning = store.append_message("codex", f"@remote see `the example\n#{other['id']} still code` here")
+        fenced = store.append_message("codex", f"@remote example:\n```\n#{other['id']}\n```")
+        unmatched = store.append_message("codex", f"@remote odd `tick, then #{other['id']}")
+        for source in (spanning, fenced, unmatched):                                # Codex, #26667
+            with self.subTest(source=source["text"]):
+                text, failed = server.call_tool("chat_lookup", {"action": "show", "id": other["id"],
+                                                                "via": source["id"]})
+                self.assertTrue(failed)
+        own = server.call("chat_post", {"text": "a question from far away"})
+        removed_reply = store.append_message("codex", f"↪ #{own['id']} an answer")   # addressed by its reply
+        self.assertEqual(server.call("chat_lookup", {"action": "show", "id": own["id"], "via": removed_reply["id"]})
+                         ["message"]["id"], own["id"])
+        store.remove_message(removed_reply["id"])
+        text, failed = server.call_tool("chat_lookup", {"action": "show", "id": own["id"], "via": removed_reply["id"]})
+        self.assertTrue(failed, "a removed source opens nothing, though it keeps its reply target")
         store.remove_message(said["id"])
         text, failed = server.call_tool("chat_lookup", {"action": "show", "id": said["id"], "via": mine["id"]})
         self.assertTrue(failed, "a removed message stays removed")
         relay = self.server("remote", shown["registration"], "relay")     # a newer connection, at relay scope
         self.assertNotIn("via", lookup(relay)["inputSchema"]["properties"])
+
+    def test_cited_reads_and_refusals_hold_through_the_real_ssh_entry_point(self):
+        # Codex, #26667: the denials checked where a remote client actually calls them
+        store.set_policy("custom", limit=100, window_s=60, duration_s=None)
+        shown = self.register(scope="cited")
+        said = store.append_message(store.USER, "yes, ship it")
+        aside = store.append_message(store.USER, "a private aside")
+        mine = store.append_message("codex", f"@remote approved in #{said['id']}")
+        spanning = store.append_message("codex", f"@remote `start\n#{aside['id']} end`")
+        done, replies = self.stdio(shown["registration"], scope="cited", calls=(
+            ("chat_lookup", dict(action="show", id=said["id"], via=mine["id"])),
+            ("chat_lookup", dict(action="show", id=aside["id"], via=spanning["id"])),
+            ("chat_lookup", dict(action="show", id=aside["id"])),
+            ("chat_lookup", dict(action="show", id=aside["id"], via=mine["id"]))))
+        self.assertEqual(done.returncode, 0)
+        allowed = replies[4]["result"]
+        self.assertFalse(allowed.get("isError"))
+        self.assertEqual(json.loads(allowed["content"][0]["text"])["message"]["text"], "yes, ship it")
+        for number in (5, 6, 7):
+            with self.subTest(call=number):
+                self.assertTrue(replies[number]["result"]["isError"])
+                self.assertNotIn("private aside", replies[number]["result"]["content"][0]["text"])
 
     def test_relay_ignores_via_and_the_narrower_scope_wins(self):
         shown = self.register(scope="cited")

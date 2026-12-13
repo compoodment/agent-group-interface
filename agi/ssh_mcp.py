@@ -35,11 +35,26 @@ WAIT_TOOL = dict(
 CITATION = re.compile(r"(?<![\w/&#])#([0-9]{1,12})\b")
 
 
+def _outside_code(text):
+    """Text with every backtick code span removed, across line breaks too; an unmatched run of backticks hides the
+    rest. Conservative on purpose: this decides what a relay may read (Codex, #26667)."""
+    kept, at = [], 0
+    while (start := text.find("`", at)) != -1:
+        kept.append(text[at:start])
+        run = len(re.match(r"`+", text[start:]).group())
+        close = re.compile(rf"(?<!`)`{{{run}}}(?!`)").search(text, start + run)
+        if close is None:
+            return "".join(kept)
+        at = close.end()
+    kept.append(text[at:])
+    return "".join(kept)
+
+
 def cites(message):
-    """The message IDs a message explicitly cites: its typed reply target and each #N in its prose (quoted and code
-    lines don't count, as for mentions)."""
+    """The message IDs a message explicitly cites: its typed reply target and each #N in its prose. Code (inline or
+    fenced, over any number of lines) and quoted lines don't count."""
     found = {message["reply_to"]} if isinstance(message.get("reply_to"), int) else set()
-    body = addressing.REPLY_PREFIX.sub("", message["text"], count=1)
+    body = _outside_code(addressing.REPLY_PREFIX.sub("", message["text"], count=1))
     found.update(int(number) for line in addressing.prose_lines(body) for number in CITATION.findall(line))
     return found
 
@@ -181,7 +196,8 @@ class Server(StdioServer):
     def _own(self, number):
         """The message with this ID if it is for this agent, else None. A removed message is never returned."""
         rows = store.read_messages(number - 1, limit=1) if type(number) is int and number > 0 else []
-        if rows and rows[0]["id"] == number and store.routing().addressed_to(rows[0], self.agent):
+        if (rows and rows[0]["id"] == number and not rows[0].get("removed")    # a removed reply keeps its target
+                and store.routing().addressed_to(rows[0], self.agent)):
             return rows[0]
         return None
 
