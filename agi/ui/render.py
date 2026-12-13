@@ -1547,15 +1547,49 @@ class Renderer:
         return next((text for text in options if text_width(text) <= width), None) or fit(options[-1], width)
 
     @staticmethod
-    def _share(parts, width, gap=3):
-        """Cut the longest (text, attr) parts so all of them fit on one row, each keeping its start."""
-        room = width - gap * (len(parts) - 1)
+    def _share(parts, width):
+        """Fit (text, attr) parts on one row and return them with the gap between them. Who it is outranks what
+        they're doing: when everything doesn't fit, each part is cut back towards its first two words (the state
+        symbol and the agent's name, "✻ claude"), at a word where it can, and the gap narrows from 3 to 2 before
+        a name is cut. Only when even the names don't fit is each part cut at the longest ones first."""
+        def head(text):
+            return " ".join(text.split(" ")[:2])
+
+        def pieces(text):              # the words after the name; a "·" goes with the word after it
+            out = []
+            for word in text.split(" ")[2:]:
+                if out and out[-1] == "·":
+                    out[-1] = f"· {word}"
+                else:
+                    out.append(word)
+            return out
+        widths = [text_width(text) for text, _ in parts]
+        for gap in (3, 2):
+            room = width - gap * (len(parts) - 1)
+            if sum(widths) <= room:
+                return parts, gap
+            kept = [head(text) for text, _ in parts]
+            extra = room - sum(text_width(text) for text in kept)
+            if extra < 0:
+                continue
+            # whole words handed out in turns, so a short status and a long one both get their next word
+            waiting = [pieces(text) for text, _ in parts]
+            grew = True
+            while grew:
+                grew = False
+                for number, more in enumerate(waiting):
+                    if more and more[0] != "·" and text_width(more[0]) + 1 <= extra:
+                        extra -= text_width(more[0]) + 1
+                        kept[number] += " " + more.pop(0)
+                        grew = True
+            return [(text, attr) for text, (_, attr) in zip(kept, parts)], gap
+        gap, room = 3, width - 3 * (len(parts) - 1)
         left, out = len(parts), {}
-        for number in sorted(range(len(parts)), key=lambda n: text_width(parts[n][0])):
-            cap = min(text_width(parts[number][0]), max(1, room // left))
+        for number in sorted(range(len(parts)), key=lambda n: widths[n]):
+            cap = min(widths[number], max(1, room // left))
             out[number] = (fit(parts[number][0], cap), parts[number][1])
             room, left = room - cap, left - 1
-        return [out[number] for number in range(len(parts))]
+        return [out[number] for number in range(len(parts))], gap
 
     def footer(self):
         guard = self.guard
@@ -1721,9 +1755,10 @@ class Renderer:
             y += 1
         if activity:
             x = 0
-            for text, attr in self._share(self.activity(width), width):
+            shared, gap = self._share(self.activity(width), width)
+            for text, attr in shared:
                 self._put(y, x, text, attr)
-                x += text_width(text) + 3
+                x += text_width(text) + gap
             y += 1
         self._put(y, 0, "─" * width, self.attr["rule"])
         # what's happening now goes on this rule, so nothing above moves (the user, #4357), and on the left, where

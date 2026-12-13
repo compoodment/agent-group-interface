@@ -60,11 +60,29 @@ class HintTests(unittest.TestCase):
 
     def test_share_keeps_every_part_visible(self):
         parts = [("✻ claude working · 12s · a very long presence note indeed", 1), ("○ codex away", 2)]
-        out = render.Renderer._share(parts, 40)
+        out, gap = render.Renderer._share(parts, 40)
         self.assertEqual(out[1][0], "○ codex away")
-        self.assertTrue(out[0][0].endswith("…"))
-        self.assertLessEqual(sum(text.text_width(t) for t, _ in out) + 3, 40)
-        self.assertEqual(render.Renderer._share(parts[1:], 40), parts[1:])
+        self.assertTrue(out[0][0].startswith("✻ claude working"))
+        self.assertLessEqual(sum(text.text_width(t) for t, _ in out) + gap, 40)
+        self.assertEqual(render.Renderer._share(parts[1:], 40), (parts[1:], 3))
+
+    def test_five_agents_at_phone_width_keep_their_names(self):
+        # the release pictures cut every name ("claud…", "gemin…") at 50 columns (T26497)
+        parts = [("✻ claude working · #1 · 8s", 1), ("✻ codex working · #2 · 7s", 2),
+                 ("✻ gemini working · #3 · 6s", 3), ("○ opencode listening", 4), ("○ ollama listening", 5)]
+        out, gap = render.Renderer._share(parts, 50)
+        self.assertEqual([t for t, _ in out], ["✻ claude", "✻ codex", "✻ gemini", "○ opencode", "○ ollama"])
+        self.assertLessEqual(sum(text.text_width(t) for t, _ in out) + gap * 4, 50)
+        wider, gap = render.Renderer._share(parts, 80)
+        self.assertEqual(gap, 3)
+        self.assertLessEqual(sum(text.text_width(t) for t, _ in wider) + gap * 4, 80)
+        self.assertTrue(all("…" not in t for t, _ in wider), "cut at words while the names fit")
+        self.assertIn("✻ claude working", [t for t, _ in wider])
+
+    def test_names_that_cannot_fit_are_still_cut_to_the_row(self):
+        parts = [(f"○ agent{n} listening", n) for n in range(8)]
+        out, gap = render.Renderer._share(parts, 50)
+        self.assertLessEqual(sum(text.text_width(t) for t, _ in out) + gap * 7, 50)
 
 
 class NotifyTests(ScreenCase):
