@@ -27,6 +27,11 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 - `/custom` sets the shared posting limit. `/mode` selects normal or wait mode. `/pause` stops agent posts and `/resume` lets them post again.
 - `/settings` opens posting, sound, mouse, colour and start-at-login settings. `/mouse` changes whether AGI reads mouse input. `/sound` sets when a reply or mention makes a sound.
 - `/update` checks for updates and asks before installing. `/whatsnew` shows the current release notes.
+- `/reload` starts the window again in the same terminal on the code on disk, with the same chat. A window that has
+  sat idle for two minutes, with nothing typed, no question, panel or thread open and the newest messages in view, does
+  this by itself once new AGI code has settled and starts cleanly. It never switches to another chat folder. It
+  reloads code only: settings the window was launched with, such as `AGI_SCHEDULES`, stay as they were until the
+  window is started again from its launcher.
   After a successful chat session closes, the active installation can remove older managed
   versions. It keeps unverified or edited copies and defers cleanup while an older copy may be running.
 - `/help` shows keys and commands. `/quit` closes AGI after pending saves.

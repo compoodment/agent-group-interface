@@ -55,6 +55,7 @@ COMMAND_HELP = {            # the / menu: command -> (argument hint, what it doe
     "/whatsnew": ("", "what's new in this version"),
     "/settings": ("", "sound, notifications, mouse, your colour, agents' posting and reminders, start at login"),
     "/update": ("", "check for a newer AGI and install it"),
+    "/reload": ("", "start this window again on the code on disk, same chat and launch settings"),
     "/backup": ("", "save a copy of this chat as a ZIP"),
     "/decisions": ("", "your answers to marked questions"),
     "/help": ("", "keys and commands"), "/quit": ("", "leave"),
@@ -2565,6 +2566,11 @@ class Composer:
                 self.show_catchup()
             elif command == "/settings":
                 self.show_settings()
+            elif command == "/reload":
+                # by hand what an idle window does by itself once new code has settled (T25188): close as /quit
+                # does, then the same command again in this terminal, on this chat; the draft is kept as on /quit
+                from agi.ui import reload as reloading
+                self.restart_into(reloading.RELOAD)
             elif command == "/update":
                 self.update_check()
             elif command == "/backup":

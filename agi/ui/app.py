@@ -301,6 +301,8 @@ def _loop(win, screen, background_read):
         poller.register(fd, select.POLLIN)
     hangup = select.POLLHUP | select.POLLERR | select.POLLNVAL
     slow_shown = (False, False)             # what the last frame said about a slow drive
+    from agi.ui import reload as reloading
+    code = reloading.Watcher()              # new code, settled and importing, reloads an idle window (T25188)
     seen_by_watcher = False                 # the watcher woke us and waits until the screen has read what it saw
     while True:
         edited = screen.edited_at           # a draft waiting to be saved wakes the loop when it's due, not up to a
@@ -348,6 +350,13 @@ def _loop(win, screen, background_read):
                 screen.closing = True       # a send or save is still on the disk: wait for it, visibly
                 screen.notes = [("still saving your message… · Ctrl+C again to quit anyway", "error", None)]
                 dirty = True
+        if not screen.closing and code.due(screen) and _still_at_rest(screen, reloading):
+            screen.capture_seen()
+            screen.restart_with = reloading.RELOAD     # closes as /quit does, then main starts it again here
+            screen.queue_final_writes()
+            if not screen.writes_pending():
+                return
+            screen.closing = True
         if screen.closing:
             dirty |= screen.apply_writes()  # see a failed save first: it cancels closing
             if screen.closing and not screen.writes_pending():
@@ -391,6 +400,13 @@ def _loop(win, screen, background_read):
         if dirty or tick != screen.drawn_minute:
             screen.drawn_minute = tick
             screen.draw()
+
+
+def _still_at_rest(screen, reloading):
+    """The import check can take seconds: a key typed meanwhile stays in the live editor and the reload waits for
+    the next quiet spell (Codex, #25517)."""
+    screen.read_keys()
+    return not screen.pending and reloading.at_rest(screen, time.monotonic())
 
 
 LOGO = ((163, 240, 184), (238, 105, 44), (106, 134, 242))   # the lockup's three discs: green, orange, blue
@@ -483,7 +499,15 @@ def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         print("agi: the chat screen needs a terminal", file=sys.stderr)
         return 1
-    from agi import runtime
+    from agi import runtime, store
+    from agi.ui import reload as reloading
+    room = os.environ.pop(reloading.ROOM, None)
+    if room is not None and os.path.realpath(store.DATA_DIR) != room:
+        # an idle reload starts again on the chat it had open, or not at all: a launch path that now resolves to
+        # another folder (a trial room, a moved chat) must never switch this window's chat (Codex, #25181)
+        print(f"agi: this window had {room} open, but this start would open {os.path.realpath(store.DATA_DIR)}; "
+              "not opening. Start agi again yourself.", file=sys.stderr)
+        return 1
     if os.environ.pop("AGI_ONLY_WINDOW", None) == "1":
         # a launch an agent makes (a restart onto new code) never adds a second window to a chat that has one; a
         # person can still open as many as they like (#25168; Codex, #25184). The check and this window's record
@@ -532,6 +556,8 @@ def main():
         if screen_box:                      # also on SIGTERM/SIGHUP, whose SystemExit skips code after this block
             _goodbye(screen_box[0])
     launcher = screen_box[0].restart_with if screen_box else None
+    if launcher == reloading.RELOAD and not screen_box[0].unsaved:   # idle reload: this command again, same chat
+        os.execve(sys.executable, sys.orig_argv, reloading.environment(os.environ, os.path.realpath(store.DATA_DIR)))
     if launcher and not screen_box[0].unsaved:   # /update: the new version, in this terminal, on the same chat
         # without this version's folder on the path: the new launcher puts its own first, and a module the new
         # version dropped mustn't quietly load from the old one (the /update rehearsal, T6168)
