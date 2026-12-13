@@ -12,8 +12,10 @@ the first dispatcher that saw it begin, and recorded in schedules.json: it posts
 notice carrying a schedule_turn receipt, or skips the window for good. A window is skipped when:
 - it began more than its grace period ago, or the deciding process wasn't dispatching just before it began (a
   sleep, a restart, a closed chat);
-- the room's posting guard is blocked, or the owner hasn't joined, is unreachable, paused or in a turn, or hasn't
-  handled its previous turn of this job;
+- the room's posting guard is blocked; the turn's agent is in a turn; or it is out (hasn't joined, is unreachable,
+  paused or retired) and nobody in the job's optional `fallback` list can stand in. A stand-in gets the notice, which
+  names whose turn it was (the user's 1a, #25388: a paused agent's role is taken over). The agent that takes it must
+  have handled its previous turn of this job;
 - the job sets only_if_new and no agent has posted since the job's previous turn (or at all, before its
   first turn).
 The log is checked before posting, so a turn whose state write failed is never posted twice (Codex, #23818).
@@ -47,22 +49,26 @@ def jobs():
     # first reads the chat, which silently dropped every job naming Gemini or OpenCode
     known, names, result = set(store.agent_profiles()), set(), []
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) - {"name", "every", "turns", "job", "only_if_new", "required_reply"}:
+        if not isinstance(entry, dict) or set(entry) - {"name", "every", "turns", "job", "only_if_new", "required_reply",
+                                                         "fallback"}:
             return []
         name, every, turns, job = (entry.get(key) for key in ("name", "every", "turns", "job"))
         only_if_new = entry.get("only_if_new", False)
         required_reply = entry.get("required_reply", False)   # its owner must answer the notice itself (T24970)
+        fallback = entry.get("fallback", [])    # who stands in, in order, when the turn's agent is out (#25388)
         if (not isinstance(name, str) or not 0 < len(name.strip()) <= NAME_LIMIT or not name.isprintable()
                 or ":" in name or name.strip() in names
                 or type(every) is not int or not 10 <= every <= 1440
                 or not isinstance(turns, list) or not turns
                 or any(not isinstance(agent, str) or agent not in known for agent in turns)
                 or not isinstance(job, str) or not job.strip() or type(only_if_new) is not bool
-                or type(required_reply) is not bool):
+                or type(required_reply) is not bool
+                or not isinstance(fallback, list)
+                or any(not isinstance(agent, str) or agent not in known for agent in fallback)):
             return []           # one bad entry turns every job off rather than running a half-read setting
         names.add(name.strip())
         result.append(dict(name=name.strip(), every=every, turns=list(turns), job=" ".join(job.split()),
-                           only_if_new=only_if_new, required_reply=required_reply))
+                           only_if_new=only_if_new, required_reply=required_reply, fallback=list(fallback)))
     return result
 
 
@@ -112,7 +118,8 @@ def _dispatch_job(job, now, previous):
     # one that started or woke inside it never posts a turn it didn't see begin (Codex, #23815)
     if previous is None or not started - ALIVE_GAP <= previous < started:
         return None
-    owner = job["turns"][window % len(job["turns"])]
+    turns = job["turns"]
+    due = turns[window % len(turns)]
     from agi import membership
     with store._locked(exclusive=True), store._file_lock(_state_path().with_suffix(".lock")):
         state = _read_state()
@@ -121,34 +128,48 @@ def _dispatch_job(job, now, previous):
             return None         # decided already, posted or skipped, by this or another process
         entry["start"] = started
         posted = None
-        member = membership.status(owner)
-        if (member.get("joined") and member.get("reachable") and not member.get("delivery_paused")
-                and (store.get_presence().get(owner) or {}).get("state") != "working"):
-            store._repair_tails()
-            messages = store._records()
-            done, last_owner, last_turn, newest = None, None, None, 0
-            for record in reversed(messages):
-                turn = record.get("schedule_turn")
-                if isinstance(turn, dict) and turn.get("schedule") == job["name"]:
-                    if done is None and turn.get("start") == started:
-                        done = record
-                    if last_owner is None and turn.get("owner") == owner:
-                        last_owner = record["id"]
-                    if last_turn is None:
-                        last_turn = record["id"]
-                elif not newest and record["kind"] == "msg" and record["sender"] != "system":
-                    newest = record["id"]
-                if done is not None and last_owner is not None and last_turn is not None and newest:
-                    break
-            if last_owner is not None:
-                entry["last"][owner] = max(last_owner, entry["last"].get(owner, 0))
-            unhandled = entry["last"].get(owner) is not None and store._ack(owner) < entry["last"][owner]
+        presence = store.get_presence()
+
+        def out(agent):     # paused, retired, not joined or unreachable: its turns pass to `fallback`
+            member = membership.status(agent)
+            return (agent in store.RETIRED or not member.get("joined") or not member.get("reachable")
+                    or member.get("delivery_paused"))
+
+        def busy(agent):    # in a turn: its own window is skipped as before, never handed on (#25411)
+            return (presence.get(agent) or {}).get("state") == "working"
+        store._repair_tails()
+        messages = store._records()
+        done, last_turn, newest, last_of = None, None, 0, {}
+        for record in reversed(messages):
+            turn = record.get("schedule_turn")
+            if isinstance(turn, dict) and turn.get("schedule") == job["name"]:
+                if done is None and turn.get("start") == started:
+                    done = record
+                last_of.setdefault(turn.get("owner"), record["id"])   # each agent's latest turn of this job
+                if last_turn is None:
+                    last_turn = record["id"]
+            elif not newest and record["kind"] == "msg" and record["sender"] != "system":
+                newest = record["id"]
+        for agent, last in last_of.items():
+            entry["last"][agent] = max(last, entry["last"].get(agent, 0))
+
+        def unhandled(agent):   # its previous turn of this job not yet handled (its ack before that notice)
+            return entry["last"].get(agent) is not None and store._ack(agent) < entry["last"][agent]
+        owner = due
+        if out(due):
+            # a stand-in must be able to act now, its own last turn handled too, or the next one gets the window
+            # (Codex, #25446)
+            owner = next((agent for agent in job["fallback"]
+                          if agent != due and not out(agent) and not busy(agent) and not unhandled(agent)), None)
+        if owner is not None and not busy(owner):
             # with only_if_new, a turn needs an agent message after the job's last turn, or any at all before
             # its first: an empty room has nothing to look at (Codex, #23852)
             quiet = job["only_if_new"] and (not newest or (last_turn is not None and newest < last_turn))
-            if (done is None and not unhandled and not quiet
+            if (done is None and not unhandled(owner) and not quiet
                     and not store._guard_state(messages, now)[0]["blocked"]):
                 text = f"@{owner} {job['name']}: {job['job']}"
+                if owner != due:
+                    text += f" (standing in for {due}, who can't take it now)"
                 posted = store._write_record("system", text, "msg", messages,
                                              schedule_turn={"schedule": job["name"], "owner": owner,
                                                             "start": started,

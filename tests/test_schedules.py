@@ -195,6 +195,83 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(self.awake(START + 6 * LENGTH), [])         # claude never handled its last turn
         self.assertEqual(len(self.turns()), 1)
 
+    def fallback(self, **extra):
+        job = dict(REVIEW, turns=["claude"], fallback=["codex"], **extra)
+        return self.enterContext(patch.dict(os.environ, AGI_SCHEDULES=json.dumps([job])))
+
+    def test_a_paused_owners_turn_goes_to_its_fallback_and_says_whose_it_was(self):
+        # the user's 1a (#25388): pausing an agent shouldn't silently stop its role; owner is who got it, so a
+        # required reply is theirs; the notice text names whose turn it was (no new receipt key, #25419)
+        self.fallback(required_reply=True)
+        membership.set_delivery_paused("claude", True)
+        notice, = self.awake(START)
+        self.assertEqual(notice["schedule_turn"],
+                         {"schedule": "Review", "owner": "codex", "start": START, "required_reply": True})
+        self.assertEqual(notice["text"],
+                         "@codex Review: check one recent change (standing in for claude, who can't take it now)")
+        self.assertTrue(store.routing().addressed_to(notice, "codex"))
+        store.set_ack("codex", notice["id"])
+        membership.set_delivery_paused("claude", False)
+        back, = self.awake(START + LENGTH)                             # claude back: its turns are its own again
+        self.assertEqual(back["schedule_turn"]["owner"], "claude")
+        self.assertEqual(back["text"], "@claude Review: check one recent change")
+
+    def test_a_healthy_primary_keeps_every_turn_and_a_busy_one_is_skipped_not_handed_on(self):
+        # Gemini, #25411: a fallback isn't a second rotation; a busy agent's turn isn't given away
+        self.fallback()
+        first, = self.awake(START)
+        self.assertEqual(first["schedule_turn"]["owner"], "claude")
+        store.set_ack("claude", first["id"])
+        with patch.object(store, "get_presence", lambda: {"claude": {"state": "working"}}):
+            self.assertEqual(self.awake(START + LENGTH), [])
+
+    def test_a_retired_or_unreachable_owner_passes_on_and_nobody_able_means_a_skip(self):
+        self.fallback()
+        with patch.object(store, "RETIRED", frozenset({"claude"})), \
+                patch.object(store.agent_registry, "retired_ids", lambda *args: frozenset({"claude"})):
+            notice, = self.awake(START)
+        self.assertEqual(notice["schedule_turn"]["owner"], "codex")
+        store.set_ack("codex", notice["id"])
+        self.joined["claude"] = False
+        unreachable, = self.awake(START + LENGTH)
+        self.assertEqual(unreachable["schedule_turn"]["owner"], "codex")
+        store.set_ack("codex", unreachable["id"])
+        self.joined["codex"] = False                                  # the stand-in is out too: the window is skipped
+        self.assertEqual(self.awake(START + 2 * LENGTH), [])
+
+    def test_the_primary_back_in_the_same_window_after_a_stand_in_posted_gets_no_second_notice(self):
+        # Codex, #25419: a crash after the stand-in's notice, then a dispatcher in the same window with claude back
+        self.fallback()
+        membership.set_delivery_paused("claude", True)
+        notice, = self.awake(START)
+        membership.set_delivery_paused("claude", False)
+        state = schedules._state_path()
+        state.unlink()                                                # the state write lost: only the notice remains
+        schedules._last_check = START - 30
+        self.assertEqual(schedules.dispatch(START + 40), [])
+        self.assertEqual(self.turns(), [notice])
+
+    def test_a_stand_in_still_on_its_last_turn_passes_the_window_to_the_next_fallback(self):
+        # Codex, #25446: claude paused, codex reachable but hasn't handled its last notice, reviewer clear: reviewer
+        # gets the window, not a skip; a healthy primary's own unhandled turn is still a skip
+        store.configure_agent("reviewer", "Reviewer", "cyan", provider="claude")
+        importlib.reload(store)
+        self.joined["reviewer"] = True
+        self.enterContext(patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["claude"],
+                                                                                fallback=["codex", "reviewer"])])))
+        membership.set_delivery_paused("claude", True)
+        first, = self.awake(START)
+        self.assertEqual(first["schedule_turn"]["owner"], "codex")      # codex never acks it
+        second, = self.awake(START + LENGTH)
+        self.assertEqual(second["schedule_turn"]["owner"], "reviewer")
+        self.assertIn("standing in for claude", second["text"])
+
+    def test_a_fallback_must_name_known_agents(self):
+        for bad in ("codex", ["nobody"], [1]):
+            with self.subTest(bad=bad), patch.dict(os.environ,
+                                                   AGI_SCHEDULES=json.dumps([dict(REVIEW, fallback=bad)])):
+                self.assertEqual(schedules.jobs(), [])
+
     def test_only_if_new_skips_a_turn_when_nobody_posted_since_the_last(self):
         with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["claude"], only_if_new=True)])):
             first, = self.awake(START)

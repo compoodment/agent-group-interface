@@ -57,6 +57,21 @@ def problems(now=None):
             last_post[message["sender"]] = _seconds(message.get("ts")) or 0
             last_post_id[message["sender"]] = message["id"]
     todos = store.list_todos()
+    # a paused agent's open to-dos: its role is taken over (the user, #25344, 1a #25388), so the room is told once per
+    # pause what it left; the key holds while the pause does, so a week away is one finding (Gemini, #25411)
+    for agent, profile in profiles.items():
+        if profile.get("retired"):
+            continue
+        try:
+            paused = membership.status(agent).get("delivery_paused")
+        except (OSError, ValueError):
+            continue
+        left = sorted(item["id"] for item in todos if item.get("owner") == agent and item.get("result") is None)
+        if paused and left:
+            shown = ", ".join(f"T{number}" for number in left[:6]) + (f" and {len(left) - 6} more" if len(left) > 6 else "")
+            found.append(dict(key=f"paused:{agent}", owner="everyone",
+                              text=f"{agent} is paused with {len(left)} open to-do{'s' if len(left) > 1 else ''}: "
+                                   f"{shown}; hand them over or take them up"))
     # idle with ready work (the user, waking to a quiet chat): someone has to notice before the user does
     try:
         presence = store.get_presence()

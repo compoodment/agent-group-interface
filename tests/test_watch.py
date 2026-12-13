@@ -193,6 +193,20 @@ class WatchTests(unittest.TestCase):
         self.assertNotIn(("message", asked["id"]), waiting)
         self.assertNotIn(("decision", asked["id"]), waiting)
 
+    def test_a_paused_agents_open_todos_are_named_once_for_the_room(self):
+        # the user (#25344, 1a #25388): a paused agent's work is taken over, so Watch says what it left, owned by
+        # everyone, one key for the whole pause
+        from agi import membership
+        source = store.append_message("user", "please draw the chips")
+        made = store.add_todo("claude", source["id"], "AGI", "Draw the chips", "codex", "build it", next_actor="codex")
+        self.assertNotIn("paused:codex", [p["key"] for p in watch.problems()])
+        membership.set_delivery_paused("codex", True)
+        found = {p["key"]: p for p in watch.problems()}
+        self.assertEqual(found["paused:codex"]["owner"], "everyone")
+        self.assertIn(f"T{made['id']}", found["paused:codex"]["text"])
+        membership.set_delivery_paused("codex", False)
+        self.assertNotIn("paused:codex", [p["key"] for p in watch.problems()])
+
     def test_only_whats_new_since_the_callers_own_last_look(self):
         source = store.append_message("user", "Please fix the thing")
         overdue = store.add_todo("claude", source["id"], "AGI", "Overdue", "claude", "do it",
