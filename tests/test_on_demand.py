@@ -437,6 +437,18 @@ class AgentTests(unittest.TestCase):
             self.agent._back_off(60)
         self.assertLess(time.monotonic() - started, 5)
 
+    def test_saved_list_timeout_records_stage_without_provider_text(self):
+        import json
+        import subprocess
+        failure = subprocess.TimeoutExpired("private", 45)
+        with patch.object(subprocess, "run", side_effect=failure), self.assertRaises(antigravity.ProviderError) as caught:
+            antigravity._check_saved_conversation("agy", self.directory.name, CONVERSATION)
+        self.agent._diagnose(caught.exception)
+        record, = json.loads(self.agent._path("-failures.json").read_bytes())
+        self.assertEqual(record["operation"], "conversations/list")
+        self.assertIn("elapsed_ms", record)
+        self.assertNotIn("private", str(record))
+
     def test_timeout_is_visible_once_and_recovery_is_visible(self):
         workspace = Path(self.directory.name)
         executable = workspace / "adapter"

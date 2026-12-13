@@ -3,6 +3,9 @@
 import json
 import subprocess
 import uuid
+import time
+
+from agi.provider_stdio import ProviderError
 
 from agi import access as access_module
 from agi import connect, agent_command, store
@@ -19,6 +22,7 @@ def conversation_id(value):
 
 
 def _check_saved_conversation(executable, workspace, conversation):
+    started = time.monotonic()
     try:
         listing = subprocess.run(
             agent_command.provider_command([executable, "conversations", "list", "--limit", "0"]),
@@ -26,7 +30,7 @@ def _check_saved_conversation(executable, workspace, conversation):
             capture_output=True, text=True, timeout=45,     # a fresh memory scope alone took 3.6 s here; under
         )                                                   # load the listing passed 15 s and failed a wake (#24147)
     except subprocess.TimeoutExpired as error:
-        raise OSError("Antigravity could not list its saved conversations in time") from error
+        raise ProviderError("timeout", operation="conversations/list", elapsed=time.monotonic() - started) from error
     if listing.returncode:
         raise OSError("Antigravity could not list its saved conversations")
     if not any(line.split(maxsplit=1)[0] == conversation for line in listing.stdout.splitlines() if line.strip()):
@@ -36,11 +40,12 @@ def _check_saved_conversation(executable, workspace, conversation):
 def models(workspace, executable):
     """The models `agy models` offers, by id, in its order (T25595: /model for an Antigravity agent). Each turn passes
     the saved one with --model, so a choice takes effect on the next turn with no restart."""
+    started = time.monotonic()
     try:
         listing = subprocess.run(agent_command.provider_command([executable, "models"]), cwd=workspace,
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
     except subprocess.TimeoutExpired as error:
-        raise OSError("Antigravity could not list its models in time") from error
+        raise ProviderError("timeout", operation="models", elapsed=time.monotonic() - started) from error
     if listing.returncode:
         raise OSError("Antigravity could not list its models")
     found = tuple(line.split("\t", 1)[0].strip() for line in listing.stdout.splitlines() if "\t" in line)

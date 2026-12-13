@@ -39,11 +39,18 @@ PLAIN = {
 class ProviderError(OSError):
     """Only locally defined classifications reach the chat. Provider output can contain secrets."""
 
-    def __init__(self, kind):
+    def __init__(self, kind, *, operation="launch", elapsed=None):
         self.kind = kind
-        self.operation = "launch"
+        self.operation = operation
+        self.elapsed = elapsed
         self.exit_status = None
-        super().__init__(PLAIN.get(kind, "its program failed"))   # never an internal name (Codex, #24491)
+        message = PLAIN.get(kind, "its program failed")
+        if kind == "timeout":
+            stage = {"conversations/list": "listing saved conversations", "models": "listing models",
+                     "session/lock": "waiting for the session", "turn": "waiting for a turn receipt"}.get(operation)
+            if stage:
+                message = f"timed out while {stage}"
+        super().__init__(message)   # never an internal name (Codex, #24491)
 
 
 class Channel:
@@ -116,6 +123,8 @@ def channel(argv, workspace, timeout, *, env=None):
         except ProviderError as error:
             failure = error
             failure.operation = io.operation
+            if failure.kind == "timeout":
+                failure.elapsed = time.monotonic() - (deadline - timeout)
             raise
         finally:
             process.stdin.close()

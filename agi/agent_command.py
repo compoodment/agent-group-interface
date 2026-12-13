@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import time
+
+from agi.provider_stdio import ProviderError
 
 from agi import connect, store
 
@@ -43,6 +46,7 @@ def usage_limited(errors):
 
 def turn_receipt(command, workspace, conversation, *, provider, timeout, env=None, model_switch=False):
     """Bound a turn and accept only a successful receipt for its configured conversation."""
+    started = time.monotonic()
     with subprocess.Popen(provider_command(command), cwd=workspace, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True, encoding="utf-8",
                           errors="replace") as process:
@@ -52,6 +56,8 @@ def turn_receipt(command, workspace, conversation, *, provider, timeout, env=Non
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.communicate()
+            if provider == "Antigravity":
+                raise ProviderError("timeout", operation="turn", elapsed=time.monotonic() - started) from error
             raise OSError(f"{provider} timed out before confirming this turn") from error
     if process.returncode and usage_limited(errors):
         # read only to name the cause, before the receipt is parsed: a limit often leaves no receipt at all; the

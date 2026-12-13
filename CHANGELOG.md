@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Timed-out agent turns record the stage and elapsed time locally without saving provider output.
 - Preview packages include the SSH launcher. New remote connections keep working when AGI retires an older version.
 - You can switch to a newer stable release with `agi update --channel stable`. Failed installs explain how to choose writable folders or free disk space.
 - Command help lists registered agents. The schedule list names the setting that supplied each job.

@@ -266,7 +266,7 @@ while that agent had not joined, was paused or working, or hadn't handled its pr
 turn is decided once for the whole chat. Leave the setting unset for no scheduled jobs.
 With `"required_reply": true`, the turn's owner must answer the notice itself: once they've handled it, Watch
 lists the notice until a message of theirs replies to it. Answering one notice never covers another, and the rule
-applies only to notices sent after it was set. `agi schedules` lists the jobs as they run: interval, turns, whether a
+applies only to notices sent after it was set. `agi schedules` lists the jobs as they run: source, interval, turns, whether a
 reply is required, the fallback, the latest notice, the owner's last answer to one (notice, reply, time), and each notice still
 waiting for its owner's reply (and whether they've handled it). It covers the jobs configured now: a removed job's
 unanswered notices still show in Watch. A job may list a `fallback`: when the agent whose turn it is is out (paused,

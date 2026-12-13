@@ -213,7 +213,10 @@ class Agent:
                 entries = []
             if not isinstance(entries, list):
                 entries = []
-            entries.append(dict(operation=error.operation, kind=error.kind, exit_status=error.exit_status))
+            entry = dict(operation=error.operation, kind=error.kind, exit_status=error.exit_status)
+            if error.elapsed is not None:
+                entry["elapsed_ms"] = round(error.elapsed * 1000)
+            entries.append(entry)
             store._atomic_json(path, entries[-8:])
 
     def start(self, workspace, conversation, *, adapter, executable=None, model=None,

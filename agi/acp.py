@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 
 from agi import access as access_module
@@ -215,15 +216,23 @@ def trial(workspace, executable, timeout, prompt, *, access=None, model=None, ef
         return client.tool_events
 
 
-def _session_lock(conversation, *, query):
+def _session_lock(conversation, *, query, timeout=60):
     """Serialize loads across this room, including a turn arriving during a catalog query."""
     if conversation is None:
         return nullcontext()
     key = hashlib.sha256(conversation.encode()).hexdigest()
-    try:
-        return store._file_lock(store.bridge_directory() / f"acp-{key}.lock", nonblocking=query)
-    except BlockingIOError:
-        raise ValueError("Session in use. Try the model list again after the turn finishes.") from None
+    path = store.bridge_directory() / f"acp-{key}.lock"
+    started = time.monotonic()
+    while True:
+        try:
+            return store._file_lock(path, nonblocking=True)
+        except BlockingIOError:
+            if query:
+                raise ValueError("Session in use. Try the model list again after the turn finishes.") from None
+            elapsed = time.monotonic() - started
+            if elapsed >= timeout:
+                raise ProviderError("timeout", operation="session/lock", elapsed=elapsed) from None
+            time.sleep(min(0.1, timeout - elapsed))
 
 
 def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=None, model=None, effort=None, access=None):
@@ -238,7 +247,7 @@ def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=Non
     # permissions a preset sets (T23777): its own private server, inside the memory scope, honours them
     argv = provider_command([resolved, "acp"])     # `opencode acp` refuses --standalone: it serves in-process
     env = access_module.acp_environment(access or access_module.DEFAULT, resolved)   # T23777: OpenCode's permissions
-    with _session_lock(conversation, query=prompt is None), channel(argv, cwd, timeout, env=env) as io:
+    with _session_lock(conversation, query=prompt is None, timeout=timeout), channel(argv, cwd, timeout, env=env) as io:
         client = Client(io)
         opened = client.open(cwd, [server], conversation)
         if prompt is not None:

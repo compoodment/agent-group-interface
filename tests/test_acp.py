@@ -169,12 +169,13 @@ class ACPTests(unittest.TestCase):
 
     def test_turn_waits_for_an_open_catalog_without_blocking_the_room(self):
         from concurrent.futures import ThreadPoolExecutor
+        import threading
         from threading import Event
         attempted = Event()
         take_lock = store._file_lock
 
         def observe_lock(path, **kw):
-            if path.name.startswith("acp-") and not kw.get("nonblocking"):
+            if path.name.startswith("acp-") and kw.get("nonblocking") and threading.current_thread() is not threading.main_thread():
                 attempted.set()
             return take_lock(path, **kw)
 
@@ -186,6 +187,13 @@ class ACPTests(unittest.TestCase):
                 self.assertFalse((self.work / "calls").exists())
                 store.append_message("user", "Read the fixture")
             self.assertEqual(task.result(timeout=15)["conversation_id"], "saved session")
+
+    def test_session_lock_timeout_is_classified(self):
+        with acp._session_lock("busy", query=True):
+            with self.assertRaises(ProviderError) as caught:
+                acp._session_lock("busy", query=False, timeout=0)
+        self.assertEqual(caught.exception.operation, "session/lock")
+        self.assertIsNotNone(caught.exception.elapsed)
 
     def test_explicit_creation_and_bound_reload(self):
         (self.work / "manifest.json").write_text(json.dumps({"command": str(self.command)}))
@@ -214,6 +222,9 @@ class ACPTests(unittest.TestCase):
                 with self.assertRaises(ProviderError) as caught:
                     self.turn(timeout=1 if mode == "hang" else 10)
                 self.assertEqual(caught.exception.kind, kind)
+                if mode == "hang":
+                    self.assertEqual(caught.exception.operation, "initialize")
+                    self.assertGreaterEqual(caught.exception.elapsed, 0.9)
                 self.assertNotIn("secret", str(caught.exception))
         self.assertNotIn("session/new", (self.work / "calls").read_text())
         self.assertEqual(store.last_id(), 0)
