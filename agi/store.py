@@ -30,6 +30,7 @@ from typing import NamedTuple
 
 from agi.journal_index import InvalidIndex, Journal, Store
 from agi import addressing
+from agi import room_format
 from agi import png_attachment
 from agi import gate_reminders
 from agi import related_search
@@ -186,6 +187,7 @@ def _prepare():
         if not available:
             raise OSError("The configured AGI data mount is unavailable")
     agent_registry.check_format(DATA_DIR)
+    room_format.check(DATA_DIR)
     for path in (DATA_DIR, CHAT_DIR, CURSOR_DIR):
         # pathlib's exist_ok check can race a directory replacement: mkdir
         # sees the old directory, but is_dir sees the gap before its successor.
@@ -199,7 +201,10 @@ def _prepare():
 
 
 def _file_lock(path, *, exclusive=True, nonblocking=False):
-    """Return an owned lock handle; closing it releases the shared/exclusive flock."""
+    """Return an owned lock handle; closing it releases the shared/exclusive flock. A lock in the chat folder
+    first checks its format: every reader and writer, the screen, MCP and the workers, takes one."""
+    if os.path.abspath(path).startswith(os.path.abspath(DATA_DIR) + os.sep):
+        room_format.check(DATA_DIR)
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
     stream = os.fdopen(fd, "r+b")
     try:

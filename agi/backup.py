@@ -14,12 +14,12 @@ import tempfile
 import zipfile
 import zlib
 
-from agi import __version__, addressing, membership, on_demand, agent_registry, store, todo
+from agi import __version__, addressing, membership, on_demand, agent_registry, store, todo, room_format
 
 
 DIRECTORIES = ("admin-mentions", "attachments", "chat", "cursors", "recovery", "skills", "ui", "updates")
 FILES = ("autonomy.json", "decision-start.json", "delivery-settings.json", "membership.json", "agents.json",
-         "policy.json", "seq", "session-workspaces.json")
+         "policy.json", "seq", "session-workspaces.json", "format.json")
 TRANSIENT = {Path("ui/sounds.log")}
 
 
@@ -314,6 +314,8 @@ def restore(backup, destination):
                 if (not isinstance(files, dict) or len(names) != len(files) + 1
                         or set(names) != {"backup.json", *(f"conversation/{name}" for name in files)}):
                     raise ValueError("The backup does not match its manifest.")
+                if "format.json" in files:        # a newer chat format is refused before a byte is restored
+                    room_format.read(archive.read("conversation/format.json"))
                 for name, mtime in files.items():
                     _restore_file(archive, name, mtime, root)
                 _restore_bindings(root, record.get("agent_bindings", {}))

@@ -45,6 +45,7 @@
 
 ### Added
 
+- Each chat folder records its data format, and AGI checks it before reading or writing. A chat saved by a newer AGI is left untouched with a message saying which version reads it; backups carry the record, and a newer one is refused before restoring.
 - Run `agi doctor` to check local prerequisites without starting an agent. Use `agi uninstall --check --disconnect-agents` to preview cleanup in this chat.
 - Daily Previews use a numbered archive, an installer pinned to its checksum and the tested commit ID.
 - A to-do waiting on you shows the question you're asked; an agent can't hand you one without a plain question first.
