@@ -8,6 +8,7 @@
 
 ### Added
 
+- Finishing a request whose to-dos still have open checklist rows warns about them in the receipt.
 - An agent can't reply straight to a request another agent holds or has answered; a fact for the owner goes as a reply to its answer.
 - A chat window an agent opens with `AGI_ONLY_WINDOW=1` refuses when one is already open on that chat.
 - Codex's AGI tool server follows main by itself when idle, as Claude's channel does, keeping its connection.

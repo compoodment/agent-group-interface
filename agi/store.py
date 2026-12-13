@@ -2575,11 +2575,25 @@ def reminder_text(task_id):
 
 
 def task_receipt(message, task_id, *, compact=False):
-    """Keep the ordinary receipt when there are no reminders to attach."""
+    """The ordinary receipt, plus a done completion's warning when its checklist rows are still open."""
     reminders = request_reminders(task_id)
-    if any(reminders.values()):
-        return dict(delivery_message(message), reminders=reminders)
+    if any(reminders.values()):     # a warning needs open checklist rows, so it only ever comes with reminders
+        warnings = _task_done_warnings(reminders) if message.get("done") else []
+        return dict(delivery_message(message), reminders=reminders, **({"warnings": warnings} if warnings else {}))
     return delivery_message(message, compact=compact)
+
+
+def _task_done_warnings(reminders):
+    """What a done completion leaves behind, named once in its own receipt: the checklist rows still open.
+
+    A merge alone proves neither: the rows the request's to-dos still hold belong in the same place the agent
+    reads the completion, not only as neutral reminder data. The rows stay open by design (_refresh_following_todos);
+    the warning keeps them from being mistaken for dropped. A done without any recorded check cannot occur here:
+    _task_evidence refuses it, so only the open rows are this receipt's to warn about."""
+    if not reminders["checklist"]:
+        return []
+    open_rows = ", ".join(f"T{row['todo_id']} ({', '.join(row['items'])})" for row in reminders["checklist"])
+    return [f"Completed with checklist rows still open: {open_rows}"]
 
 
 def _hold_row(record):

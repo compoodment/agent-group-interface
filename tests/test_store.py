@@ -1531,6 +1531,38 @@ class TodoItemTests(StoreFixture):
         self.assertEqual(store.complete_todo('codex', row['id'], row['revision'], 'Done')['result'], 'Done')
         self.assertEqual(store.ready_todos('codex', now=when)['todos'], [])
 
+    def test_a_done_receipt_warns_once_on_its_open_checklist_rows(self):
+        evidence = dict(result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        request = self.user('please fix the brush and hold a discussion about it.')['id']
+        store.take_task('codex', request)
+        following = store.add_todo('codex', request, 'AGI', 'Linked check', 'codex', 'Check it',
+                                   follow_request=True, items=['point one'])
+        row = store.release_task('codex', request, done=True, **evidence)
+        receipt = store.task_receipt(row, request)
+        self.assertEqual(receipt['warnings'],
+                         [f"Completed with checklist rows still open: T{following['id']} "
+                          f"({following['items'][0]['id']})"])
+        self.assertEqual(receipt['reminders']['checklist'],
+                         [{'todo_id': following['id'], 'owner': 'codex',
+                           'items': [following['items'][0]['id']]}])
+        # the idempotent repeat tells the same truth
+        again = store.release_task('codex', request, done=True, **evidence)
+        self.assertEqual(store.task_receipt(again, request)['warnings'], receipt['warnings'])
+        # and once every row is closed, the same completion carries no warning
+        done_row = store.finish_todo_item('codex', following['items'][0]['id'], 'Checked')
+        store.complete_todo('codex', done_row['id'], done_row['revision'], 'Done')
+        receipt = store.task_receipt(store.release_task('codex', request, done=True, **evidence), request)
+        self.assertNotIn('warnings', receipt)
+        self.assertEqual(receipt.get('reminders', {}).get('checklist', []), [])
+
+    def test_a_done_receipt_without_a_checklist_carries_no_warning(self):
+        evidence = dict(result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        request = self.user('please fix the brush')['id']
+        store.take_task('codex', request)
+        receipt = store.task_receipt(store.release_task('codex', request, done=True, **evidence), request)
+        self.assertNotIn('warnings', receipt)
+        self.assertNotIn('reminders', receipt)
+
     def test_request_reminders_list_the_asks_and_the_open_checklist(self):
         text = ("please make the layer list clearer. " + "also add a few brush presets i can pick from. " * 3
                 + "hold a discussion about all of this. " + "and the saved layouts should be easy to find. " * 6)
