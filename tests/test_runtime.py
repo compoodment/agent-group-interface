@@ -14,8 +14,10 @@ from agi import membership, on_demand, runtime, store
 from tests.scratch_chat import native_room
 
 
-class Runtime(unittest.TestCase):
+class RuntimeTree(unittest.TestCase):
     def test_only_documentation_changes_are_ignored(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.getenv("AGI_SCRATCH"))))
+
         def commit(name):
             path = self.home / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -39,6 +41,8 @@ class Runtime(unittest.TestCase):
                 self.assertFalse(runtime.same_code(base, after))
                 base = after
 
+
+class Runtime(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.getenv("AGI_SCRATCH"))))
         data = self.home / "data"

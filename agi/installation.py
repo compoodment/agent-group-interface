@@ -446,17 +446,38 @@ def _disconnect(command, **kwargs):
     return result
 
 
-def uninstall(*, check=False, yes=False):
+def _chat_connections():
+    from agi import on_demand, ssh_agents
+    runners = []
+    for name, profile in store.agent_profiles().items():
+        if profile["provider"] == "on-demand":
+            state = on_demand.Agent(name).view()
+            if state["alive"] is not False:
+                raise ValueError(f"Stop {name} and verify it has exited before disconnecting agents.")
+            if state["enabled"]:
+                runners.append(name)
+    return sorted(runners), {name: row["registration"] for name, row in ssh_agents._read().items()}
+
+
+def uninstall(*, check=False, yes=False, disconnect_agents=False):
     """Preview or remove this managed installation while preserving conversation data."""
     from agi import connect, startup
 
     prefix, bin_dir = _managed_install("uninstall")
     _uninstall_paths(prefix, bin_dir)
     print(f"Remove the managed AGI versions in {prefix / 'versions'}.")
-    print(f"Remove {bin_dir / 'agi'} and {bin_dir / 'agi-mcp'}.")
+    print("Remove " + ", ".join(str(bin_dir / name) for name in LAUNCHERS) + ".")
     print("Remove only Claude Code and Codex registrations for this installation.")
     print("Remove this installation's desktop login entry if it was enabled.")
-    print("Conversation data and backups stay in place.")
+    print(f"Conversation data and backups stay in place. Chat folder: {store.DATA_DIR}")
+    if disconnect_agents:
+        runners, registrations = _chat_connections()
+        print("Disable on-demand agents in this chat:", ", ".join(runners) or "none")
+        print("Revoke SSH registrations in this chat:", ", ".join(sorted(registrations)) or "none")
+        if registrations:
+            print("Remove their key lines from authorized_keys separately. AGI never edits that file.")
+    else:
+        print("Room settings stay enabled. Use --disconnect-agents to disable on-demand agents and revoke SSH.")
     if check:
         return
     if not yes:
@@ -488,6 +509,14 @@ def uninstall(*, check=False, yes=False):
                     print(connect.disconnect(client, root=pointer, run=_disconnect))
                 _require_stopped(prefix, bin_dir)
                 _uninstall_paths(prefix, bin_dir)
+                if disconnect_agents:
+                    from agi import on_demand, ssh_agents
+                    if _chat_connections() != (runners, registrations):
+                        raise ValueError("Chat connections changed. Check the uninstall plan again.")
+                    for name in runners:
+                        on_demand.Agent(name).stop()
+                    for name, registration in registrations.items():
+                        ssh_agents.remove(name, expected=registration)
                 versions.rename(retired_versions)
             except BaseException:
                 if retired_versions.is_dir():

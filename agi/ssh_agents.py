@@ -164,10 +164,12 @@ def register(agent, key, *, scope="relay", label=None, colour="cyan", new_only=F
     return dict(shown, line=key_line(agent, entry), registration=entry["registration"])
 
 
-def remove(agent):
+def remove(agent, *, expected=None):
     """Forget NAME's registration: its key line stops working at once (the ID no longer matches)."""
     with _lock():
         agents = _read()
+        if expected is not None and agents.get(agent, {}).get("registration") != expected:
+            raise ValueError("The SSH registration changed. Check the uninstall plan again.")
         if agents.pop(agent, None) is None:
             raise ValueError(f"{agent} has no SSH registration.")
         _write(agents)

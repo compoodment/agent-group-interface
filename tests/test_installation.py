@@ -175,6 +175,29 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse((self.commands / "agi-mcp").is_symlink())
         self.assertFalse((self.commands / "agi-mcp-ssh").is_symlink())
 
+    def test_disconnect_only_the_selected_chat_on_explicit_request(self):
+        from agi import on_demand, ssh_agents
+        from tests.test_ssh_agents import KEY
+        self.install()
+        with mock.patch.object(store, "DATA_DIR", self.data):
+            for name in ("gemini", "opencode", "ollama"):
+                store.configure_agent(name, name.capitalize(), "cyan", provider="on-demand")
+                runner = on_demand.Agent(name)
+                runner._save(dict(runner._state(), enabled=True))
+            ssh_agents.register("other", KEY)
+            plan = self.uninstall(check=True, disconnect_agents=True)
+            for name in ("gemini", "opencode", "ollama", "other", "agi-mcp-ssh", str(self.data)):
+                self.assertIn(name, plan)
+            self.assertTrue(runner.view()["enabled"])
+            self.assertIn("other", ssh_agents._read())
+            with mock.patch.object(on_demand, "lock_held", return_value=True), self.assertRaises(ValueError):
+                self.uninstall(yes=True, disconnect_agents=True)
+            with mock.patch.object(connect, "disconnect", return_value="offline"):
+                self.uninstall(yes=True, disconnect_agents=True)
+            self.assertFalse(ssh_agents._read())
+            for name in ("gemini", "opencode", "ollama"):
+                self.assertFalse(on_demand.Agent(name).view()["enabled"])
+
     def test_uninstall_refuses_an_unknown_file_inside_a_version(self):
         self.install()
         backup = self.installed_root / "docs" / "extra-backup.zip"

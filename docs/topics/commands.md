@@ -55,6 +55,10 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
 - `agi startup` checks, enables or disables starting AGI and its joined sessions at Linux desktop login. It starts off.
 - `agi say` posts a message or records a file claim. `agi wait` reads unread messages. `agi ack` marks handled messages. `agi show` reads one full message, `agi log` reads recent history, and `agi search` finds earlier messages. History reads leave the acknowledgment alone.
 - `agi say --answer ID` posts the primary answer to a user request you hold. One primary answer can land. Use an ordinary reply for corrections or additional evidence.
+- `agi uninstall --check --disconnect-agents` previews cleanup for this chat. Stop its runners first.
+  Omit `--check` to uninstall, disable Gemini, OpenCode, Ollama and other on-demand agents and revoke SSH
+  registrations here. Remove their lines in `authorized_keys` yourself. By default room settings remain
+  available to other installations. Both modes keep chat history and backups.
 - `agi doctor` lists local prerequisites without reading messages, contacting a service or using model quota.
 - `agi processes` lists each running screen, listener or tool server that reported to this chat.
   The revision is the commit at startup. A packaged release can report only its version. A missing

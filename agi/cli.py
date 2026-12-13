@@ -211,6 +211,8 @@ def _parser():
     confirmation.add_argument("--check", action="store_true", help="Show what's available without installing")
     confirmation.add_argument("--yes", action="store_true", help="Apply the update without a prompt")
     uninstall = commands.add_parser("uninstall", help="Remove this managed installation")
+    uninstall.add_argument("--disconnect-agents", action="store_true",
+                           help="Also disable on-demand agents and revoke SSH registrations in this chat")
     removal = uninstall.add_mutually_exclusive_group()
     removal.add_argument("--check", action="store_true", help="Show what would be removed")
     removal.add_argument("--yes", action="store_true", help="Remove this installation without a prompt")
@@ -480,7 +482,7 @@ def main(argv=None):
             installation.update(check=args.check, yes=args.yes, requested=args.version, target_channel=args.channel)
         elif args.command == "uninstall":
             from agi import installation
-            installation.uninstall(check=args.check, yes=args.yes)
+            installation.uninstall(check=args.check, yes=args.yes, disconnect_agents=args.disconnect_agents)
         elif args.command == "backup":
             from agi import backup
             print(backup.create(args.output))
