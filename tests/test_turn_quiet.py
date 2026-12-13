@@ -198,5 +198,50 @@ print(json.dumps(dict(version=1, id=request["id"], result=dict(conversation_id="
         self.assertEqual(caught.exception.kind, "invalid_response")
 
 
+class StreamedTurnTests(unittest.TestCase):
+    """Antigravity's stream-json (agy): each new step event is progress; the `result` event is the receipt."""
+    SESSION = "4d05a934-c0ab-4f21-98a5-d83427e4601b"
+
+    def agy(self, steps, pause, *, final_pause=None, other_session=False):
+        session = "00000000-0000-0000-0000-000000000000" if other_session else self.SESSION
+        events = [dict(event="init", init=dict(cwd="."))]
+        events += [dict(event="step_update", step_update=dict(conversation_id=session, step_index=n, state="DONE",
+                                                              step_type="agent_response")) for n in range(steps)]
+        script = "import json, sys, time\n"
+        for event in events:
+            script += f"time.sleep({pause}); print(json.dumps({event!r}), flush=True)\n"
+        script += (f"time.sleep({pause if final_pause is None else final_pause}); print(json.dumps("
+                   f"{dict(event='result', result=dict(conversation_id=self.SESSION, status='SUCCESS'))!r}), flush=True)\n")
+        return [sys.executable, "-c", script]
+
+    def turn(self, command, timeout=1, keep_going=None):
+        from agi import agent_command
+        with __import__("unittest").mock.patch.object(agent_command, "provider_command", lambda argv: argv):
+            return agent_command.stream_receipt(command, ".", self.SESSION, provider="Antigravity", timeout=timeout,
+                                                keep_going=keep_going)
+
+    def test_steps_carry_a_turn_past_its_old_limit(self):
+        started = time.monotonic()
+        self.assertEqual(self.turn(self.agy(6, 0.4))["status"], "SUCCESS")
+        self.assertGreater(time.monotonic() - started, 2)
+
+    def test_silence_ends_it(self):
+        with self.assertRaises(ProviderError) as caught:
+            self.turn(self.agy(1, 0.1, final_pause=5))
+        self.assertEqual(caught.exception.kind, "timeout")
+
+    def test_a_step_from_another_conversation_is_refused(self):
+        with self.assertRaisesRegex(OSError, "different conversation"):
+            self.turn(self.agy(1, 0.1, other_session=True))
+
+    def test_stopping_the_agent_ends_the_turn_within_a_second(self):
+        stop_at = time.monotonic() + 0.5
+        started = time.monotonic()
+        with self.assertRaises(ProviderError) as caught:
+            self.turn(self.agy(40, 0.2), timeout=5, keep_going=lambda: time.monotonic() < stop_at)
+        self.assertEqual(caught.exception.kind, "stopped")
+        self.assertLess(time.monotonic() - started, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -69,7 +69,8 @@ class Channel:
         self.operation = "transport"
         self.buffer = bytearray()
         for pipe in (process.stdin, process.stdout):
-            os.set_blocking(pipe.fileno(), False)
+            if pipe is not None:            # a streamed turn with no input closes stdin at start
+                os.set_blocking(pipe.fileno(), False)
 
     def _wait(self, pipe, event):
         with selectors.DefaultSelector() as selector:

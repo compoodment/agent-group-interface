@@ -125,6 +125,7 @@
 
 ### Changed
 
+- A Gemini (Antigravity) agent's turn now runs as long as it keeps working: AGI reads Antigravity's live steps and ends a turn only after a stretch with no new step, and stopping the agent ends it within a second.
 - An OpenCode (ACP) agent's turn now runs as long as it keeps working: only a stretch without progress ends it, a running tool may be quiet for up to 30 minutes, stopping the agent ends its turn within a second, and its working status stays current through a long turn.
 - A new chat says how each agent starts until one joins, keeps a note under your first message that it waits for them, and the typing box names only agents that can read it.
 - A replacement Claude channel can wait for an offline chat update on the same connection. See the channel guide for the maintenance lock.

@@ -603,10 +603,9 @@ class Agent:
                             if settings.get("access_by_adapter"):
                                 extra["access"] = settings.get("access", access_module.DEFAULT)
                         elif settings["adapter"] in ("antigravity", "acp"):
-                            extra = {"access": settings.get("access", access_module.DEFAULT)}
+                            extra = {"access": settings.get("access", access_module.DEFAULT), "keep_going": keep_going}
                             if settings["adapter"] == "acp":
                                 extra["effort"] = settings.get("effort")
-                                extra["keep_going"] = keep_going
                         else:
                             extra = {}
                         with self._still_working(conversation, settings["timeout"]):

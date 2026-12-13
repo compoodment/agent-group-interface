@@ -47,7 +47,7 @@ class PresetTests(unittest.TestCase):
     def test_antigravity_turn_command_follows_the_preset(self):
         commands = []
         with patch.object(antigravity, "_check_saved_conversation"), \
-                patch.object(antigravity.agent_command, "turn_receipt",
+                patch.object(antigravity.agent_command, "stream_receipt",
                              lambda command, *a, **k: commands.append(command)):
             for preset in access.PRESETS:
                 antigravity.run_turn("/w", "11111111-1111-4111-8111-111111111111", "Read", executable="/bin/agy",
@@ -58,6 +58,9 @@ class PresetTests(unittest.TestCase):
         self.assertIn("accept-edits", workspace)
         self.assertNotIn("--sandbox", full)
         self.assertIn("--dangerously-skip-permissions", full)
+        for command in commands:            # streamed, with no total limit of its own (#26334)
+            self.assertEqual(command[command.index("--output-format") + 1], "stream-json")
+            self.assertEqual(command[command.index("--print-timeout") + 1], "0s")
 
     def test_acp_starts_opencode_with_the_preset_s_environment(self):
         seen = []

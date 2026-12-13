@@ -55,7 +55,7 @@ def models(workspace, executable):
 
 
 def run_turn(workspace, conversation, prompt, *, executable=None, model=None,
-             timeout=300, access=None, tools=()):
+             timeout=300, access=None, tools=(), keep_going=None):
     """Resume one conversation and check its result. Only the MCP acknowledgment handles inbox records."""
     conversation = conversation_id(conversation)
     executable = executable or connect.find("agy")
@@ -67,14 +67,15 @@ def run_turn(workspace, conversation, prompt, *, executable=None, model=None,
     command = [
         executable, "-p", prompt, "--conversation", conversation, *extra,
         "--disable-slash-commands", "--settings", settings,
-        "--output-format", "json", "--print-timeout", f"{timeout}s",
+        # streamed, with no total limit: AGI ends the turn after `timeout` seconds without a new event (#26334)
+        "--output-format", "stream-json", "--print-timeout", "0s",
     ]
     if sandbox:
         command.append("--sandbox")
     if model:
         command.extend(("--model", model))
-    return agent_command.turn_receipt(command, workspace, conversation, provider="Antigravity", timeout=timeout + 15,
-                                      model_switch=True)
+    return agent_command.stream_receipt(command, workspace, conversation, provider="Antigravity", timeout=timeout,
+                                        keep_going=keep_going, model_switch=True)
 
 
 def wanted(agent):

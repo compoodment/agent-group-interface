@@ -78,6 +78,84 @@ def turn_receipt(command, workspace, conversation, *, provider, timeout, env=Non
     return result
 
 
+STEP_DONE = {"DONE", "ERROR", "CANCELLED", "FAILED"}
+
+
+def stream_receipt(command, workspace, conversation, *, provider, timeout, keep_going=None, env=None,
+                   model_switch=False, tool_quiet=30 * 60):
+    """A turn whose provider streams events (agy's stream-json): it runs as long as events keep coming, and only
+    `timeout` seconds without one end it, or `tool_quiet` while a step other than the answer is still running
+    (#26334, T26342). Its `result` event is the receipt, checked as turn_receipt checks one; stopping the agent
+    ends the turn within a second."""
+    import threading
+    from agi.provider_stdio import Channel
+    started = time.monotonic()
+    with subprocess.Popen(provider_command(command), cwd=workspace, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
+        errors = bytearray()
+
+        def drain():                        # its own words only name a usage limit: kept short, never shown
+            for chunk in iter(lambda: process.stderr.read(4096), b""):
+                if len(errors) < 65536:
+                    errors.extend(chunk)
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        io = Channel(process, started + timeout, quiet=timeout, tool_quiet=max(timeout, tool_quiet),
+                     keep_going=keep_going)
+        receipt, previous, running = None, None, set()
+        try:
+            while True:
+                try:
+                    frame = io.receive()
+                except ProviderError as error:
+                    if error.kind != "disconnected":
+                        raise
+                    break
+                event = frame.get("event")
+                data = frame.get(event) if isinstance(event, str) else None
+                if not isinstance(data, dict):
+                    continue
+                if event == "result":
+                    receipt = data
+                    continue
+                if event == "step_update":
+                    if data.get("conversation_id") != conversation:
+                        raise OSError(f"{provider} answered from a different conversation")
+                    step = data.get("step_index")
+                    if data.get("state") in STEP_DONE or data.get("step_type") in ("user_input", "agent_response"):
+                        running.discard(step)
+                    else:
+                        running.add(step)       # a tool or other step still going may be quiet longer
+                    io.tools_open = bool(running)
+                if event in ("init", "step_update") and frame != previous:
+                    previous = frame
+                    io.heard()                  # a new event: the turn is moving; a repeat moves nothing
+            process.wait(timeout=max(1, io.deadline - time.monotonic()))
+        except ProviderError as error:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            error.operation = "turn"
+            error.elapsed = time.monotonic() - started
+            raise
+        except BaseException:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            raise
+        reader.join(timeout=2)
+    text = errors.decode("utf-8", "replace")
+    if process.returncode and usage_limited(text):
+        then = "Choose another model with /model, then retry" if model_switch else "Retry once its limit resets"
+        raise OSError(f"{provider}'s model hit its usage limit. {then}")
+    if receipt is None:
+        raise OSError(f"{provider} returned no turn receipt (exit {process.returncode})")
+    if process.returncode or receipt.get("status") != "SUCCESS":
+        raise OSError(f"{provider} did not finish this turn (exit {process.returncode})")
+    if receipt.get("conversation_id") != conversation:
+        raise OSError(f"{provider} answered from a different conversation")
+    return receipt
+
+
 def conversation_id(value):
     if not isinstance(value, str) or not value.strip() or len(value) > 160 or not value.isprintable():
         raise ValueError("Give an existing conversation ID")

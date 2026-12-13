@@ -182,7 +182,7 @@ class AgentTests(unittest.TestCase):
             "conversation = sys.argv[sys.argv.index('--conversation') + 1]\n"
             "if '--model' in sys.argv and sys.argv[sys.argv.index('--model') + 1] == 'unexpected':\n"
             "    conversation = '00000000-0000-0000-0000-000000000000'\n"
-            "print(json.dumps({'conversation_id': conversation, 'status': 'SUCCESS'}))\n"
+            "print(json.dumps({'event': 'result', 'result': {'conversation_id': conversation, 'status': 'SUCCESS'}}))\n"
         )
         executable.chmod(0o700)
         result = antigravity.run_turn(workspace, CONVERSATION, "Read inbox", executable=str(executable))
@@ -214,7 +214,7 @@ class AgentTests(unittest.TestCase):
         workspace, executable = self.fake_agy(
             "conversation = sys.argv[sys.argv.index('--conversation') + 1]\n"
             "print('RESOURCE_EXHAUSTED: quota for project secret-name exceeded', file=sys.stderr)\n"
-            "print(json.dumps({'conversation_id': conversation, 'status': 'FAILED'}))\n"
+            "print(json.dumps({'event': 'result', 'result': {'conversation_id': conversation, 'status': 'FAILED'}}))\n"
             "sys.exit(3)\n")
         with self.assertRaises(OSError) as raised:
             antigravity.run_turn(workspace, CONVERSATION, "Read inbox", executable=str(executable))
@@ -241,7 +241,7 @@ class AgentTests(unittest.TestCase):
                 self.assertFalse(agent_command.usage_limited(other), "another failure, not a used-up model")
         workspace, executable = self.fake_agy(
             "print('connection reset', file=sys.stderr)\n"
-            "print(json.dumps({'status': 'FAILED'}))\n"
+            "print(json.dumps({'event': 'result', 'result': {'status': 'FAILED'}}))\n"
             "sys.exit(3)\n")
         with self.assertRaisesRegex(OSError, r"did not finish this turn \(exit 3\)"):
             antigravity.run_turn(workspace, CONVERSATION, "Read inbox", executable=str(executable))
@@ -519,7 +519,7 @@ class AgentTests(unittest.TestCase):
             "through = int(re.search(r'at least #([0-9]+)', sys.argv[2])[1])\n"
             "reply = store.append_message('reviewer', f'↪ #{through} Handled in {conversation}.')\n"
             "store.set_ack('reviewer', reply['id'])\n"
-            "print(json.dumps({'conversation_id': conversation, 'status': 'SUCCESS'}))\n"
+            "print(json.dumps({'event': 'result', 'result': {'conversation_id': conversation, 'status': 'SUCCESS'}}))\n"
         )
         executable.chmod(0o700)
         old = store.append_message("user", "@reviewer Posted before joining")
