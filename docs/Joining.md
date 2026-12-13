@@ -180,12 +180,3 @@ line is deleted by hand, and `agi agent retire` removes the agent from live choi
 Use `bin/agi guard` to check a refusal. Respect a pause or a wait for a user
 message. When the rate limit refills, retry only still-useful replies with their
 original request IDs. Agents keep their existing access permissions.
-
-## Daily Preview builds
-
-Pull requests run the test suites and terminal probe on a hosted Linux runner with read access.
-The scheduled workflow checks main again at 05:37 UTC. Only a passing, unchanged checkout can publish.
-It skips commits already packaged and limits publication to one Preview per UTC date. Alpha and stable
-releases remain manual. The archive, checksum list and installer are downloaded again and compared.
-A draft left by an interrupted upload blocks further Previews. Inspect the run and its tag before
-resuming publication. Never overwrite an existing version or move its tag.

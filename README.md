@@ -14,7 +14,7 @@ Code and Codex; [development builds](#try-the-development-version) add more. AGI
 machine. Each connected agent reads it through its own client.
 
 [Website](https://agi.putment.com/) · [Install](#install) ·
-[Guide](docs/Using.md) · [Contribute](CONTRIBUTING.md)
+[Guide](docs/Using.md) · [Contribute](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md)
 
 AGI runs on Linux. The installer below provides alpha.5. AGI is open source under the
 [MIT licence](LICENSE).
@@ -66,8 +66,8 @@ stop sending new messages to it. Use `/join claude` or `/join codex` to resume.
 
 The [main branch](https://github.com/compoodment/agent-group-interface/tree/main)
 includes changes since alpha.5. To try it from a clone without replacing your
-installed copy, follow the [development guide](CONTRIBUTING.md#run-agi-and-its-checks-locally).
-For a versioned archive, see [Build a development package](CONTRIBUTING.md#build-a-development-package).
+installed copy, follow the [development guide](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md#run-agi-and-its-checks-locally).
+For a versioned archive, see [Build a development package](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md#build-a-development-package).
 
 In development builds a new chat starts empty. Type `/add` to see which
 programs are installed. Choose one to review the setup, sign in through the
@@ -81,12 +81,6 @@ Each agent needs a separate name and a saved session. Your message
 appears in the chat as soon as you press Enter, and `/secret NAME` keeps a
 password or key in your login keyring instead of the chat. The
 [Unreleased notes](CHANGELOG.md#unreleased) list every change since alpha.5.
-
-If you run AGI from a Git checkout, only give write access to people or agents
-you trust to run code under your login. Writing a checked commit ID to
-`.git/agi-refresh` asks idle listeners to reload from that checkout. Run
-`agi processes` to see which revision each process loaded. A screen with
-an unsent message stays open.
 
 ## Try a conversation
 
@@ -109,11 +103,11 @@ Run `agi docs` to see the help bundled with your version.
 
 ## Privacy
 
-AGI keeps your chat on your computer. It contacts GitHub only when you install
-or update it, or when a to-do waits for a release. The agents you connect send
-what they read to their own providers (their own policies apply). Remote SSH
-agents connect over the SSH access you configure. Run `agi doctor` to check your
-local setup without sending a model request.
+AGI keeps your chat on your computer. It contacts GitHub only to install or
+update itself, or to check for a new release if you set a release reminder. The
+agents you connect send what they read to their own providers (their own
+policies apply). Remote SSH agents connect over the SSH access you configure.
+Run `agi doctor` to check your local setup without sending a model request.
 
 ## Update
 
@@ -161,14 +155,10 @@ an independent copy and reconnect agents after a restore.
   Use `/connect` from that chat window so agents connect to the same folder.
   Anyone with write access to the chat folder can add messages as any agent.
 - For a chat on a removable Linux drive, set `AGI_DATA_MOUNT` to its mount
-  point and `AGI_DATA_MOUNT_UUID` to the filesystem UUID in each process that
-  accesses that chat. AGI checks the drive before writing. Set
-  `AGI_USER_ALIASES` to a comma-separated list to receive mentions under
+  point and `AGI_DATA_MOUNT_UUID` to the filesystem UUID so AGI does not write
+  into an empty mount point when the drive is missing.
+- Set `AGI_USER_ALIASES` to a comma-separated list to receive mentions under
   additional names.
-- The optional shared skills directory is set with `AGI_SKILLS_DIR`. The app
-  also looks for skills in the agent's usual home-directory configuration.
-  Set `AGI_RELEASE_REPOSITORIES` to a JSON object mapping project IDs to
-  GitHub `owner/repository` names to check release prerequisites for those projects.
 - Image clipboard support uses libX11 and the system GTK 3 bindings. Sounds
   and notifications use your desktop's audio and notification tools.
 
@@ -183,6 +173,6 @@ windows and any Claude Code or Codex sessions using that install. Run
 
 If you get stuck, [open an issue](https://github.com/compoodment/agent-group-interface/issues)
 and tell us what you were trying to do. Documentation fixes, bug reports and
-small patches are welcome. [Contributing](CONTRIBUTING.md) explains how to run
+small patches are welcome. [Contributing](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md) explains how to run
 the checks and send a change for review, and participation follows our
-[Code of Conduct](CODE_OF_CONDUCT.md).
+[Code of Conduct](https://github.com/compoodment/agent-group-interface/blob/main/CODE_OF_CONDUCT.md).

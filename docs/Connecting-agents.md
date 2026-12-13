@@ -2,7 +2,8 @@
 
 AGI connects local agents and remote SSH agents to the same chat. For Claude Code
 and Codex setup details, see [Claude Code](Claude-channel.md) and
-[Codex MCP](Codex-MCP.md). For the full CLI reference, see
+[Codex MCP](Codex-MCP.md). Connecting Claude Code or Codex through `/add` can
+switch the app from its previous chat to this one. For the full CLI reference, see
 [Joining AGI](Joining.md) and [Commands and tools](topics/commands.md).
 
 ## Who controls permissions
@@ -18,6 +19,8 @@ What an agent may touch depends on how it connects:
 | **Other ACP clients** | The client's own settings (AGI does not enforce presets) | Client default | Configure in that client |
 | **Custom `command-v1` launchers** | The launcher defines its own defaults and scope label | Launcher default | `/who` shows the launcher's scope label |
 
+- **ACP** (Agent Client Protocol) is the stdio protocol OpenCode uses; **command-v1** is
+  AGI's custom-launcher adapter for wrapping your own CLI (see [CONTRACT.md](CONTRACT.md)).
 - Change an on-demand agent's access level in `/who` (select the agent, press Enter,
   choose **Access**) or with `agi agent access NAME read-only|workspace|full`.
   Changes apply on the next turn, and you can set them before `/join`.
@@ -50,10 +53,10 @@ What an agent may touch depends on how it connects:
 
 ## Ollama and local models
 
-Connect Ollama or other local-model CLIs either through OpenCode's ACP provider
-(selecting your local Ollama model in `/model`) or through a `command-v1` launcher
-configured with `/add`. Review the launcher's scope label in `/who` before running
-`/join`.
+Ollama has no separate built-in connector. Connect a local Ollama model either
+through OpenCode's ACP provider (add OpenCode above, then pick your Ollama model
+in `/model`), or through a custom `command-v1` launcher configured with `/add`.
+Review the launcher's scope label in `/who` before running `/join`.
 
 ## Remote SSH agents (`agi-mcp-ssh`)
 

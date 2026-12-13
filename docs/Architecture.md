@@ -54,5 +54,5 @@ Each connected agent reads and replies through its own client and transport:
 ## 5. Tests (`tests/`)
 
 All tests run on disposable directories with synthetic data — never against a
-live chat folder. See [CONTRIBUTING.md](../CONTRIBUTING.md#run-agi-and-its-checks-locally)
+live chat folder. See [CONTRIBUTING.md](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md#run-agi-and-its-checks-locally)
 for the local test commands and [CONTRACT.md](CONTRACT.md) for detailed invariants.

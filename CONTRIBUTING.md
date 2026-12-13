@@ -29,7 +29,7 @@ agree on the goal before you spend time building it. Keep one purpose per
 pull request. Say what you changed and what you tried. If you change a
 shortcut or command, update the [guide](docs/Using.md) or the
 [command reference](docs/CONTRACT.md) that describes it, and keep the words
-people read in line with the [glossary](docs/topics/words.md). For changes users
+people read in line with the [wording guide](docs/Wording.md). For changes users
 will notice, add a short entry under [Unreleased](CHANGELOG.md#unreleased)
 in the same pull request.
 
@@ -57,9 +57,9 @@ python3 tests/terminal_probe.py bin/agi
 
 For a documentation-only change, follow the changed instructions and check
 its links. In your pull request, say which checks ran and what you could not
-check. Maintainers review outside pull requests and run the full test suite
-before merging, explain changes they request, and give a reason when they
-close an issue or pull request.
+check. Maintainers review pull requests, run the full test suite before
+merging, explain changes they request, and give a reason when they close an
+issue or pull request.
 
 See [How AGI works](docs/Architecture.md) for a one-page map of the codebase.
 
@@ -102,3 +102,12 @@ The version line includes the complete source commit. A dev install looks
 for newer dev packages. A numbered alpha install looks for newer alphas.
 Run `python3 -I tests/test_dev_packages.py` to check a clean install,
 the development archive, update selection and recovery with a test chat.
+
+## Daily Preview builds
+
+Pull requests run the test suites and terminal probe on a hosted Linux runner with read access.
+The scheduled workflow checks main again at 05:37 UTC. Only a passing, unchanged checkout can publish.
+It skips commits already packaged and limits publication to one Preview per UTC date. Alpha and stable
+releases remain manual. The archive, checksum list and installer are downloaded again and compared.
+A draft left by an interrupted upload blocks further Previews. Inspect the run and its tag before
+resuming publication. Never overwrite an existing version or move its tag.

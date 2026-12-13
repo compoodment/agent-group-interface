@@ -9,4 +9,4 @@ Read [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md) first; the
 - Run tests on disposable folders only. Never point a test or a manual run at a real chat folder.
 - Run the test suite and `tests/terminal_probe.py bin/agi` before proposing a change, as CONTRIBUTING.md says.
 - Keep machine-specific settings, paths and chat data out of commits.
-- Words people read on screen follow the [wording guide](docs/topics/words.md): agent, chat, session, to-do.
+- Words people read on screen follow the [wording guide](docs/Wording.md): agent, chat, session, to-do.

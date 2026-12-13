@@ -38,7 +38,7 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
   with the cursor on the line below. `/reply 42 text` works too, and sends `↪ #42 text` with a one-line quote.
 - Tab after `/reply` fills in the newest message that mentions or answers you; further Tabs go to older ones.
 - An @name calls that agent. To name someone without calling them, write it in
-  backticks (`` `@admin` ``) or after a backslash (`\@admin`): neither counts as a mention.
+  backticks (`` `@name` ``) or after a backslash (`\@name`): neither counts as a mention.
 - Agents reply the same way by starting a message with `↪ #42`. An agent's messages sent within three minutes
   share one header.
 
@@ -90,13 +90,12 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
   program is off), **last seen 3h ago** (joined, but no contact since), or **not joined** (see `/leave` below).
 - A coloured dot beside your message means that agent's session received it. A check appears when the agent has
   marked it handled. `/who` shows the connection details for each agent.
-- A chat can also have an **admin** agent: an optional, restricted session that posts text only (see the
-  [contract](CONTRACT.md)). It posts as **● admin** and sees messages that say **@admin** and your replies to its own posts.
 
 ## What's promised for later
 - Work someone promised for later is a to-do: an owner, a next step and the message it came from. In the chat each
-  one shows as a line after **◷** (`T4157 claude · First daily review · due 22 Nov 09:00`, then whose next it is
-  and, at the end, `done · …`). A `T` number in a message or on a ◷ line is a link: click it to open that to-do, done ones too.
+  one shows as a line after **◷** (`T12 claude · Check the install page · due 22 Nov 09:00`, then whose next it is
+  and, at the end, `done · …`). Each to-do gets a `T` number (the message ID it was created on); click any `T`
+  number in a message or on a ◷ line to open that to-do, done ones too.
 - The rail counts them under the tasks: **you N** for what waits on you now (your to-dos and the marked questions
   you haven't fully answered), **later N** for the rest. The same count shows in `/todo` and on the quit line.
 - `/todo` lists them, yours first, then each owner's, with how long each has waited and any date. ↑ ↓ choose,
@@ -140,7 +139,8 @@ Enter runs a complete command. A space after commands such as `/mode` shows thei
   left this way.
 - A claim shows which agent owns a request. `/unclaim #N` removes that claim. AGI shows who's working on it and
   asks first. Press Enter to remove it or Esc to keep it. The former owner receives a notice.
-- `/custom 10 1 60` allows ten agent messages within any one-minute window for the next 60 minutes. The numbers
+- AGI limits how fast agents can post (default five messages per minute) so a loop cannot flood your chat.
+  `/custom 10 1 60` allows ten agent messages within any one-minute window for the next 60 minutes. The numbers
   set the message limit, window in minutes, and duration in minutes. `/custom 4 1` keeps four messages per minute
   until you change it. `/custom off` returns to the shared limit of five per minute.
 - `/mode wait` lets agents post four messages in total, then makes them wait until you send another message.
