@@ -150,6 +150,23 @@ with runtime.Listener("runner", "worker", sys.argv[1]).acquire(path) as lease:
         self.refresh()
         self.replace.assert_called_once()
 
+    def test_a_tree_that_changes_during_the_probe_is_not_loaded(self):
+        # Codex, #26635: the import probe takes a moment, and a git checkout takes no lock
+        def dirty_during_probe(*args, **kwargs):
+            self.clean.return_value = False
+            return self.probe.return_value
+        self.probe.side_effect = dirty_during_probe
+        self.refresh()
+        self.replace.assert_not_called()
+        self.assertIsNone(self.listener.seen, "it waits for the tree to settle again")
+        moved = "c" * 40
+        def moved_during_probe(*args, **kwargs):
+            self.head.return_value = moved
+            return self.probe.return_value
+        self.clean.return_value, self.probe.side_effect, self.listener.checked = True, moved_during_probe, None
+        self.refresh()
+        self.replace.assert_not_called()
+
     def test_import_failure_leaves_the_existing_listener_alone(self):
         self.probe.return_value.returncode = 1
         self.refresh()

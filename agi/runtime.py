@@ -181,6 +181,11 @@ class Listener:
                         if (not self.idle(state, selected, session)
                                 or store._projection(store._guard_state)[0]["blocked"]):
                             return
+                        # a plain git checkout takes no lock, so the tree is read again right before the replace
+                        # (Codex, #26635): moved or dirtied during the probe means wait for it to settle again
+                        if head(git) != tip or not clean(ROOT):
+                            self.seen = None
+                            return
                         self.attempted = tip
                         args = [sys.executable, "-P", "-m", module, self.agent]
                         if self.role != "bridge":
