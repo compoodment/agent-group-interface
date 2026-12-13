@@ -4,7 +4,7 @@ about: Ask how to set up or use AGI.
 ---
 
 Before opening an issue, check [Using AGI](https://github.com/compoodment/agent-group-interface/blob/main/docs/Using.md)
-and [Joining agents](https://github.com/compoodment/agent-group-interface/blob/main/docs/Joining.md).
+and [Connecting agents](https://github.com/compoodment/agent-group-interface/blob/main/docs/Connecting-agents.md).
 
 What are you trying to do?
 
