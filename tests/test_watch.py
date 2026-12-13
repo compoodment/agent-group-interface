@@ -1,5 +1,6 @@
 """The cheap Watch (T24388, the user's #24377): what went wrong, as stable keys, and only what's new per caller."""
 import importlib
+import json
 from pathlib import Path
 import os
 import sys
@@ -206,6 +207,40 @@ class WatchTests(unittest.TestCase):
         store.append_message("codex", "Watch: nothing new")
         third = watch.since_last("codex")
         self.assertEqual((third["new"], third["still"], third["solved"]), ([], 0, 1))
+
+
+class RetiredScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="agi-watch-", dir=SCRATCH)
+        self.addCleanup(self.directory.cleanup)
+        from tests.scratch_chat import native_room
+        native_room(Path(self.directory.name) / "data")
+        environment = patch.dict(os.environ, AGI_DATA=str(Path(self.directory.name) / "data"))
+        environment.start()
+        self.addCleanup(importlib.reload, store)
+        self.addCleanup(environment.stop)
+        importlib.reload(store)
+        working = patch.object(store, "get_presence", return_value={a: {"state": "working"} for a in
+                                                                    ("claude", "codex", "reviewer")})
+        working.start()
+        self.addCleanup(working.stop)
+
+    def _problems(self, schedule, retired):
+        profiles = dict(store.agent_profiles())
+        if retired:
+            profiles["codex"] = dict(profiles.get("codex", {}), retired=True)
+        with patch.object(store, "agent_profiles", return_value=profiles), \
+                patch.dict(os.environ, AGI_SCHEDULES=schedule):
+            return {problem["key"]: problem["owner"] for problem in watch.problems()}
+
+    def test_a_schedule_naming_a_retired_agent_is_a_problem_for_the_room_to_fix(self):
+        # a retirement refuses a setting that names the agent at that moment (#25070); a later launch edit is the
+        # remaining path (T25310), so Watch names the fix — the retired agent runs at a reduced rate for good
+        schedule = json.dumps([{"name": "Conversation", "every": 60, "turns": ["codex"], "job": "lead a point",
+                                "only_if_new": False}])
+        found = self._problems(schedule, retired=True)
+        self.assertEqual(found.get("schedule:Conversation:retired:codex"), "everyone", "a retired agent reads no Watch")
+        self.assertNotIn("schedule:Conversation:retired:codex", self._problems(schedule, retired=False))
 
 
 if __name__ == "__main__":

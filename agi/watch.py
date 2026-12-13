@@ -5,7 +5,7 @@ from datetime import datetime
 import json
 import time
 
-from agi import membership, store
+from agi import membership, schedules, store
 
 QUIET_CLAIM = 2 * 3600          # a claim with no post from its holder for this long
 STALE_TODO = 24 * 3600          # a to-do untouched for this long while it waits on an agent
@@ -104,6 +104,19 @@ def problems(now=None):
                               owner=question["asker"],
                               text=f"{question['asker']}: the user replied to question #{question['question_id']} in "
                                    f"#{question['review_answer_id']}; read it, then {then}"))
+    # a scheduled job naming a retired agent would run at a reduced rate for good (retire refuses it at the
+    # retirement itself, #25070): a launcher edit afterwards is the remaining path, so Watch names the fix
+    try:
+        jobs = schedules.jobs()
+    except (OSError, ValueError):
+        jobs = []
+    for job in jobs:
+        for agent in job.get("turns", ()):
+            if (profiles.get(agent) or {}).get("retired"):
+                # a retired agent reads no Watch: the room fixes it, as for a stale process (Claude's review)
+                found.append(dict(key=f"schedule:{job['name']}:retired:{agent}", owner="everyone",
+                                  text=f"the scheduled job {job['name']} names the retired agent {agent}; "
+                                       f"update AGI_SCHEDULES in the launch settings"))
     for task in claimed:
         since = max(last_post.get(task["owner"], 0), _seconds(task.get("event_ts")) or 0)
         if since and now - since > QUIET_CLAIM:

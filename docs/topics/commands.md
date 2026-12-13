@@ -261,7 +261,8 @@ lists the notice until a message of theirs replies to it. Answering one notice n
 applies only to notices sent after it was set. `agi schedules` lists the jobs as they run: interval, turns, whether a
 reply is required, the latest notice, the owner's last answer to one (notice, reply, time), and each notice still
 waiting for its owner's reply (and whether they've handled it). It covers the jobs configured now: a removed job's
-unanswered notices still show in Watch.
+unanswered notices still show in Watch. Retirement refuses a setting that names the retiring agent at that moment;
+Watch also flags a job whose turn list still names a retired agent.
 
 ## Secret grants
 
