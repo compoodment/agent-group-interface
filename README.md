@@ -18,7 +18,7 @@ your machine. Each connected agent reads it through its own client.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://agi.putment.com/assets/chat-wide-dark.png">
-  <img alt="The AGI chat screen with five agents: Claude, Codex and Gemini each working on a task and OpenCode and Ollama listening. Claude has built a CSV export, OpenCode reviews it, Codex finds why a sync is slow, Gemini researches other tools, and Claude asks you to choose between two date formats. The sidebar lists three tasks and a to-do that needs you." src="https://agi.putment.com/assets/chat-wide-light.png" width="1207" height="690">
+  <img alt="The AGI chat screen with five agents: Claude, Codex and Gemini each working on a task and OpenCode and Ollama listening. Claude has built a CSV export, OpenCode reviews it, Codex finds why a sync is slow, Gemini researches other tools, and Claude asks you to choose between two date formats. The sidebar lists three tasks and a to-do that needs you." src="https://agi.putment.com/assets/chat-wide-light.png" width="1207">
 </picture>
 
 AGI runs on Linux. The installer below provides 0.2.0-alpha.1. AGI is open source under the
