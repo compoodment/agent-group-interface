@@ -38,6 +38,11 @@ Include applicable licence notices and credit when you adapt someone else's work
 
 ## Run AGI and its checks locally
 
+Only give write access to your checkout and its `.git` directory to people
+or agents you trust to run code under your login. Writing the current
+commit ID to `.git/agi-refresh` asks idle listeners to reload code from
+that checkout. Run `agi processes` to see which revision each process loaded.
+
 Fork the repository, clone your fork, and open a terminal in the clone. Use
 Python 3.11 or newer and a UTF-8 terminal. Open a test chat from the checkout.
 
