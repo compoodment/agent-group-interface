@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Preview packages include the SSH launcher. New remote connections keep working when AGI retires an older version.
+- You can switch to a newer stable release with `agi update --channel stable`. Failed installs explain how to choose writable folders or free disk space.
+- Command help lists registered agents. The schedule list names the setting that supplied each job.
+
 - A question you've answered leaves your list, whatever else you reply under it; a reply in words goes to the agent who asked.
 - A note longer than the line above the typing box shows whole, in a small box over the newest messages, until your next key; the chat doesn't move.
 - Enter on `/model` lists every agent's model, and Enter on an agent in its menu opens that agent's choices.

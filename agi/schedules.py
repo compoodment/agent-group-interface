@@ -229,7 +229,7 @@ def overview():
     for number, turn in waiting.items():
         outstanding.setdefault(turn["schedule"], []).append(dict(
             id=number, owner=turn["owner"], handled=store.get_ack(turn["owner"]) >= number))
-    return [dict(name=job["name"], every=job["every"], turns=job["turns"], fallback=job["fallback"],
+    return [dict(source="AGI_SCHEDULES", name=job["name"], every=job["every"], turns=job["turns"], fallback=job["fallback"],
                  only_if_new=job["only_if_new"],
                  required_reply=job["required_reply"], last=latest.get(job["name"]),
                  last_answer=answered.get(job["name"]), unanswered=outstanding.get(job["name"], []))

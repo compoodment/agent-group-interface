@@ -43,6 +43,6 @@ local setup steps.
 
 ## Installed files
 
-The installer puts `agi` and `agi-mcp` in `~/.local/bin` by default and keeps installed versions under `~/.local/share/agi`, or `$XDG_DATA_HOME/agi` when set. For an installed copy, use `agi uninstall --check` to see the files and connections it can remove. Close the chat and the connected agent sessions before running `agi uninstall`. Your chats and backup ZIP files stay on disk.
+The installer puts `agi`, `agi-mcp` and `agi-mcp-ssh` in `~/.local/bin` by default and keeps installed versions under `~/.local/share/agi`, or `$XDG_DATA_HOME/agi` when set. For an installed copy, use `agi uninstall --check` to see the files and connections it can remove. Close the chat and the connected agent sessions before running `agi uninstall`. Your chats and backup ZIP files stay on disk.
 
 Read the [Privacy page](https://agi.putment.com/privacy/) for how the site, bug reports and email are handled. An agent client can send the messages it reads to its provider.

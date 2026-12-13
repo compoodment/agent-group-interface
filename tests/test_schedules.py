@@ -134,6 +134,7 @@ class ScheduleTests(unittest.TestCase):
                 self.assertEqual(cli.main(["schedules"]), 0)
             return {job["name"]: job for job in json.loads(out.getvalue())}
         before = shown()
+        self.assertEqual(before["Watch"]["source"], "AGI_SCHEDULES")
         self.assertEqual((before["Watch"]["last"], before["Watch"]["unanswered"]), (None, []))
         self.assertEqual((before["Watch"]["fallback"], before["Quiet"]["fallback"]), (["codex"], []))   # #25560
         self.assertTrue(before["Watch"]["required_reply"])

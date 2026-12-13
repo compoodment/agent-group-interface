@@ -15,7 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 PROJECT = "compoodment/agent-group-interface"
 RELEASES = f"https://api.github.com/repos/{PROJECT}/releases"
 DOWNLOADS = f"https://github.com/{PROJECT}/releases/download"
-VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-alpha\.(0|[1-9][0-9]*)(?:\.dev\.(0|[1-9][0-9]*))?)?")
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-alpha\.(0|[1-9][0-9]*))?(?:\.dev\.(0|[1-9][0-9]*))?")
 DIGEST = re.compile(r"sha256:([a-f0-9]{64})")
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_UNPACKED = 128 * 1024 * 1024
@@ -38,7 +38,7 @@ def version_key(version):
     if not match:
         raise ValueError(f"Unsupported AGI version: {version}")
     major, minor, patch, alpha, dev = match.groups()
-    return int(major), int(minor), int(patch), alpha is None, int(alpha or 0), dev is not None, int(dev or 0)
+    return int(major), int(minor), int(patch), alpha is None and dev is None, int(alpha or 0), dev is not None, int(dev or 0)
 
 
 def channel(version):

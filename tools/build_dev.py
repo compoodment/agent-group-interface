@@ -9,6 +9,14 @@ import subprocess
 import tarfile
 
 
+def preview_base(version):
+    number = r"(?:0|[1-9][0-9]*)"
+    match = re.fullmatch(rf"({number}\.{number})\.({number})(-alpha\.{number})?", version)
+    if not match:
+        raise ValueError("A development build needs a stable or numbered alpha base.")
+    return version if match[3] else f"{match[1]}.{int(match[2]) + 1}"
+
+
 def build(repo, commit, output):
     if not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("Supply the full commit ID and a complete repository history.")
@@ -20,13 +28,12 @@ def build(repo, commit, output):
     number = int(git("rev-list", "--count", "--first-parent", commit))
     raw = subprocess.check_output(["git", "-C", repo, "archive", "--format=tar", commit, "--",
                                    "agi", "docs", "VERSION", "CHANGELOG.md", "README.md", "LICENSE",
-                                   "bin/agi", "bin/agi-mcp"], timeout=60)
+                                   "bin/agi", "bin/agi-mcp", "bin/agi-mcp-ssh"], timeout=60)
     with tarfile.open(fileobj=io.BytesIO(raw)) as tree:
         if tree.pax_headers.get("comment") != commit:
             raise ValueError("The Git archive does not identify the selected commit.")
         base = tree.extractfile("VERSION").read().decode("ascii").strip()
-        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+", base):
-            raise ValueError("A development build needs a numbered alpha base.")
+        base = preview_base(base)
         prefix = f"agent-group-interface-{base}.dev.{number}"
         data = io.BytesIO()
         with gzip.GzipFile(fileobj=data, mode="wb", mtime=0) as compressed, \

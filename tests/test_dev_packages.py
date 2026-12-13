@@ -11,12 +11,12 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from agi import installation, release_assets as assets, updates
-from tools.build_dev import build
+from tools.build_dev import build, preview_base
 
 
 def release(version):
     name = f"agent-group-interface-{version}.tar.gz"
-    return dict(tag_name="v" + version, draft=False, published_at="2026-01-01", prerelease="-" in version,
+    return dict(tag_name="v" + version, draft=False, published_at="2026-01-01", prerelease="-" in version or ".dev." in version,
                 assets=[dict(name=name, state="uploaded", size=1024, digest="sha256:" + "a" * 64,
                              browser_download_url=f"{assets.DOWNLOADS}/v{version}/{name}")])
 
@@ -31,9 +31,20 @@ class ChannelTests(unittest.TestCase):
             self.assertEqual(assets.find(ordered[1]).version, ordered[2])
             self.assertIsNone(assets.find(ordered[2]))
             self.assertIsNone(assets.find(ordered[4]))
-        for bad in ["1.0.0.dev.4", "1.0.0-alpha.1.dev.01", "1.0.0-alpha.1.dev.", "1.0.0-alpha.1.dev.-1"]:
+        for bad in ["1.0.0.dev.04", "1.0.0-alpha.1.dev.01", "1.0.0-alpha.1.dev.", "1.0.0-alpha.1.dev.-1"]:
             with self.assertRaises(ValueError):
                 assets.version_key(bad)
+
+    def test_stable_preview_and_return(self):
+        self.assertEqual(preview_base("1.2.9"), "1.2.10")
+        self.assertEqual(preview_base("1.2.9-alpha.2"), "1.2.9-alpha.2")
+        with self.assertRaises(ValueError):
+            preview_base("1.2.9.dev.3")
+        stable, preview, next_stable = "1.2.9", "1.2.10.dev.3", "1.2.10"
+        with patch.object(assets, "_records", return_value=[release(preview), release(next_stable)]):
+            self.assertEqual(assets.find(stable, target_channel="dev").version, preview)
+            self.assertEqual(assets.find(preview, target_channel="stable").version, next_stable)
+            self.assertEqual(assets.find(stable).version, next_stable)
 
     def test_explicit_version_cannot_change_channel(self):
         with patch.object(assets, "_records") as records:
@@ -91,6 +102,8 @@ class PortableInstallTests(unittest.TestCase):
         self.command(source / "bin/agi", "install")
         app = self.home / ".local/bin/agi"
         self.command(app, "agent", "register", "portability", "--label", "Portability", "--colour", "blue")
+        self.assertIn("portability", self.command(app, "todo", "add", "--help"))
+        self.command(app.parent / "agi-mcp-ssh", "--help")
         self.command(app, "say", "--from", "user", "Portable fixture")
         self.command(app, "say", "--from", "portability", "↪ #1 Portable response")
         self.command(app, "backup", "--output", self.home / "fixture.zip")
@@ -123,7 +136,7 @@ class PortableInstallTests(unittest.TestCase):
         package = build(source, revision, self.home)
         other = build(source, revision, source)
         self.assertEqual(package.read_bytes(), other.read_bytes())
-        version = (ROOT / "VERSION").read_text().strip() + ".dev.1"
+        version = preview_base((ROOT / "VERSION").read_text().strip()) + ".dev.1"
         release = assets.Release(version, package.name, "", "", package.stat().st_size, "")
         unpacked = assets.unpack(release, package, self.home)
         self.assertEqual(self.exercise(unpacked), f"AGI {version} ({revision})")

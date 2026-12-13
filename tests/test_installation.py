@@ -41,7 +41,16 @@ class InstallationTests(unittest.TestCase):
     def install(self):
         return self.run_agi(self.wrapper, "install", "--prefix", self.prefix, "--bin-dir", self.commands)
 
-    def test_cli_installs_both_commands_and_is_repeatable_without_data(self):
+    def test_unwritable_parent_exits_with_a_remedy(self):
+        self.prefix.write_text("keep")
+        result = subprocess.run([self.wrapper, "install", "--prefix", self.prefix / "app",
+                                 "--bin-dir", self.commands], env=self.env, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+        self.assertIn("--prefix", result.stderr)
+        self.assertEqual(self.prefix.read_text(), "keep")
+
+    def test_cli_installs_all_commands_and_is_repeatable_without_data(self):
         self.assertIn(str(self.installed), self.install())
         self.install()
         self.assertEqual((self.prefix / "current").resolve(), self.installed_root)
@@ -156,6 +165,7 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse((self.prefix / "current").is_symlink())
         self.assertFalse(self.installed.is_symlink())
         self.assertFalse((self.commands / "agi-mcp").is_symlink())
+        self.assertFalse((self.commands / "agi-mcp-ssh").is_symlink())
 
     def test_uninstall_refuses_an_unknown_file_inside_a_version(self):
         self.install()
@@ -240,6 +250,11 @@ class InstallationTests(unittest.TestCase):
 
     def test_old_code_waits_for_a_successful_launch_and_for_processes_to_exit(self):
         self.install()
+        key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBi9u7FY+zGn5mVFsgifmTOTGZRvL/sD2CJdsajVp5U4"
+        self.env.pop("AGI_SSH_LAUNCHER", None)
+        registration = json.loads(self.run_agi(self.installed, "agent", "ssh", "remote", "--key", key))
+        launcher = self.prefix / "current/bin/agi-mcp-ssh"
+        self.assertIn(f'command="{launcher} ', registration["line"])
         newer = "999.0.0-alpha.1"
         self.remote(newer)
         installation._activate(self.root / "source", self.prefix, self.commands, newer)
@@ -301,6 +316,10 @@ class InstallationTests(unittest.TestCase):
             self.assertFalse(self.installed_root.exists())
             self.assertEqual((self.prefix / "current").resolve(), current)
             self.assertTrue(self.installed.is_file())
+            self.assertEqual(launcher.resolve(), current / "bin/agi-mcp-ssh")
+            subprocess.run([launcher, "--data", self.data, "--as", "remote", "--scope", "relay",
+                            "--registration", registration["registration"]], env=self.env,
+                           input=b"", check=True, timeout=15)
 
     def test_verified_update_preserves_data_and_previous_version(self):
         self.install()

@@ -204,7 +204,7 @@ def _parser():
     install.add_argument("--prefix", metavar="PATH", help="Directory for installed versions")
     install.add_argument("--bin-dir", metavar="PATH", help="Directory for the agi and agi-mcp commands")
     update = commands.add_parser("update", help="Check for and install an AGI release")
-    update.add_argument("--channel", choices=("alpha", "dev"), help="Switch to a newer release on this channel")
+    update.add_argument("--channel", choices=("stable", "alpha", "dev"), help="Switch to a newer release on this channel")
     update.add_argument("--version", metavar="VERSION", help="Select a specific newer release")
     confirmation = update.add_mutually_exclusive_group()
     confirmation.add_argument("--check", action="store_true", help="Show what's available without installing")
@@ -429,7 +429,8 @@ def main(argv=None):
     try:
         # Only arguments that accept an agent ID need the registry before parsing.
         identity_options = {"--as", "--from", "--owner", "--next-actor", "--to"}
-        if (not arguments or arguments[0] in ("session", "agent", "secret", "delivery-test", "bridge", "startup")
+        if (not arguments or any(flag in arguments for flag in ("-h", "--help"))
+                or arguments[0] in ("session", "agent", "secret", "delivery-test", "bridge", "startup")
                 or any(argument.partition("=")[0] in identity_options for argument in arguments[1:])):
             store._refresh_agents()
         args = _parser().parse_args(arguments)
@@ -468,7 +469,15 @@ def main(argv=None):
             print(help_docs.format_cli(args.topic))
         elif args.command == "install":
             from agi import installation
-            installation.install(args.prefix, args.bin_dir)
+            try:
+                installation.install(args.prefix, args.bin_dir)
+            except OSError as error:
+                import errno
+                if error.errno in (errno.ENOSPC, errno.EDQUOT):
+                    raise ValueError("AGI needs more disk space. Free some space and retry the install.") from None
+                if error.errno in (errno.EROFS, errno.EACCES, errno.EPERM, errno.ENOTDIR):
+                    raise ValueError("AGI cannot write there. Choose writable --prefix and --bin-dir folders.") from None
+                raise
         elif args.command == "update":
             from agi import installation
             installation.update(check=args.check, yes=args.yes, requested=args.version, target_channel=args.channel)

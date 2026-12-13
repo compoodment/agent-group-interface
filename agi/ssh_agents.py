@@ -30,7 +30,7 @@ import secrets
 import time
 import uuid
 
-from agi import agent_registry, store
+from agi import agent_registry, connect as clients, store
 
 VERSION = 2
 SCOPES = {
@@ -97,7 +97,7 @@ def parse_key(text):
 
 def launcher():
     """The forced command's program: this checkout's bin/agi-mcp-ssh, refused when its path couldn't be quoted safely."""
-    path = os.environ.get("AGI_SSH_LAUNCHER") or str(Path(__file__).resolve().parents[1] / "bin" / "agi-mcp-ssh")
+    path = os.environ.get("AGI_SSH_LAUNCHER") or str(clients.stable_root() / "bin" / "agi-mcp-ssh")
     if not SAFE_PATH.fullmatch(path):
         raise ValueError(f"AGI's path ({path}) has characters a forced command can't carry safely; "
                          "install AGI under a plain path first.")

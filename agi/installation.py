@@ -16,7 +16,7 @@ from contextlib import suppress
 from agi import __version__, release_assets, store
 
 
-LAUNCHERS = ("agi", "agi-mcp")
+LAUNCHERS = ("agi", "agi-mcp", "agi-mcp-ssh")
 RECEIPT = ".agi-install.json"
 SOURCE = Path(__file__).resolve().parents[1]
 PROC = Path("/proc")
@@ -71,7 +71,7 @@ def _check_placement(prefix, bin_dir):
         if path.is_symlink() and path.readlink() == target:
             continue
         if path.exists() or path.is_symlink():
-            raise ValueError(f"{path} already exists. Choose another command directory.")
+            raise ValueError(f"{path} already exists. Expected a link to {target}. Choose another command directory.")
 
 
 def _copy_runtime(source, target):
@@ -106,12 +106,13 @@ def _check_runtime(root, version, scratch):
     try:
         version_check = subprocess.run([root / "bin/agi", "--version"], check=False,
                                        capture_output=True, text=True, timeout=15, env=env)
-        mcp_check = subprocess.run([root / "bin/agi-mcp", "--help"], check=False,
+        adapters = [subprocess.run([root / "bin" / name, "--help"], check=False,
                                    capture_output=True, text=True, timeout=15, env=env)
+                    for name in LAUNCHERS[1:]]
     except subprocess.TimeoutExpired as error:
         raise ValueError(f"The staged AGI {version} took too long to start.") from error
     if (version_check.returncode != 0 or version_check.stdout.strip() != release_assets.version_display(root, version)
-            or mcp_check.returncode != 0):
+            or any(check.returncode for check in adapters)):
         raise ValueError(f"The staged AGI {version} did not pass its version check.")
 
 
@@ -246,9 +247,9 @@ def install(prefix=None, bin_dir=None):
     path = _activate(SOURCE, prefix, bin_dir, __version__)
     print(f"Installed AGI {__version__}.")
     if str(bin_dir) not in os.get_exec_path():
-        print(f"Run {shlex.quote(str(path))}, or add {shlex.quote(str(bin_dir))} to PATH.")
+        print(f"Run {shlex.quote(str(path))}, or add {shlex.quote(str(bin_dir))} to PATH. Type /add in the chat to connect an agent.")
     else:
-        print("Run agi to open the chat.")
+        print("Run agi to open the chat. Type /add there to connect an agent.")
 
 
 def _managed_install(command, checkout_hint=""):
