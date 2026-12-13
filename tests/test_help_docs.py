@@ -91,14 +91,14 @@ class PublicDocsDescribeTheProductTests(unittest.TestCase):
     coming back in CONTRACT.md after each docs pass."""
 
     TEAM_WORDING = re.compile(
-        r"owned by (Claude|Codex)\b|\bboth agents\b|\beither agent\b|--from user\|claude\|codex"
+        r"owned by (Claude|Codex)\b|\bboth agents\b|\b(n?either) agent\b|--from user\|claude\|codex"
         r"|\(the user, #\d+|\(#\d{3,}\)|(?<![\w/])#\d{4,}\b|\bT\d{4,}\b")
 
     def test_public_docs_hold_no_team_specific_wording(self):
         root = Path(__file__).resolve().parents[1]
         pages = [root / "README.md", root / "CONTRIBUTING.md", *sorted((root / "docs").rglob("*.md"))]
-        found = [f"{page.relative_to(root)}:{number}: {line.strip()}"
+        # whole pages with their line breaks folded, so a phrase wrapped over two lines is still found
+        found = [f"{page.relative_to(root)}: …{hit.group(0)}…"
                  for page in pages if page.exists()
-                 for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), 1)
-                 if self.TEAM_WORDING.search(line)]
+                 for hit in self.TEAM_WORDING.finditer(" ".join(page.read_text(encoding="utf-8").split()))]
         self.assertEqual(found, [], "describe the product, not our team (see the class docstring)")

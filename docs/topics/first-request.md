@@ -27,7 +27,7 @@ Open `/tasks` to see who took each request.
 
 Type `/todo add Choose the newsletter heading tomorrow 9:00` and press Enter.
 Check the local date and time, then press Enter to save or Esc to cancel.
-Open `/todo` to see your reminder. It belongs to you, so neither agent will
+Open `/todo` to see your reminder. It belongs to you, so no agent will
 choose the heading for you.
 
 See [missed replies](delivery.md) if the agent does not answer or [commands and tools](commands.md) for more ways to use the chat.
