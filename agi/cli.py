@@ -469,15 +469,7 @@ def main(argv=None):
             print(help_docs.format_cli(args.topic))
         elif args.command == "install":
             from agi import installation
-            try:
-                installation.install(args.prefix, args.bin_dir)
-            except OSError as error:
-                import errno
-                if error.errno in (errno.ENOSPC, errno.EDQUOT):
-                    raise ValueError("AGI needs more disk space. Free some space and retry the install.") from None
-                if error.errno in (errno.EROFS, errno.EACCES, errno.EPERM, errno.ENOTDIR):
-                    raise ValueError("AGI cannot write there. Choose writable --prefix and --bin-dir folders.") from None
-                raise
+            installation.install(args.prefix, args.bin_dir)
         elif args.command == "update":
             from agi import installation
             installation.update(check=args.check, yes=args.yes, requested=args.version, target_channel=args.channel)

@@ -50,6 +50,14 @@ class InstallationTests(unittest.TestCase):
         self.assertIn("--prefix", result.stderr)
         self.assertEqual(self.prefix.read_text(), "keep")
 
+    def test_data_error_does_not_suggest_changing_install_location(self):
+        import errno
+        failure = OSError(errno.EROFS, "read-only", str(self.data))
+        with mock.patch.object(installation, "_activate", side_effect=failure), self.assertRaises(ValueError) as caught:
+            installation.install(self.prefix, self.commands)
+        self.assertIn(str(self.data), str(caught.exception))
+        self.assertNotIn("--prefix", str(caught.exception))
+
     def test_cli_installs_all_commands_and_is_repeatable_without_data(self):
         self.assertIn(str(self.installed), self.install())
         self.install()

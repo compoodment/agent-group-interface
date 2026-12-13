@@ -1,5 +1,6 @@
 """Install, update and remove managed AGI code for one user."""
 
+import errno
 import fcntl
 import hashlib
 import json
@@ -244,7 +245,18 @@ def _activate(source, prefix, bin_dir, version, expected=None):
 def install(prefix=None, bin_dir=None):
     prefix = (Path(prefix).expanduser() if prefix else _default_prefix()).resolve()
     bin_dir = (Path(bin_dir).expanduser() if bin_dir else Path.home() / ".local/bin").resolve()
-    path = _activate(SOURCE, prefix, bin_dir, __version__)
+    try:
+        path = _activate(SOURCE, prefix, bin_dir, __version__)
+    except OSError as error:
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise ValueError("AGI needs more disk space. Free some space and retry the install.") from None
+        if error.filename and error.errno in (errno.EROFS, errno.EACCES, errno.EPERM, errno.ENOTDIR):
+            failed = Path(error.filename)
+            option = next((flag for root, flag in ((prefix, "--prefix"), (bin_dir, "--bin-dir"))
+                           if failed.is_relative_to(root)), None)
+            remedy = f"Choose a writable folder with {option}." if option else "Check folder permissions."
+            raise ValueError(f"AGI cannot write to {str(failed)!r}. {remedy}") from None
+        raise
     print(f"Installed AGI {__version__}.")
     if str(bin_dir) not in os.get_exec_path():
         print(f"Run {shlex.quote(str(path))}, or add {shlex.quote(str(bin_dir))} to PATH. Type /add in the chat to connect an agent.")
