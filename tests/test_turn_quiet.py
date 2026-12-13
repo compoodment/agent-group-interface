@@ -1,0 +1,155 @@
+"""A turn that keeps working runs past any fixed length; only silence ends it (the user, #26334: why pretend an
+agent can't do a long task?). Tested on the provider channel with a stand-in provider printing lines on a schedule."""
+import sys
+import time
+import unittest
+
+sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.dirname(__import__("os").path.abspath(__file__))))
+from agi.provider_stdio import ProviderError, channel
+
+
+def provider(*steps):
+    """A stand-in provider: for each (pause, text), wait `pause` seconds, then print the line."""
+    script = "import sys, time\n" + "".join(
+        f"time.sleep({pause}); print({text!r}, flush=True)\n" for pause, text in steps) + "time.sleep(30)\n"
+    return [sys.executable, "-c", script]
+
+
+def read_until_done(io):
+    """As a protocol client does: each update it accepts counts as progress."""
+    while True:
+        line = io.receive()
+        if line.get("done"):
+            return
+        if "update" in line:
+            io.heard()
+
+
+class QuietLimitTests(unittest.TestCase):
+    def test_a_turn_that_keeps_reporting_runs_past_the_old_limit(self):
+        steady = provider(*[(0.3, '{"update": %d}' % n) for n in range(8)], (0.3, '{"done": true}'))
+        started = time.monotonic()
+        with channel(steady, ".", 1, quiet=1) as io:
+            read_until_done(io)
+        self.assertGreater(time.monotonic() - started, 2, "well past the 1 s it would have had before")
+
+    def test_silence_ends_it(self):
+        stalls = provider((0.1, '{"update": 1}'), (5, '{"done": true}'))
+        started = time.monotonic()
+        with self.assertRaises(ProviderError) as caught:
+            with channel(stalls, ".", 3, quiet=1) as io:
+                read_until_done(io)
+        self.assertEqual(caught.exception.kind, "timeout")
+        self.assertLess(time.monotonic() - started, 3, "cut after a second of silence, not the startup limit")
+
+    def test_a_running_tool_may_be_quiet_longer(self):
+        tool = provider((0.1, '{"update": 1}'), (1.8, '{"done": true}'))
+        with channel(tool, ".", 3, quiet=1, tool_quiet=3) as io:
+            io.receive()
+            io.tools_open = True                # as the ACP client sets it when a tool call starts
+            io.heard()
+            read_until_done(io)
+
+    def test_a_finished_tool_returns_to_the_ordinary_quiet_limit(self):
+        stalls = provider((0.1, '{"update": 1}'), (0.1, '{"update": 2}'), (5, '{"done": true}'))
+        started = time.monotonic()
+        with self.assertRaises(ProviderError):
+            with channel(stalls, ".", 3, quiet=1, tool_quiet=4) as io:
+                io.receive()
+                io.tools_open = True
+                io.heard()
+                io.receive()
+                io.tools_open = False           # the tool completed
+                io.heard()
+                read_until_done(io)
+        self.assertLess(time.monotonic() - started, 2.5, "the tool's longer allowance ended with the tool")
+
+    def test_a_stopped_agent_ends_its_turn_within_a_second_even_inside_a_quiet_tool(self):
+        # Codex, #26347: with no fixed end, stop and replacement must still end a turn at once
+        quiet_tool = provider((0.1, '{"update": 1}'), (20, '{"done": true}'))
+        stop_at = time.monotonic() + 1
+        started = time.monotonic()
+        with self.assertRaises(ProviderError) as caught:
+            with channel(quiet_tool, ".", 3, quiet=1, tool_quiet=60,
+                         keep_going=lambda: time.monotonic() < stop_at) as io:
+                io.receive()
+                io.tools_open = True
+                io.heard()
+                read_until_done(io)
+        self.assertEqual(caught.exception.kind, "stopped")
+        self.assertLess(time.monotonic() - started, 2.5)
+
+    def test_without_a_quiet_limit_the_one_deadline_covers_the_turn(self):
+        steady = provider(*[(0.3, '{"update": %d}' % n) for n in range(8)], (0.3, '{"done": true}'))
+        with self.assertRaises(ProviderError) as caught:
+            with channel(steady, ".", 1) as io:
+                read_until_done(io)
+        self.assertEqual(caught.exception.kind, "timeout")
+
+
+class StillWorkingTests(unittest.TestCase):
+    def test_a_long_turn_keeps_its_working_status_and_lease_and_stops_renewing_after(self):
+        from unittest import mock
+        from agi import membership, on_demand, store
+        agent = on_demand.Agent.__new__(on_demand.Agent)
+        agent.agent = "ollama"
+        renewed = []
+        with mock.patch.object(on_demand.Agent, "HEARTBEAT_S", 0.1), \
+                mock.patch.object(store, "set_presence", lambda *a, **k: renewed.append(("presence", k["ttl"]))), \
+                mock.patch.object(membership, "observe", lambda *a, **k: renewed.append(("lease", k["ttl"]))), \
+                mock.patch.object(membership, "can_deliver", lambda *a, **k: True):
+            with agent._still_working("session", 60):
+                time.sleep(0.35)
+            during = len(renewed)
+            time.sleep(0.3)
+        self.assertGreaterEqual(during, 4, "renewed during the turn")
+        self.assertEqual(len(renewed), during, "and not after it ended")
+        self.assertIn(("presence", 95), renewed)
+        self.assertIn(("lease", 110), renewed)
+
+
+    def test_a_renewal_in_progress_finishes_before_the_turn_ends_and_none_follows(self):
+        # Codex, #26360: a heartbeat waking as the turn finishes must not write "working" after it was cleared
+        import threading
+        from unittest import mock
+        from agi import membership, on_demand, store
+        agent = on_demand.Agent.__new__(on_demand.Agent)
+        agent.agent = "ollama"
+        events, entered, release = [], threading.Event(), threading.Event()
+
+        def slow_presence(*args, **kwargs):
+            entered.set()
+            release.wait(2)                     # the write is still going when the turn ends
+            events.append("working")
+        with mock.patch.object(on_demand.Agent, "HEARTBEAT_S", 0.05), \
+                mock.patch.object(store, "set_presence", slow_presence), \
+                mock.patch.object(membership, "observe", lambda *a, **k: None), \
+                mock.patch.object(membership, "can_deliver", lambda *a, **k: True):
+            context = agent._still_working("s", 60)
+            context.__enter__()
+            entered.wait(2)
+            closing = threading.Thread(target=lambda: (context.__exit__(None, None, None), events.append("ended")))
+            closing.start()
+            time.sleep(0.1)
+            release.set()
+            closing.join(2)
+            time.sleep(0.2)
+        self.assertEqual(events, ["working", "ended"], "the turn ended after the write, and nothing came after")
+
+    def test_a_replaced_session_is_never_marked_working(self):
+        from unittest import mock
+        from agi import membership, on_demand, store
+        agent = on_demand.Agent.__new__(on_demand.Agent)
+        agent.agent = "ollama"
+        written = []
+        with mock.patch.object(on_demand.Agent, "HEARTBEAT_S", 0.05), \
+                mock.patch.object(store, "set_presence", lambda *a, **k: written.append(a)), \
+                mock.patch.object(membership, "observe", lambda *a, **k: written.append(a)), \
+                mock.patch.object(membership, "can_deliver", lambda *a, **k: False):
+            with agent._still_working("old session", 60):
+                time.sleep(0.3)
+        self.assertEqual(written, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,6 @@
 """Deliver AGI wakes to configured on-demand conversations."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import json
 import os
@@ -528,6 +528,33 @@ class Agent:
         while (remaining := deadline - time.monotonic()) > 0 and self._state() == state:
             store.wait_for_change(store.last_id(), timeout=remaining, wake_when=lambda: self._state() != state)
 
+    HEARTBEAT_S = 30
+
+    @contextmanager
+    def _still_working(self, conversation, quiet):
+        """Renew the agent's working presence and its membership lease while a turn runs: a turn may now run as long
+        as it shows progress (#26334), and both leases were sized for one turn of at most `quiet` seconds, so a long
+        one would have looked gone mid-work. Stops the moment the turn ends, however it ends."""
+        done, writing = threading.Event(), threading.Lock()
+
+        def renew():
+            while not done.wait(self.HEARTBEAT_S):
+                with writing:               # the end of the turn waits for this write, then no other starts
+                    if done.is_set():       # (Codex, #26360): never "working" again after the turn cleared it
+                        return
+                    with suppress(OSError, ValueError):
+                        if not membership.can_deliver(self.agent, conversation):
+                            return          # replaced or detached: an old turn never marks a new session
+                        store.set_presence(self.agent, "working", ttl=quiet + 35)
+                        membership.observe(self.agent, conversation, ttl=quiet + 50)
+        beat = threading.Thread(target=renew, name=f"agi-{self.agent}-working", daemon=True)
+        beat.start()
+        try:
+            yield
+        finally:
+            with writing:
+                done.set()
+
     def watch(self, *, listener=None, refresh_revision=None):
         path = self._path("-runner.lock")
         with (listener.acquire(path) if listener else store._file_lock(path, nonblocking=True)):
@@ -577,13 +604,17 @@ class Agent:
                             extra = {"access": settings.get("access", access_module.DEFAULT)}
                             if settings["adapter"] == "acp":
                                 extra["effort"] = settings.get("effort")
+                                # a turn without a fixed end stops as soon as its agent is stopped or moved on
+                                extra["keep_going"] = lambda: (self._state()["enabled"]
+                                                               and membership.can_deliver(self.agent, conversation))
                         else:
                             extra = {}
-                        ADAPTERS[settings["adapter"]].run_turn(
-                            settings["workspace"], conversation, turn_prompt(self.agent, after, through),
-                            executable=settings["executable"], model=settings["model"], timeout=settings["timeout"],
-                            tools=settings["tools"], **extra,
-                        )
+                        with self._still_working(conversation, settings["timeout"]):
+                            ADAPTERS[settings["adapter"]].run_turn(
+                                settings["workspace"], conversation, turn_prompt(self.agent, after, through),
+                                executable=settings["executable"], model=settings["model"],
+                                timeout=settings["timeout"], tools=settings["tools"], **extra,
+                            )
                         if store.get_ack(self.agent) < through:
                             raise OSError(f"{self.agent} ended before acknowledging message #{through}")
                     except Exception as error:

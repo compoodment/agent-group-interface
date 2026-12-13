@@ -218,6 +218,11 @@ agi agent status reviewer
 agi agent stop reviewer
 ```
 
+An ACP agent's turn runs as long as it keeps working. `--timeout SECONDS` (default 300) is how long it
+may go without any sign of progress, such as text, thinking or a tool update; while one of its tools is
+still running it may be quiet for up to 30 minutes, so a long test run isn't cut off. `agi agent stop`
+ends a running turn within a second.
+
 To select a model, add `--model provider/model` to the start command. AGI requires
 confirmation from the provider before prompting. Without this option, the saved
 session controls model selection. To supply an executable, use `--executable` for both

@@ -417,7 +417,9 @@ def _parser():
     start.add_argument("--conversation", required=True)
     start.add_argument("--executable")
     start.add_argument("--model")
-    start.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
+    start.add_argument("--timeout", type=int, default=300, metavar="SECONDS",
+                       help="ACP: how long a turn may show no progress (a running tool gets up to 30 min); "
+                            "other adapters: the whole turn")
     start.add_argument("--access", choices=access_module.PRESETS,
                        help="What it may do here: read-only (default), workspace or full")
     start.add_argument("--allow-tool", action="append", default=[], metavar="RULE",

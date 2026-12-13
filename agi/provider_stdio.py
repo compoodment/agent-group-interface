@@ -16,6 +16,7 @@ MAX_LINE = 4 * 1024 * 1024
 # output can contain secrets.
 PLAIN = {
     "timeout": "its turn ran out of time",
+    "stopped": "its turn was stopped",
     "exit": "its program stopped unexpectedly",
     "busy": "other work on this computer is using the slot",
     "signed_out": "it is signed out",
@@ -54,22 +55,33 @@ class ProviderError(OSError):
 
 
 class Channel:
-    def __init__(self, process, deadline):
+    def __init__(self, process, deadline, quiet=None, tool_quiet=None, keep_going=None):
         self.process = process
         self.deadline = deadline
+        # a turn with no fixed end must still stop at once when its agent is stopped or its session replaced
+        # (Codex, #26347): asked at least once a second while waiting
+        self.keep_going = keep_going
+        # With `quiet`, the deadline measures silence, not the whole turn: each sign of progress the protocol client
+        # validates (heard) moves it to `quiet` seconds ahead, or `tool_quiet` while a tool it started is still
+        # running; a blank line, a repeat or stray output moves nothing (Codex, #26347) (the user, #26334: a long
+        # turn that keeps working is not a stuck one). Without it the one deadline covers the operation, as before.
+        self.quiet, self.tool_quiet, self.tools_open = quiet, tool_quiet or quiet, False
         self.operation = "transport"
         self.buffer = bytearray()
         for pipe in (process.stdin, process.stdout):
             os.set_blocking(pipe.fileno(), False)
 
     def _wait(self, pipe, event):
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 0:
-            raise ProviderError("timeout")
         with selectors.DefaultSelector() as selector:
             selector.register(pipe, event)
-            if not selector.select(remaining):
-                raise ProviderError("timeout")
+            while True:
+                remaining = self.deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ProviderError("timeout")
+                if self.keep_going is not None and not self.keep_going():
+                    raise ProviderError("stopped")
+                if selector.select(remaining if self.keep_going is None else min(remaining, 1.0)):
+                    return
 
     def send(self, value):
         data = memoryview((json.dumps(value, ensure_ascii=False) + "\n").encode())
@@ -78,6 +90,13 @@ class Channel:
         while data:
             self._wait(self.process.stdin, selectors.EVENT_WRITE)
             data = data[os.write(self.process.stdin.fileno(), data):]
+
+    def heard(self):
+        """Called by the protocol client for validated progress on the current request: with a quiet limit, the
+        deadline moves ahead."""
+        if self.quiet is not None:
+            # from now, not the later of two: the startup limit and a finished tool's allowance end with this
+            self.deadline = time.monotonic() + (self.tool_quiet if self.tools_open else self.quiet)
 
     def receive(self):
         while b"\n" not in self.buffer:
@@ -101,10 +120,16 @@ class Channel:
 
 
 @contextmanager
-def channel(argv, workspace, timeout, *, env=None):
+def channel(argv, workspace, timeout, *, env=None, quiet=None, tool_quiet=None, keep_going=None):
+    """With `quiet`, `timeout` limits only the wait for the provider's first progress; after that the operation runs
+    for as long as progress keeps arriving (see Channel)."""
     if type(timeout) is not int or not 1 <= timeout <= 3600:
         raise ValueError("Agent timeout must be between 1 and 3600 seconds")
-    deadline = time.monotonic() + timeout
+    for value in (quiet, tool_quiet):
+        if value is not None and (type(value) is not int or not 1 <= value <= 86400):
+            raise ValueError("A quiet limit must be between 1 second and a day")
+    started = time.monotonic()
+    deadline = started + timeout
     try:
         process = subprocess.Popen(argv, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, start_new_session=True, bufsize=0)
@@ -113,7 +138,7 @@ def channel(argv, workspace, timeout, *, env=None):
     with process:
         failure = None
         try:
-            io = Channel(process, deadline)
+            io = Channel(process, deadline, quiet, tool_quiet, keep_going)
             try:
                 yield io
             except ProviderError:
@@ -124,7 +149,7 @@ def channel(argv, workspace, timeout, *, env=None):
             failure = error
             failure.operation = io.operation
             if failure.kind == "timeout":
-                failure.elapsed = time.monotonic() - (deadline - timeout)
+                failure.elapsed = time.monotonic() - started
             raise
         finally:
             process.stdin.close()

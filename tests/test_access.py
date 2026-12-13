@@ -65,8 +65,9 @@ class PresetTests(unittest.TestCase):
         class Stop(Exception):
             pass
 
-        def channel(argv, cwd, timeout, *, env=None):
+        def channel(argv, cwd, timeout, *, env=None, quiet=None, tool_quiet=None, keep_going=None):
             seen.append(env)
+            self.assertEqual((quiet, tool_quiet), (10, acp.TOOL_QUIET))   # a turn measures silence (#26334)
             self.assertEqual(argv[-1:], ["acp"])                 # OpenCode refuses `--standalone acp` (#24145)
             self.assertNotIn("--standalone", argv)
             raise Stop

@@ -72,6 +72,11 @@ def model_ids(result):
     return _choices(_option(result, "model"))
 
 
+TOOL_QUIET = 30 * 60        # a tool still running may be silent this long, e.g. a long test run (Codex, #26347)
+# the session updates that show a turn is moving: its words, its thinking, its plan and its tools
+PROGRESS = {"agent_message_chunk", "agent_thought_chunk", "plan", "tool_call", "tool_call_update"}
+
+
 class Client:
     def __init__(self, io):
         self.io = io
@@ -91,6 +96,7 @@ class Client:
                 continue
             if type(frame.get("id")) is not int or frame["id"] != self.sequence:
                 raise ProviderError("wrong_request")
+            self._heard()                    # the answer to this request: progress
             if "error" in frame and "result" not in frame:
                 raise _error(method, frame["error"])
             if "error" in frame or not isinstance(frame.get("result"), dict):
@@ -106,6 +112,11 @@ class Client:
             if not self.session or params.get("sessionId") != self.session:
                 raise ProviderError("wrong_session")
             self._note_tool(method, params)
+            update = params.get("update") if isinstance(params.get("update"), dict) else {}
+            if method == "session/update" and update.get("sessionUpdate") in PROGRESS and update != getattr(
+                    self, "last_update", None):
+                self.last_update = update
+                self._heard()                # validated progress in this session; a repeat moves nothing
         if "id" not in frame:
             return
         response = dict(jsonrpc="2.0", id=frame["id"])
@@ -119,9 +130,9 @@ class Client:
         """Tool calls as the provider reports them, kept for the access check (T23777.3): kind, status and the paths
         it touched; a permission request is a call this client cancels."""
         events = getattr(self, "tool_events", None)
-        if events is None:
-            return
         if method == "session/request_permission":
+            if events is None:
+                return
             call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
             # this client cancels every permission request: an explicit denial of that call
             events.append(dict(kind=call.get("kind"), status="cancelled", paths=_paths(call), id=call.get("toolCallId"),
@@ -129,8 +140,27 @@ class Client:
             return
         update = params.get("update") if isinstance(params.get("update"), dict) else {}
         if update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+            self._track_tool(update)
+        if update.get("sessionUpdate") in ("tool_call", "tool_call_update") and events is not None:
             events.append(dict(kind=update.get("kind"), status=update.get("status"), paths=_paths(update),
                                id=update.get("toolCallId"), text=_text(update), denied=False))
+
+    def _heard(self):
+        heard = getattr(self.io, "heard", None)
+        if heard is not None:
+            heard()
+
+    def _track_tool(self, update):
+        """Which tool calls are still running, so the channel allows a running tool its longer quiet stretch."""
+        running = self.__dict__.setdefault("running_tools", set())
+        call = update.get("toolCallId")
+        if not isinstance(call, str):
+            return
+        if update.get("status") in ("completed", "failed", "cancelled"):
+            running.discard(call)
+        else:
+            running.add(call)
+        self.io.tools_open = bool(running)
 
     def open(self, cwd, servers, conversation):
         result = self.request("initialize", protocolVersion=1, clientCapabilities={})
@@ -235,7 +265,8 @@ def _session_lock(conversation, *, query, timeout=60):
             time.sleep(min(0.1, timeout - elapsed))
 
 
-def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=None, model=None, effort=None, access=None):
+def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=None, model=None, effort=None, access=None,
+         keep_going=None):
     if store.agent_profiles().get(agent, {}).get("provider") != "on-demand":
         raise ValueError("ACP needs a registered on-demand agent")
     cwd = str(Path(workspace).resolve(strict=True))
@@ -247,7 +278,11 @@ def _run(workspace, agent, executable, timeout, *, conversation=None, prompt=Non
     # permissions a preset sets (T23777): its own private server, inside the memory scope, honours them
     argv = provider_command([resolved, "acp"])     # `opencode acp` refuses --standalone: it serves in-process
     env = access_module.acp_environment(access or access_module.DEFAULT, resolved)   # T23777: OpenCode's permissions
-    with _session_lock(conversation, query=prompt is None, timeout=timeout), channel(argv, cwd, timeout, env=env) as io:
+    # a turn runs as long as it shows progress and only silence ends it (#26334): `timeout` is how long it may be
+    # quiet, a running tool may be quiet for TOOL_QUIET; catalog and session calls keep one deadline
+    quiet = dict(quiet=timeout, tool_quiet=max(timeout, TOOL_QUIET), keep_going=keep_going) if prompt is not None else {}
+    with _session_lock(conversation, query=prompt is None, timeout=timeout), \
+            channel(argv, cwd, timeout, env=env, **quiet) as io:
         client = Client(io)
         opened = client.open(cwd, [server], conversation)
         if prompt is not None:
@@ -267,7 +302,9 @@ def new_session(workspace, agent, *, executable=None, timeout=60):
     return _run(workspace, agent, executable, timeout)
 
 
-def run_turn(workspace, conversation, prompt, *, executable, model=None, effort=None, timeout=300, access=None, tools=()):
+def run_turn(workspace, conversation, prompt, *, executable, model=None, effort=None, timeout=300, access=None, tools=(),
+             keep_going=None):
     validate_settings(tools)
     return _run(workspace, os.environ.get("AGI_RUNNER_AGENT"), executable, timeout,
-                conversation=conversation_id(conversation), prompt=prompt, model=model, effort=effort, access=access)
+                conversation=conversation_id(conversation), prompt=prompt, model=model, effort=effort, access=access,
+                keep_going=keep_going)
