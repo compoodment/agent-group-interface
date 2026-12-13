@@ -120,6 +120,7 @@
 
 ### Changed
 
+- A new chat says how each agent starts until one joins, keeps a note under your first message that it waits for them, and the typing box names only agents that can read it.
 - A replacement Claude channel can wait for an offline chat update on the same connection. See the channel guide for the maintenance lock.
 - Say what failed and why in plain words, such as "Draft not saved · the disk is full", never an error number or a file path.
 - Use `agi agent` for agent setup and control. The agent registry, listener files and backups use a new format. AGI refuses earlier chat folders and backups without changing them.

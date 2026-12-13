@@ -1,6 +1,7 @@
 """How the screen looks: Option A message blocks, activity row, footer and draw(). Owner: Claude."""
 
 import curses
+import textwrap
 import functools
 import os
 import re
@@ -1391,6 +1392,37 @@ class Renderer:
             return "joined · no contact yet" if word == "connection stopped" else "not joined"
         return word
 
+    def joined_agents(self):
+        """The registered agents that can read a message now: joined, or with a runner that's on."""
+        return [agent for agent in agents.ids() if self.state_text(agent) not in ("not joined", "not running")]
+
+    def newcomer(self):
+        """No agent can read the chat yet and none has ever written in it: the first minutes of a new chat, when a
+        task list only adds words the person can't use yet (#25914 d)."""
+        return (getattr(self, "view", None) is None and not self.joined_agents()
+                and not any(message.get("sender") in store.AGENTS for message in getattr(self, "messages", ())))
+
+    def welcome_rows(self, width):
+        """What a newcomer sees while no agent has joined and none has ever written (#25914, #25924): drawn in
+        the empty chat, never stored, gone once one joins. Nothing registered points to /add; registered agents
+        say how each one starts, since /add would refuse a name that already exists."""
+        if not self.newcomer():
+            return []
+        registered = agents.ids()
+        if not registered:
+            lines = ["No agents connected yet.",
+                     "Type /add to connect Claude, Codex, Gemini, OpenCode or Ollama."]
+        else:
+            lines = [f"{agents.sentence([agents.label(agent) for agent in registered])} haven't joined yet."
+                     if len(registered) > 1 else f"{agents.label(registered[0])} hasn't joined yet."]
+            lines += [f"· {agents.start_line(agent)}" for agent in registered]
+        if any(message.get("sender") == store.USER for message in self.messages):
+            lines.append("Your messages are kept: they'll read them when they join.")
+        rows = []
+        for line in lines:
+            rows += textwrap.wrap(line, max(10, width - 4), subsequent_indent="  ") or [""]
+        return rows
+
     def held_tasks(self, agent):
         """The task numbers an agent holds, oldest first; a file claim that only looks like one ("task:²") isn't."""
         return sorted(int(path[5:]) for path, who in self.claims.items()
@@ -1639,6 +1671,10 @@ class Renderer:
             self.win.redrawln(0, height)
         self.drawn_rows, self.drawn_body = rows, body
         y = body - len(rows)
+        welcome = self.welcome_rows(width) if y > 0 else []
+        if welcome and len(welcome) + 1 <= y:         # in the empty space above the messages, never over one
+            for index, line in enumerate(welcome):
+                self._put(1 + index, 2, line, self.attr["dim"])
         self.rows_top, self.shown_rows = y, rows
         for index, row in enumerate(rows):
             self._put_row(y, row, width)
@@ -1738,7 +1774,7 @@ class Renderer:
         # "? for shortcuts" once (the user, #5881): on the bottom line when it fits there, else in the empty box
         footer_has_hint = text_width(self.footer()[0]) + text_width(SHORTCUTS_HINT) + 6 <= full
         if not self.draft and getattr(self, "secret", None) is None:
-            placeholder = agents.placeholder()
+            placeholder = agents.placeholder(self.joined_agents())
             placeholder = placeholder if footer_has_hint else "? for shortcuts · " + placeholder   # first: cut last
             self._put(composer_top, 2, fit(placeholder, width - 3), self.attr["dim"])
         self._put(y, 0, "─" * width, self.attr["rule"])
@@ -1769,8 +1805,10 @@ class Renderer:
         dim = self.attr["dim"]
         more = [(f"+{len(tasks) - shown} more", dim, ("tasks",))] if shown < len(tasks) else []   # a click lists them
         empty = "checking…" if self.task_list is None else "none in hand"
-        rows = (people + [("", 0, None), ("tasks", dim, None)] + (kept or ([] if more else [(empty, dim, None)]))
-                + more + todo)
+        task_rows = [("", 0, None), ("tasks", dim, None)] + (kept or ([] if more else [(empty, dim, None)])) + more
+        if not tasks and self.newcomer():   # nothing anyone could hold yet (#25914 d)
+            task_rows = []
+        rows = people + task_rows + todo
         if gates:
             rows += [("", 0, None)] + gates
         self.rail_actions = {}              # what a click on each row does (clicked)

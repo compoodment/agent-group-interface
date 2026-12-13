@@ -168,7 +168,7 @@ class ReloadInTheTerminalTests(unittest.TestCase):
 
     def test_an_idle_window_starts_again_on_new_code_on_the_same_chat(self):
         screen = ChatScreen(self.data, **FAST)
-        self.assertTrue(screen.until(lambda: "Message" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "Waiting for an agent" in screen.term.text()))
         source = ROOT / "agi" / "ui" / "reload.py"
         before = source.stat()
         self.addCleanup(os.utime, source, ns=(before.st_atime_ns, before.st_mtime_ns))

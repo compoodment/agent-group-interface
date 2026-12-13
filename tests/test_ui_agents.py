@@ -105,6 +105,11 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
             self.assertNotIn("claude", render.HELP[4][1] + "codex")
         self.assertEqual(agents.placeholder(), "Message Claude and Codex · @ to mention")
 
+    def test_the_box_names_only_agents_that_can_read_a_message(self):
+        # registered but never joined isn't someone who'll answer (#25914, #25924)
+        self.assertEqual(agents.placeholder([]), "Waiting for an agent to join")
+        self.assertEqual(agents.placeholder(["codex"]), "Message Codex · @ to mention")
+
     def test_a_crowd_gets_a_short_hint(self):
         crowd = {f"agent{n}": {"label": f"Agent {n}", "colour": "teal", "provider": "on-demand"} for n in range(4)}
         with registry(crowd):
@@ -847,6 +852,23 @@ class AgentScreenTests(ScreenCase):
         super().setUp()
         Path(self.data, "agents.json").write_text(json.dumps({**agent_registry.NATIVE, **GEMINI}))
 
+    def test_a_new_chat_says_how_each_agent_starts_until_one_writes(self):
+        # the first minutes (#25914, #25924): no agent joined and none has written. The chat says how each
+        # registered one starts (not /add, which refuses a name that exists), that a message is kept, and leaves
+        # out the rate count and the task list nobody can use yet
+        screen = self.open(rows=30, cols=100)
+        text = screen.term.text()
+        self.assertIn("haven't joined yet", text)
+        self.assertIn('start Codex and say "join the chat"', text)
+        self.assertIn("Waiting for an agent to join", text)
+        self.assertNotIn("TASKS", text)
+        screen.type("hello\r")
+        self.assertTrue(screen.until(lambda: "Your messages are kept" in screen.term.text()), screen.term.text())
+        screen.chat("say", "--from", "gemini", "hi, I'm here")
+        self.assertTrue(screen.until(lambda: "hi, I'm here" in screen.term.text()))
+        self.assertTrue(screen.until(lambda: "haven't joined yet" not in screen.term.text()), screen.term.text())
+        self.assertIn("TASKS", screen.term.text())
+
     def saved_profile(self, agent="gemini"):
         return json.loads(Path(self.data, "agents.json").read_text())[agent]
 
@@ -1131,7 +1153,7 @@ agent_registry.load = load
         Path(shim, "sitecustomize.py").write_text(self.BLOCK_PROFILES)
         gate = os.path.join(shim, "gate")
         screen = self.open(rows=40, cols=100, PYTHONPATH=f"{shim}:{ROOT}", AGI_TEST_GATE=gate)
-        self.assertIn("Message Claude, Codex and Gemini", screen.term.text())
+        self.assertIn("Claude, Codex and Gemini haven't joined yet", screen.term.text())
         screen.chat("say", "--from", "gemini", "before the stall")
         self.assertTrue(screen.until(lambda: "before the stall" in screen.term.text()))
         Path(gate).touch()                              # from here a read of the registry on the main thread hangs
@@ -1139,12 +1161,12 @@ agent_registry.load = load
             screen.type("abc")
             self.assertTrue(screen.until(lambda: "❯ abc" in screen.term.text(), 5), screen.term.text())
             screen.type("\x7f\x7f\x7f")
-            self.assertTrue(screen.until(lambda: "Message Claude, Codex and Gemini" in screen.term.text(), 5))
+            self.assertTrue(screen.until(lambda: "Waiting for an agent to join" in screen.term.text(), 5))
             screen.type("/join ")
             self.assertTrue(screen.until(lambda: "/join gemini" in screen.term.text(), 5), screen.term.text())
             screen.type("\x7f" * 6)
             screen.resize(30, 90)                       # a redraw at another size reads nothing either
-            self.assertTrue(screen.until(lambda: "Message Claude, Codex and Gemini" in screen.term.text(), 5))
+            self.assertTrue(screen.until(lambda: "Waiting for an agent to join" in screen.term.text(), 5))
             screen.chat("say", "--from", "claude", "a message during the stall")
             self.assertTrue(screen.until(lambda: "a message during the stall" in screen.term.text(), 10))
             screen.type("/colour gemini red\r")        # its save runs on its own thread

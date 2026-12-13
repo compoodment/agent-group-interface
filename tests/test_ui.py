@@ -4066,7 +4066,7 @@ class ChatScreenTests(ScreenCase):
         again.pump(1.5)
         self.assertNotIn("Restored your unsent draft", again.term.text())
         composer = again.term.text().splitlines()[-3]    # the input box line, not the transcript
-        self.assertIn("Message Claude and Codex", composer)
+        self.assertIn("Waiting for an agent to join", composer)
 
     def test_text_typed_during_a_stalled_send_is_kept_for_the_next_message(self):
         # the UI bug hunt (2026-11-18): keys typed right after Enter were dropped while the send was in flight
@@ -4164,7 +4164,7 @@ class ChatScreenTests(ScreenCase):
         Path(gate).touch()
         screen.type("new one\r")
         self.assertTrue(screen.until(lambda: "sending…" in screen.term.text()))
-        self.assertIn("Message Claude and Codex", screen.term.text().splitlines()[-3])    # the box is empty
+        self.assertIn("Waiting for an agent to join", screen.term.text().splitlines()[-3])    # the box is empty
         screen.type("abc def\x17")           # typed, then Ctrl+W: it edits like any draft
         screen.pump(0.5)
         self.assertTrue(screen.term.text().splitlines()[-3].rstrip().endswith("❯ abc"))

@@ -184,7 +184,7 @@ class NarrowScreenTests(ScreenCase):
         # the user (#5881): "? for shortcuts" was in the empty box and on the bottom line at once
         for cols, where in ((100, -1), (34, None)):
             screen = self.open(0, rows=20, cols=cols)
-            self.assertTrue(screen.until(lambda: "Message Clau" in screen.term.text()))
+            self.assertTrue(screen.until(lambda: "Waiting for" in screen.term.text()))
             screen.pump(0.3)
             lines = screen.term.text().splitlines()
             self.assertEqual(sum("? for shortcuts" in line for line in lines), 1, (cols, lines))
@@ -935,6 +935,7 @@ class RailTests(unittest.TestCase):
         screen.attr = {"claude": 1, "codex": 2, "dim": 3, "rule": 4, "user": 5}
         screen.presence, screen.claims, screen.acks, screen.gate_snapshot = {}, {}, {}, None
         screen.task_list, screen.todo_list = tasks, todos
+        screen.messages, screen.view = [{"id": 1, "sender": "claude"}], None   # a chat in use, not a new one
         screen.win = self.Win()
         screen.draw_rail(height)
         rows = [screen.win.cells.get(y, "")[:render.RAIL_WIDTH].rstrip() for y in range(height)]
