@@ -15,6 +15,7 @@ from test_ui import ChatScreen, ROOT  # noqa: E402
 
 from agi.ui import reload as reloading  # noqa: E402
 
+LATE = 10 ** 6                                  # a time long after the last key, whatever this machine's clock says
 FAST = dict(AGI_SCREEN_CODE_CHECK_S="0.1", AGI_SCREEN_SETTLE_S="0.3", AGI_SCREEN_IDLE_S="0.5")
 
 
@@ -41,7 +42,7 @@ class AtRestTests(unittest.TestCase):
     def test_a_change_reloads_only_once_settled_at_rest_and_importing(self):
         disk, imported = [1], iter([False, True])
         with mock.patch.object(reloading, "SETTLE_S", 1):
-            watcher = reloading.Watcher(stamp=lambda: disk[0], imports=lambda: next(imported), thread=False)
+            watcher = reloading.Watcher(stamp=lambda: disk[0], imports=lambda: next(imported, True), thread=False)
             at = reloading.IDLE_S + 10
             watcher.step(at)                                            # the code as the window started
             disk[0] = 2
@@ -56,7 +57,9 @@ class AtRestTests(unittest.TestCase):
             watcher.step(at + 6)                                        # settled and importing
             self.assertTrue(watcher.ready)
             self.assertFalse(watcher.due(resting(draft="x"), at + 6), "someone is typing")
-            self.assertTrue(watcher.due(resting(), at + 6))
+            self.assertFalse(watcher.due(resting(), at + 6), "a fresh confirmation first")
+            watcher.step(at + 6.2)
+            self.assertTrue(watcher.due(resting(), at + 6.3))
 
 
 class ChangeDuringTheImportCheckTests(unittest.TestCase):
@@ -76,6 +79,71 @@ class ChangeDuringTheImportCheckTests(unittest.TestCase):
             self.assertEqual(watcher.stamp, 3)
             watcher.step(5)                                             # settled on 3 and importing
             self.assertTrue(watcher.ready)
+
+
+class ConfirmBeforeClosingTests(unittest.TestCase):
+    """OpenCode #25597, Codex #25607: the window closes only right after the worker confirmed, at that moment, that
+    the code is unchanged and starts; until then (or forever, if it never starts) it stays open and usable."""
+
+    def ready_watcher(self, disk, imports):
+        with mock.patch.object(reloading, "SETTLE_S", 1):
+            watcher = reloading.Watcher(stamp=lambda: disk[0], imports=imports, thread=False)
+            watcher.step(0)
+            disk[0] += 1
+            watcher.step(1)
+            watcher.step(3)
+        self.assertTrue(watcher.ready)
+        return watcher
+
+    def test_it_closes_only_after_a_fresh_confirmation(self):
+        disk = [1]
+        watcher = self.ready_watcher(disk, lambda: True)
+        self.assertFalse(watcher.due(resting(), LATE), "first it asks for a confirmation")
+        self.assertTrue(watcher.confirm_wanted)
+        watcher.step()
+        self.assertTrue(watcher.due(resting(), LATE), "confirmed just now")
+        self.assertFalse(watcher.due(resting(), LATE), "a confirmation is used once")
+
+    def test_a_merge_landing_after_ready_stops_it_and_settles_again(self):
+        disk = [1]
+        watcher = self.ready_watcher(disk, lambda: True)
+        watcher.due(resting(), LATE)
+        disk[0] += 1                                                    # a second merge since it was ready
+        watcher.step()
+        self.assertFalse(watcher.ready)
+        self.assertFalse(watcher.due(resting(), LATE))
+
+    def test_code_that_never_starts_leaves_the_window_open(self):
+        disk, results = [1], iter([True] + [False] * 10)
+        watcher = self.ready_watcher(disk, lambda: next(results))
+        for _ in range(3):
+            self.assertFalse(watcher.due(resting(), LATE))
+            watcher.step()
+        self.assertFalse(watcher.ready, "broken now: no restart, the chat stays as it is")
+
+
+class SecondRequestDuringTheCheckTests(unittest.TestCase):
+    def test_a_request_made_while_a_failing_check_runs_leaves_no_busy_loop(self):
+        # Codex, #25613: another frame asks again during the import, the import then fails; the request must not stay
+        # set with ready gone, or the worker never sleeps
+        disk, watcher = [1], None
+
+        def imports():
+            watcher.due(resting(), LATE)                                # a second UI frame during the check
+            return False
+        with mock.patch.object(reloading, "SETTLE_S", 1):
+            watcher = reloading.Watcher(stamp=lambda: disk[0], imports=lambda: True, thread=False)
+            watcher.step(0)
+            disk[0] = 2
+            watcher.step(1)
+            watcher.step(3)
+            self.assertTrue(watcher.ready)
+            watcher.imports = imports
+            watcher.due(resting(), LATE)                                # asks for the confirmation
+            watcher.step(4)                                             # the check fails, a request arrived meanwhile
+            for at in range(5, 15):
+                watcher.step(at)
+            self.assertEqual((watcher.ready, watcher.confirm_wanted), (False, False))
 
 
 class KeyDuringTheImportCheckTests(unittest.TestCase):

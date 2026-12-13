@@ -12,6 +12,7 @@ from agi.mcp_stdio import code_stamp, imports_cleanly
 CHECK_S = float(os.environ.get("AGI_SCREEN_CODE_CHECK_S", 5))     # how often the code on disk is looked at
 SETTLE_S = float(os.environ.get("AGI_SCREEN_SETTLE_S", 5))        # a merge writes file by file: wait for quiet
 IDLE_S = float(os.environ.get("AGI_SCREEN_IDLE_S", 120))          # no key for this long
+CONFIRM_FRESH_S = 1.5       # a confirmation older than this is asked for again (the main loop wakes every second)
 RELOAD = "reload"           # restart_with's value for this: the same command again, not another launcher
 ROOM = "AGI_RELOAD_ROOM"    # the chat folder the old process had open, for the new one to check
 
@@ -38,6 +39,10 @@ class Watcher:
         self.stamp = None
         self.changed_at = None
         self.ready = False                  # a settled change that imports: set by `step`, read by `due`
+        # just before closing, the main loop asks for a fresh look; the window stays open and usable until the
+        # worker has confirmed the code is unchanged and still starts (Codex, #25607; OpenCode, #25597)
+        self.confirm_wanted = False
+        self.confirmed_at = None
         if thread:
             import threading
             threading.Thread(target=self._loop, name="agi-code-watch", daemon=True).start()
@@ -45,11 +50,28 @@ class Watcher:
     def _loop(self):
         while True:
             self.step()
-            time.sleep(CHECK_S)
+            # a wanted confirmation is looked at within a fraction of a second, not after a whole CHECK_S
+            for _ in range(max(1, int(CHECK_S / 0.2))):
+                if self.ready and self.confirm_wanted:
+                    break                   # only a request it can act on cuts the sleep short (Codex, #25613)
+                time.sleep(0.2)
 
     def step(self, now=None):
         """One look at the code on disk (the watcher thread's; tests call it directly)."""
         now = time.monotonic() if now is None else now
+        if self.confirm_wanted and not self.ready:
+            self.confirm_wanted = False     # stale: asked during a check that then failed; never a busy loop
+        if self.ready and self.confirm_wanted:
+            self.confirm_wanted = False
+            current = self.stamp_of()
+            started = current == self.stamp and self.imports()
+            after = self.stamp_of()
+            if started and after == current:
+                self.confirmed_at = time.monotonic()
+            else:                           # changed or broken since it was ready: settle and check again
+                self.stamp, self.changed_at, self.ready, self.confirmed_at = after, now, False, None
+                self.confirm_wanted = False     # a request made during this check is stale too
+            return
         current = self.stamp_of()
         if self.stamp is None:              # the code as this window started with it
             self.stamp = current
@@ -68,8 +90,17 @@ class Watcher:
                 self.changed_at = None      # broken on disk: stay on this version until the next change
 
     def due(self, screen, now=None):
-        """Main thread: no disk, only the flag and the screen's own state."""
-        return self.ready and at_rest(screen, time.monotonic() if now is None else now)
+        """Main thread: no disk, only the flags and the screen's own state. True only right after a fresh
+        confirmation; until then it asks for one and the window carries on as usual."""
+        now = time.monotonic() if now is None else now
+        if not self.ready or not at_rest(screen, now):
+            return False
+        if self.confirmed_at is not None and time.monotonic() - self.confirmed_at < CONFIRM_FRESH_S:
+            self.confirmed_at = None        # used once
+            return True
+        self.confirmed_at = None
+        self.confirm_wanted = True
+        return False
 
 
 def environment(environ, room):
