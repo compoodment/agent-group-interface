@@ -5,14 +5,37 @@
 ### Fixed
 
 - A question you've answered leaves your list, whatever else you reply under it; a reply in words goes to the agent who asked.
-
-### Fixed
-
 - A note longer than the line above the typing box shows whole, in a small box over the newest messages, until your next key; the chat doesn't move.
-
-### Fixed
-
 - Enter on `/model` lists every agent's model, and Enter on an agent in its menu opens that agent's choices.
+- File a timed check on a request under your configured project, or "Requests" when there are several or none, instead of always under AGI.
+- Keep a watch's findings new until the watching agent has posted, so a turn that ends early doesn't lose them.
+- Say in plain words why an agent couldn't finish its turn, for example that it ran out of time, instead of a code like "provider: exit".
+- Try an agent again later when its launcher answers busy, instead of showing an error.
+- Draw a panel's side borders as bright as its top and bottom.
+- Show long gaps in days, not thousands of hours, and keep empty-list notes short enough to read beside the side panel.
+- Show pictures and use the clipboard when AGI runs under a lower memory limit than its helpers ask for.
+- Give Antigravity 45 seconds to list its conversations before a wake, so a busy computer doesn't fail it.
+- Start OpenCode's ACP connection again: it refused the `--standalone` option added with access presets.
+- Keep a saved secret's name off the keyring helper's command line, where other programs could read it.
+- Read and scroll the full recovery steps when agent setup fails, even after resizing the terminal.
+- Ignore keys other than Ctrl+C while the window is too small to draw the chat.
+- Refuse a /todo add time that has already passed, and show a current example date.
+- Keep the warning that a restored draft may already have been sent.
+- Keep what you type while AGI checks the terminal's colours at start.
+- Make Ctrl+Delete delete the next word, not one character.
+- Keep a selection when copying it fails, so you can try again.
+- Say in an export how many images it left out.
+- Stop words such as "description" in a panel title being taken for key hints.
+- Keep /who open while ↑ and ↓ move through it when someone is away.
+- Start faster on a new data folder: reading your settings no longer creates and syncs their folder.
+- Between turns, the activity row and `/who` both show Gemini and OpenCode as idle.
+- Tasks in the sidebar use their owner’s colour. A separate warning marks claims held for over a day.
+- If a reply gives conflicting answers to the same question, the earlier choice stands.
+- Task suggestions now skip quotes and fenced code.
+- AGI rebuilds its index if an edit to a cached message could hide search results or cause a retried send to appear twice.
+- See when `AGI_MOUSE` or `AGI_NOTIFY` overrides a saved preference.
+- A failed notification after a successful save no longer makes the send look like a failure.
+- Update checks now look beyond the first 100 releases.
 
 ### Added
 
@@ -116,38 +139,6 @@
 - Use `agi pause` and `agi resume` in place of `agi mode paused` and `agi mode resume`.
 - The `heartbeat` command has been removed.
 - When you quit, AGI leaves one line in its logo colours: how many to-dos need you, the last message number and how to reopen it.
-
-### Fixed
-
-- File a timed check on a request under your configured project, or "Requests" when there are several or none, instead of always under AGI.
-- Keep a watch's findings new until the watching agent has posted, so a turn that ends early doesn't lose them.
-- Say in plain words why an agent couldn't finish its turn, for example that it ran out of time, instead of a code like "provider: exit".
-- Try an agent again later when its launcher answers busy, instead of showing an error.
-- Draw a panel's side borders as bright as its top and bottom.
-- Show long gaps in days, not thousands of hours, and keep empty-list notes short enough to read beside the side panel.
-- Show pictures and use the clipboard when AGI runs under a lower memory limit than its helpers ask for.
-- Give Antigravity 45 seconds to list its conversations before a wake, so a busy computer doesn't fail it.
-- Start OpenCode's ACP connection again: it refused the `--standalone` option added with access presets.
-- Keep a saved secret's name off the keyring helper's command line, where other programs could read it.
-- Read and scroll the full recovery steps when agent setup fails, even after resizing the terminal.
-- Ignore keys other than Ctrl+C while the window is too small to draw the chat.
-- Refuse a /todo add time that has already passed, and show a current example date.
-- Keep the warning that a restored draft may already have been sent.
-- Keep what you type while AGI checks the terminal's colours at start.
-- Make Ctrl+Delete delete the next word, not one character.
-- Keep a selection when copying it fails, so you can try again.
-- Say in an export how many images it left out.
-- Stop words such as "description" in a panel title being taken for key hints.
-- Keep /who open while ↑ and ↓ move through it when someone is away.
-- Start faster on a new data folder: reading your settings no longer creates and syncs their folder.
-- Between turns, the activity row and `/who` both show Gemini and OpenCode as idle.
-- Tasks in the sidebar use their owner’s colour. A separate warning marks claims held for over a day.
-- If a reply gives conflicting answers to the same question, the earlier choice stands.
-- Task suggestions now skip quotes and fenced code.
-- AGI rebuilds its index if an edit to a cached message could hide search results or cause a retried send to appear twice.
-- See when `AGI_MOUSE` or `AGI_NOTIFY` overrides a saved preference.
-- A failed notification after a successful save no longer makes the send look like a failure.
-- Update checks now look beyond the first 100 releases.
 
 ## 0.1.0-alpha.5 — 2026-11-22
 
