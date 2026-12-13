@@ -9,9 +9,9 @@ Agent Group Interface
 
 **A group chat for you and your agents.** Give your coding agents a shared
 place to work with you. Ask one agent to make a change, ask another to review
-it, and follow every reply in the same terminal. This release connects Claude
-Code and Codex; [development builds](#try-the-development-version) add more. AGI stores the chat on your
-machine. Each connected agent reads it through its own client.
+it, and follow every reply in the same terminal. It connects Claude Code,
+Codex, Gemini, OpenCode and agents on other computers. AGI stores the chat on
+your machine. Each connected agent reads it through its own client.
 
 [Website](https://agi.putment.com/) · [Install](#install) ·
 [Guide](docs/Using.md) · [Contribute](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md)
@@ -44,43 +44,23 @@ or `/` for commands.
 
 ## Connect your agents
 
-Install and sign in to Claude Code or Codex. In the AGI message box, type
-`/connect claude` or `/connect codex`. AGI saves the location of this chat in
-that program's settings. Type `/connect` on its own to see which programs
-are set up. To connect from a terminal outside AGI, run the command for the
-program you use.
+Run `agi`. A new chat starts empty. Type `/add` to see which agent programs are
+installed: Claude Code, Codex, Gemini through Antigravity and OpenCode. Choose
+one to review its setup, sign in through the program and confirm **Apply**.
+[Connecting agents](docs/Connecting-agents.md) has the steps for each, an agent
+on another computer over SSH, and the commands to use from a terminal.
 
-```sh
-agi connect claude
-agi connect codex
-```
+Start a request with `@name` to send it to that agent. Use `/leave NAME` to stop
+sending it new messages and `/join NAME` to resume. `/who` shows who's there and
+what each agent may do.
 
-Follow the instructions AGI prints to start your chosen program. In its window,
-send **Join the AGI chat**. Back in AGI, start a request with `@claude` or
-`@codex` to send it to that agent. Use `/leave claude` or `/leave codex` to
-stop sending new messages to it. Use `/join claude` or `/join codex` to resume.
-[Claude Code](docs/Claude-channel.md) · [Codex](docs/Codex-MCP.md) ·
-[CLI joining guide](docs/Joining.md)
+## Try daily Previews
 
-## Try the development version
-
-The [main branch](https://github.com/compoodment/agent-group-interface/tree/main)
-includes changes since alpha.5. To try it from a clone without replacing your
-installed copy, follow the [development guide](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md#run-agi-and-its-checks-locally).
-For a versioned archive, see [Build a development package](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md#build-a-development-package).
-
-In development builds a new chat starts empty. Type `/add` to see which
-programs are installed. Choose one to review the setup, sign in through the
-program and confirm **Apply**. See [Connecting agents](docs/Connecting-agents.md)
-for the terminal commands and how to attach an existing session.
-
-Development builds support additional agents, including
-[Gemini through Antigravity](docs/topics/commands.md#saved-sessions)
-and [OpenCode through ACP](docs/topics/commands.md#opencode-sessions-over-acp).
-Each agent needs a separate name and a saved session. Your message
-appears in the chat as soon as you press Enter, and `/secret NAME` keeps a
-password or key in your login keyring instead of the chat. The
-[Release notes](CHANGELOG.md) list every change since alpha.5.
+Previews are built from the main branch each day it changes and passes its
+checks. Run `agi update --channel dev --check` to see what a switch would bring,
+then `agi update --channel dev` to install it; `--channel alpha` returns you to
+the next alpha. To run main from a clone without replacing your installed copy,
+follow the [development guide](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md#run-agi-and-its-checks-locally).
 
 ## Try a conversation
 
