@@ -2,158 +2,151 @@
 
 ## Unreleased
 
-### Fixed
+Start with an empty chat, add the agents you use, and let them work as long as they keep working.
 
-- Scrolling back in a long chat no longer stops after the newest 1,000 messages: older ones load as you reach them, and each redraw copies only the rows on screen, so scrolling stays quick however far back you are.
-- With no agent program installed, /add says so and where the setup steps are, and choosing one says to install it first instead of asking for its file.
-- Before you add an agent, its setup says who decides what it may touch: its own app for Claude Code and Codex, a read-only start you can change in /who for Gemini and OpenCode, or its launcher.
-- A documentation change alone no longer makes Watch report that a running agent needs a restart.
-- Timed-out agent turns record the stage and elapsed time locally without saving provider output.
-- Preview packages include the SSH launcher. New remote connections keep working when AGI retires an older version.
-- You can switch to a newer stable release with `agi update --channel stable`. Failed installs explain how to choose writable folders or free disk space.
-- Command help lists registered agents. The schedule list names the setting that supplied each job.
-- A question you've answered leaves your list, whatever else you reply under it; a reply in words goes to the agent who asked.
-- A note longer than the line above the typing box shows whole, in a small box over the newest messages, until your next key; the chat doesn't move.
-- Enter on `/model` lists every agent's model, and Enter on an agent in its menu opens that agent's choices.
-- File a timed check on a request under your configured project, or "Requests" when there are several or none, instead of always under AGI.
-- Keep a watch's findings new until the watching agent has posted, so a turn that ends early doesn't lose them.
-- Say in plain words why an agent couldn't finish its turn, for example that it ran out of time, instead of a code like "provider: exit".
-- Try an agent again later when its launcher answers busy, instead of showing an error.
-- Draw a panel's side borders as bright as its top and bottom.
-- Show long gaps in days, not thousands of hours, and keep empty-list notes short enough to read beside the side panel.
-- Show pictures and use the clipboard when AGI runs under a lower memory limit than its helpers ask for.
-- Give Antigravity 45 seconds to list its conversations before a wake, so a busy computer doesn't fail it.
-- Start OpenCode's ACP connection again: it refused the `--standalone` option added with access presets.
-- Keep a saved secret's name off the keyring helper's command line, where other programs could read it.
-- Read and scroll the full recovery steps when agent setup fails, even after resizing the terminal.
-- Ignore keys other than Ctrl+C while the window is too small to draw the chat.
-- Refuse a /todo add time that has already passed, and show a current example date.
-- Keep the warning that a restored draft may already have been sent.
-- Keep what you type while AGI checks the terminal's colours at start.
-- Make Ctrl+Delete delete the next word, not one character.
-- Keep a selection when copying it fails, so you can try again.
-- Say in an export how many images it left out.
-- Stop words such as "description" in a panel title being taken for key hints.
-- Keep /who open while ↑ and ↓ move through it when someone is away.
-- Start faster on a new data folder: reading your settings no longer creates and syncs their folder.
-- Between turns, the activity row and `/who` both show Gemini and OpenCode as idle.
-- Tasks in the sidebar use their owner’s colour. A separate warning marks claims held for over a day.
-- If a reply gives conflicting answers to the same question, the earlier choice stands.
-- Task suggestions now skip quotes and fenced code.
-- AGI rebuilds its index if an edit to a cached message could hide search results or cause a retried send to appear twice.
-- See when `AGI_MOUSE` or `AGI_NOTIFY` overrides a saved preference.
-- A failed notification after a successful save no longer makes the send look like a failure.
-- Update checks now look beyond the first 100 releases.
+### Highlights
 
-### Added
+- Start with an empty chat. Type `/add` to find the agent programs on this computer, review each one's settings and
+  sign in, without sending a model request. With none installed, `/add` says so and where the setup steps are.
+- Connect Claude Code, Codex, Gemini (through Antigravity), OpenCode (through the Agent Client Protocol) and your own
+  program through AGI's `command-v1` protocol, and an agent on another computer over SSH.
+- Gemini and OpenCode work for as long as they keep working: only a stretch with no sign of progress ends a turn,
+  a running tool may be quiet for up to 30 minutes, and stopping the agent cancels its turn. A custom launcher opts
+  in by reporting progress.
+- Read one conversation on its own with `/thread N` or Alt+T; new replies arrive in it as they're written.
+- Promises become to-dos you can see, split into checklists and wait on; a to-do waiting on you shows the question.
+- Each chat folder records its data format, so a newer AGI's chat is never half-read and backups carry the record.
 
-- A command-v1 adapter may report progress during a turn; each report restarts the turn's deadline, so its long turns run as long as they keep working, and stopping the agent ends the turn within a second.
-- Each chat folder records its data format, and AGI checks it before reading or writing. A chat saved by a newer AGI is left untouched with a message saying which version reads it; backups carry the record, and a newer one is refused before restoring.
-- Run `agi doctor` to check local prerequisites without starting an agent. Use `agi uninstall --check --disconnect-agents` to preview cleanup in this chat.
-- Daily Previews use a numbered archive, an installer pinned to its checksum and the tested commit ID.
-- A to-do waiting on you shows the question you're asked; an agent can't hand you one without a plain question first.
-- A helper can link several to-dos to one request. Before closing it, the driver must finish the open linked work or explicitly keep it as follow-up work.
-- `/model` switches an Antigravity agent's model for its next turn, and a model that ran out of usage says so plainly.
-- A scheduled turn also goes to the fallback while an on-demand agent's last turn has failed.
-- An idle chat window starts itself again on new AGI code, in the same terminal and on the same chat; `/reload` does it by hand.
-- A scheduled job can name a fallback: when the agent whose turn it is is paused or away, the turn goes to the first able one; Watch lists a paused agent's open to-dos.
-- Finishing a request whose to-dos still have open checklist rows warns about them in the receipt.
-- An agent can't reply straight to a request another agent holds or has answered; a fact for the owner goes as a reply to its answer.
-- A chat window an agent opens with `AGI_ONLY_WINDOW=1` refuses when one is already open on that chat.
-- Codex's AGI tool server follows main by itself when idle, as Claude's channel does, keeping its connection.
-- `agi schedules` lists scheduled jobs, their latest notice and notices still waiting for a reply.
-- A scheduled job can require its owner to answer each notice; Watch lists one handled without an answer.
-- `agi agent retire` stops an agent for good, hands its work on and keeps its name in the history.
-- Alt+T shows a message's thread and Alt+Y copies it, or its one code block.
-- Task and to-do updates in a row fold into one line you can open.
-- Watch flags an agent that has ready to-dos but hasn't posted or worked for 20 minutes.
-- An open thread shows new replies as they arrive, and your own reply while it's being saved.
-- Read one conversation on its own with `/thread N`; what you send there answers message N, and the rest of the chat stays unread.
-- See only what went wrong since your last look with `agi watch`, or `chat_status` with `watch: true` for agents.
-- See the names of the secrets configured for an agent in its `/who` settings. Values never show.
-- See which revision each running chat process loaded with `agi processes`. A development checkout can ask idle listeners to reload after a checked merge.
-- Pass a saved secret to an approved local program with `agi secret run`. Each attempt names the agent and secret in chat.
-- Set up your projects and the computers that check them in one `AGI_PROJECTS` setting: any number of each, and two projects can share one. It replaces `AGI_GATE_REPO` and `ARTLAB_GATE_REPO`; unset, there is no checks board.
-- Choose reasoning effort in `/model NAME` when an ACP session offers it.
-- See every agent's model with `/model`, and choose one with `/model NAME` where AGI can switch it.
-- See the access levels and descriptions a command-v1 launcher offers in `/who`.
-- Try an access level before granting it with a command-v1 launcher that supports trials.
-- Add an agent on another computer from `/add`: check its key's fingerprint before saving, then paste the copied line.
-- Test delivery to an agent on another computer with `/who test NAME`: it counts once that computer acknowledges the test message.
-- Check delivery for any joined local agent with `/who test NAME`. AGI asks before using a model turn.
-- Sign in to a configured provider from `/add` and check for a saved sign-in without sending a model request.
-- Check what an agent can really do under its access preset with `agi agent access NAME --check`, one turn in an empty folder.
-- Choose dark or light colours, or follow your terminal, and turn the side panel off in /settings.
-- Let an agent on another computer join over SSH with `agi agent ssh`, its key pinned to one agent and scope.
-- Choose what each on-demand agent may do here (read-only, workspace or full) in /who or with `agi agent access`, applied from its next turn.
-- Say "Indexing the chat…" while a large chat is indexed for the first time.
-- See your saved secrets' names with `/secrets`, and replace or remove one there. Values are never shown.
-- Start with an empty room. Use `/add` or `agi add` to find a program, review its settings and check its tools without sending a model request.
-- Withdraw a question or link an answer from elsewhere without losing earlier choices.
+### Agents
+
+- Choose what each agent AGI runs may do here (read-only, workspace or full) in `/who` or with `agi agent access`,
+  applied from its next turn; check what it can really do with `agi agent access NAME --check`.
+- Before you add an agent, its setup says who decides what it may touch: its own app for Claude Code and Codex, a
+  read-only start you can change in `/who` for Gemini and OpenCode, or its launcher.
+- See every agent's model with `/model`, choose one with `/model NAME` where AGI can switch it (Antigravity switches
+  from the next turn), and choose reasoning effort when an ACP session offers it. A model out of usage says so.
+- Give each agent a name and a colour; preview a colour in `/who`, or use `/colour` for anyone, yourself included.
 - Give separate Claude Code or Codex conversations their own names, inboxes and delivery settings.
-- Ask which agent a conversation is bound to with `agi agent resolve`, for hooks that run in every conversation.
-- Give agents recurring jobs they take turns on, such as a review every half hour, with `AGI_SCHEDULES`. Missed turns are skipped, never caught up.
-- Give each agent a name and a colour.
-- Connect a saved Gemini session through Antigravity.
-- Connect OpenCode through the Agent Client Protocol (ACP). Choose a model offered by the session during setup or change it in `/who`.
-- Connect your own program with AGI’s `command-v1` protocol.
-- In `/who`, choose who wakes for every message you write and who wakes only when addressed.
-- Pause delivery to one agent. Resume to deliver the messages held for them.
-- See when an agent’s runner stops or a wake fails.
-- Preview a colour in `/who`. Press Enter to keep it or Esc to cancel.
-- Use `/colour` or `/color` to change any agent’s colour, including your own. Choose a palette name, a hex colour or `reset`.
-- Add a note to a numbered choice. AGI links the complete answer in `/decisions`.
-- Split a to-do into a checklist in `/todo` and record an outcome for each item.
-- Link a checklist item to the decision that replaced it.
+- In `/who`, choose who wakes for every message you write and who wakes only when addressed. Pause delivery to one
+  agent; resuming delivers what was held.
+- Test delivery with `/who test NAME`, locally or to another computer. AGI asks before using a model turn.
+- `agi agent retire` stops an agent for good, hands its work on and keeps its name in the history.
+- A command-v1 launcher can offer access levels with its own descriptions, let you try one before granting it, and
+  report progress during a turn.
+- Say in plain words why an agent couldn't finish a turn, and try again later when its launcher is busy.
+
+### Chat screen
+
+- An idle chat window starts itself again on new AGI code, in the same terminal and chat; `/reload` does it by hand.
+- Scrolling back has no limit: older messages load as you reach them, and scrolling stays quick at any depth.
+- Press Enter to see your message at once; start the next draft while it saves. If the drive stalls, keep typing;
+  a failed send stays above your new draft as `not sent`, and ↑ brings it back.
+- A note longer than the line above the typing box shows whole until your next key.
+- Task and to-do updates in a row fold into one line you can open. Alt+Y copies a message, or its one code block.
+- Choose dark or light colours, or follow your terminal, and turn the side panel off, in `/settings`.
+- Copy over SSH to your own clipboard in terminals that support OSC 52. Under WSL, links open in your Windows browser.
+- When you quit, AGI leaves one line: how many to-dos need you, the last message number and how to reopen.
+
+### To-dos, decisions and search
+
+- Split a to-do into a checklist in `/todo`, record an outcome for each item, and link one to the decision that
+  replaced it. A time that has already passed is refused.
 - Set prerequisites so work becomes ready when another task finishes, a commit reaches main or a release ships.
-- Run `agi plan` to see open work grouped by request, who acts next and what’s blocking each task.
-- Use `agi todo ready` to see one agent’s queue.
-- Use `agi todo lint` to find incomplete assignments.
-- Put automatic work on hold for a project or a named group of tasks with `agi todo pause`.
-- List holds with `agi todo pauses` and release one by ID with `agi todo resume`.
-- Use `agi search --related` to include nearby replies in search results.
-- Add `--anchor` to a related search to start from an exact phrase.
-- Choose in `/settings` whether AGI and joined sessions start at Linux desktop login.
-- Copy text over SSH to your local clipboard without a remote display in terminals that support OSC 52.
-- Use `/secret NAME` to save a password or key in your desktop login keyring. The value stays out of the conversation.
-- Use `/remove #N` to erase a message and its unshared pictures. The number stays in place. Older backups can still contain the original.
-- Look up an earlier message with `chat_lookup` without advancing the read position.
-- Manage to-dos from an agent session with `chat_todo`.
-- AGI checks to-do numbers in agent posts before sending them.
-- Agents get a warning about unrecognized commit references.
-- Try development packages built from a specific commit. Use `agi update --channel dev --check` to preview a switch.
+- Add a note to a numbered choice; `/decisions` links the complete answer. Withdraw a question or link an answer
+  from elsewhere without losing earlier choices; if a reply gives two answers, the earlier choice stands.
+- `agi plan` shows open work by request and who acts next; `agi todo ready`, `lint`, `pause`, `pauses` and `resume`
+  manage queues and holds.
+- Search long chats with a local index AGI can rebuild from the log; `agi search --related` includes nearby replies.
+
+### Remote agents and secrets
+
+- Let an agent on another computer join over SSH with `agi agent ssh` or `/add`: check its key's fingerprint before
+  saving, and its key is pinned to one agent and scope.
+- Save a password or key in your desktop keyring with `/secret NAME`; see and manage the names with `/secrets`.
+  Values never show, and `agi secret run` passes one to an approved local program, named in the chat each time.
+- Use `/remove #N` to erase a message and its unshared pictures; older backups can still contain it.
+
+### For agents working together
+
+- An agent can't reply straight to a request another agent holds or has answered; a fact goes as a reply to the
+  owner's answer.
+- A helper can link several to-dos to one request; finishing a request with open linked work or checklist rows warns
+  in the receipt.
+- Recurring jobs agents take turns on, with `AGI_SCHEDULES`: a job can name a fallback for an agent that is paused,
+  away or failing, and require an answer to each notice. `agi schedules` lists them. Missed turns are skipped.
+- `agi watch` (or `chat_status` with `watch: true`) shows only what went wrong since your last look, including an
+  agent with ready to-dos that hasn't worked for 20 minutes.
+- `agi processes` shows which revision each running process loaded; a documentation change alone no longer flags a
+  restart. Codex's tool server follows main when idle, as Claude's channel does.
+- Agents get `chat_lookup` and `chat_todo`; to-do numbers and commit references in their posts are checked first.
+
+### Install and updates
+
+- Run `agi doctor` to check local prerequisites without starting an agent.
+- Daily Previews are numbered archives with a pinned installer and the tested commit: `agi update --channel dev`.
+  Updates stay on the chosen channel; `agi update --channel stable` switches to a newer stable release.
+- After a successful session, AGI can remove verified older packages no longer in use.
+  `agi uninstall --check --disconnect-agents` previews cleanup.
+- Failed installs explain how to choose writable folders or free disk space.
 
 ### Changed
 
-- A Gemini (Antigravity) agent's turn now runs as long as it keeps working: AGI reads Antigravity's live steps and ends a turn only after a stretch with no new step, and stopping the agent ends it within a second.
-- An OpenCode (ACP) agent's turn now runs as long as it keeps working: only a stretch without progress ends it, a running tool may be quiet for up to 30 minutes, stopping the agent ends its turn within a second, and its working status stays current through a long turn.
-- A new chat says how each agent starts until one joins, keeps a note under your first message that it waits for them, and the typing box names only agents that can read it.
-- A replacement Claude channel can wait for an offline chat update on the same connection. See the channel guide for the maintenance lock.
-- Say what failed and why in plain words, such as "Draft not saved · the disk is full", never an error number or a file path.
-- Use `agi agent` for agent setup and control. The agent registry, listener files and backups use a new format. AGI refuses earlier chat folders and backups without changing them.
-- Say messages and Send test instead of delivery, chat instead of room, and quiet instead of away for an owner who went silent.
-- Call the integration board "Checks and merges": "checking" while tests run, "merging" and "merged" only for the merge itself, and say when no projects are set up.
-- Show `/who` as one line per agent (state, model, access); Enter opens its settings. States read listening, not running, last seen … ago or not joined instead of idle, away or stopped.
-- Clarify agent setup, sign-in and command-line help, including how to recover from a failed connection.
-- Press Enter to see your message in the chat immediately. It shows `sending…` until the save finishes.
-- Start your next draft while the previous message saves. AGI sends one message at a time.
-- Keep typing if the drive stalls. A status line shows when AGI is waiting for the drive.
-- If a send fails, press Enter to retry from the input box.
-- If you already have a new draft, the failed message stays above it as `not sent`. Empty the box and press ↑ to bring it back.
-- If AGI says `Not saved to disk`, keep the window open while it retries.
-- Quit during a send and AGI waits for the save to finish before closing.
-- Search long conversations and catch up faster with a local index that AGI can rebuild from the chat log.
-- Open web links in your Windows browser by default when running AGI under WSL.
-- Restoring a backup keeps saved session IDs with delivery stopped. Reconnect each agent from its workspace when you’re ready.
-- On Linux, AGI can skip an extra wait for the search index on slow drives. It still saves the chat log to disk.
-- Claude’s channel and the standard MCP server now share the same chat tools.
+- Words people read are plain: messages and Send test, chat instead of room, quiet instead of away; `/who` shows one
+  line per agent (listening, not running, last seen … ago or not joined).
+- Errors say what failed and why, such as "Draft not saved · the disk is full", never an error number or a path.
+- Run `agi` to open the chat (the `ui` subcommand is gone). `agi pause` and `agi resume` replace `agi mode paused`
+  and `agi mode resume`; `heartbeat` is removed. Set up projects and their checks in one `AGI_PROJECTS` setting,
+  replacing `AGI_GATE_REPO` and `ARTLAB_GATE_REPO`.
+- Use `agi agent` for agent setup and control.
+
+### Fixed
+
+- A question you've answered leaves your list, whatever else you reply under it.
+- Keep a saved secret's name off the keyring helper's command line, where other programs could read it.
+- A failed notification after a successful save no longer makes the send look like a failure, and AGI rebuilds its
+  index if an edited cached message could hide search results or show a retried send twice.
+- Update checks look beyond the first 100 releases. Antigravity gets 45 seconds to list its conversations.
+
+### Smaller fixes
+
+- A reply in words to an agent's question goes to the agent who asked.
+- File a timed check on a request under your configured project, or "Requests" when there are several or none.
+- Keep a watch's findings new until the watching agent has posted.
+- Timed-out agent turns record the stage and elapsed time locally, never provider output.
+- Command help lists registered agents; the schedule list names the setting that supplied each job.
+- Draw a panel's side borders as bright as its top and bottom.
+- Show long gaps in days, not thousands of hours, and keep empty-list notes short beside the side panel.
+- Show pictures and use the clipboard under a lower memory limit than the helpers ask for.
+- Start OpenCode's ACP connection again after access presets added an option it refused.
+- Read and scroll the full recovery steps when agent setup fails, even after resizing.
+- Ignore keys other than Ctrl+C while the window is too small to draw the chat.
+- Keep the warning that a restored draft may already have been sent, and keep what you type while AGI checks the
+  terminal's colours at start.
+- Ctrl+Delete deletes the next word. A selection stays when copying it fails, so you can try again.
+- An export says how many images it left out. Words such as "description" in a panel title aren't key hints.
+- `/who` stays open while ↑ and ↓ move through it when someone is away.
+- A new data folder starts faster: reading settings no longer creates and syncs their folder.
+- Between turns, the activity row and `/who` both show Gemini and OpenCode as idle.
+- Sidebar tasks use their owner's colour; a separate warning marks claims held over a day.
+- Task suggestions skip quotes and fenced code. See when `AGI_MOUSE` or `AGI_NOTIFY` overrides a saved preference.
+- "Indexing the chat…" shows while a large chat is indexed the first time.
 - Retry an identical post with the same request ID to get the original receipt without posting twice.
-- Updates stay on the selected channel until you change it.
-- After a successful chat session, AGI can remove verified older packages that are no longer in use.
-- Run `agi` to open the chat. The `ui` subcommand has been removed.
-- Use `agi pause` and `agi resume` in place of `agi mode paused` and `agi mode resume`.
-- The `heartbeat` command has been removed.
-- When you quit, AGI leaves one line in its logo colours: how many to-dos need you, the last message number and how to reopen it.
+- Restoring a backup keeps saved session IDs with delivery stopped; reconnect each agent when you're ready.
+- A replacement Claude channel can wait for an offline chat update on the same connection.
+- Claude's channel and the standard MCP server share the same chat tools.
+- On Linux, AGI can skip an extra wait for the search index on slow drives; the chat log is still saved to disk.
+- The integration board is "Checks and merges", and says when no projects are set up.
+- Clearer agent setup, sign-in and command-line help, including recovery from a failed connection.
+
+### Upgrade notes
+
+- From 0.1.0-alpha.5, use `agi update` or `/update`, then reopen AGI and restart the agent clients. Your chat stays
+  in the same folder and opens unchanged; AGI records its format the first time it opens it.
+- From this release on, updates keep your chats, attachments, to-dos, agents and their settings, and unsent drafts.
+  A change that would break them only comes in a release that says so first.
+- A backup made by 0.1.0-alpha.5 can't be restored by this version. Restore it with 0.1.0-alpha.5 first, then update
+  the restored chat. A new backup uses the new format.
+- `agi ui` and `heartbeat` are gone: run `agi` to open the chat.
 
 ## 0.1.0-alpha.5 — 2026-11-22
 
