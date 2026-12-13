@@ -228,6 +228,14 @@ class AgentTests(unittest.TestCase):
             "sys.exit(3)\n")
         with self.assertRaisesRegex(OSError, "usage limit"):
             antigravity.run_turn(workspace, CONVERSATION, "Read inbox", executable=str(executable))
+        # an adapter /model can't switch is never pointed at /model (OpenCode, #25643)
+        script = Path(self.directory.name) / "limited"
+        script.write_text(f"#!{sys.executable}\nimport sys\nprint('usage limit reached', file=sys.stderr)\nsys.exit(3)\n")
+        script.chmod(0o700)
+        with self.assertRaises(OSError) as plain:
+            agent_command.turn_receipt([str(script)], self.directory.name, CONVERSATION, provider="Other", timeout=10)
+        self.assertIn("usage limit", str(plain.exception))
+        self.assertNotIn("/model", str(plain.exception))
         for other in ("Disk quota exceeded", "Failed to refresh quota: connection reset"):
             with self.subTest(other=other):
                 self.assertFalse(agent_command.usage_limited(other), "another failure, not a used-up model")

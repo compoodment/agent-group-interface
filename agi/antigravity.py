@@ -68,7 +68,8 @@ def run_turn(workspace, conversation, prompt, *, executable=None, model=None,
         command.append("--sandbox")
     if model:
         command.extend(("--model", model))
-    return agent_command.turn_receipt(command, workspace, conversation, provider="Antigravity", timeout=timeout + 15)
+    return agent_command.turn_receipt(command, workspace, conversation, provider="Antigravity", timeout=timeout + 15,
+                                      model_switch=True)
 
 
 def wanted(agent):

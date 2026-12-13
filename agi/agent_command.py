@@ -41,7 +41,7 @@ def usage_limited(errors):
     return bool(errors) and USAGE_LIMIT.search(errors) is not None
 
 
-def turn_receipt(command, workspace, conversation, *, provider, timeout, env=None):
+def turn_receipt(command, workspace, conversation, *, provider, timeout, env=None, model_switch=False):
     """Bound a turn and accept only a successful receipt for its configured conversation."""
     with subprocess.Popen(provider_command(command), cwd=workspace, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True, encoding="utf-8",
@@ -56,7 +56,9 @@ def turn_receipt(command, workspace, conversation, *, provider, timeout, env=Non
     if process.returncode and usage_limited(errors):
         # read only to name the cause, before the receipt is parsed: a limit often leaves no receipt at all; the
         # provider's own words stay private (on_demand._finish)
-        raise OSError(f"{provider}'s model hit its usage limit. Choose another model with /model, then retry")
+        # /model only where it can switch (OpenCode, #25643): another adapter's way out is its own settings
+        then = "Choose another model with /model, then retry" if model_switch else "Retry once its limit resets"
+        raise OSError(f"{provider}'s model hit its usage limit. {then}")
     try:
         result = json.loads(output)
     except ValueError as error:
