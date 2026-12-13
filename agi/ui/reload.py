@@ -29,29 +29,43 @@ def at_rest(screen, now):
 
 
 class Watcher:
-    """Remembers AGI's code as this window started with it; `due` says when to reload."""
+    """Remembers AGI's code as this window started with it; `due` says when to reload. Every look at the disk (each
+    module's stat, the import check, which can take seconds) runs on a thread of its own: the screen's main thread
+    never touches the drive (test_ui_thread_io; a slow drive must not freeze the window)."""
 
-    def __init__(self, stamp=code_stamp):
-        self.stamp_of = stamp
-        self.stamp = stamp()
+    def __init__(self, stamp=code_stamp, imports=lambda: imports_cleanly("agi.ui.app"), thread=True):
+        self.stamp_of, self.imports = stamp, imports
+        self.stamp = None
         self.changed_at = None
-        self.checked = time.monotonic()
+        self.ready = False                  # a settled change that imports: set by `step`, read by `due`
+        if thread:
+            import threading
+            threading.Thread(target=self._loop, name="agi-code-watch", daemon=True).start()
+
+    def _loop(self):
+        while True:
+            self.step()
+            time.sleep(CHECK_S)
+
+    def step(self, now=None):
+        """One look at the code on disk (the watcher thread's; tests call it directly)."""
+        now = time.monotonic() if now is None else now
+        current = self.stamp_of()
+        if self.stamp is None:              # the code as this window started with it
+            self.stamp = current
+            return
+        if current != self.stamp:           # still changing: wait until it settles
+            self.stamp, self.changed_at, self.ready = current, now, False
+            return
+        if self.changed_at is not None and not self.ready and now - self.changed_at >= SETTLE_S:
+            if self.imports():
+                self.ready = True
+            else:
+                self.changed_at = None      # broken on disk: stay on this version until the next change
 
     def due(self, screen, now=None):
-        now = time.monotonic() if now is None else now
-        if now - self.checked < CHECK_S:
-            return False
-        self.checked = now
-        current = self.stamp_of()
-        if current != self.stamp:           # still changing: wait until it settles
-            self.stamp, self.changed_at = current, now
-            return False
-        if self.changed_at is None or now - self.changed_at < SETTLE_S or not at_rest(screen, now):
-            return False
-        if not imports_cleanly("agi.ui.app"):
-            self.changed_at = None          # broken on disk: stay on this version until the next change
-            return False
-        return True
+        """Main thread: no disk, only the flag and the screen's own state."""
+        return self.ready and at_rest(screen, time.monotonic() if now is None else now)
 
 
 def environment(environ, room):

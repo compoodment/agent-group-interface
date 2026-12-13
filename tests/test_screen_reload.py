@@ -39,16 +39,23 @@ class AtRestTests(unittest.TestCase):
                 self.assertFalse(reloading.at_rest(resting(**change), now))
 
     def test_a_change_reloads_only_once_settled_at_rest_and_importing(self):
-        stamps = iter([1, 2, 2, 2, 2])
-        with mock.patch.object(reloading, "CHECK_S", 0), mock.patch.object(reloading, "SETTLE_S", 1):
-            watcher = reloading.Watcher(stamp=lambda: next(stamps))
+        stamps = iter([1, 2, 2, 2, 3, 3, 3])
+        imported = iter([False, True])
+        with mock.patch.object(reloading, "SETTLE_S", 1):
+            watcher = reloading.Watcher(stamp=lambda: next(stamps), imports=lambda: next(imported), thread=False)
             at = reloading.IDLE_S + 10
-            self.assertFalse(watcher.due(resting(), at))                 # changed: settling
-            self.assertFalse(watcher.due(resting(), at + 0.5))           # not settled yet
-            self.assertFalse(watcher.due(resting(draft="x"), at + 2))    # settled, but someone is typing
-            with mock.patch.object(reloading, "imports_cleanly", return_value=False):
-                self.assertFalse(watcher.due(resting(), at + 3))         # broken on disk: stays
-            self.assertFalse(watcher.due(resting(), at + 4), "a broken change waits for the next one")
+            watcher.step(at)                                            # the code as the window started
+            watcher.step(at + 1)                                        # changed: settling
+            self.assertFalse(watcher.due(resting(), at + 1))
+            watcher.step(at + 1.5)                                      # not settled yet
+            self.assertFalse(watcher.ready)
+            watcher.step(at + 3)                                        # settled, but broken on disk
+            self.assertFalse(watcher.due(resting(), at + 3), "a broken change waits for the next one")
+            watcher.step(at + 4)                                        # the next change
+            watcher.step(at + 6)                                        # settled and importing
+            self.assertTrue(watcher.ready)
+            self.assertFalse(watcher.due(resting(draft="x"), at + 6), "someone is typing")
+            self.assertTrue(watcher.due(resting(), at + 6))
 
 
 class KeyDuringTheImportCheckTests(unittest.TestCase):
