@@ -93,6 +93,15 @@ class WatchTests(unittest.TestCase):
         self.assertEqual([(p["key"], p["owner"]) for p in stale], [("process:11:" + "a" * 12, "gemini")])
         self.assertIn("aaaaaaa", stale[0]["text"])
 
+    def test_docs_only_drift_is_checked_once_and_does_not_change_records(self):
+        from agi import runtime
+        rows = [dict(pid=i, role="runner", revision="a" * 40) for i in (11, 12)]
+        with patch.object(runtime, "revision", return_value="b" * 40), patch.object(
+                runtime, "processes", return_value=rows), patch.object(runtime, "same_code", return_value=True) as same:
+            self.assertFalse(any(p["key"].startswith("process:") for p in watch.problems()))
+        same.assert_called_once_with("a" * 40, "b" * 40)
+        self.assertEqual(rows[0]["revision"], "a" * 40)
+
     def test_a_damaged_seen_file_reads_as_nothing_seen(self):
         # Codex, #24611: JSON null crashed the next check
         source = store.append_message("user", "Please fix the thing")

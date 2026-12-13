@@ -27,6 +27,19 @@ def revision(root):
         return None
 
 
+def same_code(loaded, current):
+    """Only suppress drift when Git can prove the runtime inputs are identical."""
+    if not (ROOT / ".git").exists() or not all(REVISION.fullmatch(x) for x in (loaded, current)):
+        return False
+    try:
+        return subprocess.run(
+            ["git", "-C", str(ROOT), "diff", "--quiet", "--no-ext-diff", loaded, current, "--",
+             ":(glob)agi/**/*.py", "VERSION", "bin"], stderr=subprocess.DEVNULL, timeout=3
+        ).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def record(role, agent=None):
     """Best effort. A read-only folder or missing /proc is no reason to stop the chat."""
     loaded = revision(ROOT)

@@ -15,6 +15,30 @@ from tests.scratch_chat import native_room
 
 
 class Runtime(unittest.TestCase):
+    def test_only_documentation_changes_are_ignored(self):
+        def commit(name):
+            path = self.home / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+            git("add", name)
+            git("commit", "-qm", name)
+            return git("rev-parse", "HEAD").strip()
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", self.home, "-c", "user.name=Test",
+                                            "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false",
+                                            *args], text=True)
+
+        git("init", "-q")
+        with patch.object(runtime, "ROOT", self.home):
+            base = commit("agi/runtime.py")
+            self.assertTrue(runtime.same_code(base, commit("README.md")))
+            self.assertFalse(runtime.same_code("f" * 40, base))
+            for path in ("agi/ui/app.py", "agi/watch.py", "VERSION", "bin/agi"):
+                after = commit(path)
+                self.assertFalse(runtime.same_code(base, after))
+                base = after
+
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.getenv("AGI_SCRATCH"))))
         data = self.home / "data"

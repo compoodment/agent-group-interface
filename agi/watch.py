@@ -188,8 +188,14 @@ def problems(now=None):
     try:                                    # landed but not live: a long-running process on older code (#24432)
         from agi import runtime
         current = runtime.revision(runtime.ROOT)
+        equivalent = {}
         for process in runtime.processes() if current else ():
             if process.get("revision") and process["revision"] != current:
+                loaded = process["revision"]
+                if loaded not in equivalent:
+                    equivalent[loaded] = runtime.same_code(loaded, current)
+                if equivalent[loaded]:
+                    continue
                 found.append(dict(key=f"process:{process['pid']}:{process['revision'][:12]}",
                                   owner=process.get("agent") or process.get("role") or "everyone",
                                   text=f"{process.get('agent') or ''} {process.get('role')} runs {process['revision'][:7]}, "
