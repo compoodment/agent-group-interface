@@ -180,6 +180,9 @@ class SshAgentTests(unittest.TestCase):
         self.assertEqual(whole["message"]["text"], "yes, ship it")
         self.assertEqual(server.call("chat_lookup", {"action": "show", "id": said["id"], "via": reply["id"]})
                          ["message"]["id"], said["id"])                          # a typed reply counts
+        after_fence = store.append_message("codex", f"@remote see below:\n```\ncode\n```\napproved in #{other['id']}")
+        self.assertEqual(server.call("chat_lookup", {"action": "show", "id": other["id"], "via": after_fence["id"]})
+                         ["message"]["id"], other["id"])                         # prose after a closed fence counts
         for refused in (dict(id=quoted["id"], via=mine["id"]),                   # in a quote
                         dict(id=other["id"], via=mine["id"]),                    # in code
                         dict(id=other["id"]),                                    # guessed, no via
@@ -191,7 +194,13 @@ class SshAgentTests(unittest.TestCase):
         spanning = store.append_message("codex", f"@remote see `the example\n#{other['id']} still code` here")
         fenced = store.append_message("codex", f"@remote example:\n```\n#{other['id']}\n```")
         unmatched = store.append_message("codex", f"@remote odd `tick, then #{other['id']}")
-        for source in (spanning, fenced, unmatched):                                # Codex, #26667
+        mixed = (f"@remote a fence holding a tick:\n```\n` #{other['id']}\n```",                  # Codex, #26669
+                 f"@remote x:\n```\nnever closed\n#{other['id']}",
+                 f"@remote x:\n~~~\n#{other['id']}\n```\nstill in the tilde fence",
+                 f"@remote `` a ` b ``\n    #{other['id']} indented",
+                 f"@remote > quoted\n> #{other['id']}")
+        mixed = [store.append_message("codex", text) for text in mixed]
+        for source in (spanning, fenced, unmatched, *mixed):                       # Codex, #26667
             with self.subTest(source=source["text"]):
                 text, failed = server.call_tool("chat_lookup", {"action": "show", "id": other["id"],
                                                                 "via": source["id"]})
@@ -217,16 +226,21 @@ class SshAgentTests(unittest.TestCase):
         aside = store.append_message(store.USER, "a private aside")
         mine = store.append_message("codex", f"@remote approved in #{said['id']}")
         spanning = store.append_message("codex", f"@remote `start\n#{aside['id']} end`")
+        fenced = store.append_message("codex", f"@remote x:\n```\n` #{aside['id']}\n```")
+        after = store.append_message("codex", f"@remote x:\n```\ncode\n```\nsee #{said['id']}")
         done, replies = self.stdio(shown["registration"], scope="cited", calls=(
             ("chat_lookup", dict(action="show", id=said["id"], via=mine["id"])),
             ("chat_lookup", dict(action="show", id=aside["id"], via=spanning["id"])),
             ("chat_lookup", dict(action="show", id=aside["id"])),
-            ("chat_lookup", dict(action="show", id=aside["id"], via=mine["id"]))))
+            ("chat_lookup", dict(action="show", id=aside["id"], via=mine["id"])),
+            ("chat_lookup", dict(action="show", id=aside["id"], via=fenced["id"])),
+            ("chat_lookup", dict(action="show", id=said["id"], via=after["id"]))))
         self.assertEqual(done.returncode, 0)
         allowed = replies[4]["result"]
         self.assertFalse(allowed.get("isError"))
         self.assertEqual(json.loads(allowed["content"][0]["text"])["message"]["text"], "yes, ship it")
-        for number in (5, 6, 7):
+        self.assertFalse(replies[9]["result"].get("isError"), "prose after a closed fence still cites")
+        for number in (5, 6, 7, 8):
             with self.subTest(call=number):
                 self.assertTrue(replies[number]["result"]["isError"])
                 self.assertNotIn("private aside", replies[number]["result"]["content"][0]["text"])

@@ -16,7 +16,7 @@ import argparse
 import re
 import time
 
-from agi import __version__, addressing, help_docs, membership, ssh_agents, store
+from agi import __version__, help_docs, membership, ssh_agents, store
 from agi.mcp_stdio import StdioServer
 from agi.mcp_tools import MAX_READ_CHARS, BoundTools, TOOLS, encode
 
@@ -35,27 +35,40 @@ WAIT_TOOL = dict(
 CITATION = re.compile(r"(?<![\w/&#])#([0-9]{1,12})\b")
 
 
-def _outside_code(text):
-    """Text with every backtick code span removed, across line breaks too; an unmatched run of backticks hides the
-    rest. Conservative on purpose: this decides what a relay may read (Codex, #26667)."""
-    kept, at = [], 0
-    while (start := text.find("`", at)) != -1:
-        kept.append(text[at:start])
-        run = len(re.match(r"`+", text[start:]).group())
-        close = re.compile(rf"(?<!`)`{{{run}}}(?!`)").search(text, start + run)
-        if close is None:
-            return "".join(kept)
-        at = close.end()
-    kept.append(text[at:])
-    return "".join(kept)
+FENCE = re.compile(r"[ ]{0,3}(`{3,}|~{3,})")
+PREFIX = re.compile(r"\A↪ #[0-9]{1,12}[ \t]*")     # the reply prefix only, never the line break after it
+
+
+def _prose_lines(text):
+    """The lines whose #N may grant a relay a read, decided on the original lines and on purpose stricter than
+    Markdown (Codex, #26667, #26669): nothing inside a fence (an unclosed one runs to the end), no quoted or
+    indented line, no line with a backtick, and once a line leaves an inline span open (an odd number of backtick
+    runs) nothing after it."""
+    fence = None
+    for line in text.split("\n"):
+        opened = FENCE.match(line)
+        if fence is not None:
+            if opened and opened.group(1)[0] == fence[0] and len(opened.group(1)) >= len(fence) \
+                    and not line[opened.end():].strip():
+                fence = None
+            continue
+        if opened:
+            fence = opened.group(1)
+            continue
+        if "`" in line:
+            if len(re.findall(r"`+", line)) % 2:
+                return                  # an inline span left open: the rest may be code
+            continue
+        if line.lstrip().startswith(">") or line.startswith(("    ", "\t")):
+            continue
+        yield line
 
 
 def cites(message):
-    """The message IDs a message explicitly cites: its typed reply target and each #N in its prose. Code (inline or
-    fenced, over any number of lines) and quoted lines don't count."""
+    """The message IDs a message explicitly cites: its typed reply target, and each #N on a plain prose line."""
     found = {message["reply_to"]} if isinstance(message.get("reply_to"), int) else set()
-    body = _outside_code(addressing.REPLY_PREFIX.sub("", message["text"], count=1))
-    found.update(int(number) for line in addressing.prose_lines(body) for number in CITATION.findall(line))
+    found.update(int(number) for line in _prose_lines(PREFIX.sub("", message["text"], count=1))
+                 for number in CITATION.findall(line))
     return found
 
 
