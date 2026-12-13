@@ -233,15 +233,13 @@ class MCPTests(unittest.TestCase):
         request = store.append_message('user', 'Rename the repositories')
         task_id = request['id']
         store.take_task('claude', task_id, doing='Renaming the GitHub repositories')
+        # held by another agent: refused, saying whose it is and what they're doing now (#25215)
         args = dict(text=f'↪ #{task_id} I can verify the links.', request_id='a' * 32)
-        posted = self.server.call('chat_post', args)
-        self.assertEqual(posted['task_hint'], dict(id=task_id, owner='claude', doing='Renaming the GitHub repositories'))
-        self.assertNotIn('task_hint', store.read_messages(posted['id'] - 1, limit=1)[0])
-        self.assertEqual(self.server.call('chat_post', args), posted)
+        with self.assertRaisesRegex(Exception, r"claude's request \(claude is Renaming the GitHub repositories\)"):
+            self.server.call('chat_post', args)
         store.set_task_doing('claude', task_id, 'Verifying the old URLs')
-        updated = self.server.call('chat_post', args)
-        self.assertEqual(updated['id'], posted['id'])
-        self.assertEqual(updated['task_hint']['doing'], 'Verifying the old URLs')
+        with self.assertRaisesRegex(Exception, r"claude is Verifying the old URLs"):
+            self.server.call('chat_post', args)
         store.release_task('claude', task_id, result='Checked the request',
                            check='Read the fixture', skills='none, because this is a synthetic request')
         self.assertNotIn('task_hint', self.server.call('chat_post', dict(text=f'↪ #{task_id} The links work.')))

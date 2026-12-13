@@ -84,7 +84,9 @@ research preview. The provider's flags and protocol may change.
   `tests/test_channel_contract.py` runs the same calls through both and compares the results.
   - `chat_post` posts, with `reply_to`, `seen_through`, `choices` and `project` (a marked question whose answer
     becomes a decision, `/decisions`) and `primary_answer` (the request's id when the post is its one answer). The
-    receipt carries `task_hint` (a reply into a request another agent owns: whose it is and what they're doing),
+    receipt carries `task_hint` (a joined helper's reply into a request another agent owns: whose it is and what
+    they're doing; any other agent's reply into a request held or finished by another is refused, saying where to
+    add a fact instead),
     `todo_hint` and `citation_warning`; a refusal (guard, claim, a to-do number that doesn't exist) comes back as an
     error with its reason and, for the guard, the policy. The channel gives every post a request id: a failed disk
     write says the post may have landed and gives that id, and a retry with it returns the first post, never a copy.

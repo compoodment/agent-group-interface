@@ -160,16 +160,22 @@ class IndexedJournalTests(unittest.TestCase):
             self.assertEqual(store.window_status(), expected)
 
     def test_indexed_claim_reply_guard_and_retry_receipts_match_full_replay(self):
-        with patch.object(store, "_records", side_effect=AssertionError("unexpected full replay")):
+        full_replay = store._records
+        with patch.object(store, "_records", side_effect=AssertionError("unexpected full replay")) as replay:
             source = store.append_message("user", "Please check")
             store.take_task("codex", source["id"], doing="Reading")
             self.assertEqual(store.task_claim(source["id"])["owner"], "codex")
             with self.assertRaises(store.ClaimConflict):
                 store.take_task("claude", source["id"])
             args = dict(reply_to=source["id"], seen_through=0, with_hints=True, request_id="4"*32)
+            with self.assertRaises(store.ClaimConflict):          # a peer keeps out of a held request (#25215)
+                store.append_message("claude", "Found it", **args)
+            replay.side_effect = full_replay                      # joining replays in full, as it did before
+            store.join_task("claude", source["id"])               # a joined helper may reply, with the hint
+            replay.side_effect = AssertionError("unexpected full replay")
             note = store.append_message("claude", "Found it", **args)
             self.assertEqual(note["task_hint"]["owner"], "codex")
-            self.assertEqual(note["missed"], {"ids": [1, 2], "more": False})
+            self.assertEqual(note["missed"], {"ids": [1, 2, 3], "more": False})   # with the join
             answer = store.append_message("codex", "Checked", primary_answer=source["id"])
             with self.assertRaises(store.ClaimConflict):
                 store.append_message("codex", "Again", primary_answer=source["id"])
@@ -181,7 +187,7 @@ class IndexedJournalTests(unittest.TestCase):
         with patch.object(store, "_INDEX_BYTES", sys.maxsize):
             self.assertEqual(store.append_message("claude", "Found it", **args), note)
             self.assertEqual(store.window_status()[3].tasks, board[3].tasks)
-            self.assertEqual(store.last_id(), 5)
+            self.assertEqual(store.last_id(), 6)
 
     def test_no_retry_after_a_write_reports_a_lost_receipt(self):
         append = store._append_line

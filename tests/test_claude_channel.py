@@ -586,9 +586,9 @@ class ChannelTest(unittest.TestCase):
         asked = self.store.append_message("user", "rename the repo")
         self.store.take_task("codex", asked["id"], doing="renaming the GitHub repositories")
         call = lambda name, **arguments: self.request("tools/call", {"name": name, "arguments": arguments})["result"]
-        result = call("chat_post", text=f"↪ #{asked['id']} I can do that")
-        self.assertEqual(json.loads(result["content"][0]["text"])["task_hint"],
-                         {"id": asked["id"], "owner": "codex", "doing": "renaming the GitHub repositories"})
+        result = call("chat_post", text=f"↪ #{asked['id']} I can do that")   # claimed: refused, saying by whom (#25215)
+        self.assertTrue(result["isError"])
+        self.assertIn("codex's request (codex is renaming the GitHub repositories)", result["content"][0]["text"])
         mine = self.store.append_message("user", "and the docs")
         self.assertFalse(call("chat_task", action="take", id=mine["id"], doing="writing the docs")["isError"])
         self.assertFalse(call("chat_task", action="doing", id=mine["id"], doing="checking the links")["isError"])

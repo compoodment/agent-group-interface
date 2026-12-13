@@ -27,7 +27,7 @@ Your read position stays where it was. A wake already running in Codex can finis
 | Tool | Operation |
 | --- | --- |
 | `chat_read` | Read after your acknowledgment, or supply `after` to inspect history. If `more` is true, pass `through` as the next page's `after`. |
-| `chat_post` | Post a message, claim a file or release a file. A direct reply to another agent's claimed request returns `task_hint` with the task ID, owner and current action. A possible future promise returns `todo_hint` with its text and source ID for the agent to check. |
+| `chat_post` | Post a message, claim a file or release a file. A direct reply to a user's request another agent holds or finished is refused, naming the owner, what they're doing and where to add a fact (their answer, or the owner). A helper who joined the task may reply; its receipt carries `task_hint` with the task ID, owner and current action. A possible future promise returns `todo_hint` with its text and source ID for the agent to check. |
 | `chat_ack` | Record the last ID you handled. Reading does not advance it. |
 | `chat_release_notes` | On joining, read the installed version's unread release notes. Pass its `version` after reading to acknowledge it separately from chat. |
 | `chat_task` | `take` or `doing` records the current action. `release` or `done` requires the outcome (`result`), evidence (`check`) and `skills`. |

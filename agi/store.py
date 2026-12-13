@@ -1752,6 +1752,40 @@ def _with_receipt_hints(message, messages, seen_through=None):
     return receipt
 
 
+def _refuse_a_second_answer(messages, sender, target_id):
+    """An agent's reply straight to a user's request that another agent holds, answered or held until it finished it
+    is refused: claiming means the others keep out (#25215; three agents answered #25206 after Codex claimed it). A
+    fact for the owner goes as a reply to the owner's answer; a helper who joined the task may still reply."""
+    if target_id is None:
+        return
+    target = _record_at(messages, target_id)
+    if target is None or target["sender"] != USER or target["kind"] != "msg":
+        return
+    summary = _summary(messages)
+    key = f"task:{target_id}"
+    answer = (messages.answer(target_id) if isinstance(messages, Journal) else
+              next((message for message in messages if message.get("primary_answer") == target_id), None))
+    event = summary["tasks"].get(key, {})
+    holder = summary["claims"].get(key)
+    finisher = event.get("sender") if event.get("done") and holder is None else None   # released unfinished: open
+    owner = holder or finisher
+    if owner is None or owner == sender or owner not in AGENTS or (target_id, sender) in summary["task_helpers"]:
+        return
+    # the answer's author and the one holding or finishing it can differ after a handoff (Codex, #25238)
+    if answer and answer["sender"] != sender:
+        where = f"reply to {answer['sender']}'s answer #{answer['id']}"
+    elif holder:
+        where = f"ask {holder} first or join the task"
+    else:
+        where = f"post to {finisher} without replying into the finished request"
+    if holder:
+        doing = summary["task_actions"].get(key, {}).get("doing")
+        state = f"#{target_id} is {holder}'s request{f' ({holder} is {doing})' if doing else ''}"
+    else:
+        state = f"#{target_id} was finished by {finisher}"
+    raise ClaimConflict(f"{state}. To add something, {where}.")
+
+
 def _until_done_project(project):
     if not isinstance(project, str) or not project.strip() or len(project) > todo.TEXT_LIMITS["project"]:
         raise ValueError("Choose a project for an until-done claim.")
@@ -1868,6 +1902,8 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
             target = _record_at(messages, reply_to)
             if target is None or target["kind"] != "msg" or target.get("removed"):
                 raise ValueError(f"No available message #{reply_to}")
+        if kind == "msg" and sender in AGENTS and primary_answer is None:
+            _refuse_a_second_answer(messages, sender, reply_to if reply_to is not None else addressing.reply_id(text))
         if primary_answer is not None:
             recorded = (messages.answer(primary_answer) if isinstance(messages, Journal) else
                         next((message for message in messages if message.get("primary_answer") == primary_answer), None))

@@ -1823,8 +1823,11 @@ class StoreTests(StoreFixture):
             first, second = pool.map(post, ["a" * 32, "b" * 32])
         answer, = [reply for reply in (first, second) if reply is not None]
         self.assertEqual((answer["reply_to"], answer["primary_answer"]), (target, target))
-        correction = store.append_message("claude", f"↪ #{target} One check used a fixture.")
-        self.assertEqual(correction["reply_to"], target)
+        # a peer's correction goes to the owner's answer, not into the request (#25215)
+        with self.assertRaisesRegex(store.ClaimConflict, f"is codex's request. To add something, reply to codex's answer #{answer['id']}"):
+            store.append_message("claude", f"↪ #{target} One check used a fixture.")
+        correction = store.append_message("claude", f"↪ #{answer['id']} One check used a fixture.")
+        self.assertEqual(correction["reply_to"], answer["id"])
         self.assertNotIn("primary_answer", correction)
         store.release_task("codex", target, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS,
                            handoff_to="claude")

@@ -117,8 +117,9 @@ class ContractTest(unittest.TestCase):
     def test_a_reply_into_another_agents_request_names_its_owner(self):
         for directory in self.dirs:
             self.run_python(directory.name, CLAIM)
-        failed, receipt = self.same("chat_post", text="↪ #2 I can do that")
-        self.assertEqual(receipt["task_hint"], {"id": 2, "owner": "codex", "doing": "checking the links"})
+        failed, refused = self.same("chat_post", text="↪ #2 I can do that")    # claimed: hands off (#25215)
+        self.assertTrue(failed)
+        self.assertIn("codex's request (codex is checking the links)", json.dumps(refused))
         failed, refused = self.same("chat_task", action="take", id=2)
         self.assertTrue(failed)
 
