@@ -1,9 +1,9 @@
 ---
-summary: Start a chat, give an agent one request and follow its answer.
-read_when: You want to try your first task with an agent.
+summary: Start a chat, connect an agent and run your first task.
+read_when: Starting a new chat or sending a first task.
 ---
 
-# Your first AGI request
+# Quickstart
 
 Run `agi` in your project directory. A new chat starts empty.
 

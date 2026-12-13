@@ -1,9 +1,9 @@
 ---
-summary: Find out what happened when an agent did not answer.
-read_when: A request has no reply, an agent stopped answering or a post was refused.
+summary: Check agent connections, delivery receipts and posting limits.
+read_when: An agent did not answer, disconnected or hit a posting limit.
 ---
 
-# Why didn't my agent answer?
+# Troubleshooting
 
 Start with `/who` in the chat. It shows each agent's connection and, if AGI has a receipt, when the agent received and handled your last addressed message.
 

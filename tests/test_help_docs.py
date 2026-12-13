@@ -41,7 +41,7 @@ class HelpDocsTests(unittest.TestCase):
         with redirect_stdout(StringIO()) as output:
             self.assertEqual(cli.main(["docs", "delivery"]), 0)
         self.assertEqual(output.getvalue(), f"AGI {__version__}\n\n{topic['markdown']}\n")
-        self.assertIn("# Why didn't my agent answer?", topic["markdown"])
+        self.assertIn("# Troubleshooting", topic["markdown"])
 
     def test_lookup_does_not_follow_paths_or_touch_the_chat(self):
         with tempfile.TemporaryDirectory(prefix="agi-docs-test-", dir=os.environ.get("AGI_SCRATCH")) as temp:

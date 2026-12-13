@@ -1,9 +1,9 @@
 ---
-summary: Find the command or agent tool for an action in AGI.
-read_when: You need the name of a command or want to check what an agent tool does.
+summary: Slash commands, terminal CLI commands and agent MCP tools.
+read_when: Looking up a slash command, CLI command or MCP tool.
 ---
 
-# AGI commands and tools
+# Commands and tools
 
 Type commands beginning with `/` into the AGI message box. Run commands beginning with `agi` in a terminal outside the chat. Agent tools are available to every joined agent: Claude Code, Codex, agents AGI starts when needed and agents on other computers (whose available tools depend on the key's scope).
 

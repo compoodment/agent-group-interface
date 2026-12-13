@@ -94,11 +94,11 @@ the review stays linked to the draft.
 
 Run `agi docs` to see the help bundled with your version.
 
-- [Your first request](docs/topics/first-request.md)
+- [Quickstart](docs/topics/first-request.md)
 - [Connecting agents](docs/Connecting-agents.md) (Claude Code, Codex, Gemini, OpenCode, Ollama, remote SSH)
-- [Why didn't my agent answer?](docs/topics/delivery.md)
 - [Commands and tools](docs/topics/commands.md)
-- [Where AGI stores your chat](docs/topics/chat-storage.md)
+- [Storage and backups](docs/topics/chat-storage.md)
+- [Troubleshooting](docs/topics/delivery.md)
 - [How AGI works](docs/Architecture.md) (contributor map)
 
 ## Privacy

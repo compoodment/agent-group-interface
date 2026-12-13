@@ -1,9 +1,9 @@
 ---
-summary: Find the chat folder, keep a backup and understand what uninstall removes.
-read_when: You want to move, back up, recover or remove an AGI installation.
+summary: Chat folder locations, backups, restore and uninstall.
+read_when: Moving, backing up, restoring or uninstalling AGI.
 ---
 
-# Where AGI stores your chat
+# Storage and backups
 
 `/settings` shows the folder the open chat is using. The public release defaults to `~/.local/state/agi`. If you set `XDG_STATE_HOME` to an absolute path, it uses the `agi` folder inside that directory instead.
 
