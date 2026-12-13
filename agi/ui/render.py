@@ -556,12 +556,22 @@ class Renderer:
         once handed to an agent (a wake receipt covers it), its check once its ack reaches the message; the admin
         has no dot, its inbox is read-only. Only messages whose marks change need to be wrapped again."""
         marks = {}
+        # who each message is for never changes, so it's worked out once per message: recomputed on the screen's
+        # thread for every held message at each read-position change, the mention scans cost 0.29 s a time on a
+        # long chat, every few seconds while agents worked (the user, #26278)
+        known = self.__dict__.setdefault("mark_names", {})
+        agents = tuple(store.AGENTS)
         for message in self.messages:
             number = message["id"]
             row = []
-            names = recipients(message["sender"], message["kind"], message["text"])
-            if ADMIN not in names and "reply_to" in message and admin_view.addressed_to_admin(message, lookup=self.by_id.get):
-                names += (ADMIN,)           # a direct reply to admin's post reaches admin (the user, #3654)
+            saved = known.get(number)
+            if saved is None or saved[0] != agents:
+                names = recipients(message["sender"], message["kind"], message["text"])
+                if (ADMIN not in names and "reply_to" in message
+                        and admin_view.addressed_to_admin(message, lookup=self.by_id.get)):
+                    names += (ADMIN,)       # a direct reply to admin's post reaches admin (the user, #3654)
+                known[number] = saved = (agents, names)
+            names = saved[1]
             for name in names:
                 if self.acks.get(name, 0) >= number:
                     row.append((name, True))

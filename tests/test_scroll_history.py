@@ -52,6 +52,22 @@ class OlderHistoryTests(unittest.TestCase):
             self.assertEqual(asked, [21, 11], "at the chat's start it stops asking")
             self.assertEqual(screen.older, "done")
 
+    def test_who_each_message_is_for_is_worked_out_once(self):
+        # the status pass recomputed it for every held message at each read-position change, on the screen's thread
+        from agi import admin_view
+        screen = self.screen(20)
+        for number in range(2, 21):
+            screen.by_id[number]["reply_to"] = number - 1
+        screen.acks, screen.wakes, screen.cache = {}, {}, {}
+        with mock.patch.object(admin_view, "addressed_to_admin", wraps=admin_view.addressed_to_admin) as scan:
+            screen.update_marks()
+            first = scan.call_count
+            screen.update_marks()
+            self.assertEqual((first, scan.call_count), (19, 19), "the second pass scans nothing")
+            screen.__dict__["mark_names"].pop(5)        # as _forget does for a removed message
+            screen.update_marks()
+            self.assertEqual(scan.call_count, 20, "a removed message is worked out again")
+
     def test_the_visible_rows_are_exactly_the_window_at_any_depth(self):
         screen = self.screen(60)
         blocks = [block for _, block in screen.blocks_backward(40, drawing=True)][::-1]

@@ -542,6 +542,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
     def _forget(self, number):
         """A message removed for good (T6551): its words leave this screen too: the row is read again as the store
         now has it, rows quoting it redraw, and it leaves the input history."""
+        self.__dict__.get("mark_names", {}).pop(number, None)    # its words changed: who it was for is read again
         if number in self.fresh_rows:       # read with the refresh, off the input thread
             fresh = self.fresh_rows[number]
         else:
