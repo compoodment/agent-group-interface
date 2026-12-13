@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from agi.on_demand import ModelChoices
 
-from agi import connect, membership, agent_registry, store
+from agi import access, connect, membership, agent_registry, store
 from agi.provider_stdio import ProviderError
 
 
@@ -168,6 +168,17 @@ class Plan:
     create_rules: bool
     signatures: tuple
 
+    def access_line(self):
+        """Who decides what the agent may touch, and where to change it before it joins (#26023, #26053): the same
+        warning for every provider read as if AGI limited none of them, while it starts two of them read-only."""
+        label = PROVIDERS[self.provider].label
+        if self.provider in connect.CLIENTS:
+            return f"Access · {label}'s own permission settings decide; AGI doesn't limit it"
+        if self.provider in ("antigravity", "opencode"):
+            return (f"Access · starts {access.DEFAULT} ({access.WORDS[access.DEFAULT]}) · "
+                    "change it in /who → Access before it joins")
+        return "Access · its launcher decides · /who shows what it allows"
+
     def describe(self):
         spec = PROVIDERS[self.provider]
         login = shlex.join([str(self.executable), *spec.signin])
@@ -176,8 +187,7 @@ class Plan:
                 f"Agent · {self.agent} in {store.DATA_DIR / 'agents.json'}",
                 f"Session · {self.session or 'new'}",
                 f"{'Create' if self.create_rules else 'Keep'} {self.workspace / 'AGENTS.md'}",
-                f"Terminal limits · {'enabled' if self.provider == 'antigravity' else 'set by the app'}",
-                "File edits · AGI doesn't limit which files the agent can change",
+                self.access_line(),
                 f"AGI tools · {self.settings or 'per session'}", json.dumps(self.config, ensure_ascii=False)]
         if self.provider in connect.CLIENTS:
             rows.append("This can switch the app from its previous chat to this one.")

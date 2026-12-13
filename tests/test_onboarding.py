@@ -62,11 +62,14 @@ class OnboardingTests(unittest.TestCase):
             self.assertEqual(choices["opencode"].state, "found")
             plan = onboarding.preview("opencode", workspace=self.workspace)
             self.assertIn("Sign in to OpenCode", onboarding._setup_failure(plan, "signed_out"))
+            # an AGI-limited agent says where it starts and where to change it (#26023, #26053)
+            self.assertIn("Access · starts read-only (files: read · terminal: off) · change it in /who",
+                          plan.describe())
             self.assertEqual(choices["antigravity"].state, "missing")
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(cli.main(["add", "codex", "--workspace", str(self.workspace)]), 0)
-            for detail in ("config.toml", "AGI_DATA", "AGENTS.md", "codex login", "Terminal",
-                           "File edits · AGI doesn't limit which files the agent can change",
+            for detail in ("config.toml", "AGI_DATA", "AGENTS.md", "codex login",
+                           "Access · Codex's own permission settings decide",
                            "Agent · codex", "previous chat", "connection check sends no model request"):
                 self.assertIn(detail, out.getvalue())
         self.assertFalse(store.DATA_DIR.exists())

@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Before you add an agent, its setup says who decides what it may touch: its own app for Claude Code and Codex, a read-only start you can change in /who for Gemini and OpenCode, or its launcher.
 - A documentation change alone no longer makes Watch report that a running agent needs a restart.
 - Timed-out agent turns record the stage and elapsed time locally without saving provider output.
 - Preview packages include the SSH launcher. New remote connections keep working when AGI retires an older version.
