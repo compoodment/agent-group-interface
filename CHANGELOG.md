@@ -47,6 +47,7 @@
 
 ### Added
 
+- A command-v1 adapter may report progress during a turn; each report restarts the turn's deadline, so its long turns run as long as they keep working, and stopping the agent ends the turn within a second.
 - Each chat folder records its data format, and AGI checks it before reading or writing. A chat saved by a newer AGI is left untouched with a message saying which version reads it; backups carry the record, and a newer one is refused before restoring.
 - Run `agi doctor` to check local prerequisites without starting an agent. Use `agi uninstall --check --disconnect-agents` to preview cleanup in this chat.
 - Daily Previews use a numbered archive, an installer pinned to its checksum and the tested commit ID.

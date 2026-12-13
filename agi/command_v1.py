@@ -12,6 +12,7 @@ from agi.provider_stdio import ProviderError, channel
 
 
 VERSION = 1
+TOOL_QUIET = 30 * 60        # as for ACP: a tool its adapter says is running may be silent this long
 PROVIDER_ERRORS = ("signed_out", "quota", "missing_session", "unsupported", "busy", "timeout")
 
 
@@ -51,6 +52,19 @@ def _wait_for_exit(io):
         raise ProviderError("exit")
 
 
+def _progress(frame, request):
+    """A progress line before a turn's receipt: the request's own version and id and nothing else but
+    `progress`, an object that may say whether a tool is still running. Anything else stays an error."""
+    if request["verb"] != "turn" or frame.keys() != {"version", "id", "progress"}:
+        return False
+    progress = frame["progress"]
+    if (frame["version"] != VERSION or frame["id"] != request["id"] or not isinstance(progress, dict)
+            or not progress.keys() <= {"tool_running"}
+            or ("tool_running" in progress and type(progress["tool_running"]) is not bool)):
+        raise ProviderError("invalid_response")
+    return True
+
+
 def _exchange(io, request):
     sent = True
     try:
@@ -67,6 +81,11 @@ def _exchange(io, request):
             if error.kind != "disconnected":
                 raise
             break
+        if receipt is None and _progress(frame, request):
+            # the adapter showed the turn is moving (#26334): its deadline measures silence from here
+            io.tools_open = frame["progress"].get("tool_running", io.tools_open)
+            io.heard()
+            continue
         if receipt is not None:
             raise ProviderError("invalid_response")
         receipt = frame
@@ -79,11 +98,14 @@ def _exchange(io, request):
     return receipt
 
 
-def _request(cwd, executable, timeout, verb, result_fields=(), **params):
+def _request(cwd, executable, timeout, verb, result_fields=(), *, quiet=None, keep_going=None, **params):
     executable = resolve_executable(executable)
     request = dict(version=VERSION, id=uuid.uuid4().hex, verb=verb, params=params)
+    # a turn measures silence once its adapter reports progress; one that never does keeps the single deadline,
+    # since nothing moves it
+    limits = dict(quiet=quiet, tool_quiet=max(quiet, TOOL_QUIET), keep_going=keep_going) if quiet else {}
     try:
-        with channel(provider_command([executable]), cwd, timeout) as io:
+        with channel(provider_command([executable]), cwd, timeout, **limits) as io:
             io.operation = verb
             return _validate(_exchange(io, request), request, result_fields)
     except ProviderError:
@@ -205,7 +227,8 @@ def list_sessions(workspace, *, executable, timeout=15):
     return result
 
 
-def run_turn(workspace, conversation, prompt, *, executable, agent, model=None, timeout=300, tools=(), access=None):
+def run_turn(workspace, conversation, prompt, *, executable, agent, model=None, timeout=300, tools=(), access=None,
+             keep_going=None):
     """One turn. `access` is sent only for a runner whose adapter said it applies presets, and the receipt must
     name the preset it applied (T23777.2); without it the request is exactly as before."""
     validate_settings(tools)
@@ -214,4 +237,5 @@ def run_turn(workspace, conversation, prompt, *, executable, agent, model=None, 
         raise ValueError("Give valid command-v1 prompt and model settings")
     extra = {} if access is None else {"access": access_module.check(access)}
     return _request(workspace, executable, timeout, "turn", ("conversation_id", "status", *extra),
+                    quiet=timeout, keep_going=keep_going,
                     conversation_id=conversation, prompt=prompt, model=model, mcp_server=_mcp_server(agent), **extra)

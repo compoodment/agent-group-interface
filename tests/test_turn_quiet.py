@@ -151,5 +151,52 @@ class StillWorkingTests(unittest.TestCase):
         self.assertEqual(written, [])
 
 
+class CommandProgressTests(unittest.TestCase):
+    """command-v1: an adapter may send progress lines before its receipt; one that never does keeps one deadline."""
+    SESSION = "0123456789abcdef0123456789abcdef"
+
+    def adapter(self, progress_lines, pause, wrong_id=False):
+        import os
+        import tempfile
+        import shutil
+        folder = tempfile.mkdtemp(prefix="agi-adapter-", dir=os.environ.get("AGI_SCRATCH"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = os.path.join(folder, "adapter")
+        with open(path, "w") as out:
+            out.write(f"""#!{sys.executable}
+import json, sys, time
+request = json.loads(sys.stdin.readline())
+rid = "0" * 32 if {wrong_id!r} else request["id"]
+for _ in range({progress_lines}):
+    time.sleep({pause})
+    print(json.dumps(dict(version=1, id=rid, progress={{"tool_running": False}})), flush=True)
+time.sleep({pause})
+print(json.dumps(dict(version=1, id=request["id"], result=dict(conversation_id="{self.SESSION}", status="SUCCESS"))),
+      flush=True)
+""")
+        os.chmod(path, 0o700)
+        return path
+
+    def turn(self, adapter, timeout=1):
+        from agi import command_v1
+        return command_v1._request(".", adapter, timeout, "turn", ("conversation_id", "status"), quiet=timeout,
+                                   conversation_id=self.SESSION, prompt="x", model=None, mcp_server={})
+
+    def test_progress_lines_carry_a_turn_past_its_old_limit(self):
+        started = time.monotonic()
+        self.assertEqual(self.turn(self.adapter(8, 0.3))["status"], "SUCCESS")
+        self.assertGreater(time.monotonic() - started, 2)
+
+    def test_an_adapter_that_sends_no_progress_keeps_one_deadline(self):
+        with self.assertRaises(ProviderError) as caught:
+            self.turn(self.adapter(0, 2))
+        self.assertEqual(caught.exception.kind, "timeout")
+
+    def test_progress_for_another_request_is_refused(self):
+        with self.assertRaises(ProviderError) as caught:
+            self.turn(self.adapter(1, 0.1, wrong_id=True))
+        self.assertEqual(caught.exception.kind, "invalid_response")
+
+
 if __name__ == "__main__":
     unittest.main()

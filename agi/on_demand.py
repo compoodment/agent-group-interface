@@ -596,17 +596,17 @@ class Agent:
                         store.set_presence(self.agent, "working", ttl=settings["timeout"] + 35)
                         store.woke(self.agent, through, first_id=first, queued_at=time.time())
                     try:
+                        keep_going = lambda: (self._state()["enabled"]           # a turn with no fixed end stops
+                                              and membership.can_deliver(self.agent, conversation))   # at once
                         if settings["adapter"] == "command-v1":     # its adapter applies a preset it named (T23777.2)
-                            extra = {"agent": self.agent}
+                            extra = {"agent": self.agent, "keep_going": keep_going}
                             if settings.get("access_by_adapter"):
                                 extra["access"] = settings.get("access", access_module.DEFAULT)
                         elif settings["adapter"] in ("antigravity", "acp"):
                             extra = {"access": settings.get("access", access_module.DEFAULT)}
                             if settings["adapter"] == "acp":
                                 extra["effort"] = settings.get("effort")
-                                # a turn without a fixed end stops as soon as its agent is stopped or moved on
-                                extra["keep_going"] = lambda: (self._state()["enabled"]
-                                                               and membership.can_deliver(self.agent, conversation))
+                                extra["keep_going"] = keep_going
                         else:
                             extra = {}
                         with self._still_working(conversation, settings["timeout"]):

@@ -602,6 +602,15 @@ Each line, including its newline, is limited to 4 MiB. The operation has one dea
 for writing the request, reading the receipt and waiting for process exit. Standard
 error is discarded.
 
+A `turn` may write progress lines before its receipt, so a long turn that keeps working
+isn't cut off: `{"version":1,"id":ID,"progress":{}}`, with the request's own ID and
+optionally `"tool_running": true` or `false` inside `progress`. Each one restarts the
+turn's deadline: the agent's timeout from then on, or 30 minutes while it says a tool is
+still running. Send one only when the provider really moved (text, thinking or a tool
+update), never on a timer. An adapter that sends none keeps the single deadline. AGI
+ends a turn within a second when its agent is stopped or its session replaced. Any
+other extra line before the receipt is an error, as before.
+
 ```json
 {"version":1,"id":"0123456789abcdef0123456789abcdef","verb":"transport_check","params":{}}
 {"version":1,"id":"0123456789abcdef0123456789abcdef","result":{}}
