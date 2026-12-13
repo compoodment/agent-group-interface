@@ -191,6 +191,7 @@ def _parser():
     from agi.release_assets import version_display
     parser.add_argument("--version", action="version", version=version_display(store.CHECKOUT_ROOT, __version__))
     commands = parser.add_subparsers(dest="command")
+    commands.add_parser("doctor", help="Check local prerequisites without starting any agent")
     commands.add_parser("processes", help="List running chat processes and the revisions they loaded")
     commands.add_parser("schedules", help="List scheduled jobs, their latest notice and notices still unanswered")
     settings = commands.add_parser("settings", help="Read or change AGI settings")
@@ -443,6 +444,10 @@ def main(argv=None):
                 except (OSError, ValueError):
                     pass  # A busy, changed or unverifiable installation keeps its old versions.
             return status
+        if args.command == "doctor":
+            from agi import doctor
+            doctor.report()
+            return 0
         if args.command == "processes":
             from agi import runtime
             print(json.dumps(runtime.processes()))

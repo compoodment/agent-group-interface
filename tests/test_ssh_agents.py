@@ -39,19 +39,30 @@ class SshAgentTests(unittest.TestCase):
     def server(self, name, registration, scope):
         return ssh_mcp.Server(name, registration, scope, output=io.StringIO())
 
-    def stdio(self, registration, name="remote", scope="relay"):
+    def stdio(self, registration, name="remote", scope="relay", original=None):
         """Run the real entry point over stdio with sshd's empty environment, and return its replies by id."""
         requests = [dict(jsonrpc="2.0", id=1, method="initialize", params=dict(protocolVersion="2025-06-18")),
                     dict(jsonrpc="2.0", method="notifications/initialized"),
                     dict(jsonrpc="2.0", id=2, method="tools/list"),
                     dict(jsonrpc="2.0", id=3, method="tools/call", params=dict(name="chat_read", arguments={}))]
         env = {key: value for key, value in os.environ.items() if key != "AGI_DATA"}   # sshd passes none (#24007)
-        env["SSH_ORIGINAL_COMMAND"] = "agi-mcp-ssh --as claude --scope all"           # what the remote asked: ignored
+        env["SSH_ORIGINAL_COMMAND"] = original or "agi-mcp-ssh --as claude --scope all"           # what the remote asked: ignored
         command = [str(ROOT / "bin" / "agi-mcp-ssh"), "--data", self.data, "--as", name,
                    "--registration", registration, "--scope", scope]
         done = subprocess.run(command, env=env, capture_output=True, text=True,
                               input="".join(json.dumps(r) + "\n" for r in requests), timeout=30)
         return done, {reply["id"]: reply for reply in map(json.loads, done.stdout.splitlines())}
+
+    def test_key_restricts_forwarding_and_requested_shell_is_ignored(self):
+        shown = self.register()
+        self.assertTrue(shown["line"].startswith('restrict,command="'))
+        self.assertEqual(shown["line"].split('"')[2].strip().split()[0], "ssh-ed25519")
+        ssh_agents.activate("remote", shown["registration"])
+        marker = Path(self.data) / "unexpected"
+        result, replies = self.stdio(shown["registration"], original=f"touch {marker}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("result", replies[1])
+        self.assertFalse(marker.exists())
 
     def raw_stdio(self, registration, name="remote", scope="relay"):
         """The same run with stderr kept: a dead line refuses at startup, before any reply."""

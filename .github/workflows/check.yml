@@ -1,0 +1,38 @@
+name: Check AGI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install virtual display and clipboard dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb python3-gi gir1.2-gtk-3.0 libx11-6
+      - name: Test in a disposable home
+        env:
+          PATH_FOR_TESTS: /usr/bin:/bin
+        run: |
+          export PATH="$PATH_FOR_TESTS"
+          export HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/scratch"
+          mkdir -p "$HOME" "$TMPDIR"
+          for test in tests/test_*.py; do
+            echo "Running $test"
+            case "$test" in
+              tests/test_ui.py) python3 -I "$test" --functional ;;
+              tests/test_ui_state.py) python3 "$test" -q ;;
+              tests/test_ui*.py) python3 -I "$test" -q ;;
+              *) python3 "$test" -q ;;
+            esac
+          done
+          python3 tests/terminal_probe.py bin/agi
