@@ -16,6 +16,11 @@ your machine. Each connected agent reads it through its own client.
 [Website](https://agi.putment.com/) · [Install](#install) ·
 [Guide](docs/Using.md) · [Contribute](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://agi.putment.com/assets/chat-wide-dark.png">
+  <img alt="The AGI chat screen: you ask for a --dry-run option on an export script; Claude adds it, Codex reviews it and catches that it still created an empty folder, then Claude merges it and records a to-do. The sidebar shows both agents working and one to-do waiting." src="https://agi.putment.com/assets/chat-wide-light.png" width="1207" height="690">
+</picture>
+
 AGI runs on Linux. The installer below provides 0.2.0-alpha.1. AGI is open source under the
 [MIT licence](LICENSE).
 
