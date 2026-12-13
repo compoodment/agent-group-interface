@@ -63,6 +63,9 @@ def turn_prompt(agent, after, through):
     )
 
 
+SWITCHABLE = ("acp", "antigravity")     # adapters whose model AGI chooses between turns (T25595), one list for all
+
+
 @dataclass(frozen=True)
 class ModelChoices:
     agent: str
@@ -77,7 +80,7 @@ class ModelChoices:
 
     @classmethod
     def from_state(cls, agent, state, choices, efforts=(), pending_model=False):
-        if state.get("adapter") != "acp" or not state.get("workspace"):
+        if state.get("adapter") not in SWITCHABLE or not state.get("workspace"):
             raise ValueError("This session does not offer model selection in AGI.")
         if state.get("status") == "working":
             raise ValueError("Wait for the current turn to finish.")
@@ -160,13 +163,13 @@ class Agent:
         return dict(state, running=running)
 
     def displayed_model(self):
-        """Return a model row only for an ACP session with a local workspace."""
+        """Return a model row only for a session whose model AGI chooses, with a local workspace."""
         path = store.DATA_DIR / "bridge" / f"agent-{self.agent}.json"
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
-        if state.get("adapter") == "acp" and state.get("workspace"):
+        if state.get("adapter") in SWITCHABLE and state.get("workspace"):
             return state.get("model") or "provider default"
         return None
 
@@ -189,6 +192,10 @@ class Agent:
     def models(self, *, apply=None):
         state = self._state()
         query = ModelChoices.from_state(self.agent, state, ())
+        if state.get("adapter") == "antigravity":
+            # its own list; a choice is saved and used from the next turn, never mid-turn (#25599)
+            from agi import antigravity
+            return ModelChoices.from_state(self.agent, state, antigravity.models(query.workspace, query.executable))
         if apply is not None and (not apply.pending_model or
                                   ModelChoices.from_state(self.agent, state, apply.choices, (), True) != apply):
             raise ValueError("Session settings changed. Open the model list again.")

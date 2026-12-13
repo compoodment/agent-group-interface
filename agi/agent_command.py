@@ -4,6 +4,7 @@ from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 
@@ -27,18 +28,35 @@ def find_executable(executable):
     return str(Path(found).absolute())
 
 
+# what a provider says when the model's usage ran out: Antigravity's own words at 04:00 on 13 Dec were "5-hour
+# third-party usage limit reached" with RESOURCE_EXHAUSTED (Codex, #25605). Never a bare "quota": "Disk quota
+# exceeded" or "Failed to refresh quota" are other failures
+USAGE_LIMIT = re.compile(r"usage limit reached|\bRESOURCE_EXHAUSTED\b|rate limit exceeded|too many requests",
+                         re.IGNORECASE)
+
+
+def usage_limited(errors):
+    """Whether a failed turn's error output says the model's usage ran out (#25545: a five-hour limit read as
+    "exit 3"). A guess from words, so it only names the likely cause; the retry stays a separate step (#25592)."""
+    return bool(errors) and USAGE_LIMIT.search(errors) is not None
+
+
 def turn_receipt(command, workspace, conversation, *, provider, timeout, env=None):
     """Bound a turn and accept only a successful receipt for its configured conversation."""
     with subprocess.Popen(provider_command(command), cwd=workspace, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, start_new_session=True, encoding="utf-8",
+                          stderr=subprocess.PIPE, start_new_session=True, encoding="utf-8",
                           errors="replace") as process:
         try:
-            output, _ = process.communicate(timeout=timeout)
+            output, errors = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as error:
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.communicate()
             raise OSError(f"{provider} timed out before confirming this turn") from error
+    if process.returncode and usage_limited(errors):
+        # read only to name the cause, before the receipt is parsed: a limit often leaves no receipt at all; the
+        # provider's own words stay private (on_demand._finish)
+        raise OSError(f"{provider}'s model hit its usage limit. Choose another model with /model, then retry")
     try:
         result = json.loads(output)
     except ValueError as error:

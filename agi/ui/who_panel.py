@@ -240,7 +240,8 @@ class WhoPanel:
             if kind == "on-demand":
                 state = Agent(agent)._state()
                 model = state.get("model") or "provider default"
-                if state.get("adapter") == "acp" and state.get("workspace"):
+                from agi.on_demand import SWITCHABLE
+                if state.get("adapter") in SWITCHABLE and state.get("workspace"):
                     how, switchable = f"/model {agent} chooses from what its session offers", True
                 elif state.get("adapter"):
                     how = "set when it was added; it doesn't offer a choice here"

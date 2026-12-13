@@ -6,11 +6,12 @@ import os
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agi import antigravity, bridge, delivery_probe, membership, on_demand, store
+from agi import agent_command, antigravity, bridge, delivery_probe, membership, on_demand, store
 
 
 CONVERSATION = "b7250fa1-5674-4d9d-b23a-3297d6a86fcd"
@@ -190,6 +191,80 @@ class AgentTests(unittest.TestCase):
             antigravity.run_turn(workspace, "00000000-0000-0000-0000-000000000000", "Read inbox", executable=str(executable))
         with self.assertRaisesRegex(OSError, "different conversation"):
             antigravity.run_turn(workspace, CONVERSATION, "Read inbox", executable=str(executable), model="unexpected")
+
+    def fake_agy(self, body):
+        workspace = Path(self.directory.name)
+        executable = workspace / "agy"
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "if sys.argv[1:3] == ['conversations', 'list']:\n"
+            f"    print('{CONVERSATION}  Test conversation')\n"
+            "    sys.exit(0)\n"
+            "if sys.argv[1:2] == ['models']:\n"
+            "    print('Fetching available models...')\n"
+            "    print('gemini-4-neon-medium\\tGemini 4 Neon (Medium)')\n"
+            "    print('claude-sonnet-5-5-high\\tClaude Sonnet 5.5 (High)')\n"
+            "    sys.exit(0)\n" + body)
+        executable.chmod(0o700)
+        return workspace, executable
+
+    def test_a_usage_limit_reads_plainly_and_keeps_the_providers_words_private(self):
+        # #25545: a five-hour model limit read as "exit 3"; the cause is named, the provider's text never posted
+        workspace, executable = self.fake_agy(
+            "conversation = sys.argv[sys.argv.index('--conversation') + 1]\n"
+            "print('RESOURCE_EXHAUSTED: quota for project secret-name exceeded', file=sys.stderr)\n"
+            "print(json.dumps({'conversation_id': conversation, 'status': 'FAILED'}))\n"
+            "sys.exit(3)\n")
+        with self.assertRaises(OSError) as raised:
+            antigravity.run_turn(workspace, CONVERSATION, "Read inbox", executable=str(executable))
+        said = str(raised.exception)
+        self.assertIn("usage limit", said)
+        self.assertIn("/model", said)
+        self.assertNotIn("secret-name", said)
+        # the real signature (Codex, #25605), with no receipt at all on stdout
+        workspace, executable = self.fake_agy(
+            "print('Error: 5-hour third-party usage limit reached (RESOURCE_EXHAUSTED, code 429)', file=sys.stderr)\n"
+            "sys.exit(3)\n")
+        with self.assertRaisesRegex(OSError, "usage limit"):
+            antigravity.run_turn(workspace, CONVERSATION, "Read inbox", executable=str(executable))
+        for other in ("Disk quota exceeded", "Failed to refresh quota: connection reset"):
+            with self.subTest(other=other):
+                self.assertFalse(agent_command.usage_limited(other), "another failure, not a used-up model")
+        workspace, executable = self.fake_agy(
+            "print('connection reset', file=sys.stderr)\n"
+            "print(json.dumps({'status': 'FAILED'}))\n"
+            "sys.exit(3)\n")
+        with self.assertRaisesRegex(OSError, r"did not finish this turn \(exit 3\)"):
+            antigravity.run_turn(workspace, CONVERSATION, "Read inbox", executable=str(executable))
+
+    def test_model_for_an_antigravity_agent_lists_agy_models_and_saves_for_the_next_turn_only(self):
+        # T25595 (#25599): no restart; a choice is saved and taken by the next turn's --model; choosing never
+        # replays a failed or partial turn (Codex, #25592)
+        workspace, executable = self.fake_agy("sys.exit(1)\n")
+        old = store.append_message("user", "@reviewer earlier")
+        self.agent._save(dict(
+            enabled=True, conversation=CONVERSATION, workspace=str(workspace), model="gemini-4-neon-medium",
+            adapter="antigravity", executable=str(executable), timeout=300, sandbox=True, tools=[],
+            floor=old["id"], attempted=old["id"], status="error", error="Antigravity's model hit its usage limit",
+        ))
+        choices = self.agent.models()
+        self.assertEqual(choices.choices, ("gemini-4-neon-medium", "claude-sonnet-5-5-high"))
+        self.assertEqual(choices.selected, "gemini-4-neon-medium")
+        before = self.agent._state()
+        choices.choose("claude-sonnet-5-5-high")
+        after = self.agent._state()
+        self.assertEqual(after["model"], "claude-sonnet-5-5-high")
+        self.assertEqual({k: v for k, v in after.items() if k not in ("model", "effort")},
+                         {k: v for k, v in before.items() if k not in ("model", "effort")},
+                         "nothing else moves: no replay, the error and its retry stay as they were")
+        with self.assertRaisesRegex(ValueError, "offered by this session"):
+            self.agent.models().choose("made-up-model")
+        # both /who entry points show it as choosable (Codex, #25605)
+        self.assertEqual(self.agent.displayed_model(), "claude-sonnet-5-5-high")
+        from agi.ui.who_panel import WhoPanel
+        row = next(fact for fact in WhoPanel.model_facts(types.SimpleNamespace()) if fact[0] == "reviewer")
+        self.assertEqual(row[1:], ("claude-sonnet-5-5-high", "/model reviewer chooses from what its session offers", True))
 
     def test_command_adapter_keeps_arguments_and_identity_separate(self):
         workspace = Path(self.directory.name)

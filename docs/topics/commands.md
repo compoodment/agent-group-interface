@@ -20,6 +20,9 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 - `/connect` shows the current setup or connects an agent. `/join` resumes an agent's session. `/leave` stops sending it messages while keeping its task claims.
 - `/who` shows each agent's status and lets you open its details: messages, notifications, model, access and colour.
 - `/model` lists each agent's model. `/model NAME` chooses one between its turns where AGI can switch it, and otherwise says where it is chosen.
+  An Antigravity agent lists what `agy models` offers; the choice is used from its next turn, with nothing restarted.
+  When its model runs out of usage, the failed turn says so instead of only its exit code; choose another model, then
+  retry: changing the model never runs the failed turn again.
 - `/colour` changes the colour of a name. Try `/colour claude blue` or `/color claude reset`.
 - `/tasks` shows who owns each request. `/unclaim` removes a request's claim after confirmation.
 - `/todo` lists work promised for later and lets you add or schedule it. `/gates` shows running checks and merges. `/decisions` lists choices made in the chat.

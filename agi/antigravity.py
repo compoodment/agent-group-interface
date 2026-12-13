@@ -33,6 +33,22 @@ def _check_saved_conversation(executable, workspace, conversation):
         raise OSError("The configured Antigravity conversation is missing. Select an existing conversation to rejoin.")
 
 
+def models(workspace, executable):
+    """The models `agy models` offers, by id, in its order (T25595: /model for an Antigravity agent). Each turn passes
+    the saved one with --model, so a choice takes effect on the next turn with no restart."""
+    try:
+        listing = subprocess.run(agent_command.provider_command([executable, "models"]), cwd=workspace,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45)
+    except subprocess.TimeoutExpired as error:
+        raise OSError("Antigravity could not list its models in time") from error
+    if listing.returncode:
+        raise OSError("Antigravity could not list its models")
+    found = tuple(line.split("\t", 1)[0].strip() for line in listing.stdout.splitlines() if "\t" in line)
+    if not found:
+        raise OSError("Antigravity listed no models")
+    return found
+
+
 def run_turn(workspace, conversation, prompt, *, executable=None, model=None,
              timeout=300, access=None, tools=()):
     """Resume one conversation and check its result. Only the MCP acknowledgment handles inbox records."""
