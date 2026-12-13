@@ -3125,6 +3125,16 @@ def _ordered_ready_work(agent, summary, now, *, project=None):
     return [(item, "next" if item["id"] == pinned else "actor") for item in items]
 
 
+def watch_todos(agents, now):
+    """Read open to-dos and each agent's ready work from the same board snapshot."""
+    with _locked():
+        summary = _current_summary()
+        return _todo_rows(summary, include_done=False), {
+            agent: [item for item, _ in _ordered_ready_work(agent, summary, now)]
+            for agent in agents
+        }
+
+
 def _unassigned_todos(summary, owners):
     return [item for item in summary["todos"].values()
             if (item["owner"] in owners and item["result"] is None

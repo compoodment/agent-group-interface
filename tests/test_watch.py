@@ -192,6 +192,28 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(len(late), 1)
         self.assertRegex(late[0]["text"], r"for 2[0-9] min")
 
+    def test_idle_warning_uses_the_same_eligible_order_as_ready_todos(self):
+        source = store.append_message("user", "Please fix the thing")
+        store.take_task("claude", source["id"])
+        store.add_todo("claude", source["id"], "AGI", "Follows the request", "claude",
+                       "Check the fix", next_actor="claude", follow_request=True)
+        store.release_task("claude", source["id"], result="The source request is unclaimed again")
+        ordinary = store.add_todo("claude", source["id"], "AGI", "Ordinary", "claude",
+                                  "Do it", next_actor="claude")
+        store.add_todo("claude", source["id"], "Artlab", "Held project", "claude",
+                       "Do it", next_actor="claude")
+        store.pause_todos("Wait for the project", project="Artlab")
+        pinned = store.add_todo("claude", source["id"], "AGI", "Pinned", "claude", "Do it")
+        store.set_next_todo("claude", pinned["id"])
+        now = time.time() + 25 * 60
+
+        with patch.object(store, "get_presence", return_value={}):
+            idle, = [problem for problem in watch.problems(now=now)
+                     if problem["key"].startswith("idle:claude:")]
+        ready = store.ready_todos("claude", now=now)["todos"]
+        self.assertEqual([item["id"] for item in ready], [pinned["id"], ordinary["id"]])
+        self.assertIn(f"has {len(ready)} ready to-dos (T{ready[0]['id']} first)", idle["text"])
+
     def test_a_reply_in_words_to_an_answered_question_goes_to_its_asker_not_the_user(self):
         # #25206: the user answered 1b, then asked something else under it; the question went back under Needs
         # you. Now it leaves the user's list and Watch tells the asker to read and close it

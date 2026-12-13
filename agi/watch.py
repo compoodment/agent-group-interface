@@ -57,7 +57,7 @@ def problems(now=None):
         if message.get("kind") == "msg":
             last_post[message["sender"]] = _seconds(message.get("ts")) or 0
             last_post_id[message["sender"]] = message["id"]
-    todos = store.list_todos()
+    todos, ready_by_agent = store.watch_todos(profiles, now)
     # a choice put to the user (1a/1b) that only a post holds: it never reached the user's list, so the user found it by
     # chance (#26609). Answered, marked or asked by a to-do: fine
     asked = {item.get("asked_id") for item in todos}
@@ -91,9 +91,7 @@ def problems(now=None):
         presence = store.get_presence()
     except (OSError, ValueError):
         presence = {}
-    for agent in profiles:
-        ready = [item for item in todos if item.get("next_actor") == agent and not item.get("wait_for")
-                 and not (item.get("due_at") and item["due_at"] > now)]
+    for agent, ready in ready_by_agent.items():
         # quiet since its last post, or, with none in the recent window, since its newest ready to-do last changed:
         # never since 1970 (Gemini, #24800)
         since = last_post.get(agent) or max((_seconds(item.get("updated_at")) or 0 for item in ready), default=0)
