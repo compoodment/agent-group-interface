@@ -34,8 +34,7 @@ def retire(agent, to=None):
     moved = dict(tasks=[], files=[], todos=[])
     for number in work["tasks"]:
         store.release_task(agent, number, handoff_to=to, note=f"{agent} retired; this is yours now",
-                           result=f"Handed on: {agent} was retired", check="none: retired before finishing",
-                           skills="none, because it was handed on by retirement")
+                           result=f"Handed on: {agent} was retired before finishing")
         moved["tasks"].append(number)
     for claimed in work["files"]:
         try:

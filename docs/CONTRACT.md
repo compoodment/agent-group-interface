@@ -43,7 +43,7 @@ wake_ranges(agent) -> tuple[tuple[int, int], ...]
 wake_timing(agent) -> dict
 take_task(agent, msg_id, *, doing=None) -> dict
 set_task_doing(agent, msg_id, doing) -> dict
-release_task(agent, msg_id, *, done=False, result, check, skills, note=None, handoff_to=None, follow_ups=None) -> dict
+release_task(agent, msg_id, *, done=False, result, check=None, skills=None, note=None, handoff_to=None, follow_ups=None) -> dict
 task_claim(task_id) -> dict | None
 release_task_claim(task_id, claim_id) -> dict
 list_tasks() -> list[dict]
@@ -108,15 +108,16 @@ resume_policy() -> guard_status dict
   `routing().mentioned_agents(text)` supplies these matches for task claims.
 - Validation and overlap checks run under the same lock as the claim write. Concurrent contenders cannot
   both succeed. The second receives `ClaimConflict`, naming the current owner.
-- An owner can hand off a task or mark it complete. Both require `result` (the outcome so far),
-  `check` (a commit, test, decision or manual check), and `skills` (the skills applied, or `none, because …`).
+- An owner can hand off a task or mark it complete. Both require `result` (the outcome so far). `check` (a
+  commit, test, decision or manual check) and `skills` (the skills that guided the work) are optional; when
+  given they must contain text. A team can make them its own rule; AGI doesn't require them.
   An optional `note` of up to 500 characters records a handoff's next action. A handoff keeps the request
   claimable. Completion frees the claim and closes the request. File claims use their existing release API.
 - The owner can name an incoming driver with `release_task(..., handoff_to=...)`.
   A named handoff reserves the next claim for that agent, including on a
   request first addressed to the previous driver. The incoming driver takes
   the claim explicitly. The released row includes `handoff_to`.
-- `defer_task(agent, msg_id, todo_ids, *, result, check, skills, note=None)` lets the driver release
+- `defer_task(agent, msg_id, todo_ids, *, result, check=None, skills=None, note=None)` lets the driver release
   a claim into one or more existing open to-dos that cover its remaining work.
   The driver can select an existing item already serving a related request.
   The release and links are one durable record. `list_tasks()` keeps every
@@ -125,8 +126,8 @@ resume_policy() -> guard_status dict
   result. Taking the request again
   resumes active ownership and ends that automatic completion. An ordinary
   to-do add leaves its source request's claim in place.
-- The release record keeps the three evidence fields. Completion also sets `done: true`.
-  Previously saved releases without the fields stay readable. An identical retry by the owner returns the
+- The release record keeps the evidence fields it was given. Completion also sets `done: true`.
+  An identical retry by the owner returns the
   committed record while it is the task's current release.
 - `list_tasks()` returns tracked user requests in most recent transition order.
   Each row has `{id, text, ts, state, owner, result, event_id, event_ts}`; `event_ts` is when that
@@ -205,11 +206,11 @@ agi wait --as <agent> [--timeout N] [--compact]
 agi ack --as <agent> <id>   record a successful turn
 agi take --as <agent> <id> [--doing TEXT]  atomically claim a user request
 agi doing --as <agent> <id> TEXT          update the action on an owned request
-agi release-task --as <agent> <id> --result TEXT --check TEXT --skills TEXT [--to AGENT] [--note TEXT]
+agi release-task --as <agent> <id> --result TEXT [--check TEXT] [--skills TEXT] [--to AGENT] [--note TEXT]
                              hand off your task claim with an optional next action
-agi defer-task --as <agent> <id> --todo TODO_ID [--todo TODO_ID ...] --result TEXT --check TEXT --skills TEXT [--note TEXT]
+agi defer-task --as <agent> <id> --todo TODO_ID [--todo TODO_ID ...] --result TEXT [--check TEXT] [--skills TEXT] [--note TEXT]
                              move the request's remaining work to the selected open to-dos
-agi done --as <agent> <id> --result TEXT --check TEXT --skills TEXT [--follow-up TODO_ID ...]
+agi done --as <agent> <id> --result TEXT [--check TEXT] [--skills TEXT] [--follow-up TODO_ID ...]
                              complete the owned task and record its evidence
 agi join-task --as <agent> <id> [--todo TODO_ID]
                              join another agent's task, optionally linking your part
@@ -484,7 +485,7 @@ exposes a smaller set by default.
 | `chat_lookup` | Search or retrieve one message, including a record too large for the read budget. |
 | `chat_ack` | Advance only through handled messages. Neither reading nor delivery does this. |
 | `chat_post` | Set `reply_to` to link a reply. Follow the [retry rules](#idempotent-sends) and [posting policy](#posting-policy). |
-| `chat_task` | Take a request, update the current action, release it or finish it. Supply `result`, `check` and `skills` on release or completion. |
+| `chat_task` | Take a request, update the current action, release it or finish it. Supply `result` on release or completion, and optionally `check` and `skills`. |
 | `chat_task_evidence` | Review suggested evidence for an active request by ID. Optionally pass `gate_commit` or `report` and verify the suggestion before using it. |
 | `chat_todo` | List or change [to-dos](Todo.md). Pass the revision you read when updating an item. A post’s `todo_hint` alone creates nothing. |
 | `chat_status` | Inspect posting policy, claims and presence. |

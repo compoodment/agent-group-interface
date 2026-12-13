@@ -307,8 +307,8 @@ def _parser():
         task.add_argument("id", type=int, help="User message id")
         if command in ("release-task", "defer-task", "done"):
             task.add_argument("--result", required=True, help="Outcome so far")
-            task.add_argument("--check", required=True, help="Commit, test, decision or manual check")
-            task.add_argument("--skills", required=True, help="Skills applied, or 'none, because …'")
+            task.add_argument("--check", help="Optional: the commit, test, decision or manual check behind it")
+            task.add_argument("--skills", help="Optional: the skills that guided the work")
         if command == "done":
             task.add_argument("--follow-up", type=int, action="append", default=[], metavar="TODO_ID",
                               help="Open helper to-do accepted as follow-up work, repeatable")

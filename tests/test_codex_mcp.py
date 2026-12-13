@@ -206,10 +206,10 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(store.list_tasks()[0]['doing'], 'Verifying the download')
         with self.assertRaises(store.ClaimConflict):store.take_task('claude',request['id'])
         args = dict(action='release', id=request['id'], result='Checked the candidate', check='Manual download check')
-        with self.assertRaisesRegex(ValueError, 'requires skills'):
-            self.server.call('chat_task', args)
-        with self.assertRaisesRegex(ValueError, 'because'):
-            self.server.call('chat_task', dict(args, skills='none'))
+        with self.assertRaisesRegex(ValueError, 'requires result'):
+            self.server.call('chat_task', dict(args, result=' '))
+        with self.assertRaisesRegex(ValueError, 'skills must contain text'):
+            self.server.call('chat_task', dict(args, skills=' '))
         with self.assertRaisesRegex(ValueError, 'record the task'):
             self.server.call('chat_post', dict(text=f"task:{request['id']}", kind='release'))
         self.assertEqual(store.list_tasks()[0]['owner'], 'codex')

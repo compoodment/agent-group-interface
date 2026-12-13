@@ -2328,6 +2328,25 @@ class StoreTests(StoreFixture):
         self.assertNotIn("note", row)
         self.assertNotIn("note", completion)
 
+    def test_a_task_closes_with_a_result_alone(self):
+        # how it was checked and which skills guided it are a team's own rules, not AGI's (#26613)
+        request = self.user("tidy the readme")
+        store.take_task("codex", request["id"])
+        cli = Path(__file__).resolve().parents[1] / "bin" / "agi"
+        released = json.loads(subprocess.run([str(cli), "release-task", "--as", "codex", str(request["id"]),
+                                              "--result", "half tidied"], check=True, capture_output=True,
+                                             text=True, env=os.environ.copy()).stdout)
+        self.assertNotIn("check", released)
+        self.assertNotIn("skills", released)
+        store.take_task("claude", request["id"])
+        done = store.release_task("claude", request["id"], done=True, result="tidied", skills="write-project-docs")
+        self.assertEqual((done["result"], done.get("check"), done["skills"]), ("tidied", None, "write-project-docs"))
+        row = store.list_tasks()[0]
+        self.assertEqual((row["state"], row["result"]), ("done", "tidied"))
+        self.assertEqual(store.read_messages(done["id"] - 1)[-1]["id"], done["id"], "the record reads back")
+        with self.assertRaisesRegex(ValueError, "requires result"):
+            store.release_task("claude", self.user("another")["id"], result=" ")
+
     def test_handoff_note_requires_the_owner_and_valid_release_record(self):
         request = self.user("handoff")
         task = request["id"]

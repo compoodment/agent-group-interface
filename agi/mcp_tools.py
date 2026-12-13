@@ -30,7 +30,7 @@ TOOLS = [
          dict(version=dict(type='string', minLength=1))),
     help_docs.TOOL,
     tool('chat_task', 'Take a task, update its action, hand it off, or mark it done. '
-         'Done may accept all open helper to-do IDs in follow_ups. Done and release require result, check and skills. With no skills, write "none, because …".',
+         'Done may accept all open helper to-do IDs in follow_ups. Done and release require result; check and skills are optional.',
          dict(action=dict(type='string', enum=['take', 'doing', 'release', 'done']), id=dict(type='integer', minimum=1),
               doing=dict(type='string', minLength=1, maxLength=store.MAX_TASK_DOING_CHARS),
               name=dict(type='string', minLength=1, maxLength=todo.NAME_LIMIT),

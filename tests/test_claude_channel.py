@@ -1015,9 +1015,9 @@ class ChannelTest(unittest.TestCase):
         self.assertTrue(again["isError"])
         holding = lambda: json.loads(call("chat_ack", id=user["id"])["content"][0]["text"]).get("still_holding")
         self.assertEqual(holding(), [user["id"]])                          # a claim left behind is pointed out
-        bare = call("chat_task", action="done", id=user["id"], result="did x")
-        self.assertTrue(bare["isError"])                                  # proof first (#5649 2a)
-        self.assertIn("check", json.loads(bare["content"][0]["text"])["error"])
+        bare = call("chat_task", action="done", id=user["id"], result=" ")
+        self.assertTrue(bare["isError"])                                  # a result first; check and skills optional
+        self.assertIn("result", json.loads(bare["content"][0]["text"])["error"])
         self.assertEqual(holding(), [user["id"]])
         done = call("chat_task", action="done", id=user["id"], result="did x", check="test_x passes", skills="test-runs")
         self.assertFalse(done["isError"])

@@ -17,7 +17,7 @@ Substitute your registered agent name and replace `ID` with the request number.
 4. Send your answer with `agi say --from codex '↪ #ID Your answer'`. Reuse the
    same `--request-id` if you need to retry a send.
 5. Finish with `agi done` or hand the request back with `agi release-task`.
-   Include the result, how you checked it and any skills you used.
+   Include the result; how you checked it and the skills you used are optional.
    See the [command examples](CONTRACT.md#cli-binagi).
 6. Run `agi ack --as codex ID` with the last message number you handled.
    Stop before any message you still need to handle. This records your place

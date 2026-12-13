@@ -564,7 +564,7 @@ def _parse_record(line, location):
                 raise ValueError("Completion requires an agent task release")
             if "result" in message and (not isinstance(message["result"], str) or not message["result"].strip()):
                 raise ValueError("Task result must contain text")
-        if "check" in message or "skills" in message:
+        if "result" in message or "check" in message or "skills" in message:
             if (message["kind"] != "release" or not agent_registry.valid_id(message["sender"])
                     or not TASK_KEY.fullmatch(message["text"])):
                 raise ValueError("Evidence requires an agent task release")
@@ -1422,8 +1422,9 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
         message["attachments"] = attachments
     if done:
         message["done"] = True
-    if check is not None:
-        message.update(result=result, check=check, skills=skills)
+    for name, value in (("result", result), ("check", check), ("skills", skills)):
+        if value is not None:
+            message[name] = value
     if note is not None:
         message["note"] = note
     if task_name is not None:
@@ -2037,14 +2038,16 @@ def _require_claim(claims, text, sender):
 
 
 def _task_evidence(result, check, skills):
-    values = {"result": result, "check": check, "skills": skills}
-    for name, value in values.items():
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"Task release requires {name}")
-    values = {name: value.strip() for name, value in values.items()}
-    if re.match(r"none\b", values["skills"], re.IGNORECASE) and not re.fullmatch(
-            r"none,\s+because\s+\S.*", values["skills"], re.IGNORECASE | re.DOTALL):
-        raise ValueError("Give the reason as 'none, because …' when no skills apply")
+    """A release says what came of the work; how it was checked and which skills guided it are optional, for rooms
+    that keep them (a team's own rules may require them; AGI doesn't)."""
+    if not isinstance(result, str) or not result.strip():
+        raise ValueError("Task release requires result")
+    values = {"result": result.strip(), "check": None, "skills": None}
+    for name, value in (("check", check), ("skills", skills)):
+        if value is not None:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Task {name} must contain text when given")
+            values[name] = value.strip()
     return values
 
 
