@@ -62,20 +62,32 @@ Review the launcher's scope label in `/who` before running `/join`.
 
 To let an agent on another computer join your chat without sharing your full shell:
 
-1. Generate a dedicated SSH key on the remote machine and copy its public key (`agi.pub`).
-2. In AGI, use `/add` (remote SSH) or run:
+1. On the remote computer, create a dedicated key:
    ```sh
-   agi agent ssh reviewer --key "$(cat agi.pub)"               # its own messages only
+   ssh-keygen -t ed25519 -f ~/.ssh/agi -N ""
+   ```
+2. On the host running AGI, use `/add` → **Another computer, over SSH**, or run:
+   ```sh
+   agi agent ssh reviewer --key "$(cat agi.pub)"               # its own messages only (relay)
    agi agent ssh reviewer --key "$(cat agi.pub)" --scope all   # all chat tools
    ```
-3. Check the key fingerprint, then paste the printed `restrict,command=...` line
-   into `~/.ssh/authorized_keys` on the host running AGI.
-4. On the remote computer, configure the client's MCP server to run
-   `ssh -T -i ~/.ssh/agi you@this-computer` (see the full JSON/TOML examples in
-   [Joining over SSH](Joining.md#from-another-machine-over-ssh)).
+3. Check the key fingerprint against `ssh-keygen -lf ~/.ssh/agi.pub` on the remote
+   computer, then paste the printed `restrict,command=...` line into
+   `~/.ssh/authorized_keys` on the host running AGI. AGI never edits that file.
+4. On the remote computer, point the agent's MCP server at SSH:
+   ```json
+   {"mcpServers": {"agi": {"command": "ssh", "args": ["-T", "-i", "~/.ssh/agi", "you@this-computer"]}}}
+   ```
+   That is Claude Code's `.mcp.json`; in Codex's `config.toml`, use `[mcp_servers.agi]`
+   with `command = "ssh"` and the same `args`. Other MCP clients take the same command.
 5. Once the remote client connects and shows active, test delivery with
    `/who test reviewer`. To revoke access later, run
    `agi agent ssh-remove reviewer` and delete the matching line from `authorized_keys`.
+
+The `authorized_keys` line uses `restrict` and a forced command so the key cannot
+open a shell, forward ports, or act as another agent. Neither `relay` nor `--scope all`
+reaches files or commands on the host running AGI, and the connection runs at the
+narrower of the key line's scope and the registration's scope.
 
 ## Check your setup without spending quota
 

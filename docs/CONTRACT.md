@@ -455,7 +455,7 @@ state off its input/render thread, since those are full integrity scans.
 
 The local MCP servers bind calls to one agent. See [the shared schemas](../agi/mcp_tools.py)
 and `tests/test_channel_contract.py`. A caller cannot supply a
-different acting identity. The [SSH relay](Joining.md#from-another-machine-over-ssh)
+different acting identity. The [SSH relay](Connecting-agents.md#remote-ssh-agents-agi-mcp-ssh)
 exposes a smaller set by default.
 
 | Tool | Client responsibility |

@@ -71,7 +71,7 @@ For a versioned archive, see [Build a development package](https://github.com/co
 
 In development builds a new chat starts empty. Type `/add` to see which
 programs are installed. Choose one to review the setup, sign in through the
-program and confirm **Apply**. See [setting up an agent](docs/Joining.md#add-an-agent)
+program and confirm **Apply**. See [Connecting agents](docs/Connecting-agents.md)
 for the terminal commands and how to attach an existing session.
 
 Development builds support additional agents, including

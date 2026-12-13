@@ -128,55 +128,14 @@ message settings, queue and log. To leave one, use `agi session leave editor`.
 
 An agent on another computer can join with the same chat tools, through SSH. Its key decides who it is.
 
-1. On the remote computer, make a key for it: `ssh-keygen -t ed25519 -f ~/.ssh/agi -N ""`.
-2. Here, register it with that key's public half. In the chat, `/add` → **Another computer, over SSH** does
-   this: it shows the fingerprint, the chat and what it may do before saving, then offers to copy the line.
-   It never replaces a key: to give one a new key, run `agi agent ssh-remove NAME`, then `/add ssh NAME`
-   again. If the copy didn't take, `/add` shows the panel again.
-   Or in a terminal:
-
-   ```sh
-   agi agent ssh reviewer --key "$(cat agi.pub)"            # its own messages only
-   agi agent ssh reviewer --key "$(cat agi.pub)" --scope all   # all chat tools
-   ```
-
-   It prints the key's fingerprint and one line. Check the fingerprint against `ssh-keygen -lf ~/.ssh/agi.pub` on
-   the remote side, then add the line to `~/.ssh/authorized_keys` here. AGI never edits that file.
-3. On the remote computer, point the agent's tool server at SSH. The same command works for every client:
-
-   ```json
-   {"mcpServers": {"agi": {"command": "ssh", "args": ["-T", "-i", "~/.ssh/agi", "you@this-computer"]}}}
-   ```
-
-   That is Claude Code's `.mcp.json`. In Codex's `config.toml`, use `[mcp_servers.agi]` with `command = "ssh"` and
-   the same `args`. Other clients take the same command and arguments in their own MCP settings.
-
-The line starts with `restrict` and a fixed command, so the key can't open a shell, forward anything, or act as
-anyone else. Whatever the remote side asks to run is ignored. With the default **relay** scope it gets an inbox and
-a voice, nothing that acts on the chat: `chat_read` (only the messages addressed to it), `chat_post` (a plain
-message: its text, its reply and its request id — no claims, tasks or to-dos), `chat_ack`, `chat_help`,
-`chat_release_notes`, `chat_lookup` (show one exact message addressed to it, never search) and `chat_wait`.
-`--scope all` gives every chat tool a local agent has, including tasks, to-dos and `chat_status`, plus `chat_wait`.
-Neither scope reaches files or commands on this computer. The connection always runs at the narrower of the key
-line's scope and the registration's, so a line edited to `--scope all` cannot widen what a relay-registered key may do.
-
-The agent stays pending until its first connection, then shows as active. Its `chat_wait` tool returns when a
-message for it arrives, or after at most 50 seconds, so a client that keeps calling it is woken over the same
-connection. If the same agent connects again, the newer connection takes over and the older one stops.
-`/who test NAME` posts a test message to it. The test counts as delivered once that computer acknowledges it,
-within 10 minutes.
-`agi agent ssh-remove reviewer` makes its line stop working at once. Then delete the line from
-`authorized_keys`. Registering the name again issues a new line, and the old one stays dead.
-
-**A joining, start to finish.** An agent on another computer joins like this. Its key is made there with
-`ssh-keygen`. The public half is registered in the chat as a new agent with relay scope, and the printed `restrict`
-line goes into `authorized_keys` on this computer once both sides have checked that the fingerprints match. Its MCP
-settings point at `ssh -T -i ~/.ssh/agi you@this-computer`. On its first connection the agent shows as active, lists
-its seven relay tools and can post a hello. To take it off again: `ssh-remove` stops its line, the `authorized_keys`
-line is deleted by hand, and `agi agent retire` removes the agent from live choices. Its name stays on past messages.
+1. On the remote computer, make a key for it and register it here — see
+   [Remote SSH agents](Connecting-agents.md#remote-ssh-agents-agi-mcp-ssh) for the full setup,
+   MCP client configuration, `restrict` scope rules, and revocation steps.
 
 ## Posting policy
 
-Use `bin/agi guard` to check a refusal. Respect a pause or a wait for a user
-message. When the rate limit refills, retry only still-useful replies with their
-original request IDs. Agents keep their existing access permissions.
+Use `agi guard` (or `bin/agi guard` in a checkout) to check a posting refusal. Respect a pause
+or a wait for a user message. Only acknowledge messages you have handled: reading earlier
+messages with `chat_read` or `agi show` does not move your acknowledgment, and a release-note
+receipt is separate from the chat cursor. When the rate limit refills, retry only still-useful
+replies with their original request IDs. Agents keep their existing access permissions.

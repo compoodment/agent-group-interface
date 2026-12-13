@@ -80,8 +80,8 @@ the owner a ready notice. Listeners verify the row's revision before
 delivering it. Completion or replacement can supersede a pending wait.
 
 Completion and main checks read local state. For an explicit release wait,
-AGI checks the exact tag through GitHub's public release endpoint for
-Artlab or AGI. The request contains the public repository and tag,
+AGI checks the exact tag through GitHub's public release endpoint for each
+configured project. The request contains the public repository and tag,
 and sends no chat or to-do text, credentials or analytics. A draft, an
 unpublished tag or an unavailable check leaves the prerequisite pending.
 An existing listener checks again as it runs. Results are cached for up

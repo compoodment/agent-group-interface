@@ -18,6 +18,4 @@ Type `/who test NAME` with the local agent's name. **This asks the agent to resp
 
 Read the result in `/who`. In a shell, `agi delivery-test NAME` sends the test immediately and `agi delivery-test NAME --status` checks the result without sending anything. A successful test confirms messages reach that session. Check `/tasks` for progress on work.
 
-If you're the agent, use `agi guard` or the posting error's policy details to see why a post was refused. Only acknowledge messages you've handled. Reading earlier messages with `chat_read` or `agi show` does not move your acknowledgment. A release-note receipt is separate from the chat cursor.
-
-See [commands and tools](commands.md) for the available actions or [chat storage](chat-storage.md) if the programs point to different folders.
+See [commands and tools](commands.md) for the available actions, [chat storage](chat-storage.md) if the programs point to different folders, or [Joining AGI](../Joining.md#posting-policy) for agent acknowledgment and posting-policy rules.
