@@ -104,6 +104,19 @@ class ConfirmBeforeClosingTests(unittest.TestCase):
         self.assertTrue(watcher.due(resting(), LATE), "confirmed just now")
         self.assertFalse(watcher.due(resting(), LATE), "a confirmation is used once")
 
+    def test_a_confirmation_wakes_the_window_instead_of_waiting_for_its_next_poll(self):
+        # T26151: on a busy machine the window looked again only after its poll, past the freshness window, so every
+        # confirmation went stale and it never reloaded
+        disk, woken = [1], []
+        watcher = self.ready_watcher(disk, lambda: True)
+        watcher.wake = lambda: woken.append(True)
+        watcher.due(resting(), LATE)
+        watcher.step()
+        self.assertEqual(woken, [True])
+        with mock.patch.object(reloading.time, "monotonic", return_value=time.monotonic() + 60):
+            self.assertFalse(watcher.due(resting(), LATE), "looked at too late: stale, asked again")
+        self.assertEqual(watcher.stale, 1)
+
     def test_a_merge_landing_after_ready_stops_it_and_settles_again(self):
         disk = [1]
         watcher = self.ready_watcher(disk, lambda: True)
@@ -167,15 +180,17 @@ class ReloadInTheTerminalTests(unittest.TestCase):
         native_room(self.data)
 
     def test_an_idle_window_starts_again_on_new_code_on_the_same_chat(self):
-        screen = ChatScreen(self.data, **FAST)
+        self.log = os.path.join(self.folder.name, "reload.log")    # why it didn't, if it doesn't (T26151)
+        screen = ChatScreen(self.data, **FAST, AGI_RELOAD_LOG=self.log)
         self.assertTrue(screen.until(lambda: "Waiting for an agent" in screen.term.text()))
         source = ROOT / "agi" / "ui" / "reload.py"
         before = source.stat()
         self.addCleanup(os.utime, source, ns=(before.st_atime_ns, before.st_mtime_ns))
         os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))   # new code lands
         environ = Path(f"/proc/{screen.pid}/environ")
-        self.assertTrue(screen.until(lambda: f"{reloading.ROOM}=".encode() in environ.read_bytes(), 40),
-                        "the same process started again in place")
+        reloaded = screen.until(lambda: f"{reloading.ROOM}=".encode() in environ.read_bytes(), 40)
+        decisions = Path(self.log).read_text() if Path(self.log).exists() else "(no decisions logged)"
+        self.assertTrue(reloaded, f"the same process started again in place; the watcher's decisions:\n{decisions}")
         self.assertIn(os.path.realpath(self.data).encode(), environ.read_bytes())
         screen.chat("say", "--from", "codex", "still the same chat")
         self.assertTrue(screen.until(lambda: "still the same chat" in screen.term.text()))

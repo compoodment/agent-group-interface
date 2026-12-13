@@ -265,6 +265,14 @@ def _open_reading_position(screen):
     return position
 
 
+def _poke(fd):
+    """Wake the main loop from another thread. A full pipe already holds a wake-up, so that's not an error."""
+    try:
+        os.write(fd, b".")
+    except BlockingIOError:
+        pass
+
+
 def _pipe():
     """A non-blocking pipe that background threads and signal handlers use to wake the main loop."""
     read, write = os.pipe()
@@ -302,7 +310,10 @@ def _loop(win, screen, background_read):
     hangup = select.POLLHUP | select.POLLERR | select.POLLNVAL
     slow_shown = (False, False)             # what the last frame said about a slow drive
     from agi.ui import reload as reloading
-    code = reloading.Watcher()              # new code, settled and importing, reloads an idle window (T25188)
+    code_read, code_write = _pipe()         # the code watcher's confirmation wakes the loop at once (T26151)
+    poller.register(code_read, select.POLLIN)
+    code = reloading.Watcher(wake=lambda: _poke(code_write))   # new code, settled and importing, reloads an idle
+                                                               # window (T25188)
     seen_by_watcher = False                 # the watcher woke us and waits until the screen has read what it saw
     while True:
         edited = screen.edited_at           # a draft waiting to be saved wakes the loop when it's due, not up to a
@@ -326,6 +337,8 @@ def _loop(win, screen, background_read):
                 pass
             win.clearok(True)               # a full repaint, inside one frame: clearing now flashed a blank screen
             screen.draw()                   # before the next key read, whose implicit refresh would repaint first
+        if code_read in ready:
+            _drain(code_read)               # nothing to read: waking is the message; due() below looks
         if wake_read in ready:
             _drain(wake_read)
             if watcher.error:

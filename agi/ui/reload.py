@@ -34,8 +34,13 @@ class Watcher:
     module's stat, the import check, which can take seconds) runs on a thread of its own: the screen's main thread
     never touches the drive (test_ui_thread_io; a slow drive must not freeze the window)."""
 
-    def __init__(self, stamp=code_stamp, imports=lambda: imports_cleanly("agi.ui.app"), thread=True):
+    def __init__(self, stamp=code_stamp, imports=lambda: imports_cleanly("agi.ui.app"), thread=True, wake=None):
         self.stamp_of, self.imports = stamp, imports
+        # a confirmation wakes the main loop at once: waiting out its poll (up to a second) on a busy machine let
+        # each one go stale before it was looked at, so the window kept asking and never reloaded (T26151)
+        self.wake = wake
+        self.stale = 0                      # confirmations that went stale before use, for the log
+        self.log_path = os.environ.get("AGI_RELOAD_LOG")    # tests: the worker's decisions, for a failure message
         self.stamp = None
         self.changed_at = None
         self.ready = False                  # a settled change that imports: set by `step`, read by `due`
@@ -68,6 +73,9 @@ class Watcher:
             after = self.stamp_of()
             if started and after == current:
                 self.confirmed_at = time.monotonic()
+                self._log("confirmed")
+                if self.wake is not None:
+                    self.wake()
             else:                           # changed or broken since it was ready: settle and check again
                 self.stamp, self.changed_at, self.ready, self.confirmed_at = after, now, False, None
                 self.confirm_wanted = False     # a request made during this check is stale too
@@ -86,6 +94,7 @@ class Watcher:
                 self.stamp, self.changed_at = after, now    # there now; settle and check again (Codex, #25573)
             elif imported:
                 self.ready = True
+                self._log("ready")
             else:
                 self.changed_at = None      # broken on disk: stay on this version until the next change
 
@@ -98,9 +107,17 @@ class Watcher:
         if self.confirmed_at is not None and time.monotonic() - self.confirmed_at < CONFIRM_FRESH_S:
             self.confirmed_at = None        # used once
             return True
+        if self.confirmed_at is not None:
+            self.stale += 1                 # counted here (no disk on this thread), logged by the worker
         self.confirmed_at = None
         self.confirm_wanted = True
         return False
+
+    def _log(self, event):
+        """Worker thread only. Appends one line when AGI_RELOAD_LOG names a file (tests); otherwise nothing."""
+        if self.log_path:
+            with open(self.log_path, "a", encoding="utf-8") as out:
+                out.write(f"{time.monotonic():.3f} {event} stale={self.stale}\n")
 
 
 def environment(environ, room):
