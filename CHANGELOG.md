@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- A documentation change alone no longer makes Watch report that a running agent needs a restart.
+
 - Timed-out agent turns record the stage and elapsed time locally without saving provider output.
 - Preview packages include the SSH launcher. New remote connections keep working when AGI retires an older version.
 - You can switch to a newer stable release with `agi update --channel stable`. Failed installs explain how to choose writable folders or free disk space.
@@ -43,6 +45,9 @@
 - Update checks now look beyond the first 100 releases.
 
 ### Added
+
+- Run `agi doctor` to check local prerequisites without starting an agent. Use `agi uninstall --check --disconnect-agents` to preview cleanup in this chat.
+- Daily Previews use a numbered archive, an installer pinned to its checksum and a link to the tested revision.
 
 - A to-do waiting on you shows the question you're asked; an agent can't hand you one without a plain question first.
 - A helper can link several to-dos to one request. Before closing it, the driver must finish the open linked work or explicitly keep it as follow-up work.

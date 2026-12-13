@@ -1,0 +1,28 @@
+name: Daily Preview
+on:
+  schedule:
+    - cron: '37 5 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: daily-preview
+  cancel-in-progress: false
+jobs:
+  checks:
+    if: github.repository == 'compoodment/agent-group-interface' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/check.yml
+  publish:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish only a new tested main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/preview.py

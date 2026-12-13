@@ -11,6 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from agi import installation, release_assets as assets, updates
+from tools import preview
 from tools.build_dev import build, preview_base
 
 
@@ -22,6 +23,23 @@ def release(version):
 
 
 class ChannelTests(unittest.TestCase):
+    def test_daily_preview_requires_new_green_main(self):
+        tag = "v0.2.0-alpha.1.dev.23"
+        row = dict(tag_name="v0.2.0-alpha.1.dev.22", draft=False,
+                   published_at="2026-03-01T10:00:00Z", target_commitish="previous")
+
+        def allowed(record, candidate=tag, main="tested"):
+            return preview.eligible(candidate, "tested", main, [record], "2026-03-02")
+
+        self.assertTrue(allowed(row))
+        self.assertFalse(allowed(row, candidate="v0.2.0"))
+        self.assertFalse(allowed(row, candidate="v0.2.0-alpha.1"))
+        self.assertFalse(allowed(row, main="moved"))
+        self.assertFalse(allowed(dict(row, tag_name=tag)))
+        self.assertFalse(allowed(dict(row, target_commitish="tested")))
+        self.assertFalse(allowed(dict(row, draft=True, published_at=None)))
+        self.assertFalse(allowed(dict(row, published_at="2026-03-02T00:01:00Z")))
+
     def test_numeric_order_and_channel_separation(self):
         ordered = ["1.0.0-alpha.5", "1.0.0-alpha.5.dev.2", "1.0.0-alpha.5.dev.10",
                    "1.0.0-alpha.6", "1.0.0"]
@@ -134,6 +152,30 @@ class PortableInstallTests(unittest.TestCase):
         revision = git("rev-parse", "HEAD")
         (source / "VERSION").write_text("wrong")
         package = build(source, revision, self.home)
+        def fake_gh(*args):
+            if args[0] == "api":
+                if "--paginate" in args:
+                    return "[[]]"
+                if "--method" in args:
+                    self.assertIn("sha=" + revision, args)
+                    return ""
+                return revision
+            if args[:2] == ("release", "create"):
+                self.assertIn("--prerelease", args)
+                self.assertIn("--verify-tag", args)
+                self.assertIn(revision, args)
+                self.assertIn(revision, (self.home / "install.sh").read_text())
+                self.assertIn(preview.hashlib.sha256(package.read_bytes()).hexdigest(),
+                              (self.home / "install.sh").read_text())
+                return "fixture"
+            self.assertEqual(args[:2], ("release", "download"))
+            for path in (package, self.home / "install.sh", self.home / "SHA256SUMS"):
+                shutil.copy(path, args[-1])
+            return ""
+
+        with patch.object(preview, "gh", side_effect=fake_gh) as calls:
+            preview.publish(package, revision)
+            self.assertEqual(calls.call_count, 5)
         other = build(source, revision, source)
         self.assertEqual(package.read_bytes(), other.read_bytes())
         version = preview_base((ROOT / "VERSION").read_text().strip()) + ".dev.1"
