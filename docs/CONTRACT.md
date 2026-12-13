@@ -252,6 +252,26 @@ its check records; a record names the `project` it checked, and one that doesn't
 only project, or to none when the runner serves several. Unset, there are no projects and no board. A
 mistake in the setting is refused whole.
 
+### Check records
+
+Any tool can feed the board by writing these JSON files; AGI only reads them, without taking a lock. Each file is
+named `<run_id>.json`, where `run_id` is 32 lowercase hexadecimal characters, is at most 64 KiB, and is replaced
+whole (write a temporary file in the same folder, then rename it). A record counts as running only while its
+`pid`, `boot_id` and `process_started` (field 22 of `/proc/PID/stat`) still match a live process, so a crashed
+writer never leaves a stuck row.
+
+A **gate record** lives in the project's `gate-status/` folder: `{"version": 1, "run_id", "pid", "boot_id",
+"process_started", "branch", "state", "candidate", "started_at", "updated_at"}`. `candidate` is the full commit
+being checked, or null; times are Unix seconds. `state` is one of `waiting`, `rebasing`, `checks_requested`,
+`checking_local`, `checking_runner` and `merging` while it runs, then `integrated` or `failed`. In Python,
+`agi.gates.GateStatus(common_git_dir, branch)` writes one: use it as a context manager and call
+`update(state, candidate=...)`.
+
+A **runner record** lives in the runner's `status` folder, with the same identity fields plus `branch`, `state`
+(`waiting` while queued, `running` while it holds the runner, `finished` at the end), `outcome` once finished
+(`passed`, `failed` or `busy`), and optionally `project`, `filter`, `agent`, `candidate` and `running_at`. The board
+shows the running record that started last and counts the waiting ones; text fields are shown up to 60 characters.
+
 ## Task reminders
 
 A human or the current claim owner can set one reminder per owned task. Set it again to move its

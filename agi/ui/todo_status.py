@@ -16,8 +16,8 @@ import time
 from datetime import datetime
 
 T_NUMBER = re.compile(r"(?<![\w/#=.-])T(\d{3,6})\b")
-STAGES = {"waiting": "starting", "rebasing": "preparing", "mini_requested": "on another computer",
-          "checking_local": "here", "merging": "merging"}
+STAGES = {"waiting": "starting", "rebasing": "preparing", "checks_requested": "on another computer",
+          "checking_local": "here", "checking_runner": "on a runner", "merging": "merging"}
 
 
 def clock(when):

@@ -20,7 +20,7 @@ def todo(**fields):
 
 class StatusLine(unittest.TestCase):
     def test_a_running_gate_comes_first(self):
-        gate = {"state": "mini_requested", "live": True, "started_at": NOW - 240}
+        gate = {"state": "checks_requested", "live": True, "started_at": NOW - 240}
         self.assertEqual(status.line(todo(wait_for="todo:1"), gate=gate, wait_label="T1", now=NOW),
                          "checking · on another computer · 4 min")
 

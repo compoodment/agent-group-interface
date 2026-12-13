@@ -22,9 +22,9 @@ CANDIDATE = re.compile(r"[0-9a-f]{40,64}")
 ACTIVE = {                                      # a gate record's state: its writer's words, our labels
     "waiting": "Starting",
     "rebasing": "Preparing",
-    "mini_requested": "Checks requested",
+    "checks_requested": "Checks requested",
     "checking_local": "Checking here",
-    "checking_laptop": "Checking on a runner",
+    "checking_runner": "Checking on a runner",
     "merging": "Merging",
 }
 FINISHED = ("integrated", "failed")
