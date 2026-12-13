@@ -4748,6 +4748,29 @@ class StatusPassTests(unittest.TestCase):
             self.assertEqual(tasks.call_count, 4, "a removal rewrites the log, so they are read again")
             self.assertIsNot(fourth[4], third[4])
 
+    def test_who_is_here_comes_first_even_while_typing(self):
+        # a 13,000-message chat said "checking who's here…" for 3.2 s: a fixed quiet wait and the reminder checks'
+        # cold run came before a status pass that takes ~40 ms. Now the status comes first; reminders wait.
+        import os, time
+        from unittest import mock
+        from agi import reminders
+        from agi.ui import app
+        order, read, write = [], *os.pipe()
+        status = app.StatusThread(threading_event(), write, time.monotonic, lambda: False)   # typing, always
+        status.QUIET_AT_MOST = 0.6
+        with mock.patch.object(reminders, "wait_limit", side_effect=lambda limit: order.append("reminders") or limit), \
+                mock.patch.object(app.StatusThread, "read_status", side_effect=lambda: order.append("status") or ()), \
+                mock.patch.object(app.agents, "current_look", return_value=None):
+            started = time.monotonic()
+            status.start()
+            self.assertEqual(os.read(read, 1), b"s")
+            self.assertLess(time.monotonic() - started, 0.3, "the first status doesn't wait for a quiet moment")
+            self.assertEqual(order, ["status"], "no reminder check before it")
+            self.assertEqual(os.read(read, 1), b"s")
+            self.assertGreaterEqual(time.monotonic() - started, 0.5, "the reminder checks wait, at most QUIET_AT_MOST")
+            self.assertEqual(order[:3], ["status", "reminders", "status"])
+        os.close(read)
+
 
 def threading_event():
     import threading

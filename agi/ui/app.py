@@ -151,14 +151,16 @@ class StatusThread(threading.Thread):
                 read_acks(), read_wakes(), self.questions)
 
     def run(self):
-        # The first pass parses the whole log in pure Python and competes with typing for the GIL
-        # (~100-200 ms echo on 5k messages). Wait for a quiet moment; warm passes later take ~4 ms.
-        started = time.monotonic()         # ... but not for ever: scrolling or typing on kept it "checking…" (sweep)
-        while time.monotonic() - self.last_key_at() < self.QUIET and time.monotonic() - started < self.QUIET_AT_MOST:
-            time.sleep(0.25)
+        # Who's here and the posting mode come first, at once: on a 13,000-message chat this pass takes ~40 ms
+        # with the journal index, while the side panel said "checking who's here…" for 3.2 s behind a fixed
+        # 1.5 s quiet wait and the reminder checks' cold first run (0.85 s). Those cold checks parse the log in pure
+        # Python and compete with typing for the GIL, so they still wait for a quiet moment, but after the
+        # screen has its status.
+        first = True
         while True:
             try:
-                reminders.wait_limit(STATUS_EVERY)
+                if not first:
+                    reminders.wait_limit(STATUS_EVERY)
                 self.result = self.read_status()
             except Exception as error:      # shown on screen by apply_status
                 self.result = error
@@ -185,6 +187,13 @@ class StatusThread(threading.Thread):
             except Exception:               # noqa: BLE001 - the colours stay as they are
                 pass
             os.write(self.wake_fd, b"s")
+            if first:
+                first = False
+                started = time.monotonic()  # not for ever: scrolling or typing on would hold off reminders (sweep)
+                while (time.monotonic() - self.last_key_at() < self.QUIET
+                       and time.monotonic() - started < self.QUIET_AT_MOST):
+                    time.sleep(0.25)
+                continue
             self.wanted.wait(STATUS_EVERY)
             self.wanted.clear()
 
