@@ -7,6 +7,7 @@ import re
 import shlex
 import sys
 import time
+from pathlib import Path
 
 from agi import access as access_module, citations, gate_reminders, reminders, store, todo, __version__
 
@@ -193,7 +194,12 @@ def _parser():
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("doctor", help="Check local prerequisites without starting any agent")
     commands.add_parser("processes", help="List running chat processes and the revisions they loaded")
-    commands.add_parser("schedules", help="List scheduled jobs, their latest notice and notices still unanswered")
+    schedules_parser = commands.add_parser(
+        "schedules", help="List scheduled jobs, their latest notice and notices still unanswered; set, enable or "
+                          "disable them")
+    schedules_parser.add_argument("action", nargs="?", choices=("set", "enable", "disable"),
+                                  help="set: replace the jobs with the JSON list in FILE (- reads standard input)")
+    schedules_parser.add_argument("file", nargs="?", help="The JSON list of jobs, for set")
     settings = commands.add_parser("settings", help="Read or change AGI settings")
     settings.add_argument("--keep-agents-working", choices=("on", "off"),
                           help="Control continuation of a marked request")
@@ -461,6 +467,21 @@ def main(argv=None):
             return 0
         if args.command == "schedules":
             from agi import schedules
+            if args.action == "set":
+                if not args.file:
+                    raise ValueError("Name the JSON file of jobs: agi schedules set FILE (- for standard input)")
+                text = sys.stdin.read() if args.file == "-" else Path(args.file).expanduser().read_text(encoding="utf-8")
+                try:
+                    entries = json.loads(text)
+                except ValueError as error:
+                    raise ValueError(f"The jobs aren't valid JSON: {error}") from None
+                schedules.save(entries)
+            elif args.action in ("enable", "disable"):
+                if args.file:
+                    raise ValueError(f"agi schedules {args.action} takes no file")
+                schedules.set_enabled(args.action == "enable")
+            elif args.file:
+                raise ValueError("Choose set, enable or disable before a file")
             print(json.dumps(schedules.overview(), ensure_ascii=False))
             return 0
         if args.command == "secret":

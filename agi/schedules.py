@@ -1,9 +1,15 @@
 """Scheduled jobs (T23684): agents take turns doing a recurring job, one turn per interval.
 
-A room lists its jobs in AGI_SCHEDULES, a JSON list such as
+A room lists its jobs in schedule-config.json in the chat folder, written by `agi schedules set`:
 
-    [{"name": "Review", "every": 30, "turns": ["gemini", "opencode"],
-      "job": "check one recent change against what was asked", "only_if_new": true}]
+    {"enabled": true, "jobs": [{"name": "Review", "every": 30, "turns": ["gemini", "opencode"],
+                                "job": "check one recent change against what was asked", "only_if_new": true}]}
+
+Every process reads the file when it decides, so an edit reaches running windows at their next window, and the
+dispatcher reads it again under the chat lock before recording one: an older reader can't win with stale settings.
+Edits and agent retirement take that same lock. The file is backed up with the chat; a restored copy comes back
+with "enabled": false, because its jobs start agents' turns, until its owner runs `agi schedules enable` (#26311,
+#26312). An AGI_SCHEDULES launch setting is no longer read: Watch names it as a leftover to remove.
 
 Each job's interval (minutes) splits time into windows; the window's turn goes to the next agent in `turns`.
 A window is recorded by its start time, so changing a job's interval never silences it (Codex, #23852).
@@ -34,24 +40,56 @@ NAME_LIMIT = 40
 _last_check = None              # when this process last dispatched; a long gap means it slept or just started
 
 
-def jobs():
-    """The room's jobs as dicts, or [] when the setting is missing or invalid (then nothing is scheduled)."""
-    raw = os.environ.get("AGI_SCHEDULES", "").strip()
-    if not raw:
-        return []
+LEFTOVER = "AGI_SCHEDULES"      # the retired launch setting: never read, only reported
+
+
+def config_path():
+    return store.DATA_DIR / "schedule-config.json"
+
+
+def read_config():
+    """The saved file as {"enabled", "jobs"}, or None when there is none. A damaged file raises ValueError."""
     try:
-        entries = json.loads(raw)
-    except ValueError:
-        return []
+        value = json.loads(config_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if (not isinstance(value, dict) or set(value) != {"enabled", "jobs"} or type(value["enabled"]) is not bool
+            or not isinstance(value["jobs"], list)):
+        raise ValueError(f"{config_path().name} must hold \"enabled\" (true or false) and a \"jobs\" list")
+    return value
+
+
+def saved_jobs():
+    """The saved jobs, switched on or not, with whether they are on: ([...], enabled). ([], False) when there is no
+    file or it can't be read, so a listing and retirement see jobs that are only switched off."""
+    try:
+        config = read_config()
+        if config is None:
+            return [], False
+        return validate(config["jobs"]), config["enabled"]
+    except (OSError, ValueError):
+        return [], False
+
+
+def jobs():
+    """The jobs that run, read from the file now; [] when there is none, it's switched off or invalid (then
+    nothing is scheduled)."""
+    saved, enabled = saved_jobs()
+    return saved if enabled else []
+
+
+def validate(entries):
+    """Checked jobs as dicts; ValueError names what's wrong, so `agi schedules set` can refuse with it."""
     if not isinstance(entries, list):
-        return []
+        raise ValueError("The jobs must be a JSON list")
     # the room's registered agents, read now: store.AGENTS holds only the native ones until the process
     # first reads the chat, which silently dropped every job naming Gemini or OpenCode
     known, names, result = set(store.agent_profiles()), set(), []
     for entry in entries:
         if not isinstance(entry, dict) or set(entry) - {"name", "every", "turns", "job", "only_if_new", "required_reply",
                                                          "fallback"}:
-            return []
+            raise ValueError("Each job is an object with name, every, turns, job and optionally only_if_new, "
+                             "required_reply and fallback")
         name, every, turns, job = (entry.get(key) for key in ("name", "every", "turns", "job"))
         only_if_new = entry.get("only_if_new", False)
         required_reply = entry.get("required_reply", False)   # its owner must answer the notice itself (T24970)
@@ -65,7 +103,10 @@ def jobs():
                 or type(required_reply) is not bool
                 or not isinstance(fallback, list)
                 or any(not isinstance(agent, str) or agent not in known for agent in fallback)):
-            return []           # one bad entry turns every job off rather than running a half-read setting
+            # one bad entry turns every job off rather than running a half-read setting
+            raise ValueError(f"Job {entry.get('name')!r} is invalid: it needs a unique name (no colon, at most "
+                             f"{NAME_LIMIT} characters), every 10 to 1440 minutes, turns and fallback naming "
+                             "registered agents, a job text, and true or false for only_if_new and required_reply")
         names.add(name.strip())
         result.append(dict(name=name.strip(), every=every, turns=list(turns), job=" ".join(job.split()),
                            only_if_new=only_if_new, required_reply=required_reply, fallback=list(fallback)))
@@ -118,10 +159,15 @@ def _dispatch_job(job, now, previous):
     # one that started or woke inside it never posts a turn it didn't see begin (Codex, #23815)
     if previous is None or not started - ALIVE_GAP <= previous < started:
         return None
-    turns = job["turns"]
-    due = turns[window % len(turns)]
     from agi import membership
     with store._locked(exclusive=True), store._file_lock(_state_path().with_suffix(".lock")):
+        # read the jobs again under the lock that edits take, right before recording: a window is decided by the
+        # settings saved now, never by the copy this process read before an edit (Codex, #26311; #26662)
+        job = next((fresh for fresh in jobs() if fresh["name"] == job["name"]), None)
+        if job is None or job["every"] * 60 != length:
+            return None         # removed or re-timed meanwhile: its new windows are decided from the new setting
+        turns = job["turns"]
+        due = turns[window % len(turns)]
         state = _read_state()
         entry = _job_state(state, job["name"])
         if entry["start"] >= started:
@@ -208,7 +254,7 @@ def next_check(default):
 
 
 def overview():
-    """Each scheduled job configured now, as the room runs it: cadence, turns, whether a reply is required, its latest
+    """Each saved job, switched on or not (`enabled`), as the room runs it: cadence, turns, whether a reply is required, its latest
     notice, the last answer its owner gave to one (notice, reply, time) and the notices still waiting for a reply,
     with whether the owner has handled them (T25039; Codex, #25147). One pass over the whole chat. A job no longer
     configured isn't listed, though Watch still reports its unanswered notices."""
@@ -229,8 +275,41 @@ def overview():
     for number, turn in waiting.items():
         outstanding.setdefault(turn["schedule"], []).append(dict(
             id=number, owner=turn["owner"], handled=store.get_ack(turn["owner"]) >= number))
-    return [dict(source="AGI_SCHEDULES", name=job["name"], every=job["every"], turns=job["turns"], fallback=job["fallback"],
+    saved, enabled = saved_jobs()
+    return [dict(source=config_path().name, enabled=enabled, name=job["name"], every=job["every"], turns=job["turns"], fallback=job["fallback"],
                  only_if_new=job["only_if_new"],
                  required_reply=job["required_reply"], last=latest.get(job["name"]),
                  last_answer=answered.get(job["name"]), unanswered=outstanding.get(job["name"], []))
-            for job in jobs()]
+            for job in saved]
+
+
+def save(entries):
+    """Replace the jobs, checked first, under the chat lock that dispatch and retirement take; keeps enabled as it
+    was (a new file starts enabled)."""
+    checked = validate(entries)
+    with store._locked(exclusive=True):
+        try:
+            current = read_config()
+            if current is not None:
+                validate(current["jobs"])
+        except ValueError:          # repairing a damaged file or invalid jobs, which ran nothing: saved switched
+            current = dict(enabled=False)       # off, for its owner to check and enable (Codex, #26832)
+        enabled = True if current is None else current["enabled"]
+        store._atomic_json(config_path(), dict(enabled=enabled, jobs=entries))
+    return checked
+
+
+def set_enabled(enabled):
+    """Turn the saved jobs on or off; a restored chat's jobs stay off until this turns them on."""
+    with store._locked(exclusive=True):
+        current = read_config()
+        if current is None:
+            raise ValueError("This chat has no scheduled jobs yet. Add them with agi schedules set FILE.")
+        if enabled:
+            validate(current["jobs"])
+        store._atomic_json(config_path(), dict(current, enabled=enabled))
+
+
+def leftover():
+    """The retired launch setting, when this process was started with it: its value is ignored."""
+    return bool(os.environ.get(LEFTOVER, "").strip())

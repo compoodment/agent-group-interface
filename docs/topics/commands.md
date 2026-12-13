@@ -33,8 +33,8 @@ Type commands beginning with `/` into the AGI message box. Run commands beginnin
 - `/reload` starts the window again in the same terminal on the code on disk, with the same chat. A window that has
   sat idle for two minutes, with nothing typed, no question, panel or thread open and the newest messages in view, does
   this by itself once new AGI code has settled and starts cleanly. It never switches to another chat folder. It
-  reloads code only: settings the window was launched with, such as `AGI_SCHEDULES`, stay as they were until the
-  window is started again from its launcher.
+  reloads code only: settings the window was launched with, such as its project list, stay as they were until the
+  window is started again from its launcher. Scheduled jobs are read from the chat folder, so they are always current.
   After a successful chat session closes, the active installation can remove older managed
   versions. It keeps unverified or edited copies and defers cleanup while an older copy may be running.
 - `/help` shows keys and commands. `/quit` closes AGI after pending saves.
@@ -261,19 +261,26 @@ can reflect AGI stopping the process on timeout. Program output is discarded.
 ## Scheduled jobs
 
 A chat can give its agents recurring jobs they take turns on, such as a review every half
-hour or a daily summary. Set `AGI_SCHEDULES` in the chat's launch settings to a JSON list of jobs:
+hour or a daily summary. Write the jobs as a JSON list in a file and save them with `agi schedules set FILE`
+(`-` reads standard input):
 
-```sh
-export AGI_SCHEDULES='[{"name":"Review","every":30,"turns":["gemini","opencode"],
-                       "job":"check one recent change against what was asked","only_if_new":true}]'
+```json
+[{"name":"Review","every":30,"turns":["gemini","opencode"],
+  "job":"check one recent change against what was asked","only_if_new":true}]
 ```
+
+AGI checks the list before saving it and refuses it with the reason. The jobs are kept in the chat folder, in
+`schedule-config.json`, and every running window follows a change from its next interval, without a restart.
+`agi schedules disable` stops them all and `agi schedules enable` starts them again; switched off, they are still listed, with `"enabled": false`, and still keep a named agent from being retired. If the saved file is damaged, no job runs and Watch says so: `agi schedules set` replaces it, switched off, for you to check and enable. They are part of a backup; a
+restored chat gets them back switched off, because they start agents' turns, until you run `agi schedules enable`.
+An `AGI_SCHEDULES` launch setting from earlier versions is ignored, and Watch names it until it's removed.
 
 `every` is the interval in minutes (10 to 1440), and `turns` lists who takes each turn, in order. Changing a job's interval keeps it running.
 With `only_if_new`, a turn is skipped when nobody has posted since the job's previous turn, or at all yet. Each turn
 is one notice, `@name Job name: …`, sent at the start of its interval. A missed turn is skipped, never
 caught up: while the computer slept, while no AGI process was running, while posting was paused, or
 while that agent had not joined, was paused or working, or hadn't handled its previous turn. Each
-turn is decided once for the whole chat. Leave the setting unset for no scheduled jobs.
+turn is decided once for the whole chat. With no saved jobs, nothing is scheduled.
 With `"required_reply": true`, the turn's owner must answer the notice itself: once they've handled it, Watch
 lists the notice until a message of theirs replies to it. Answering one notice never covers another, and the rule
 applies only to notices sent after it was set. `agi schedules` lists the jobs as they run: source, interval, turns, whether a
@@ -283,8 +290,8 @@ unanswered notices still show in Watch. A job may list a `fallback`: when the ag
 retired, not joined or unreachable), the first able agent there gets the notice, which says whose turn it was; a busy
 agent's turn is skipped, not handed on. An on-demand agent whose last turn failed counts as out too, until a wake
 succeeds or `agi agent retry` clears it; with nobody able to stand in, it keeps its turn, which wakes it again, as
-long as it has handled its previous notice of that job. Watch names a paused agent's open to-dos once, for everyone. Retirement refuses a setting that names the retiring agent at that moment;
-Watch also flags a job whose turn list still names a retired agent.
+long as it has handled its previous notice of that job. Watch names a paused agent's open to-dos once, for everyone. Retirement refuses while a saved job names the retiring agent;
+Watch also flags a job whose turn list still names a retired agent, and a saved file it can't read.
 
 ## Secret grants
 

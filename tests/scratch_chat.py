@@ -40,3 +40,33 @@ def tearDownModule():
         os.environ["AGI_DATA"] = _SAVED["env"]
     store.DATA_DIR, store.CHAT_DIR, store.CURSOR_DIR = _SAVED["data"], _SAVED["chat"], _SAVED["cursors"]
     shutil.rmtree(_SAVED["folder"], ignore_errors=True)
+
+
+class schedule_file:
+    """The chat's scheduled jobs as the JSON text `value` names, put back as they were afterwards. Text that parses
+    is saved as an enabled job list; "" means no file; anything else is saved as written (a damaged file)."""
+
+    def __init__(self, value, enabled=True):
+        self.value, self.enabled = value, enabled
+
+    def __enter__(self):
+        from agi import schedules
+        self.path = schedules.config_path()
+        self.saved = self.path.read_bytes() if self.path.exists() else None
+        if not self.value:
+            self.path.unlink(missing_ok=True)
+            return self
+        try:
+            jobs = json.loads(self.value)
+        except ValueError:
+            self.path.write_text(self.value)
+        else:
+            self.path.write_text(json.dumps({"enabled": self.enabled, "jobs": jobs}))
+        return self
+
+    def __exit__(self, *exc):
+        if self.saved is None:
+            self.path.unlink(missing_ok=True)
+        else:
+            self.path.write_bytes(self.saved)
+        return False

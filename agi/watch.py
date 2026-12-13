@@ -144,7 +144,20 @@ def problems(now=None):
                 # a retired agent reads no Watch: the room fixes it, as for a stale process (Claude's review)
                 found.append(dict(key=f"schedule:{job['name']}:retired:{agent}", owner="everyone",
                                   text=f"the scheduled job {job['name']} names the retired agent {agent}; "
-                                       f"update AGI_SCHEDULES in the launch settings"))
+                                       f"change it with agi schedules set"))
+    # schedules live in the chat folder now: a launch setting left over is ignored, and a damaged file runs no job
+    if schedules.leftover():
+        found.append(dict(key="schedule:leftover-setting", owner="everyone",
+                          text=f"{schedules.LEFTOVER} is still in the launch settings and is ignored; scheduled jobs "
+                               f"come from {schedules.config_path().name} (agi schedules). Remove it from the "
+                               "launcher"))
+    try:
+        config = schedules.read_config()
+        if config is not None and config["enabled"]:
+            schedules.validate(config["jobs"])
+    except (OSError, ValueError) as error:
+        found.append(dict(key="schedule:invalid", owner="everyone",
+                          text=f"no scheduled job runs: {error}. Fix it with agi schedules set"))
     # a message to an agent on another computer that it hasn't read: its connection proves delivery only, so
     # "unread and old" is what Watch can see, and quiet traffic can't prove the link is alive
     fallback = "everyone"           # a user, missing or retired sender reads no Watch of its own

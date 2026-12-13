@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import on_demand, store, watch
+from tests.scratch_chat import schedule_file
 from tests.test_ssh_agents import KEY
 
 SCRATCH = os.environ.get("AGI_SCRATCH")
@@ -293,7 +294,7 @@ class RetiredScheduleTests(unittest.TestCase):
         if retired:
             profiles["codex"] = dict(profiles.get("codex", {}), retired=True)
         with patch.object(store, "agent_profiles", return_value=profiles), \
-                patch.dict(os.environ, AGI_SCHEDULES=schedule):
+                schedule_file(schedule):
             return {problem["key"]: problem["owner"] for problem in watch.problems()}
 
     def test_a_schedule_naming_a_retired_agent_is_a_problem_for_the_room_to_fix(self):

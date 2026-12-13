@@ -3890,8 +3890,8 @@ def begin_retirement(agent, to, intent_path, new_id):
         named_in = [job["name"] for job in _scheduled_jobs_for(agent)]
         if named_in:
             raise ValueError(f"{agent} is named in scheduled job{'s' if len(named_in) != 1 else ''} "
-                             f"{', '.join(sorted(named_in))}. Remove it from AGI_SCHEDULES in the launch "
-                             "settings first, then retire.")
+                             f"{', '.join(sorted(named_in))}. Remove it with agi schedules set first, "
+                             "then retire.")
         work = _work_of(agent, _current_summary())
         busy = any(work.values())
         if busy and to is None:
@@ -3941,7 +3941,7 @@ def _scheduled_jobs_for(agent):
     """Scheduled jobs whose turns name `agent`, so retiring can't leave a job half-running (OpenCode, #25070)."""
     try:
         from agi import schedules
-        return [job for job in schedules.jobs() if agent in job["turns"]]
+        return [job for job in schedules.saved_jobs()[0] if agent in job["turns"]]   # switched off too
     except (OSError, ValueError):           # no projects-style setting problems: retire on
         return []
 

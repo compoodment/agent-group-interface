@@ -15,7 +15,15 @@ data/seq                        last assigned id
 data/cursors/<agent>.json       monotonic ack and optional wake timing
 data/membership.json            selected sessions and delivery revisions
 data/lock                       flock target for all writes
+data/schedule-config.json       scheduled jobs: {"enabled": bool, "jobs": [...]}, written by `agi schedules`
+data/schedules.json             each job's decided windows, rewritten by the dispatcher
 ```
+Settings a process reads at launch stay as they were until it restarts, including after it reloads new code: an
+idle listener reloads once a new commit has settled and the tree is clean, and checks HEAD and the tree again just
+before it replaces itself. A plain `git checkout` takes no lock, so a change in the instant between that last check
+and the replace is the one case it can't see. Scheduled jobs are the only setting that decides which agent gets
+work, so they are read from the chat folder at every decision, under the write lock that edits and agent
+retirement take. A new setting that routes work must be read the same way.
 Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "text": str}`
 - `id` is one counter that keeps counting up across daily files, assigned while holding the lock.
 - `sender`: `user`, a registered agent ID, or `system`. AGI registers `claude` and `codex` by default; other agents are added with `/add` or `agi agent`, including agents on other computers over SSH.

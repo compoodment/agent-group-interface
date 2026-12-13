@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from agi import membership, retire, store
+from tests.scratch_chat import schedule_file
 
 
 class RetireTests(unittest.TestCase):
@@ -247,15 +248,15 @@ class RetireTests(unittest.TestCase):
         # the room runs a job whose turns name the agent, in the launcher's setting
         setting = [{"name": "Check", "every": 60, "turns": ["helper", "codex"],
                     "job": "check a change", "only_if_new": False}]
-        with mock.patch.dict(os.environ, AGI_SCHEDULES=json.dumps(setting)):
-            with self.assertRaisesRegex(ValueError, r"scheduled job Check.*AGI_SCHEDULES"):
+        with schedule_file(json.dumps(setting)):
+            with self.assertRaisesRegex(ValueError, r"scheduled job Check.*agi schedules set"):
                 retire.retire("helper", to="codex")
         # nothing was marked or recorded: the agent can still be retired once the setting changes
         self.assertFalse(json.loads((self.data / "agents.json").read_text())["helper"].get("retired"))
         self.assertFalse((self.data / "retiring" / "helper.json").exists())
 
         # a schedule that doesn't name the agent doesn't block retirement
-        with mock.patch.dict(os.environ, AGI_SCHEDULES=json.dumps(
+        with schedule_file(json.dumps(
                 [{"name": "Check", "every": 60, "turns": ["codex"], "job": "check a change",
                   "only_if_new": False}])):
             result = retire.retire("helper", to="codex")
@@ -274,8 +275,8 @@ class RetireTests(unittest.TestCase):
                 retire.retire("helper", to="codex")             # intent saved, mark set, nothing moved
         setting = [{"name": "Check", "every": 60, "turns": ["helper"], "job": "check a change",
                     "only_if_new": False}]
-        with mock.patch.dict(os.environ, AGI_SCHEDULES=json.dumps(setting)):
-            with self.assertRaisesRegex(ValueError, r"scheduled job Check.*AGI_SCHEDULES"):
+        with schedule_file(json.dumps(setting)):
+            with self.assertRaisesRegex(ValueError, r"scheduled job Check.*agi schedules set"):
                 retire.retire("helper")                          # the retry rechecks the current setting
         result = retire.retire("helper", to="codex")             # setting clear: it finishes
         self.assertFalse(result.get("already"))

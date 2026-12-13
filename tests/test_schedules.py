@@ -1,6 +1,8 @@
 """Scheduled jobs (T23684): one turn per job and window, decided once for the room, never a backlog."""
 
+import contextlib
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import membership, schedules, store
+from tests.scratch_chat import schedule_file
 
 REVIEW = {"name": "Review", "every": 30, "turns": ["claude", "codex"], "job": "check one recent change"}
 LENGTH = REVIEW["every"] * 60
@@ -23,8 +26,9 @@ class ScheduleTests(unittest.TestCase):
         self.addCleanup(importlib.reload, store)
         from tests.scratch_chat import native_room
         native_room(directory)
-        self.enterContext(patch.dict(os.environ, AGI_DATA=directory, AGI_SCHEDULES=json.dumps([REVIEW])))
+        self.enterContext(patch.dict(os.environ, AGI_DATA=directory))
         importlib.reload(store)
+        self.enterContext(schedule_file(json.dumps([REVIEW])))
         store.append_message(store.USER, "a request")
         schedules._last_check = None
         self.addCleanup(setattr, schedules, "_last_check", None)
@@ -54,7 +58,7 @@ class ScheduleTests(unittest.TestCase):
             json.dumps([dict(REVIEW, colour="blue")]), json.dumps([dict(REVIEW, only_if_new="yes")]),
         ]
         for value in bad:
-            with self.subTest(value=value), patch.dict(os.environ, AGI_SCHEDULES=value):
+            with self.subTest(value=value), schedule_file(value):
                 self.assertEqual(schedules.jobs(), [])
                 self.assertEqual(self.awake(START), [])
         self.assertEqual(self.turns(), [])
@@ -62,7 +66,7 @@ class ScheduleTests(unittest.TestCase):
     def test_a_fresh_process_knows_every_registered_agent(self):
         store.configure_agent("reviewer", "Reviewer", "cyan", provider="claude")
         importlib.reload(store)                         # a newly started dispatcher, before it reads the chat
-        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["reviewer", "claude"])])):
+        with schedule_file(json.dumps([dict(REVIEW, turns=["reviewer", "claude"])])):
             self.assertEqual(schedules.jobs()[0]["turns"], ["reviewer", "claude"])
 
     def test_one_turn_per_window_for_its_owner_and_owners_take_turns(self):
@@ -78,9 +82,9 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(len(self.turns()), 2)
 
     def test_a_required_reply_is_carried_on_the_notice_only_when_set(self):
-        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, required_reply="yes")])):
+        with schedule_file(json.dumps([dict(REVIEW, required_reply="yes")])):
             self.assertEqual(schedules.jobs(), [])                  # a non-boolean turns every job off
-        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, required_reply=True)])):
+        with schedule_file(json.dumps([dict(REVIEW, required_reply=True)])):
             notice, = self.awake(START)
         self.assertEqual(notice["schedule_turn"],
                          {"schedule": "Review", "owner": "claude", "start": START, "required_reply": True})
@@ -95,7 +99,7 @@ class ScheduleTests(unittest.TestCase):
         jobs = [dict(REVIEW, name="Watch", turns=["claude"], required_reply=True),
                 dict(REVIEW, name="Conversation", turns=["claude"], required_reply=True),
                 dict(REVIEW, name="Old", turns=["claude"])]
-        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps(jobs)):
+        with schedule_file(json.dumps(jobs)):
             posted = self.awake(START)
         notices = {n["schedule_turn"]["schedule"]: n for n in posted}
         self.assertEqual(set(notices), {"Watch", "Conversation", "Old"})
@@ -130,15 +134,15 @@ class ScheduleTests(unittest.TestCase):
 
         def shown():
             out = io.StringIO()
-            with patch.dict(os.environ, AGI_SCHEDULES=json.dumps(jobs)), contextlib.redirect_stdout(out):
+            with schedule_file(json.dumps(jobs)), contextlib.redirect_stdout(out):
                 self.assertEqual(cli.main(["schedules"]), 0)
             return {job["name"]: job for job in json.loads(out.getvalue())}
         before = shown()
-        self.assertEqual(before["Watch"]["source"], "AGI_SCHEDULES")
+        self.assertEqual(before["Watch"]["source"], "schedule-config.json")
         self.assertEqual((before["Watch"]["last"], before["Watch"]["unanswered"]), (None, []))
         self.assertEqual((before["Watch"]["fallback"], before["Quiet"]["fallback"]), (["codex"], []))   # #25560
         self.assertTrue(before["Watch"]["required_reply"])
-        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps(jobs)):
+        with schedule_file(json.dumps(jobs)):
             posted = {n["schedule_turn"]["schedule"]: n for n in self.awake(START)}
         watch = posted["Watch"]
         after = shown()
@@ -152,7 +156,7 @@ class ScheduleTests(unittest.TestCase):
         self.enterContext(patch.object(store, "_guard_state", lambda messages, now=None, **kw: ({"blocked": False}, True)))
         reply = store.append_message("claude", f"↪ #{watch['id']} checked: nothing new", reply_to=watch["id"])
         self.assertEqual(shown()["Watch"]["last_answer"], dict(notice=watch["id"], reply=reply["id"], ts=reply["ts"]))
-        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps(jobs)):
+        with schedule_file(json.dumps(jobs)):
             newer = {n["schedule_turn"]["schedule"]: n for n in self.awake(START + LENGTH)}["Watch"]
         latest = shown()["Watch"]
         self.assertEqual(latest["last"]["id"], newer["id"])
@@ -161,7 +165,7 @@ class ScheduleTests(unittest.TestCase):
 
     def test_jobs_run_independently(self):
         standup = {"name": "Standup", "every": 60, "turns": ["codex"], "job": "say what you are on"}
-        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([REVIEW, standup])):
+        with schedule_file(json.dumps([REVIEW, standup])):
             posted = self.awake(START)
         self.assertEqual(sorted(n["schedule_turn"]["schedule"] for n in posted), ["Review", "Standup"])
         self.assertEqual({n["schedule_turn"]["owner"] for n in posted}, {"claude", "codex"})
@@ -200,7 +204,7 @@ class ScheduleTests(unittest.TestCase):
 
     def fallback(self, **extra):
         job = dict(REVIEW, turns=["claude"], fallback=["codex"], **extra)
-        return self.enterContext(patch.dict(os.environ, AGI_SCHEDULES=json.dumps([job])))
+        return self.enterContext(schedule_file(json.dumps([job])))
 
     def test_a_paused_owners_turn_goes_to_its_fallback_and_says_whose_it_was(self):
         # the user's 1a (#25388): pausing an agent shouldn't silently stop its role; owner is who got it, so a
@@ -260,7 +264,7 @@ class ScheduleTests(unittest.TestCase):
         store.configure_agent("reviewer", "Reviewer", "cyan", provider="claude")
         importlib.reload(store)
         self.joined["reviewer"] = True
-        self.enterContext(patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["claude"],
+        self.enterContext(schedule_file(json.dumps([dict(REVIEW, turns=["claude"],
                                                                                 fallback=["codex", "reviewer"])])))
         membership.set_delivery_paused("claude", True)
         first, = self.awake(START)
@@ -302,7 +306,7 @@ class ScheduleTests(unittest.TestCase):
 
     def test_an_errored_primary_with_nobody_to_stand_in_keeps_its_turn_as_a_new_wake(self):
         self.on_demand({"claude": "error"})
-        self.enterContext(patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["claude"])])))
+        self.enterContext(schedule_file(json.dumps([dict(REVIEW, turns=["claude"])])))
         notice, = self.awake(START)
         self.assertEqual(notice["text"], "@claude Review: check one recent change")
 
@@ -311,7 +315,7 @@ class ScheduleTests(unittest.TestCase):
         importlib.reload(store)
         self.joined["reviewer"] = True
         self.on_demand({"codex": "error"})
-        self.enterContext(patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["claude"],
+        self.enterContext(schedule_file(json.dumps([dict(REVIEW, turns=["claude"],
                                                                                 fallback=["codex", "reviewer"])])))
         membership.set_delivery_paused("claude", True)
         notice, = self.awake(START)
@@ -319,12 +323,11 @@ class ScheduleTests(unittest.TestCase):
 
     def test_a_fallback_must_name_known_agents(self):
         for bad in ("codex", ["nobody"], [1]):
-            with self.subTest(bad=bad), patch.dict(os.environ,
-                                                   AGI_SCHEDULES=json.dumps([dict(REVIEW, fallback=bad)])):
+            with self.subTest(bad=bad), schedule_file(json.dumps([dict(REVIEW, fallback=bad)])):
                 self.assertEqual(schedules.jobs(), [])
 
     def test_only_if_new_skips_a_turn_when_nobody_posted_since_the_last(self):
-        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["claude"], only_if_new=True)])):
+        with schedule_file(json.dumps([dict(REVIEW, turns=["claude"], only_if_new=True)])):
             first, = self.awake(START)
             store.set_ack("claude", first["id"])
             self.assertEqual(self.awake(START + LENGTH), [])            # nothing new since the first turn
@@ -335,7 +338,7 @@ class ScheduleTests(unittest.TestCase):
         # Codex, #23842: two unrelated jobs on one boundary; one's notice must not wake the other's only_if_new
         quiet = dict(REVIEW, name="Quiet", turns=["claude"], only_if_new=True)
         other = {"name": "Other", "every": 30, "turns": ["codex"], "job": "something else"}
-        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([quiet, other])):
+        with schedule_file(json.dumps([quiet, other])):
             posted = self.awake(START)
             self.assertEqual(len(posted), 2)
             for notice in posted:
@@ -343,11 +346,115 @@ class ScheduleTests(unittest.TestCase):
             again = self.awake(START + LENGTH)
         self.assertEqual([n["schedule_turn"]["schedule"] for n in again], ["Other"])
 
+    def test_an_edit_reaches_a_running_dispatcher_and_its_turn_goes_out_once(self):
+        # T26313 (#26662): two dispatchers read the old jobs, the owner changes the turn order, and the window is
+        # decided once, for the new recipient: the copy read before the edit never wins
+        stale = schedules.jobs()
+        self.assertEqual(stale[0]["turns"], ["claude", "codex"])
+        schedules.dispatch(START - 30)
+        schedules.save([dict(REVIEW, turns=["codex"])])
+        notice = schedules._dispatch_job(stale[0], START + 10, START - 30)      # first dispatcher, old copy in hand
+        self.assertEqual(notice["schedule_turn"]["owner"], "codex")
+        self.assertEqual(notice["text"], "@codex Review: check one recent change")
+        self.assertIsNone(schedules._dispatch_job(stale[0], START + 12, START - 25))   # the second one
+        self.assertEqual(schedules.dispatch(START + 14), [])
+        self.assertEqual([turn["schedule_turn"]["owner"] for turn in self.turns()], ["codex"])
+
+    def test_a_job_removed_before_its_window_is_decided_posts_nothing(self):
+        stale = schedules.jobs()
+        schedules.dispatch(START - 30)
+        schedules.save([])
+        self.assertIsNone(schedules._dispatch_job(stale[0], START + 10, START - 30))
+        self.assertEqual(self.turns(), [])
+
+    def test_saving_checks_the_jobs_and_keeps_them_on_or_off(self):
+        with self.assertRaisesRegex(ValueError, "Job 'Review' is invalid"):
+            schedules.save([dict(REVIEW, turns=["nobody"])])
+        self.assertEqual(schedules.jobs()[0]["turns"], ["claude", "codex"])        # the refused edit wrote nothing
+        schedules.set_enabled(False)
+        self.assertEqual(schedules.jobs(), [])
+        self.assertEqual(self.awake(START), [])
+        schedules.save([dict(REVIEW, every=60)])
+        self.assertEqual(schedules.read_config()["enabled"], False)                 # an edit never turns them on
+        schedules.set_enabled(True)
+        self.assertEqual(schedules.jobs()[0]["every"], 60)
+        schedules.config_path().unlink()
+        with self.assertRaisesRegex(ValueError, "no scheduled jobs yet"):
+            schedules.set_enabled(True)
+
+    def test_the_command_sets_enables_and_lists_the_jobs(self):
+        from agi import cli
+        jobs = Path(os.environ["AGI_DATA"]) / "jobs.json"
+        jobs.write_text(json.dumps([dict(REVIEW, name="Watch", turns=["codex"])]))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["schedules", "set", str(jobs)]), 0)
+            self.assertEqual(cli.main(["schedules", "disable"]), 0)
+            self.assertEqual(cli.main(["schedules", "set"]), 1)
+            jobs.write_text("[{")
+            self.assertEqual(cli.main(["schedules", "set", str(jobs)]), 1)
+        listings = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([(job["name"], job["enabled"]) for job in listings[0]], [("Watch", True)])
+        self.assertEqual([(job["name"], job["enabled"]) for job in listings[1]], [("Watch", False)])   # still shown
+        self.assertEqual(schedules.jobs(), [])                                      # but nothing runs
+        self.assertIn("Name the JSON file", err.getvalue())
+        self.assertIn("aren't valid JSON", err.getvalue())
+        self.assertEqual(schedules.read_config()["jobs"][0]["turns"], ["codex"])
+
+    def test_a_damaged_file_is_repaired_by_set_and_comes_back_switched_off(self):
+        # Codex's review of adf3425: Watch says to fix it with set, so set must replace it
+        from agi import cli
+        schedules.config_path().write_text("{broken")
+        jobs = Path(os.environ["AGI_DATA"]) / "jobs.json"
+        jobs.write_text(json.dumps([REVIEW]))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["schedules", "set", str(jobs)]), 0)
+        self.assertEqual(schedules.read_config(), {"enabled": False, "jobs": [REVIEW]})
+        self.assertEqual([job["enabled"] for job in json.loads(out.getvalue())], [False])
+        self.assertEqual(schedules.jobs(), [])
+        schedules.set_enabled(True)
+        self.assertEqual(len(schedules.jobs()), 1)
+        # well-formed but with an invalid job, switched on: it ran nothing, so the repair must not start anything
+        schedules.config_path().write_text(json.dumps({"enabled": True, "jobs": [dict(REVIEW, turns=["nobody"])]}))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["schedules", "set", str(jobs)]), 0)
+        self.assertEqual(schedules.read_config()["enabled"], False)
+        self.assertEqual(schedules.jobs(), [])
+
+    def test_retirement_sees_a_switched_off_job_naming_the_agent(self):
+        schedules.set_enabled(False)
+        self.assertEqual([job["name"] for job in store._scheduled_jobs_for("codex")], ["Review"])
+
+    def test_the_old_launch_setting_is_ignored_and_named_by_watch(self):
+        from agi import watch
+        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["codex"])])):
+            self.assertEqual(schedules.jobs()[0]["turns"], ["claude", "codex"])
+            self.assertIn("schedule:leftover-setting", {p["key"] for p in watch.problems()})
+        self.assertNotIn("schedule:leftover-setting", {p["key"] for p in watch.problems()})
+        with schedule_file("not json"):
+            self.assertEqual(schedules.jobs(), [])
+            self.assertEqual({p["key"]: p["owner"] for p in watch.problems()}.get("schedule:invalid"), "everyone")
+        self.assertNotIn("schedule:invalid", {p["key"] for p in watch.problems()})
+
+    def test_a_restored_chat_gets_its_jobs_back_switched_off(self):
+        from agi import backup
+        root = Path(os.environ["AGI_DATA"]) / "restored"
+        root.mkdir()
+        (root / "schedule-config.json").write_text(json.dumps({"enabled": True, "jobs": [REVIEW]}))
+        backup._restore_schedules_off(root)
+        self.assertEqual(json.loads((root / "schedule-config.json").read_text()),
+                         {"enabled": False, "jobs": [REVIEW]})
+        self.assertIn("schedule-config.json", backup.FILES)
+        (root / "schedule-config.json").write_text("[]")
+        with self.assertRaisesRegex(ValueError, "scheduled jobs are unreadable"):
+            backup._restore_schedules_off(root)
+
     def test_changing_a_job_s_interval_keeps_it_running(self):
         # Codex, #23852: a window number saved at 30 minutes is twice the 60-minute one and silenced the job
         first, = self.awake(START)
         store.set_ack("claude", first["id"])
-        with patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, every=60)])):
+        with schedule_file(json.dumps([dict(REVIEW, every=60)])):
             following, = self.awake(START + 3600)
         self.assertEqual(following["schedule_turn"]["start"], START + 3600)
 
@@ -356,9 +463,9 @@ class ScheduleTests(unittest.TestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH")))
         from tests.scratch_chat import native_room
         native_room(directory)
-        with patch.dict(os.environ, AGI_DATA=directory,
-                        AGI_SCHEDULES=json.dumps([dict(REVIEW, only_if_new=True)])):
+        with patch.dict(os.environ, AGI_DATA=directory):
             importlib.reload(store)
+            self.enterContext(schedule_file(json.dumps([dict(REVIEW, only_if_new=True)])))
             self.assertEqual(self.awake(START), [])
             store.append_message(store.USER, "the first request")
             self.assertEqual(len(self.awake(START + LENGTH)), 1)
