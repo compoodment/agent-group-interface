@@ -26,7 +26,13 @@ class ReadBeforeTests(StoreFixture):
 class OlderHistoryTests(unittest.TestCase):
     def screen(self, count):
         screen = test_ui.SelectionTests.screen(self, *[("user", f"message {n}") for n in range(1, count + 1)])
-        screen.read_store = lambda work, then: then(work())
+        def read_store(work, then):             # as the screen's own: an exception goes to `then` too
+            try:
+                result = work()
+            except Exception as error:
+                result = error
+            then(result)
+        screen.read_store = read_store
         return screen
 
     def test_at_the_top_of_what_it_holds_the_screen_reads_further_back(self):
@@ -67,6 +73,27 @@ class OlderHistoryTests(unittest.TestCase):
             screen.__dict__["mark_names"].pop(5)        # as _forget does for a removed message
             screen.update_marks()
             self.assertEqual(scan.call_count, 20, "a removed message is worked out again")
+
+    def test_a_failed_read_is_tried_again_after_a_pause_not_every_frame(self):
+        screen = self.screen(30)
+        screen.note = lambda *args, **kwargs: None
+        for number in range(1, 11):
+            del screen.by_id[number]
+            screen.messages.popleft()
+        tries = []
+
+        def failing(before, limit):
+            tries.append(before)
+            raise OSError("the drive went away")
+        with mock.patch.object(store, "read_before", failing):
+            for _ in range(5):
+                screen.scroll = 10**6
+                screen.body_rows(40, 10)
+            self.assertEqual(len(tries), 1, "one try, then a pause")
+            screen.older = 0.0                  # the pause is over
+            screen.scroll = 10**6
+            screen.body_rows(40, 10)
+            self.assertEqual(len(tries), 2)
 
     def test_the_visible_rows_are_exactly_the_window_at_any_depth(self):
         screen = self.screen(60)

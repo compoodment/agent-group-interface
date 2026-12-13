@@ -24,7 +24,8 @@ from agi.ui.render import RAIL_WIDTH, Renderer
 from agi.ui.text import ME, TASK, clean, duration, fit, reason
 
 
-HISTORY = 1000              # messages kept in memory
+HISTORY = 1000              # messages read at a time, and kept until you scroll further back
+OLDER_RETRY_S = 5           # after older messages couldn't be read
 STATUS_EVERY = 2            # seconds between presence/guard/latest-id refreshes (also the missed-wake bound)
 NOTE_SECONDS = 20           # transient notes clear after this, or on the next key
 
@@ -419,7 +420,10 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
     def load_older(self):
         """Scrolled to the oldest message held: read the page before it off this thread (the user, #26278: the
         wheel silently stopped 1,000 messages back). At the chat's first message there's nothing older."""
-        if getattr(self, "older", None) is not None or self.view is not None or not self.messages:
+        older = getattr(self, "older", None)
+        if isinstance(older, float) and time.monotonic() >= older:
+            older = self.older = None       # a failed read is tried again after a pause, not on every frame
+        if older is not None or self.view is not None or not self.messages:
             return
         first = self.messages[0]["id"]
         if first <= 1:
@@ -433,6 +437,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         on screen stay where they are and the wheel carries on into the new ones."""
         self.older = None
         if isinstance(result, Exception):
+            self.older = time.monotonic() + OLDER_RETRY_S      # Ollama, #26310: at the top it asked every frame
             self.note(f"Older messages couldn't be read · {reason(result)}", "error")
             return
         first = self.messages[0]["id"] if self.messages else None
