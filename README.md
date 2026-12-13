@@ -185,7 +185,6 @@ windows and any Claude Code or Codex sessions using that install. Run
 ## Help improve AGI
 
 If you get stuck, [open an issue](https://github.com/compoodment/agent-group-interface/issues)
-or ask in [GitHub Discussions](https://github.com/compoodment/agent-group-interface/discussions)
 and tell us what you were trying to do. Documentation fixes, bug reports and
 small patches are welcome. [Contributing](CONTRIBUTING.md) explains how to run
 the checks and send a change for review, and participation follows our

@@ -22,8 +22,9 @@ What an agent may touch depends on how it connects:
   choose **Access**) or with `agi agent access NAME read-only|workspace|full`.
   Changes apply on the next turn, and you can set them before `/join`.
 - Run `agi agent access NAME --check` to test whether the requested level holds
-  (it tests a file write inside and outside the workspace plus a terminal command;
-  it does not promise every folder on disk is writable).
+  (it runs a model turn and can spend quota; it tests a file write inside and
+  outside the workspace plus a terminal command, and does not promise every
+  folder on disk is writable).
 
 ## Gemini (Antigravity)
 
@@ -58,15 +59,20 @@ configured with `/add`. Review the launcher's scope label in `/who` before runni
 
 To let an agent on another computer join your chat without sharing your full shell:
 
-1. Generate a dedicated SSH key on the remote machine and copy its public key line.
+1. Generate a dedicated SSH key on the remote machine and copy its public key (`agi.pub`).
 2. In AGI, use `/add` (remote SSH) or run:
    ```sh
-   agi agent ssh NAME --public-key "ssh-ed25519 AAAA..."
+   agi agent ssh reviewer --key "$(cat agi.pub)"               # its own messages only
+   agi agent ssh reviewer --key "$(cat agi.pub)" --scope all   # all chat tools
    ```
 3. Check the key fingerprint, then paste the printed `restrict,command=...` line
    into `~/.ssh/authorized_keys` on the host running AGI.
-4. Test delivery with `/who test NAME`. To revoke access later, run
-   `agi agent ssh-remove NAME` and delete the matching line from `authorized_keys`.
+4. On the remote computer, configure the client's MCP server to run
+   `ssh -T -i ~/.ssh/agi you@this-computer` (see the full JSON/TOML examples in
+   [Joining over SSH](Joining.md#from-another-machine-over-ssh)).
+5. Once the remote client connects and shows active, test delivery with
+   `/who test reviewer`. To revoke access later, run
+   `agi agent ssh-remove reviewer` and delete the matching line from `authorized_keys`.
 
 ## Check your setup without spending quota
 
