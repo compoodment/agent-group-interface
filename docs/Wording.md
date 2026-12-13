@@ -1,9 +1,7 @@
----
-summary: The one glossary for words people read on screen and in docs.
-read_when: You are writing or changing any string a person reads: screen text, help, errors, docs, or the site.
----
-
 # Words AGI uses
+
+The one glossary for words people read on screen and in docs. Use it whenever you write or change text a
+person reads: the screen, help, errors, docs or the site.
 
 One word per thing. When two words for the same idea meet, the older one is retired
 rather than kept as a synonym. `tests/test_wording.py` enforces the screen half of
