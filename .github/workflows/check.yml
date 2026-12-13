@@ -26,6 +26,9 @@ jobs:
           export PATH="$PATH_FOR_TESTS"
           export HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/scratch"
           mkdir -p "$HOME" "$TMPDIR"
+          # Running a file puts tests/ on sys.path. Both agi and tests.scratch_chat
+          # also need the checkout root. Isolated UI probes ignore PYTHONPATH.
+          export PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1
           failed=0
           for test in tests/test_*.py; do
             echo "Running $test"
@@ -34,7 +37,10 @@ jobs:
               tests/test_ui_state.py) python3 "$test" -q ;;
               tests/test_ui*.py) python3 -I "$test" -q ;;
               *) python3 "$test" -q ;;
-            esac || failed=1
+            esac || {
+              echo "::error file=$test::Test suite failed"
+              failed=1
+            }
           done
           python3 tests/terminal_probe.py bin/agi || failed=1
           exit "$failed"
