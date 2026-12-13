@@ -79,6 +79,8 @@ class TasksPanel:
             fields.append(("Doing", clean(task["doing"])))
         if task.get("until_done") and task["state"] == "claimed":
             fields.append(("Until", f"all {clean(task['until_done'])} to-dos are done"))
+        for agent, numbers in sorted(task.get("helper_todos", {}).items()):
+            fields.append(("Linked", f"{agent} · " + ", ".join(f"T{number}" for number in numbers)))
         if task.get("note"):
             fields.append(("Note", clean(task["note"])))
         if task.get("result"):

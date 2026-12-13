@@ -496,6 +496,8 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(rows[1].startswith("Claude is on it · "), rows)
         self.assertIn("Asked   rename the repositories please", rows)
         self.assertIn("Doing   renaming the GitHub repositories", rows)
+        linked = dict(task, helper_todos={"codex": [5205, 5210]})
+        self.assertIn("Linked  codex · T5205, T5210", [text for text, _ in screen.task_detail(linked, 60)])
         done = dict(task, name=None, state="done", result="renamed both")
         rows = [text for text, _ in screen.task_detail(done, 60)]
         self.assertEqual(rows[0], "── #5202 ")

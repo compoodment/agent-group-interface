@@ -1853,6 +1853,85 @@ class DecisionTests(StoreFixture):
 
 
 class StoreTests(StoreFixture):
+    def test_helper_links_accumulate_and_a_done_names_the_open_ones(self):
+        # A second link used to hide the first, and a completion cleared them silently
+        request = self.user('please check the settings and the backups')['id']
+        store.take_task('codex', request)
+        mine = store.add_todo('claude', request, 'AGI', 'Link one', 'claude', 'Check settings')
+        store.join_task('claude', request, todo_id=mine['id'])
+        later = store.add_todo('claude', request, 'AGI', 'Link two', 'claude', 'Check backups')
+        store.leave_task('claude', request)
+        store.join_task('claude', request, todo_id=later['id'])
+        row, = [task for task in store.list_tasks() if task["id"] == request]
+        self.assertEqual(row["helpers"], ["claude"])
+        self.assertEqual(row["helper_todos"], {"claude": sorted([mine['id'], later['id']])},
+                         "both links survive a rejoin and a leave")
+        with self.assertRaisesRegex(ValueError, "open helper to-dos"):
+            store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK,
+                               skills=TASK_SKILLS)
+        self.assertEqual(store.list_tasks()[0]["state"], "claimed", "the refusal leaves the claim intact")
+        with self.assertRaisesRegex(ValueError, f"T{mine['id']}"):
+            store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK,
+                               skills=TASK_SKILLS, follow_ups=[later['id']])
+        done = store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK,
+                                  skills=TASK_SKILLS, follow_ups=[mine['id'], later['id']])
+        self.assertTrue(done.get("done"))
+        again = store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK,
+                                   skills=TASK_SKILLS, follow_ups=[mine['id'], later['id']])
+        self.assertEqual(again["id"], done["id"], "the accepted completion stays idempotent")
+
+    def test_a_link_added_between_the_warning_and_the_acceptance_rewarns(self):
+        request = self.user('please check both ends')['id']
+        store.take_task('codex', request)
+        first = store.add_todo('claude', request, 'AGI', 'Link one', 'claude', 'Check one')
+        store.join_task('claude', request, todo_id=first['id'])
+        with self.assertRaisesRegex(ValueError, "open helper to-dos"):
+            store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK,
+                               skills=TASK_SKILLS)
+        second = store.add_todo('claude', request, 'AGI', 'Link two', 'claude', 'Check two')
+        store.join_task('claude', request, todo_id=second['id'])   # a new link arrives before the retry
+        with self.assertRaisesRegex(ValueError, f"T{second['id']}"):
+            store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK,
+                               skills=TASK_SKILLS, follow_ups=[first['id']])
+        done = store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK,
+                                  skills=TASK_SKILLS, follow_ups=[first['id'], second['id']])
+        self.assertTrue(done.get("done"))
+
+    def test_helper_retry_and_departure_keep_the_record_of_work(self):
+        from agi.mcp_tools import BoundTools
+        request = self.user()['id']
+        store.take_task('codex', request)
+        ids = [store.add_todo('claude', request, 'AGI', title, 'claude', 'Check it')['id']
+               for title in ('First', 'Second')]
+        first, second = [store.join_task('claude', request, todo_id=i) for i in ids]
+        self.assertEqual(store.join_task('claude', request, todo_id=ids[0]), first)
+        self.assertEqual(store.join_task('claude', request), second)
+        self.assertEqual(store.last_id(), second['id'])
+        store.leave_task('claude', request)
+        row, = store.list_tasks()
+        self.assertEqual(row['helpers'], [])
+        self.assertEqual(row['helper_todos'], {'claude': ids})
+        tools = BoundTools('codex')
+        evidence = dict(id=request, result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
+        for action in ('take', 'doing', 'release'):
+            with self.assertRaisesRegex(ValueError, 'Follow-ups'):
+                tools.call('chat_task', dict(action=action, id=request, follow_ups=ids))
+        for wrong in ([], ids + [9999], [True], 'invalid'):
+            with self.assertRaises(ValueError):
+                tools.call('chat_task', dict(evidence, action='done', follow_ups=wrong))
+        tools.call('chat_task', dict(evidence, action='done', follow_ups=ids))
+        self.assertEqual(store.list_tasks()[0]['helper_todos'], {})
+        self.assertEqual(sorted(t['id'] for t in store.list_todos()), ids)
+
+    def test_plain_completion_without_links(self):
+        request = self.user('plain completion')['id']
+        store.take_task('codex', request)
+        done = store.release_task('codex', request, done=True, result=TASK_RESULT, check=TASK_CHECK,
+                                  skills=TASK_SKILLS)
+        self.assertTrue(done.get("done"))
+        row, = [task for task in store.list_tasks() if task["id"] == request]
+        self.assertEqual(row["helper_todos"], {}, "links clear with the roles on completion")
+
     def test_only_one_claimed_primary_answer_lands_and_peers_can_correct_it(self):
         source = self.user("How did the two checks go?")
         target = source["id"]
@@ -2159,7 +2238,7 @@ class StoreTests(StoreFixture):
         row, = store.list_tasks()
         self.assertEqual(row['owner'], 'claude')
         self.assertEqual(row['helpers'], ['codex'])
-        self.assertEqual(row['helper_todos'], {'codex': item['id']})
+        self.assertEqual(row['helper_todos'], {'codex': [item['id']]})
         store.leave_task('codex', task)
         self.assertIsNone(store.leave_task('codex', task))
         self.assertEqual(store.list_tasks()[0]['helpers'], [])

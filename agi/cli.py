@@ -306,6 +306,9 @@ def _parser():
             task.add_argument("--result", required=True, help="Outcome so far")
             task.add_argument("--check", required=True, help="Commit, test, decision or manual check")
             task.add_argument("--skills", required=True, help="Skills applied, or 'none, because …'")
+        if command == "done":
+            task.add_argument("--follow-up", type=int, action="append", default=[], metavar="TODO_ID",
+                              help="Open helper to-do accepted as follow-up work, repeatable")
         if command == "take":
             task.add_argument("--doing", help="What you are starting on this task")
             task.add_argument("--name", help="Short name for the task")
@@ -614,6 +617,7 @@ def main(argv=None):
             else:
                 value = store.release_task(args.agent, args.id, done=args.command == "done",
                                            note=getattr(args, "note", None), handoff_to=getattr(args, "to", None),
+                                           follow_ups=getattr(args, "follow_up", None) or None,
                                            **evidence)
                 value = store.task_receipt(value, args.id)
             print(json.dumps(value, ensure_ascii=False))

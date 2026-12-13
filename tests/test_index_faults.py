@@ -261,7 +261,7 @@ class IndexFaultTests(unittest.TestCase):
         store.join_task("claude", task, todo_id=todo["id"])
         store.schedule_reminder("user", task, 1_800_000_000)
         prior = store.window_status()[3]
-        self.assertEqual(prior.tasks[0]["helper_todos"], {"claude": todo["id"]})
+        self.assertEqual(prior.tasks[0]["helper_todos"], {"claude": [todo["id"]]})
         self.assertEqual(prior.tasks[0]["reminder_due"], 1_800_000_000)
 
         self.assertEqual(len(store.dispatch_due_reminders(now=1_800_000_001)), 1)
@@ -270,7 +270,7 @@ class IndexFaultTests(unittest.TestCase):
             replayed = store.window_status()
         self.assertEqual(indexed[:3], replayed[:3])
         self.assertEqual(indexed[3][1:], replayed[3][1:])
-        self.assertEqual(indexed[3].tasks[0]["helper_todos"], {"claude": todo["id"]})
+        self.assertEqual(indexed[3].tasks[0]["helper_todos"], {"claude": [todo["id"]]})
         self.assertNotIn("reminder_due", indexed[3].tasks[0])
 
 

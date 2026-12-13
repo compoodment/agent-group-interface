@@ -916,14 +916,17 @@ def _fold_summary(old, tail):
                       next_todos=dict(old["next_todos"]), decisions=dict(old["decisions"]),
                       todo_answers=dict(old["todo_answers"]), task_names=dict(old["task_names"]),
                       todo_pauses=dict(old["todo_pauses"]), resumed_checks=dict(old["resumed_checks"]),
-                      resumed_triage=dict(old["resumed_triage"]))
+                      resumed_triage=dict(old["resumed_triage"]),
+                      helper_links={role: dict(ids) for role, ids in old["helper_links"].items()})
     else:
         result = {"streak": 0, "noticed": False, "claims": {}, "tasks": {},
                   "times": [], "rate_notices": [], "reminders": {}, "reminded": set(), "todos": {},
                   "todo_checks": {}, "task_helpers": {}, "task_actions": {}, "next_todos": {}, "decisions": {},
-                  "todo_answers": {}, "task_names": {}, "todo_pauses": {}, "resumed_checks": {}, "resumed_triage": {}}
+                  "todo_answers": {}, "task_names": {}, "todo_pauses": {}, "resumed_checks": {}, "resumed_triage": {},
+                  "helper_links": {}}
     now = time.time()
     helpers = result["task_helpers"]
+    helper_links = result["helper_links"]
     actions = result["task_actions"]
     next_todos = result["next_todos"]
     items = result["todos"]
@@ -985,8 +988,11 @@ def _fold_summary(old, tail):
             role = (helper["task_id"], helper["agent"])
             if helper["action"] == "join":
                 helpers[role] = message
+                if helper["todo_id"] is not None:
+                    # Keep the original receipt for a repeated join, even after another link.
+                    helper_links.setdefault(role, {})[helper["todo_id"]] = message["id"]
             else:
-                helpers.pop(role, None)
+                helpers.pop(role, None)      # leaving ends the role, not the record of work tracked here
         if "decision_prompt" in message:
             result["decisions"][message["id"]] = dict(message["decision_prompt"], question_id=message["id"],
                                                       selections={}, review_answer_id=None, asker=sender,
@@ -1051,7 +1057,7 @@ def _fold_summary(old, tail):
                 task_id = int(text[5:])
                 _refresh_following_todos(result, task_id, message)
                 if message.get("done"):
-                    _clear_task_helpers(helpers, task_id)
+                    _clear_task_helpers(helpers, task_id, helper_links)
                 elif kind == "claim":
                     helpers.pop((task_id, sender), None)
     result["times"].sort()
@@ -1129,13 +1135,14 @@ def _finish_deferred_tasks(summary, item, completion):
         summary["tasks"][key] = event
         task_id = int(key[5:])
         _refresh_following_todos(summary, task_id, event)
-        _clear_task_helpers(summary["task_helpers"], task_id)
+        _clear_task_helpers(summary["task_helpers"], task_id, summary["helper_links"])
 
 
-def _clear_task_helpers(helpers, task_id):
-    for key in tuple(helpers):
-        if key[0] == task_id:
-            del helpers[key]
+def _clear_task_helpers(helpers, task_id, links):
+    for table in (helpers, links):
+        for key in tuple(table):
+            if key[0] == task_id:
+                del table[key]
 
 
 def _timestamp(message, fallback):
@@ -2036,10 +2043,26 @@ def _task_evidence(result, check, skills):
     return values
 
 
-def release_task(agent, msg_id, *, done=False, result=None, check=None, skills=None, note=None, handoff_to=None):
+def release_task(agent, msg_id, *, done=False, result=None, check=None, skills=None, note=None, handoff_to=None,
+                 follow_ups=None):
     """Release a request for handoff or explicitly complete it as its current owner."""
+    if follow_ups is not None:
+        if not done:
+            raise ValueError("Follow-ups belong to a completion")
+        if not isinstance(follow_ups, (list, tuple)) or any(type(i) is not int or i <= 0 for i in follow_ups):
+            raise ValueError("Follow-ups must be to-do IDs")
+        follow_ups = sorted(set(follow_ups))
     evidence = _task_evidence(result, check, skills)
-    return _release_task(agent, msg_id, done=done, evidence=evidence, note=note, handoff_to=handoff_to)
+    return _release_task(agent, msg_id, done=done, evidence=evidence, note=note, handoff_to=handoff_to,
+                         follow_ups=follow_ups)
+
+
+def _open_helper_links(summary, msg_id):
+    """Open, independent to-dos any helper explicitly linked to this request (the driver's own deferred list and
+    request-following rows are separate paths)."""
+    return sorted({number for (task, _), links in summary["helper_links"].items() if task == msg_id
+                   for number in links if (item := summary["todos"].get(number)) is not None
+                   and item["result"] is None and not item.get("follow_request")})
 
 
 def task_claim(task_id):
@@ -2089,7 +2112,8 @@ def defer_task(agent, msg_id, todo_ids, *, result=None, check=None, skills=None,
     return _release_task(agent, msg_id, evidence=evidence, note=note, deferred_todos=sorted(todo_ids))
 
 
-def _release_task(agent, msg_id, *, evidence, done=False, note=None, handoff_to=None, deferred_todos=None):
+def _release_task(agent, msg_id, *, evidence, done=False, note=None, handoff_to=None, deferred_todos=None,
+                  follow_ups=None):
     _integer(msg_id, "task id")
     if msg_id == 0:
         raise ValueError("Task id must be positive")
@@ -2121,6 +2145,15 @@ def _release_task(agent, msg_id, *, evidence, done=False, note=None, handoff_to=
         if prior.get("done"):
             raise ClaimConflict(f"Task {msg_id} was completed by {prior['sender']}")
         _require_claim(summary["claims"], key, agent)
+        if done:
+            # Compare the full set under the claim lock. A helper may have linked or finished work since the warning.
+            open_links = _open_helper_links(summary, msg_id)
+            if open_links != (follow_ups or []):
+                if not open_links:
+                    raise ValueError("No open helper to-dos remain. Retry without follow-ups.")
+                names = ", ".join(f"T{number}" for number in open_links)
+                raise ValueError(f"Task {msg_id} has open helper to-dos: {names}. Finish them or accept these exact "
+                                 "IDs as follow-ups with --follow-up for each number or chat_task follow_ups.")
         for todo_id in deferred_todos or ():
             item = summary["todos"].get(todo_id)
             if item is None or item["result"] is not None:
@@ -2148,9 +2181,10 @@ def _set_task_helper(agent, msg_id, action, todo_id=None):
                 return None
             text = f"{agent} left task #{msg_id}"
         else:
-            if prior is not None and (todo_id is None or prior["task_helper"]["todo_id"] == todo_id):
+            linked = summary["helper_links"].get((msg_id, agent), {})
+            if prior is not None and (todo_id is None or todo_id in linked):
                 _sync_committed_logs()
-                return _copy_message(prior)
+                return _copy_message(prior if todo_id is None else _record_at(messages, linked[todo_id]))
             driver = summary["claims"].get(key)
             if driver is None:
                 raise ClaimConflict(f"Task #{msg_id} has no current driver")
@@ -2202,6 +2236,9 @@ def _task_rows(messages, summary):
                   if event.get("trigger") == "gate" and event["state"] == "scheduled"
                   and reminder_id not in summary["reminded"]}
     rows = []
+    links = {}
+    for (task_id, agent), numbers in summary["helper_links"].items():
+        links.setdefault(task_id, {})[agent] = sorted(numbers)
     for key, event in summary["tasks"].items():
         msg_id = int(key[5:])
         source = _record_at(messages, msg_id)
@@ -2218,10 +2255,8 @@ def _task_rows(messages, summary):
             row["doing"] = summary["task_actions"][key]["doing"]
         if state == "claimed" and "until_done" in event:
             row["until_done"] = event["until_done"]
-        roles = {agent: summary["task_helpers"][(msg_id, agent)]["task_helper"]["todo_id"]
-                 for agent in AGENTS if (msg_id, agent) in summary["task_helpers"]}
-        row["helpers"] = sorted(roles)
-        row["helper_todos"] = {agent: item_id for agent, item_id in roles.items() if item_id is not None}
+        row["helpers"] = sorted(agent for agent in AGENTS if (msg_id, agent) in summary["task_helpers"])
+        row["helper_todos"] = links.get(msg_id, {})
         if state == "released" and event.get("note"):
             row["note"] = event["note"]
         if state == "released" and event.get("handoff_to"):

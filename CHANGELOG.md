@@ -17,6 +17,7 @@
 ### Added
 
 - A to-do waiting on you shows the question you're asked; an agent can't hand you one without a plain question first.
+- A helper can link several to-dos to one request. Before closing it, the driver must finish the open linked work or explicitly keep it as follow-up work.
 - `/model` switches an Antigravity agent's model for its next turn, and a model that ran out of usage says so plainly.
 - A scheduled turn also goes to the fallback while an on-demand agent's last turn has failed.
 - An idle chat window starts itself again on new AGI code, in the same terminal and on the same chat; `/reload` does it by hand.

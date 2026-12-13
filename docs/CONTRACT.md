@@ -42,7 +42,7 @@ wake_ranges(agent) -> tuple[tuple[int, int], ...]
 wake_timing(agent) -> dict
 take_task(agent, msg_id, *, doing=None) -> dict
 set_task_doing(agent, msg_id, doing) -> dict
-release_task(agent, msg_id, *, done=False, result, check, skills, note=None, handoff_to=None) -> dict
+release_task(agent, msg_id, *, done=False, result, check, skills, note=None, handoff_to=None, follow_ups=None) -> dict
 task_claim(task_id) -> dict | None
 release_task_claim(task_id, claim_id) -> dict
 list_tasks() -> list[dict]
@@ -151,8 +151,14 @@ resume_policy() -> guard_status dict
 - `leave_task(agent, msg_id)` removes the caller from the helper list and
   returns the saved record, or `None` if the caller has already left.
 - `list_tasks()` includes `helpers`, a sorted list of agent names, and
-  `helper_todos`, the linked to-do IDs keyed by helper name. An open to-do
-  linked when joining keeps its identity after it completes.
+  `helper_todos`, a map from helper names to sorted lists of linked to-do IDs.
+  Joining with another ID adds a link. Leaving the role, becoming the driver
+  or finishing a to-do keeps its link until the request closes.
+- Before completing a request, finish the open independent helper to-dos or
+  explicitly keep them open by passing all their IDs in `follow_ups` to
+  `release_task(done=True)` or `chat_task` with action `done`. If the list
+  changes, the driver keeps the claim and can review the new list before retrying.
+  The CLI takes one `--follow-up NUMBER` per item.
 - The current driver keeps the claim and closes the request. Handing it over
   preserves the helpers and removes the incoming driver's helper role.
   Closing the request clears its helper roles. Each agent controls their own
@@ -202,7 +208,7 @@ agi release-task --as <agent> <id> --result TEXT --check TEXT --skills TEXT [--t
                              hand off your task claim with an optional next action
 agi defer-task --as <agent> <id> --todo TODO_ID [--todo TODO_ID ...] --result TEXT --check TEXT --skills TEXT [--note TEXT]
                              move the request's remaining work to the selected open to-dos
-agi done --as <agent> <id> --result TEXT --check TEXT --skills TEXT
+agi done --as <agent> <id> --result TEXT --check TEXT --skills TEXT [--follow-up TODO_ID ...]
                              complete the owned task and record its evidence
 agi join-task --as <agent> <id> [--todo TODO_ID]
                              join another agent's task, optionally linking your part

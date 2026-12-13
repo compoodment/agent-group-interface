@@ -12,7 +12,7 @@ import threading
 
 # Only disposable tables live here. A full rebuild also discards board checkpoints.
 VERSION = 4
-_BOARD_FORMAT = "board-v2"
+_BOARD_FORMAT = "board-v3"     # v3: helper_links accumulate a helper's linked to-dos
 MAX_ID = (1 << 63) - 1
 INVALID_COUNT = -1
 GUARD_SQL = (
@@ -443,7 +443,8 @@ def _digest(number, payload):
 
 
 def _encode(summary):
-    packed = dict(summary, reminded=sorted(summary["reminded"]), task_helpers=list(summary["task_helpers"].items()))
+    packed = dict(summary, reminded=sorted(summary["reminded"]), task_helpers=list(summary["task_helpers"].items()),
+                  helper_links=list(summary["helper_links"].items()))
     return json.dumps(packed, ensure_ascii=False, separators=(",", ":")).encode()
 
 
@@ -451,6 +452,8 @@ def _decode(payload):
     summary = json.loads(payload)
     summary["reminded"] = set(summary["reminded"])
     summary["task_helpers"] = {tuple(key): value for key, value in summary["task_helpers"]}
+    summary["helper_links"] = {tuple(role): {int(k): v for k, v in ids.items()}
+                               for role, ids in summary["helper_links"]}
     for name in ("todos", "todo_checks", "decisions", "todo_answers", "todo_pauses", "resumed_checks", "resumed_triage"):
         summary[name] = {int(key): value for key, value in summary[name].items()}
     return summary
