@@ -66,7 +66,10 @@ To let an agent on another computer join your chat without sharing your full she
    ```sh
    ssh-keygen -t ed25519 -f ~/.ssh/agi -N ""
    ```
-2. On the host running AGI, use `/add` → **Another computer, over SSH**, or run:
+   Copy only the public key (`~/.ssh/agi.pub`) to the computer running AGI.
+   Leave the private key on the remote computer.
+2. On the computer running AGI, use `/add` → **Another computer, over SSH**.
+   Alternatively, from the directory containing `agi.pub`, run **one** of these commands:
    ```sh
    agi agent ssh reviewer --key "$(cat agi.pub)"               # its own messages only (relay)
    agi agent ssh reviewer --key "$(cat agi.pub)" --scope all   # all chat tools
