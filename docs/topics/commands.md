@@ -59,7 +59,7 @@ Run `agi --help` to list the commands. Add `--help` after a command name to see 
   Omit `--check` to uninstall, disable Gemini, OpenCode, Ollama and other on-demand agents and revoke SSH
   registrations here. Remove their lines in `authorized_keys` yourself. By default room settings remain
   available to other installations. Both modes keep chat history and backups.
-- `agi doctor` lists local prerequisites without reading messages, contacting a service or using model quota.
+- `agi doctor` lists local prerequisites without reading messages, contacting a service or using model quota. A checkout or a Preview build also prints the commit it runs as `Build:`; a tagged release has only its version.
 - `agi processes` lists each running screen, listener or tool server that reported to this chat.
   The revision is the commit at startup. A packaged release can report only its version. A missing
   record does not prove a process stopped. The command shows no arguments or session IDs.

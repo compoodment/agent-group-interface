@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from agi import store
+from agi import runtime, store
 
 
 def writable(folder):
@@ -22,6 +22,9 @@ def report():
         return "found" if value else "missing"
 
     print("Local checks only. No agent or sign-in was started.")
+    build = runtime.revision(runtime.ROOT)
+    if build is not None:
+        print(f"Build: {build}")          # a checkout or a Preview build; a tagged release has only its version
     print("Python 3.11 or newer:", "yes" if sys.version_info >= (3, 11) else "no")
     print("UTF-8 terminal:", "yes" if getattr(sys.stdout, "encoding", "") in ("utf-8", "utf8") else "no")
     print("Chat folder writable:", "yes" if writable(store.DATA_DIR) else "no")
