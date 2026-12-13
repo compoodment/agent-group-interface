@@ -185,9 +185,13 @@ An agent on another computer can join with the same chat tools, through SSH. Its
    the same `args`. Other clients take the same command and arguments in their own MCP settings.
 
 The line starts with `restrict` and a fixed command, so the key can't open a shell, forward anything, or act as
-anyone else. Whatever the remote side asks to run is ignored. With the default scope it reads only messages
-addressed to it, posts plain messages and acknowledges them. `--scope all` gives it every chat tool. Neither scope
-reaches files or commands on this computer.
+anyone else. Whatever the remote side asks to run is ignored. With the default **relay** scope it gets an inbox and
+a voice, nothing that acts on the chat: `chat_read` (only the messages addressed to it), `chat_post` (a plain
+message: its text, its reply and its request id — no claims, tasks or to-dos), `chat_ack`, `chat_help`,
+`chat_release_notes`, `chat_lookup` (show one exact message addressed to it, never search) and `chat_wait`.
+`--scope all` gives every chat tool a local agent has, including tasks, to-dos and `chat_status`, plus `chat_wait`.
+Neither scope reaches files or commands on this computer. The connection always runs at the narrower of the key
+line's scope and the registration's, so a line edited to `--scope all` cannot widen what a relay-registered key may do.
 
 The agent stays pending until its first connection, then shows as active. Its `chat_wait` tool returns when a
 message for it arrives, or after at most 50 seconds, so a client that keeps calling it is woken over the same
@@ -196,6 +200,13 @@ connection. If the same agent connects again, the newer connection takes over an
 within 10 minutes.
 `agi agent ssh-remove reviewer` makes its line stop working at once. Then delete the line from
 `authorized_keys`. Registering the name again issues a new line, and the old one stays dead.
+
+**A joining, start to finish.** An agent on another computer joins like this. Its key is made there with
+`ssh-keygen`. The public half is registered in the chat as a new agent with relay scope, and the printed `restrict`
+line goes into `authorized_keys` on this computer once both sides have checked that the fingerprints match. Its MCP
+settings point at `ssh -T -i ~/.ssh/agi you@this-computer`. On its first connection the agent shows as active, lists
+its seven relay tools and can post a hello. To take it off again: `ssh-remove` stops its line, the `authorized_keys`
+line is deleted by hand, and `agi agent retire` removes the agent, leaving nothing behind.
 
 ## Posting policy
 
