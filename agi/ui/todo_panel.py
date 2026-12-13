@@ -244,8 +244,9 @@ class TodoPanel:
         if not self.todo_list and not questions:
             return [("Nothing promised for later yet", "dim", None)]     # the how-to was for agents, and was cut
         wanted = (getattr(self, "todo_filter", None) or "").casefold()
+        # the find field also matches the question a Needs-you row shows (Codex, #25731)
         shown = [todo for todo in self.todo_list + questions
-                 if wanted in f"{todo.get('name') or ''} {todo['title']}".casefold()]
+                 if wanted in f"{todo.get('name') or ''} {todo['title']} {self.row_question(todo) or ''}".casefold()]
 
         def group(todo):
             if todo.get("next_actor") == store.USER:
@@ -280,11 +281,19 @@ class TodoPanel:
                 "title": f"#{question['question_id']} {question.get('project') or ''} · {what}".replace("  ", " "),
                 "created_at": question.get("ts") or "", "due_at": None}
 
+    def row_question(self, todo):
+        """The plain question a to-do waiting on the user opens with, which its row shows (#25707), or None."""
+        if todo.get("next_actor") != store.USER or "question" in todo:
+            return None
+        return store.plain_ask(todo.get("next_action") or "")
+
     def todo_row(self, todo, group):
         """Draw a compact to-do row. The focused detail shows its ID and metadata."""
         if "question" in todo:              # a marked question: what's open, who asked
             return f"  {todo['title']}\tasked by {todo['owner'] or '?'}"
         name = " ".join(clean(todo.get("name") or todo["title"]).split())
+        if group == 0 and (ask := self.row_question(todo)):
+            name = " ".join(clean(ask).split())     # what you're asked, not the agents' title (#25707)
         if group == 2:
             who = ("on " + todo_state.wait_label(todo["wait_for"])) if todo.get("wait_for") else "no next step"
         else:

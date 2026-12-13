@@ -857,7 +857,7 @@ class ChannelTest(unittest.TestCase):
         for owner in ("codex", "claude"):
             question = self.store.append_message(owner, f"{owner}'s question: 1a or 1b?")
             items[owner] = self.store.add_todo(owner, question["id"], "AGI", f"{owner}'s choice", owner,
-                                               "Wait for the user's pick.", next_actor="user")
+                                               "Which option do you pick?", next_actor="user")
             self.store.append_message("user", f"↪ #{question['id']} 1a")
         self.store.set_ack("claude", self.store.last_id())
         self.start()

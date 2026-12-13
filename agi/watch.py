@@ -167,6 +167,14 @@ def problems(now=None):
         if since and now - since > QUIET_CLAIM:
             found.append(dict(key=f"claim:{task['id']}", owner=task["owner"],
                               text=f"#{task['id']} held by {task['owner']} with no post for {int((now - since) // 3600)}h"))
+    # a to-do waiting on the user with no plain question first, from before that was required (#25707): its owner
+    # rewords it, so the user's list asks rather than shows agent notes
+    for item in todos:
+        if (item.get("result") is None and item.get("next_actor") == store.USER and item.get("owner") != store.USER
+                and not store.plain_ask(item.get("next_action") or "")):
+            found.append(dict(key=f"todo:{item['id']}:no-ask", owner=item["owner"],
+                              text=f"T{item['id']} waits on the user without a plain question first; start its next "
+                                   f"action with the question they answer"))
     for item in todos:
         actor = item.get("next_actor")
         if item.get("due_at") and item["due_at"] < now:

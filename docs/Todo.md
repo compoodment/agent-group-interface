@@ -46,7 +46,9 @@ set_next_todo(actor, todo_id=None, *, owner=None, request_id=None) -> dict | Non
 list_todos(*, include_done=False) -> list[dict]
 ```
 
-`actor`, `owner` and any `next_actor` are `user` or any registered agent.
+`actor`, `owner` and any `next_actor` are `user` or any registered agent. When an agent hands a to-do to the user,
+its `next_action` opens with the question the user answers, in plain words and ending in `?`, before any notes;
+`/todo` shows that question on the user's rows, and Watch names an older one that doesn't.
 The owner keeps the item moving. Set `next_actor` when someone can take
 the next step now, and leave it empty while a prerequisite is pending.
 The rail's count for the user is the number of open items with

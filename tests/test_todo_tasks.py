@@ -882,18 +882,27 @@ class TaskTests(unittest.TestCase):
                 store._refresh_agents()
                 source = store.append_message(store.USER, "record the backup decision")
                 store.add_todo("codex", source if isinstance(source, int) else source["id"], "Storage",
-                               "Second copy of live data", "codex", "the user picks a place", next_actor=store.USER,
+                               "Second copy of live data", "codex", "Where should the second copy live? Two drives fit.",
+                               next_actor=store.USER,
                                due_at=time.time() + 86400)
                 screen = self.screen()
                 screen.attr = {"user": 1, "claude": 2, "codex": 3, "dim": 4}
                 screen.todo_list = store.list_todos()
                 rows = [text for text, _ in screen.todo_rows()]
+                screen.todo_filter = "where should"             # words only the question has
+                found = [text for text, _ in screen.todo_rows()]
+                screen.todo_filter = "Second copy of live data"   # the title still finds it
+                titled = [text for text, _ in screen.todo_rows()]
         finally:
             importlib.reload(store)
             store._refresh_agents()
         self.assertEqual(rows[0], "Needs you · 1")
-        self.assertEqual(rows[1], "  Second copy of live data\tyou · tomorrow " + time.strftime(
+        # the row asks the question, not the agents' title (#25707)
+        self.assertEqual(rows[1], "  Where should the second copy live?\tyou · tomorrow " + time.strftime(
             "%H:%M", time.localtime(time.time() + 86400)))        # its due time as people say it (T6712)
+        # Ctrl+F finds a row by the question it shows, and still by its title (Codex, #25731)
+        self.assertTrue(any("Where should the second copy live?" in row for row in found), found)
+        self.assertTrue(any("Where should the second copy live?" in row for row in titled), titled)
 
     def test_todo_records_read_as_one_line_after_a_clock(self):
         # the user (#4186, #4208: "1. a"): a to-do in the chat gets ◷, its number, owner and title, then its result

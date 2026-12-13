@@ -2345,6 +2345,15 @@ def _write_todo(actor, item_id, revision, changes, request_id):
             pending = item.get("wait_for") if wait is _UNCHANGED_WAIT else wait
             if changes.get("next_actor") is not None and pending is not None:
                 raise ValueError("Clear the prerequisite before choosing a next actor")
+        # handed to the user, a to-do opens with the question they answer, in plain words: their list showed agent
+        # notes ("Native Open, chooser cancellation…") and they couldn't tell what was wanted (the user, #25707;
+        # Codex, #25716: the next action itself, question first, no second field)
+        if actor in AGENTS and ("next_actor" in changes or "next_action" in changes):
+            current = items.get(item_id, {}) if item_id is not None else {}
+            if (changes.get("next_actor", current.get("next_actor")) == USER
+                    and not plain_ask(changes.get("next_action", current.get("next_action") or ""))):
+                raise ValueError("A to-do for the user starts with the question they answer, in plain words, ending "
+                                 "in '?', before any notes")
         if (asked_id := changes.get("asked_id")) is not None:
             if source_id is None:
                 raise ValueError("A personal to-do cannot link a question")
@@ -2357,6 +2366,12 @@ def _write_todo(actor, item_id, revision, changes, request_id):
         after = dict(items)
         item = todo.apply_event(after, record)
         return todo.public_item(item, summary["next_todos"], after)
+
+
+def plain_ask(next_action):
+    """The question a to-do for the user opens with: its first sentence, ending in "?" (#25707). None without one."""
+    first = re.split(r"(?<=[.?!])\s", next_action.strip(), maxsplit=1)[0]
+    return first if first.endswith("?") else None
 
 
 def add_todo(actor, source_id, project, title, owner, next_action, *,

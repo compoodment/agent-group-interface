@@ -305,7 +305,7 @@ class RemovalTests(StoreFixture):
                                         decision_prompt={"project": "fixture", "choices": ["1a", "1b"]})
         prefix = f"↪ #{question['id']} "
         first = self.user(prefix + "1a")
-        item = store.add_todo("claude", question["id"], "AGI", "fixture", "claude", "check", next_actor="user")
+        item = store.add_todo("claude", question["id"], "AGI", "fixture", "claude", "Can you check it?", next_actor="user")
         last = self.user(prefix + "1b")
         self.assertEqual(last["todo_answer_targets"][0]["id"], item["id"])
         store.remove_message(last["id"])
@@ -418,8 +418,9 @@ class RemovalTests(StoreFixture):
 class TodoTests(StoreFixture):
     def add_item(self, **options):
         source = store.append_message('claude', 'I will try the Properties test after release.')
-        return store.add_todo('claude', source['id'], 'ArtLab', 'Properties test', 'claude',
-                              'Try the pinned UI harness after release.', **options)
+        ask = ('Can you try the pinned UI harness after release?' if options.get('next_actor') == 'user'
+               else 'Try the pinned UI harness after release.')   # a to-do for the user asks (#25707)
+        return store.add_todo('claude', source['id'], 'ArtLab', 'Properties test', 'claude', ask, **options)
 
     def test_idle_nudge_respects_policy_and_records_one_receipt_per_selection(self):
         membership.observe('claude', 'session-a')
@@ -544,7 +545,8 @@ class TodoTests(StoreFixture):
         def add(title, **options):
             return store.add_todo("claude", source, "AGI", title, "claude", f"Review {title}.", **options)
 
-        waiting = add("Handoff", next_actor="user")
+        waiting = store.add_todo("claude", source, "AGI", "Handoff", "claude", "Can you review the handoff?",
+                                 next_actor="user")
         add("Dependency", wait_for=f"todo:{waiting['id']}")
         add("Scheduled", due_at=time.time() + 3600)
         self.assertEqual(store.lint_todos(), [])
@@ -818,13 +820,26 @@ class TodoTests(StoreFixture):
         notice, = store.dispatch_due_reminders(when)
         self.assertEqual(notice['todo_check']['id'], ordinary['id'])
 
+    def test_a_todo_handed_to_the_user_opens_with_a_plain_question(self):
+        # the user (#25707): their list showed agent notes, not what was asked
+        item = self.add_item()
+        with self.assertRaisesRegex(ValueError, "starts with the question"):
+            store.update_todo('claude', item['id'], item['revision'], next_actor='user',
+                              next_action='Native Open, chooser cancellation with thread focus.')
+        asked = store.update_todo('claude', item['id'], item['revision'], next_actor='user',
+                                  next_action='Can I use your desktop for ten minutes? Seven checks, then it is yours.')
+        self.assertEqual(store.plain_ask(asked['next_action']), 'Can I use your desktop for ten minutes?')
+        self.assertIsNone(store.plain_ask('Review a11138c4. Then ask?'), "the question comes first")
+        mine = store.update_todo('user', asked['id'], asked['revision'], next_action='ask codex first')
+        self.assertEqual(mine['next_action'], 'ask codex first', "the user words their own notes as they like")
+
     def test_todo_persists_source_deadline_and_outcome(self):
         item = self.add_item(due_at=1_796_000_000, reference='docs/Checklist.md')
         self.assertEqual(item['project'], 'Artlab')
         self.assertEqual(item['created_at'], item['updated_at'])
         self.assertIsNone(item['next_actor'])
         updated = store.update_todo('claude', item['id'], item['revision'],
-                                    next_actor='user', next_action='Choose the first test case.')
+                                    next_actor='user', next_action='Which test case comes first?')
         self.assertEqual(updated['created_at'], item['created_at'])
         self.assertEqual(updated['source_id'], item['source_id'])
         self.assertGreater(updated['revision'], item['revision'])
@@ -946,7 +961,7 @@ class TodoTests(StoreFixture):
         source = self.user("Waiting for my answer")
         prerequisite = self.add_item()
         waiting = self.add_item(wait_for=f"todo:{prerequisite['id']}")
-        answer = store.add_todo("claude", source["id"], "Artlab", "Get the answer", "claude", "Check the reply",
+        answer = store.add_todo("claude", source["id"], "Artlab", "Get the answer", "claude", "Can you check the reply?",
                                 due_at=deadline, next_actor="user", remind_next_actor=True)
         cleared = self.add_item(due_at=deadline)
         overlap = store.pause_todos("Pause the project", project="Artlab")
@@ -1129,7 +1144,8 @@ class TodoTests(StoreFixture):
         item = self.add_item()
         request = 'f' * 32
         updated = store.update_todo('claude', item['id'], item['revision'], request_id=request, next_actor='claude')
-        newer = store.update_todo('claude', item['id'], updated['revision'], next_actor='user')
+        newer = store.update_todo('claude', item['id'], updated['revision'], next_actor='user',
+                                  next_action='Can you try it now?')
         retried = store.update_todo('claude', item['id'], item['revision'], request_id=request, next_actor='claude')
         self.assertEqual(retried, updated)
         self.assertEqual(store.list_todos(), [newer])
