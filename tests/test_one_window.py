@@ -7,8 +7,13 @@ import unittest
 from contextlib import redirect_stderr
 from unittest import mock
 
-from agi import runtime
-from agi.ui import app
+import sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+from scratch_chat import setUpModule, tearDownModule  # noqa: E402,F401  (no test touches the live chat; Codex #25199)
+
+from agi import runtime  # noqa: E402
+from agi.ui import app  # noqa: E402
 
 
 class OneWindowTests(unittest.TestCase):
