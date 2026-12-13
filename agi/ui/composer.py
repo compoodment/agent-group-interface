@@ -777,7 +777,9 @@ class Composer:
         for argument, description in available:
             if argument.startswith(partial):
                 draft = f"{command} {argument}" if command != "/colour" else argument
-                choices.append(MenuChoice(draft, clean(draft), description, partial == argument))
+                # Enter on a chosen /model agent opens its choices, as the hint says; elsewhere Enter on a choice
+                # only fills it in (/who test wakes an agent and may use its quota: typed in full, never by Enter)
+                choices.append(MenuChoice(draft, clean(draft), description, partial == argument or command == "/model"))
         return choices
 
     def colour_choices(self, typed):

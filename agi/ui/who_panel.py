@@ -10,7 +10,7 @@ from agi.ui.text import clean, duration, reason, text_width
 
 HELP = {
     "/who": ("", "who is here: each agent's state, model and access; Enter for its settings"),
-    "/model": ("NAME", "each agent's model; with a name, choose one between its turns where AGI can"),
+    "/model": ("[NAME]", "each agent's model; with a name, choose one between its turns where AGI can"),
 }
 
 

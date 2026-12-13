@@ -3519,6 +3519,19 @@ class ChatScreenTests(ScreenCase):
         self.assertTrue(screen.until(lambda: "┌" not in screen.term.text()))
         self.assertEqual(screen.quit(), 0)
 
+    def test_enter_on_model_lists_every_model_and_enter_on_a_chosen_agent_runs_it(self):
+        # the second polish pass (T22721): Enter on /model opened a list of agents instead of the models, and Enter on
+        # one only filled the box, though the menu says "Enter runs"
+        screen = self.open()
+        screen.type("/model\r")
+        self.assertTrue(screen.until(lambda: "chosen in its own window" in screen.term.text()), screen.term.text())
+        screen.type("\x1b")
+        screen.type("/model ")
+        self.assertTrue(screen.until(lambda: "/model codex" in screen.term.text()))
+        screen.type("\r")                        # the first choice, /model claude: it runs
+        self.assertTrue(screen.until(lambda: "Claude: chosen in its own window" in screen.term.text()), screen.term.text())
+        self.assertNotIn("❯ /model", screen.term.text())
+
     def test_the_message_a_reply_answers_keeps_a_row_of_its_own(self):
         # the user (#5517): on the rule, the long quoted message read as part of the chat
         screen = self.open()

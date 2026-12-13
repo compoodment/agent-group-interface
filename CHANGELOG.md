@@ -10,6 +10,10 @@
 
 - A note longer than the line above the typing box shows whole, in a small box over the newest messages, until your next key; the chat doesn't move.
 
+### Fixed
+
+- Enter on `/model` lists every agent's model, and Enter on an agent in its menu opens that agent's choices.
+
 ### Added
 
 - `/model` switches an Antigravity agent's model for its next turn, and a model that ran out of usage says so plainly.
