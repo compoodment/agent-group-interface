@@ -148,9 +148,9 @@ def problems(now=None):
     # schedules live in the chat folder now: a launch setting left over is ignored, and a damaged file runs no job
     if schedules.leftover():
         found.append(dict(key="schedule:leftover-setting", owner="everyone",
-                          text=f"{schedules.LEFTOVER} is still in the launch settings and is ignored; scheduled jobs "
-                               f"come from {schedules.config_path().name} (agi schedules). Remove it from the "
-                               "launcher"))
+                          text=f"a running AGI window was started with {schedules.LEFTOVER}, which is ignored now: "
+                               f"scheduled jobs come from {schedules.config_path().name} (agi schedules). Leave it "
+                               "out of the launch settings and restart windows started with it"))
     try:
         config = schedules.read_config()
         if config is not None and config["enabled"]:
