@@ -37,11 +37,16 @@ SCOPES = {
     # read this agent's own messages, post, ack, wait: an inbox and a voice, nothing that acts on the room
     "relay": ("chat_read", "chat_post", "chat_ack", "chat_help", "chat_release_notes", "chat_wait",
               "chat_lookup"),           # lookup: show one message for it (an oversized one), never search
+    # the same, and a lookup may also show the one earlier message that a message for it explicitly cites (a reply
+    # or #N in its prose): the room owner's choice to let what this agent is told about cross to it (Codex, #26635)
+    "cited": ("chat_read", "chat_post", "chat_ack", "chat_help", "chat_release_notes", "chat_wait", "chat_lookup"),
     # every chat tool a local agent has, plus the wait; never local files or commands
     "all": ("chat_read", "chat_post", "chat_ack", "chat_release_notes", "chat_help", "chat_task", "chat_task_evidence",
             "chat_lookup", "chat_todo", "chat_status", "chat_wait"),
 }
-SCOPE_WORDS = {"relay": "its own messages only", "all": "all chat tools"}
+SCOPE_WORDS = {"relay": "its own messages only", "cited": "its own messages and the messages they cite",
+               "all": "all chat tools"}
+NARROW_TO_WIDE = ("relay", "cited", "all")
 KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
              "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com", "ssh-rsa")
 SAFE_PATH = re.compile(r"/[A-Za-z0-9/._-]+")     # nothing a forced command's quoting could misread

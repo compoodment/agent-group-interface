@@ -160,6 +160,48 @@ class SshAgentTests(unittest.TestCase):
         posted = server.call("chat_post", {"text": "hi from far away"})
         self.assertEqual(posted["sender"], "remote")
 
+    def test_the_cited_scope_shows_one_message_its_own_mail_explicitly_cites(self):
+        # admin, #26628: checking the user's own words that an agent cites; Codex's limits, #26635
+        shown = self.register(scope="cited")
+        said = store.append_message(store.USER, "yes, ship it")
+        other = store.append_message(store.USER, "a private aside")
+        quoted = store.append_message(store.USER, "only quoted")
+        mine = store.append_message("codex", f"@remote the user approved in #{said['id']}.\n"
+                                             f"> as #{quoted['id']} said\n`#{other['id']}` is an example")
+        reply = store.append_message("codex", f"↪ #{said['id']} @remote see the message I reply to")
+        server = self.server("remote", shown["registration"], "cited")
+        lookup = lambda connection: next(t for t in connection.tools if t["name"] == "chat_lookup")
+        self.assertIn("via", lookup(server)["inputSchema"]["properties"], "a cited connection is told how")
+        whole = server.call("chat_lookup", {"action": "show", "id": said["id"], "via": mine["id"]})
+        self.assertEqual(whole["message"]["text"], "yes, ship it")
+        self.assertEqual(server.call("chat_lookup", {"action": "show", "id": said["id"], "via": reply["id"]})
+                         ["message"]["id"], said["id"])                          # a typed reply counts
+        for refused in (dict(id=quoted["id"], via=mine["id"]),                   # in a quote
+                        dict(id=other["id"], via=mine["id"]),                    # in code
+                        dict(id=other["id"]),                                    # guessed, no via
+                        dict(id=said["id"], via=said["id"]),                     # via must be its own mail
+                        dict(id=mine["id"], via=mine["id"])):                    # not itself, not later
+            with self.subTest(refused=refused):
+                text, failed = server.call_tool("chat_lookup", dict(action="show", **refused))
+                self.assertTrue(failed)
+        store.remove_message(said["id"])
+        text, failed = server.call_tool("chat_lookup", {"action": "show", "id": said["id"], "via": mine["id"]})
+        self.assertTrue(failed, "a removed message stays removed")
+        relay = self.server("remote", shown["registration"], "relay")     # a newer connection, at relay scope
+        self.assertNotIn("via", lookup(relay)["inputSchema"]["properties"])
+
+    def test_relay_ignores_via_and_the_narrower_scope_wins(self):
+        shown = self.register(scope="cited")
+        said = store.append_message(store.USER, "yes")
+        mine = store.append_message("codex", f"@remote approved in #{said['id']}")
+        strict = self.server("remote", shown["registration"], "relay")            # the key line says relay
+        text, failed = strict.call_tool("chat_lookup", {"action": "show", "id": said["id"], "via": mine["id"]})
+        self.assertTrue(failed)
+        relay_only = self.register(name="far", scope="relay", key=OTHER_KEY)
+        wide_line = self.server("far", relay_only["registration"], "cited")       # a wider key line: still relay
+        text, failed = wide_line.call_tool("chat_lookup", {"action": "show", "id": said["id"], "via": mine["id"]})
+        self.assertTrue(failed)
+
     def test_mail_behind_many_unrelated_posts_is_read_and_wakes_the_wait(self):
         # Codex, #24007: a first page of 200 unrelated records hid the 201st, addressed one, for good
         shown = self.register()

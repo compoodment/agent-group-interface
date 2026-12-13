@@ -13,9 +13,10 @@ connection. The relay scope reads only the messages addressed to this agent.
 """
 
 import argparse
+import re
 import time
 
-from agi import __version__, help_docs, membership, ssh_agents, store
+from agi import __version__, addressing, help_docs, membership, ssh_agents, store
 from agi.mcp_stdio import StdioServer
 from agi.mcp_tools import MAX_READ_CHARS, BoundTools, TOOLS, encode
 
@@ -31,8 +32,30 @@ WAIT_TOOL = dict(
 )
 
 
+CITATION = re.compile(r"(?<![\w/&#])#([0-9]{1,12})\b")
+
+
+def cites(message):
+    """The message IDs a message explicitly cites: its typed reply target and each #N in its prose (quoted and code
+    lines don't count, as for mentions)."""
+    found = {message["reply_to"]} if isinstance(message.get("reply_to"), int) else set()
+    body = addressing.REPLY_PREFIX.sub("", message["text"], count=1)
+    found.update(int(number) for line in addressing.prose_lines(body) for number in CITATION.findall(line))
+    return found
+
+
+CITED_LOOKUP = dict(
+    name="chat_lookup",
+    description=("Show one message for you by its id. To read an earlier message that one of your messages cites "
+                 "(its reply target, or #N in its text outside quotes and code), give that message's id as via."),
+    inputSchema=dict(type="object", properties=dict(action=dict(type="string", enum=["show"]),
+                                                    id=dict(type="integer", minimum=1),
+                                                    via=dict(type="integer", minimum=1)),
+                     required=["action", "id"], additionalProperties=False))
+
+
 def _narrower(connection, registered):
-    return "relay" if "relay" in (connection, registered) else "all"
+    return min((connection, registered), key=ssh_agents.NARROW_TO_WIDE.index)
 
 
 def _scope(connection, registered):
@@ -51,6 +74,8 @@ class Server(StdioServer):
             raise ValueError(f"{agent} isn't an SSH agent.")
         allowed = _scope(scope, entry["scope"])
         tools = [tool for tool in (*TOOLS, WAIT_TOOL) if tool["name"] in allowed]
+        if _narrower(scope, entry["scope"]) == "cited":       # say how: a message for you, and what it cites
+            tools = [CITED_LOOKUP if tool["name"] == "chat_lookup" else tool for tool in tools]
         self.bound_tools = BoundTools(agent)
         self.connection = ssh_agents.connect(agent)
         super().__init__(
@@ -73,8 +98,8 @@ class Server(StdioServer):
         entry = self._check(name)
         if name == "chat_wait":
             return self.wait(args)
-        if _narrower(self.scope, entry["scope"]) == "relay":
-            result = self.relay(name, args)
+        if (narrow := _narrower(self.scope, entry["scope"])) != "all":
+            result = self.relay(name, args, cited=narrow == "cited")
         else:
             result = self.bound_tools.call(name, args)
         if name == "chat_ack":              # a delivery test is settled when it answers, not when someone looks
@@ -91,14 +116,14 @@ class Server(StdioServer):
             self.activated = True
         return encode(result), False
 
-    def relay(self, name, args):
+    def relay(self, name, args, *, cited=False):
         """Its own messages only: a read keeps what is addressed to it, a post is a plain message."""
         if name == "chat_post" and (set(args) - {"text", "reply_to", "request_id"}):
             raise ValueError("Only a plain message can be posted from here.")
         if name == "chat_read":
             return self.relay_read(args)
         if name == "chat_lookup":
-            return self.relay_lookup(args)
+            return self.relay_lookup(args, cited=cited)
         return self.bound_tools.call(name, args)
 
     def _unread(self, after, wanted):
@@ -153,14 +178,35 @@ class Server(StdioServer):
             result["oversized"] = {"id": rows[0]["id"], "chars": len(rows[0]["text"])}
         return result
 
-    def relay_lookup(self, args):
-        """chat_lookup for relay: show one message addressed to it (an oversized one's way to be read), no search."""
-        if args.get("action") != "show" or set(args) != {"action", "id"}:
+    def _own(self, number):
+        """The message with this ID if it is for this agent, else None. A removed message is never returned."""
+        rows = store.read_messages(number - 1, limit=1) if type(number) is int and number > 0 else []
+        if rows and rows[0]["id"] == number and store.routing().addressed_to(rows[0], self.agent):
+            return rows[0]
+        return None
+
+    def relay_lookup(self, args, *, cited=False):
+        """chat_lookup for relay: show one message addressed to it (an oversized one's way to be read), no search.
+        With the cited scope, `via` names a message for it, and `id` may then be the one earlier message that `via`
+        explicitly cites: its reply target, or a #N in its prose, never in a quote or code. One step: a cited
+        message doesn't open what it cites, and a guessed ID opens nothing (Codex, #26635)."""
+        allowed = {"action", "id", "via"} if cited else {"action", "id"}
+        if args.get("action") != "show" or not {"action", "id"} <= set(args) <= allowed:
             raise ValueError("Only show with the ID of a message for you is available here.")
-        rows = store.read_messages(args["id"] - 1, limit=1) if type(args["id"]) is int and args["id"] > 0 else []
-        if not rows or rows[0]["id"] != args["id"] or not store.routing().addressed_to(rows[0], self.agent):
-            raise ValueError(f"No message #{args['id']} for {self.agent}.")
-        return self.bound_tools.call("chat_lookup", args)
+        if "via" not in args:
+            if self._own(args["id"]) is None:
+                raise ValueError(f"No message #{args['id']} for {self.agent}.")
+            return self.bound_tools.call("chat_lookup", args)
+        via = self._own(args["via"])
+        if via is None:
+            raise ValueError(f"No message #{args['via']} for {self.agent}.")
+        target = args["id"]
+        if type(target) is not int or not 0 < target < via["id"] or target not in cites(via):
+            raise ValueError(f"#{via['id']} doesn't cite #{target}.")
+        rows = store.read_messages(target - 1, limit=1)
+        if not rows or rows[0]["id"] != target or rows[0].get("removed"):
+            raise ValueError(f"No message #{target}.")
+        return self.bound_tools.call("chat_lookup", {"action": "show", "id": target})
 
     def wait(self, args):
         if set(args) - {"timeout"}:

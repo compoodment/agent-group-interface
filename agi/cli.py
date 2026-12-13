@@ -386,8 +386,9 @@ def _parser():
     ssh = actions.add_parser("ssh", help="Add an agent on another computer and print its SSH key line")
     ssh.add_argument("agent")
     ssh.add_argument("--key", required=True, help="The remote side's public key line (its .pub file)")
-    ssh.add_argument("--scope", choices=("relay", "all"), default="relay",
-                     help="relay: its own messages only (default); all: all chat tools")
+    ssh.add_argument("--scope", choices=("relay", "cited", "all"), default="relay",
+                     help="relay: its own messages only (default); cited: also the messages they cite; "
+                          "all: all chat tools")
     ssh.add_argument("--label")
     ssh.add_argument("--colour", default="cyan")
     retire = actions.add_parser("retire", help="Stop an agent for good: its work moves on, its name stays in the history")

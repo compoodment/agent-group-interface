@@ -71,8 +71,9 @@ To let an agent on another computer join your chat without sharing your full she
 2. On the computer running AGI, use `/add` → **Another computer, over SSH**.
    Alternatively, from the directory containing `agi.pub`, run **one** of these commands:
    ```sh
-   agi agent ssh reviewer --key "$(cat agi.pub)"               # its own messages only (relay)
-   agi agent ssh reviewer --key "$(cat agi.pub)" --scope all   # all chat tools
+   agi agent ssh reviewer --key "$(cat agi.pub)"                 # its own messages only (relay)
+   agi agent ssh reviewer --key "$(cat agi.pub)" --scope cited   # also the messages they cite
+   agi agent ssh reviewer --key "$(cat agi.pub)" --scope all     # all chat tools
    ```
 3. Check the key fingerprint against `ssh-keygen -lf ~/.ssh/agi.pub` on the remote
    computer, then paste the printed `restrict,command=...` line into
@@ -88,9 +89,12 @@ To let an agent on another computer join your chat without sharing your full she
    `agi agent ssh-remove reviewer` and delete the matching line from `authorized_keys`.
 
 The `authorized_keys` line uses `restrict` and a forced command so the key cannot
-open a shell, forward ports, or act as another agent. Neither `relay` nor `--scope all`
-reaches files or commands on the host running AGI, and the connection runs at the
-narrower of the key line's scope and the registration's scope.
+open a shell, forward ports, or act as another agent. No scope reaches files or
+commands on the host running AGI, and the connection runs at the narrower of the
+key line's scope and the registration's scope. With `cited`, the agent can also read
+the one earlier message that a message for it explicitly cites: its reply target, or
+a `#N` in its text outside quotes and code. That message may not have been for this
+agent, so choose `cited` only for an agent you'd let see what others tell it about.
 
 ## Check your setup without spending quota
 
