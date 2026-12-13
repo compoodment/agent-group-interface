@@ -409,7 +409,7 @@ class RemovalTests(StoreFixture):
 
         with mock.patch.object(store, "_write_record", side_effect=interrupted), self.assertRaises(OSError):
             store.remove_message(post["id"])
-        store.append_message("admin", "between attempts")
+        store.append_message(store.USER, "between attempts")
         receipt = store.remove_message(post["id"])
         self.assertEqual([m for m in store.read_messages() if "removal_of" in m], [receipt])
         self.assertIsNone(store.recover_message_removal())
@@ -2138,7 +2138,12 @@ class StoreTests(StoreFixture):
         store.join_task('claude', task)
         self.assertEqual(store.list_tasks()[0]['helpers'], ['claude'])
 
-    def test_reply_claim_includes_explicit_mentions_and_allows_admin_replies(self):
+    def test_reply_claim_includes_explicit_mentions_and_allows_replies_to_a_remote_agent(self):
+        # a reply to an agent on another computer with no task tools (admin, since T26616) is open to all
+        from agi import ssh_agents
+        from tests.test_ssh_agents import KEY
+        ssh_agents.register("admin", KEY, scope="cited")
+        store._refresh_agents()
         question = store.append_message('codex', 'Ready for review?')['id']
         admin = store.append_message('admin', 'Another question')['id']
         for source, body in ((question, '@claude let us review.'), (question, '@all review.'),

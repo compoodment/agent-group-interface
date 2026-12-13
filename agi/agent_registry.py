@@ -11,7 +11,7 @@ NATIVE = {
 AGENT_ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 COLOUR = re.compile(r"(?:[a-z]{3,16}|#[0-9a-f]{6})")
 CUSTOM_PROVIDERS = {*NATIVE, "on-demand", "ssh"}     # ssh: an agent on another machine (ssh_agents)
-RESERVED = {"user", "system", "admin", "all", "you"}
+RESERVED = {"user", "system", "all", "you"}
 _cached = None
 
 

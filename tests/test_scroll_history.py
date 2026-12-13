@@ -60,19 +60,19 @@ class OlderHistoryTests(unittest.TestCase):
 
     def test_who_each_message_is_for_is_worked_out_once(self):
         # the status pass recomputed it for every held message at each read-position change, on the screen's thread
-        from agi import admin_view
+        from agi.ui import render
         screen = self.screen(20)
         for number in range(2, 21):
             screen.by_id[number]["reply_to"] = number - 1
         screen.acks, screen.wakes, screen.cache = {}, {}, {}
-        with mock.patch.object(admin_view, "addressed_to_admin", wraps=admin_view.addressed_to_admin) as scan:
+        with mock.patch.object(render, "recipients", wraps=render.recipients) as scan:
             screen.update_marks()
             first = scan.call_count
             screen.update_marks()
-            self.assertEqual((first, scan.call_count), (19, 19), "the second pass scans nothing")
+            self.assertEqual((first, scan.call_count), (20, 20), "the second pass scans nothing")
             screen.__dict__["mark_names"].pop(5)        # as _forget does for a removed message
             screen.update_marks()
-            self.assertEqual(scan.call_count, 20, "a removed message is worked out again")
+            self.assertEqual(scan.call_count, 21, "a removed message is worked out again")
 
     def test_a_failed_read_is_tried_again_after_a_pause_not_every_frame(self):
         screen = self.screen(30)

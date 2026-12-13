@@ -231,7 +231,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         self.look = look = look or agents.current_look()
         agents.remember(look[0])      # what the draw and the input thread read: never the store itself
         self.attr = Attrs({"user": A.A_BOLD, "dim": A.A_DIM,
-                     "error": A.A_BOLD, "admin": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
+                     "error": A.A_BOLD, "warn": A.A_BOLD, "meta": A.A_DIM, "me": A.A_REVERSE | A.A_BOLD,
                      "band": 0, "rule": A.A_DIM, "key": A.A_BOLD, "code": A.A_BOLD, "menu_on": A.A_REVERSE,
                      "found": A.A_REVERSE, "sending": A.A_DIM, "quote": A.A_DIM, "panel": 0, "raised": 0,
                      "p_rule": A.A_DIM | A.A_BOLD, "ok": A.A_BOLD, "warn": A.A_BOLD,
@@ -258,9 +258,9 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             user = self.terminal_colour(chosen, rich, light)
         palette = {"user": user,
                    "error": curses.COLOR_RED,
-                   # the admin's muted amber; with few colours cyan, which the other names don't use
-                   "admin": (136 if light else 178) if rich else curses.COLOR_CYAN}
-        numbers = {"user": 1, "error": 4, "admin": 5}
+                   # a muted amber for warnings; with few colours cyan, which the other names don't use
+                   "warn": (136 if light else 178) if rich else curses.COLOR_CYAN}
+        numbers = {"user": 1, "error": 4, "warn": 5}
         for name, color in palette.items():
             curses.init_pair(numbers[name], color, -1)
             self.attr[name] |= curses.color_pair(numbers[name])
@@ -276,7 +276,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             if number < curses.COLOR_PAIRS:
                 curses.init_pair(number, self.terminal_colour(colour_rgb(name), rich, light), -1)
                 self.attr[f"swatch_{name}"] = curses.color_pair(number)
-        self.attr["ok"], self.attr["warn"] = self.attr["user"], self.attr["admin"]   # your green, the admin's amber:
+        self.attr["ok"] = self.attr["user"]                                           # your green, the amber warn:
                                                                                       # done marks, counts left
         curses.init_pair(10, (25 if light else 110) if rich else curses.COLOR_CYAN, -1)
         if rich:                            # /find matches: dark text on yellow, readable in both themes

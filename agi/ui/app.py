@@ -13,7 +13,7 @@ import time
 import tty
 from pathlib import Path
 
-from agi import admin_view, gates, membership, on_demand, reminders, store, ui_state
+from agi import gates, membership, on_demand, reminders, store, ui_state
 from agi.ui import keys as modified, agents
 from agi.ui.text import reason
 from agi.ui.composer import DRAG_OFF, SLOW_SEND, QuitWhileWaiting
@@ -93,8 +93,7 @@ class Watcher(threading.Thread):
 def read_acks():
     """Each agent's ack cursor, for the read marks. One that can't be read is left out, never an error."""
     acks = {}
-    for name, read in (*((agent, functools.partial(store.get_ack, agent)) for agent in store.AGENTS),
-                       ("admin", admin_view.get_ack)):
+    for name, read in ((agent, functools.partial(store.get_ack, agent)) for agent in store.AGENTS):
         try:
             value = read()
         except (OSError, ValueError, RecursionError):

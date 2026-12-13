@@ -247,6 +247,21 @@ class SshAgentTests(unittest.TestCase):
                 self.assertTrue(replies[number]["result"]["isError"])
                 self.assertNotIn("private aside", replies[number]["result"]["content"][0]["text"])
 
+    def test_a_name_with_history_is_taken_only_when_adopted(self):
+        # admin's move to an SSH agent (T26616): its old posts are its own, but a newcomer never inherits a name's past
+        store.append_message(store.USER, "@admin hello")
+        path = store.DATA_DIR / "chat"
+        day = sorted(path.glob("*.jsonl"))[-1]
+        with day.open("a") as log:                       # a post from before, under that name
+            log.write(json.dumps({"id": store.last_id() + 1, "ts": "2026-12-01T09:00:00+01:00", "sender": "admin",
+                                  "kind": "msg", "text": "an old post"}) + "\n")
+        (store.DATA_DIR / "seq").write_text(f"{store.last_id()}\n")
+        with self.assertRaisesRegex(ValueError, "adopt-history"):
+            ssh_agents.register("admin", KEY, scope="cited")
+        self.assertNotIn("admin", store.agent_profiles())
+        ssh_agents.register("admin", KEY, scope="cited", colour="#d7af00", adopt_history=True)
+        self.assertEqual(store.agent_profiles()["admin"]["provider"], "ssh")
+
     def test_relay_ignores_via_and_the_narrower_scope_wins(self):
         shown = self.register(scope="cited")
         said = store.append_message(store.USER, "yes")

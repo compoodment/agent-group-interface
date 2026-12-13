@@ -176,13 +176,11 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(summary, {1: "claude took this · released", 4: "codex took this · done ✓",
                                    7: "claude is on it"})
 
-    def test_the_screen_runs_without_admins_entry_point(self):
-        # T4669: the public tree leaves out admin's restricted entry point (admin_mentions, bin/admin-mentions); the
-        # screen reads only admin_view, so it must import and draw admin's marks (none) without it
+    def test_the_screen_knows_no_special_admin(self):
+        # T26616: admin is an ordinary agent on another computer now, so no admin-only module is left to import
         import subprocess
-        code = ("import sys; sys.modules['agi.admin_mentions'] = None; sys.path.insert(0, sys.argv[1]); "
-                "from agi import admin_view, ui; from agi.ui import app, render; "
-                "print(admin_view.addressed_to_admin({'kind': 'msg', 'sender': 'user', 'text': 'hi', 'id': 1}))")
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from agi.ui import app, render; from agi import watch; "
+                "print('agi.admin_view' in sys.modules)")
         done = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT)], capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "False"), done.stderr)
 

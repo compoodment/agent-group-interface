@@ -11,7 +11,7 @@ import time
 import unicodedata
 from datetime import datetime
 
-from agi import __version__, addressing, admin_view, gates, journal_index, store
+from agi import __version__, addressing, gates, journal_index, store
 from agi.ui import panel_style, agents
 from agi.ui.composer import MENU_ROWS, QUIT_WINDOW, SLOW_SEND, UNTIL_KEY, WAITING, question
 from agi.ui.text import (ISO, ME, MENTION, REPLY, TASK, cell_width, clean, duration, fit, held_over_a_day,
@@ -88,7 +88,6 @@ def help_rows(inner):
 SHORTCUTS_HINT = "? for shortcuts · ctrl+j newline"   # once on screen: the bottom line, or the empty box when narrow
 
 
-ADMIN = store.ADMIN                             # the administrator reads mentions
 CHECK = "✓"                                     # one check, told apart by each reader's colour
 RAIL_WIDTH, RAIL_FROM = 26, 80                  # people, tasks and gates
                                                 # beside the chat from 80 columns; narrower keeps today's look
@@ -120,14 +119,12 @@ def recipients(sender, kind, text):
 def _recipients(sender, kind, text, agents):
     """Cached: the mention scan is the slow part and a message never changes (the agents it is read with are
     part of the key, so one joining later is not left out of an old message's marks)."""
-    if kind != "msg" or sender not in (store.USER, ADMIN, *agents):
+    if kind != "msg" or sender not in (store.USER, *agents):
         return ()
     names = set(agents) if sender == store.USER else set()
     if "@" in text:                         # the cheap test first: most messages mention no one
         names |= store.routing().mentioned_agents(text) - {sender}
-    if "@" in text and addressing.mentioned(text, ("admin",)) and sender != ADMIN:
-        names.add("admin")
-    return tuple(name for name in (*agents, "admin") if name in names)
+    return tuple(name for name in agents if name in names)
 
 
 DATED_WIDTH = 60                                # a message from another day shows its date from this width up
@@ -527,7 +524,7 @@ class Renderer:
         return Meta(f"#{message['id']} {stamp}", self.marks.get(message["id"], ()))
 
     def sender_attr(self, name):
-        """The style an agent (or the admin) is drawn in: an agent's own `name:ID`, else the shared
+        """The style an agent is drawn in: an agent's own `name:ID`, else the shared
         agent style, never its bare ID (which could be the name of a screen style). A bare mapping without a
         agent style (a unit test's) is read by the name itself."""
         if name not in store.AGENTS:
@@ -567,15 +564,16 @@ class Renderer:
             saved = known.get(number)
             if saved is None or saved[0] != agents:
                 names = recipients(message["sender"], message["kind"], message["text"])
-                if (ADMIN not in names and "reply_to" in message
-                        and admin_view.addressed_to_admin(message, lookup=self.by_id.get)):
-                    names += (ADMIN,)       # a direct reply to admin's post reaches admin (the user, #3654)
+                target = self.by_id.get(message.get("reply_to"))
+                if (target is not None and target["sender"] in agents and target["sender"] != message["sender"]
+                        and target["sender"] not in names):
+                    names += (target["sender"],)    # a reply reaches the agent it answers (#3654, for any agent)
                 known[number] = saved = (agents, names)
             names = saved[1]
             for name in names:
                 if self.acks.get(name, 0) >= number:
                     row.append((name, True))
-                elif name != "admin" and any(first <= number <= last for first, last in self.wakes.get(name, ())):
+                elif any(first <= number <= last for first, last in self.wakes.get(name, ())):
                     row.append((name, False))
             if row:
                 marks[number] = tuple(row)
@@ -691,7 +689,7 @@ class Renderer:
             if events:
                 rows.append(([("  └  ", self.attr["dim"]),
                               (self._task_summary(events), self.attr["dim"])], None, False))
-        elif kind == "msg" and sender in (ADMIN, *store.AGENTS):
+        elif kind == "msg" and sender in store.AGENTS:
             header = [("● " + sender, self.sender_attr(sender))]
             mine = self.addressed_to_me(message)    # marked by the bar below, not a badge as well
             rows = [(header, meta, False)] + quote
@@ -856,7 +854,7 @@ class Renderer:
     def _continues(self, previous, message):
         """True when `message` continues `previous`: same agent, both plain messages, close in time."""
         if not (message["kind"] == previous["kind"] == "msg" and message["sender"] == previous["sender"]
-                and message["sender"] in (ADMIN, *store.AGENTS) and not self.addressed_to_me(message)):
+                and message["sender"] in store.AGENTS and not self.addressed_to_me(message)):
             return False
         try:
             gap = datetime.fromisoformat(message["ts"]) - datetime.fromisoformat(previous["ts"])
@@ -1892,14 +1890,12 @@ class Renderer:
     def rail_people(self):
         """Each agent as the activity row says it, its task and time on the line below; the admin's last read."""
         dim = self.attr["dim"]
-        rows = [("agents", dim, None)]   # claude, codex and admin: agents, not people (the user, #10940)
+        rows = [("agents", dim, None)]   # agents, not people (the user, #10940)
         for text, attr in self.activity(RAIL_WIDTH):
             head, _, rest = text.partition(" · ")
             rows.append((head, attr, ("person", text)))
             if rest:
                 rows.append(("  " + rest, dim, ("person", text)))
-        if "admin" in self.acks:
-            rows.append((f"{CHECK} admin read #{self.acks['admin']}", self.faint("admin"), None))
         return rows
 
     def rail_tasks(self):

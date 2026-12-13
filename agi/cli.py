@@ -391,6 +391,8 @@ def _parser():
                           "all: all chat tools")
     ssh.add_argument("--label")
     ssh.add_argument("--colour", default="cyan")
+    ssh.add_argument("--adopt-history", action="store_true",
+                     help="The name already has messages here and this agent wrote them: keep them as its own")
     retire = actions.add_parser("retire", help="Stop an agent for good: its work moves on, its name stays in the history")
     retire.add_argument("agent", choices=store.AGENTS)
     retire.add_argument("--to", choices=store.AGENTS,
@@ -567,7 +569,7 @@ def main(argv=None):
             elif args.action == "ssh":
                 from agi import ssh_agents
                 value = ssh_agents.register(args.agent, args.key, scope=args.scope, label=args.label,
-                                                  colour=args.colour)
+                                            colour=args.colour, adopt_history=args.adopt_history)
             elif args.action == "retire":
                 from agi import retire
                 value = retire.retire(args.agent, args.to)

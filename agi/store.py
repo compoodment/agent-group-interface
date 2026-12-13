@@ -51,10 +51,9 @@ USER = "user"
 USER_ALIASES = tuple(dict.fromkeys((USER, "you", "all", *(
     alias.strip().casefold() for alias in os.environ.get("AGI_USER_ALIASES", "").split(",") if alias.strip()
 ))))
-ADMIN = "admin"
 AGENTS = ()
 RETIRED = frozenset()   # registered IDs kept for history only (T22848.1)
-GUARDED_SENDERS = (*AGENTS, ADMIN)
+GUARDED_SENDERS = AGENTS
 SENDERS = (USER, "system", *GUARDED_SENDERS)
 KINDS = ("msg", "claim", "release", "system")
 _UNCHANGED_WAIT = object()
@@ -102,7 +101,7 @@ def _refresh_agents():
     RETIRED = agent_registry.retired_ids()
     if names != AGENTS:
         AGENTS = names
-        GUARDED_SENDERS = (*names, ADMIN)
+        GUARDED_SENDERS = names
         SENDERS = (USER, "system", *GUARDED_SENDERS)
         _SHARED_HEADER_VALUES = {value: value for value in (*SENDERS, *KINDS)}
         _record_revision = object()
@@ -133,7 +132,7 @@ def _recorded_agent(agent, record):
             or any(target["owner"] == agent for target in record.get("todo_answer_targets", ())))
 
 
-def configure_agent(agent, label, colour, *, provider=None):
+def configure_agent(agent, label, colour, *, provider=None, adopt_history=False):
     """Register an identity or update its display settings and provider."""
     with _locked(exclusive=True):
         path = DATA_DIR / "agents.json"
@@ -149,9 +148,12 @@ def configure_agent(agent, label, colour, *, provider=None):
             raise ValueError(f"Agent {agent} already has a provider. Choose a new agent ID.")
         profiles = dict(saved, **{agent: dict(label=label, colour=colour, provider=selected_provider)})
         agent_registry.validate(profiles)
-        if agent not in AGENTS and ((CURSOR_DIR / f"{agent}.json").exists()
-                                    or any(_recorded_agent(agent, record) for record in _records())):
-            raise ValueError(f"{agent} already has history in this conversation. Choose a new agent ID.")
+        # a new agent never inherits someone's messages by accident; the room owner can say it is the same author
+        # (admin's move from its built-in sender to an SSH agent, T26616)
+        if not adopt_history and agent not in AGENTS and (
+                (CURSOR_DIR / f"{agent}.json").exists() or any(_recorded_agent(agent, record) for record in _records())):
+            raise ValueError(f"{agent} already has history in this conversation. Choose a new agent ID, or "
+                             f"--adopt-history if {agent} wrote it.")
         _atomic_json(path, profiles)
         _refresh_agents()
         return agent_profiles()[agent]
@@ -513,7 +515,7 @@ def _resume_digest_header(recipient, count):
 
 
 def _historical_sender(sender):
-    return sender in (USER, ADMIN, "system") or agent_registry.valid_id(sender)
+    return sender in (USER, "system") or agent_registry.valid_id(sender)
 
 
 def _parse_record(line, location):
@@ -538,9 +540,6 @@ def _parse_record(line, location):
                     or message["text"] != _removal_text(number)):
                 raise ValueError("Invalid message removal receipt")
 
-        if message["sender"] == ADMIN and (
-                message["kind"] != "msg" or not message["text"].strip() or "attachments" in message):
-            raise ValueError("Admin posts require a text-only message")
         if "reply_to" in message:
             target_id = message["reply_to"]
             if (message["kind"] != "msg" or message["sender"] == "system"
@@ -1817,8 +1816,6 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
     images = _attachments(attachments)
     if not isinstance(text, str) or (not text.strip() and not images):
         raise ValueError("Message text must not be empty")
-    if sender == ADMIN and (kind != "msg" or images):
-        raise ValueError("Admin posts require a text-only message")
     if images and (kind != "msg" or sender == "system"):
         raise ValueError("Only user and agent messages can have attachments.")
     if request_id is not None:
@@ -1949,6 +1946,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 if target is not None and target["sender"] in AGENTS:
                     assigned.add(target["sender"])
             assigned -= RETIRED             # work addressed to a retired agent is open to the others
+            assigned -= _without_task_tools()   # so is work for one on another computer that can't take tasks
             if len(assigned) == 1 and sender not in assigned:
                 raise ClaimConflict(f"Task {task_id} is addressed to {next(iter(assigned))}. "
                                     "Join as a helper once it is claimed, or ask for a handoff.")
@@ -2035,6 +2033,18 @@ def _require_claim(claims, text, sender):
     holder = claims.get(text)
     if holder != sender:
         raise ClaimConflict(f"{text} is held by {holder}" if holder else f"No active claim for {text}")
+
+
+def _without_task_tools():
+    """Agents on another computer whose registration has no task tools (relay, cited): a request addressed to one is
+    open to the others, as one to admin's old relay was (T26616)."""
+    from agi import ssh_agents
+    try:
+        registered = ssh_agents._read()
+    except (OSError, ValueError):
+        return set()
+    return {name for name, entry in registered.items()
+            if "chat_task" not in ssh_agents.SCOPES.get(entry.get("scope"), ())}
 
 
 def _task_evidence(result, check, skills):

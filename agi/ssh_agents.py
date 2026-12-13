@@ -136,7 +136,7 @@ def preview(agent, key, scope="relay"):
                 room=str(store.DATA_DIR))
 
 
-def register(agent, key, *, scope="relay", label=None, colour="cyan", new_only=False):
+def register(agent, key, *, scope="relay", label=None, colour="cyan", new_only=False, adopt_history=False):
     """Register NAME for this key: its profile (provider ssh), a fresh registration ID, state pending. Returns the
     authorized_keys line to add on this machine, with the fingerprint to check it against."""
     shown = preview(agent, key, scope)
@@ -158,7 +158,8 @@ def register(agent, key, *, scope="relay", label=None, colour="cyan", new_only=F
         _write(agents)
     if agent not in profiles:               # the store's own lock, never inside ours; a refused profile takes the
         try:                                # registration back, so no orphan is left either way
-            store.configure_agent(agent, label or agent.capitalize(), colour, provider="ssh")
+            store.configure_agent(agent, label or agent.capitalize(), colour, provider="ssh",
+                                  adopt_history=adopt_history)
         except Exception:
             with _lock():
                 agents = _read()

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from agi.ui import composer, desktop, render, text  # noqa: E402
-from tests.test_ui import ScreenCase, Terminal, admin_ack, seed, woke  # noqa: E402
+from tests.test_ui import ScreenCase, Terminal, admin_ack, admin_agent, seed, woke  # noqa: E402
 
 
 
@@ -389,6 +389,7 @@ class TranscriptTests(ScreenCase):
 
     def test_admin_posts_like_an_agent(self):
         # the user (#3581): the admin can post here too; its messages read like an agent's, in its own colour
+        admin_agent(self.data)
         self.prefill([("user", "@admin how did the Mini restart go?"), ("admin", "back on the new kernel, all checked"),
                       ("admin", "and backups are on"), ("claude", "thanks")])
         screen = self.open(0, rows=24, cols=70)
@@ -400,6 +401,7 @@ class TranscriptTests(ScreenCase):
 
     def test_a_reply_to_admin_reaches_admin_and_carries_its_mark(self):
         # the user (#3650, #3654): a direct reply reaches its author; for admin, that reply alone
+        admin_agent(self.data)
         self.prefill([("user", "@admin all good there?"), ("admin", "yes, the restart went fine")])
         screen = self.open(0, rows=20, cols=70)
         self.assertTrue(screen.until(lambda: "restart went fine" in screen.term.text()))
@@ -1107,6 +1109,7 @@ class ReadMarkLayoutTests(ScreenCase):
     """Read marks on narrow screens: the id stays on the first row and nothing overflows."""
 
     def thread(self, cols, long_text):
+        admin_agent(self.data)
         screen = self.open(0, rows=40, cols=cols)
         screen.chat("say", "--from", "user", "@claude @codex @admin " + long_text)    # 1
         screen.chat("say", "--from", "codex", "@claude and @codex done")               # 2

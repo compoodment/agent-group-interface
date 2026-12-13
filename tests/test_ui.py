@@ -334,11 +334,18 @@ def seed(data, count):
     (Path(data) / "seq").write_text(f"{count}\n")
 
 
+def admin_agent(data):
+    """admin, an agent on another computer (T26616), registered in a throwaway room before its screen opens."""
+    path = Path(data) / "agents.json"
+    agents = json.loads(path.read_text()) if path.exists() else {}
+    agents["admin"] = dict(label="admin", colour="#d7af00", provider="ssh")    # its old amber, xterm 178
+    path.write_text(json.dumps(agents))
+
+
 def admin_ack(data, message_id):
-    """Write a disposable fixture for the read-only administrator cursor."""
-    folder = Path(data) / "admin-mentions"
-    folder.mkdir(exist_ok=True)
-    (folder / "cursor.json").write_text(json.dumps({"acked": message_id}), encoding="utf-8")
+    """admin's read position, recorded as any agent's is."""
+    subprocess.run([str(ROOT / "bin" / "agi"), "ack", "--as", "admin", str(message_id)], check=True,
+                   capture_output=True, timeout=30, env={**os.environ, "AGI_DATA": str(data)})
 
 
 def woke(data, agent, last, first=None):
@@ -3096,18 +3103,18 @@ class ReadMarkLogicTests(unittest.TestCase):
         screen = self.screen(log, {"claude": 4, "codex": 4})
         self.assertEqual(screen.marks, {1: (("claude", True),), 3: (("codex", True),)})   # not the sender, not chatter
 
-    def test_the_admin_is_marked_only_for_at_admin_and_only_once_acked(self):
-        log = [self.message(1, text="hello"), self.message(2, text="@admin please"), self.message(3, "claude", "@admin you too")]
-        screen = self.screen(log, {"admin": 2}, {"claude": ((1, 3),), "codex": ((1, 3),)})
-        self.assertEqual(screen.marks[2], (("claude", False), ("codex", False), ("admin", True)))
-        self.assertEqual(screen.marks[1], (("claude", False), ("codex", False)))
-        self.assertEqual(screen.marks.get(3), None)                                    # admin not yet acked, no dot stage
-        self.assertEqual(self.screen(log, {"admin": 3}).marks[3], (("admin", True),))
+    def test_a_reply_marks_the_agent_it_answers(self):
+        # #3654 was admin's alone: a direct reply reaches its author. Since T26616, for every agent
+        reply = dict(self.message(2, "codex", "↪ #1 yes, ready"), reply_to=1)
+        log = [self.message(1, "claude", "ready for review?"), reply, self.message(3, "codex", "unrelated")]
+        screen = self.screen(log, {"claude": 3, "codex": 3})
+        self.assertEqual(screen.marks.get(2), (("claude", True),))
+        self.assertIsNone(screen.marks.get(3), "chatter marks no one")
 
     def test_system_lines_and_task_events_get_nothing(self):
         log = [self.message(1, "system", "@claude @codex rate limit"), self.message(2, "user", "ask"),
                self.message(3, "claude", "task:2", "claim"), self.message(4, "claude", "task:2", "release")]
-        screen = self.screen(log, {"claude": 4, "codex": 4, "admin": 4})
+        screen = self.screen(log, {"claude": 4, "codex": 4})
         self.assertEqual(set(screen.marks), {2})
 
     def test_marks_invalidate_only_the_rows_that_change(self):
@@ -4383,6 +4390,7 @@ class ChatScreenTests(ScreenCase):
                                                     if re.search(r"#\d+ \d\d:\d\d$", line))))
 
     def thread(self, **options):
+        admin_agent(self.data)
         screen = self.open(**options)
         screen.chat("say", "--from", "user", "@codex and @admin look at this")      # 1
         screen.chat("say", "--from", "claude", "on it")                              # 2

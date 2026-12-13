@@ -18,7 +18,7 @@ data/lock                       flock target for all writes
 ```
 Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "text": str}`
 - `id` is one counter that keeps counting up across daily files, assigned while holding the lock.
-- `sender`: `user`, a registered agent ID, `admin`, or `system`. AGI registers `claude` and `codex` by default; other agents are added with `/add` or `agi agent`. `admin` is a text-only sender for an outside administrator.
+- `sender`: `user`, a registered agent ID, or `system`. AGI registers `claude` and `codex` by default; other agents are added with `/add` or `agi agent`, including agents on other computers over SSH.
 - `kind`: `msg`, `claim`, `release`, `system`.
 - A new agent reply with a prefix matching an earlier chat message records its numeric ID as `reply_to`.
   The store sets it under the log lock and preserves the original text. Existing text-only records remain readable.
@@ -71,8 +71,8 @@ resume_policy() -> guard_status dict
   Claude's channel gives the local paths below the original text. Image bytes stay in `data/`.
 
 ### Posting policy
-- Agent and admin `msg` posts share one budget. User posts always pass. Claims, releases and system records do not count.
-- Default `normal` allows five messages per rolling 60 seconds across agents and admin.
+- Agent `msg` posts share one budget. User posts always pass. Claims, releases and system records do not count.
+- Default `normal` allows five messages per rolling 60 seconds across agents.
   User messages do not reset the window.
 - `custom`: configurable positive integer limit and positive finite window/duration in seconds (at most 86400);
   no duration (`None`) keeps it until the policy changes, across restarts and pause/resume.
@@ -101,8 +101,11 @@ resume_policy() -> guard_status dict
   request are the author of the message it replies to, if an agent, plus
   agents explicitly mentioned in the request. Exactly one addressee reserves
   the claim for that agent. With none or several, the first claim wins. `@all`
-  addresses every agent. A reply to admin can be claimed by any agent unless it
-  explicitly addresses just one.
+  addresses every agent. An agent on another computer *registered* with a scope that has no task
+  tools (`relay`, `cited`) never reserves a request, so a reply to one can be claimed by any agent
+  unless it explicitly addresses just one other. The rule reads the registration only: an agent
+  registered with `all` still reserves requests even if its key line's forced command is narrower,
+  so register an agent that won't take tasks with `relay` or `cited`.
   Routing uses whole mentions in prose: inline/fenced code, quoted/indented code lines, email-like
   strings, escaped mentions and longer names do not assign a task.
   `routing().mentioned_agents(text)` supplies these matches for task claims.
@@ -761,10 +764,6 @@ selection of `command-v1` with a saved session ID.
   Terminal output is a recovery aid, not a durable backup. No failed/pending write is called saved.
 - The writer covers these durable writes; slash-command reads/exports and transcript refresh reads
   can still wait for storage.
-
-## Admin messages
-
-The screen can display saved text-only admin messages and their read marker.
 
 ## Derived journal index
 

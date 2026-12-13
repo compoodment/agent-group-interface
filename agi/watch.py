@@ -13,7 +13,7 @@ STALE_TODO = 24 * 3600          # a to-do untouched for this long while it waits
 RECENT = 2000                   # how many recent messages to read for the holders' last posts
 LONG_CHECK = 30 * 60            # a check or merge still running after this long
 IDLE_WITH_WORK = 20 * 60        # an agent with ready to-dos that has neither posted nor worked for this long
-ADMIN_LATE = 15 * 60            # a message to admin unread this long
+REMOTE_LATE = 15 * 60           # a message to an agent on another computer unread this long
 
 
 def _seconds(stamp):
@@ -147,35 +147,31 @@ def problems(now=None):
                 found.append(dict(key=f"schedule:{job['name']}:retired:{agent}", owner="everyone",
                                   text=f"the scheduled job {job['name']} names the retired agent {agent}; "
                                        f"update AGI_SCHEDULES in the launch settings"))
-    # a message to admin that admin hasn't read: the relay proves delivery only, so "unread and old" is what
-    # Watch can see, and quiet traffic can't prove the link is alive
-    from agi import admin_view
+    # a message to an agent on another computer that it hasn't read: its connection proves delivery only, so
+    # "unread and old" is what Watch can see, and quiet traffic can't prove the link is alive
     fallback = "everyone"           # a user, missing or retired sender reads no Watch of its own
-    relay = store.DATA_DIR / "admin-mentions"
-    if relay.exists():
+    routing = store.routing()
+    for agent, profile in profiles.items():
+        if profile.get("provider") != "ssh" or profile.get("retired"):
+            continue
         try:
-            ack = admin_view.get_ack()
+            ack = store.get_ack(agent)
         except (OSError, ValueError):
-            found.append(dict(key="admin:cursor-broken", owner=fallback,
-                              text="admin's mention cursor is unreadable; repair admin-mentions/cursor.json"))
-        else:
-            if ack is None:         # the relay directory is here but its cursor is gone: the read position is unknown
-                found.append(dict(key="admin:cursor-missing", owner=fallback,
-                                  text="admin-mentions has no cursor.json; admin's read position is unknown"))
-            else:
-                for message in store.read_messages(ack):        # the whole unread range, uncapped
-                    if not admin_view.addressed_to_admin(message):
-                        continue
-                    stamp = _seconds(message.get("ts"))
-                    if stamp is None or now - stamp <= ADMIN_LATE:
-                        continue        # a clock correction can reorder times, so skip and keep scanning
-                    sender = message["sender"]
-                    owner = sender if sender in store.AGENTS and not (profiles.get(sender) or {}).get("retired") \
-                        else fallback
-                    found.append(dict(key=f"admin:{message['id']}", owner=owner,
-                                      text=f"#{message['id']} has sat unread in admin's inbox for "
-                                           f"{int((now - stamp) // 60)} min (admin's cursor is at {ack})"))
-                    break               # the oldest eligible one, once per ID
+            found.append(dict(key=f"remote:{agent}:cursor-broken", owner=fallback,
+                              text=f"{agent}'s read position can't be read"))
+            continue
+        for message in store.read_messages(ack):            # the whole unread range, uncapped
+            if message["sender"] == agent or not routing.addressed_to(message, agent):
+                continue
+            stamp = _seconds(message.get("ts"))
+            if stamp is None or now - stamp <= REMOTE_LATE:
+                continue            # a clock correction can reorder times, so skip and keep scanning
+            sender = message["sender"]
+            owner = sender if sender in store.AGENTS and not (profiles.get(sender) or {}).get("retired") else fallback
+            found.append(dict(key=f"remote:{agent}:{message['id']}", owner=owner,
+                              text=f"#{message['id']} has sat unread for {agent} for {int((now - stamp) // 60)} min "
+                                   f"({agent} has read up to #{ack})"))
+            break                   # the oldest eligible one, once per ID
     for task in claimed:
         since = max(last_post.get(task["owner"], 0), _seconds(task.get("event_ts")) or 0)
         if since and now - since > QUIET_CLAIM:

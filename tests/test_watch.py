@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agi import on_demand, store, watch
+from tests.test_ssh_agents import KEY
 
 SCRATCH = os.environ.get("AGI_SCRATCH")
 
@@ -283,7 +284,10 @@ class RetiredScheduleTests(unittest.TestCase):
         self.assertNotIn("schedule:Conversation:retired:codex", self._problems(schedule, retired=False))
 
 
-class AdminLateTests(unittest.TestCase):
+class RemoteLateTests(unittest.TestCase):
+    """A message for an agent on another computer that it hasn't read within 15 minutes is a Watch finding: its
+    connection proves delivery only. Was admin's relay alone; now any SSH agent, admin among them (T26616)."""
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="agi-watch-", dir=SCRATCH)
         self.addCleanup(self.directory.cleanup)
@@ -294,71 +298,61 @@ class AdminLateTests(unittest.TestCase):
         self.addCleanup(importlib.reload, store)
         self.addCleanup(environment.stop)
         importlib.reload(store)
+        from agi import ssh_agents
+        ssh_agents.register("admin", KEY, scope="cited")
+        store._refresh_agents()
+        store.set_policy("custom", limit=100, window_s=60, duration_s=None)
 
-    def cursor(self, value):
-        path = store.DATA_DIR / "admin-mentions" / "cursor.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(value)
-        self.addCleanup(path.unlink, missing_ok=True)
+    def read_to(self, number):
+        store.set_ack("admin", number)
 
-    def admin_keys(self, found):
-        return sorted(problem["key"] for problem in found if problem["key"].startswith("admin:"))
+    def keys(self, found):
+        return sorted(problem["key"] for problem in found if problem["key"].startswith("remote:admin:"))
 
     def test_an_old_unread_mention_is_flagged_for_its_sender(self):
-        self.cursor('{"acked": 0}')
         mention = store.append_message("codex", "@admin please check the relay logs")
         found = {p["key"]: p for p in watch.problems(now=time.time() + 3600)}
-        self.assertIn(f"admin:{mention['id']}", found)
-        self.assertEqual(found[f"admin:{mention['id']}"]["owner"], "codex")
+        self.assertIn(f"remote:admin:{mention['id']}", found)
+        self.assertEqual(found[f"remote:admin:{mention['id']}"]["owner"], "codex")
 
     def test_a_user_originated_mention_belongs_to_everyone(self):
-        self.cursor('{"acked": 0}')
         mention = store.append_message("user", "@admin can you look at the relay when you're back")
         found = {p["key"]: p for p in watch.problems(now=time.time() + 3600)}
-        self.assertEqual(found[f"admin:{mention['id']}"]["owner"], "everyone")
+        self.assertEqual(found[f"remote:admin:{mention['id']}"]["owner"], "everyone")
 
-    def test_a_typed_reply_reaches_admin_without_a_tag_and_a_thank_you_does_not(self):
-        self.cursor('{"acked": 0}')
-        store.append_message("admin", "relay is up")
-        typed = store.append_message("claude", "the mail line expired at noon", reply_to=1)
-        store.append_message("claude", "thanks, that was quick")     # no tag, no reply target: not admin's inbox
+    def test_a_typed_reply_reaches_it_without_a_tag_and_a_thank_you_does_not(self):
+        post = store.append_message("admin", "relay is up")
+        typed = store.append_message("claude", f"↪ #{post['id']} the mail line expired at noon")
+        store.append_message("claude", "thanks, that was quick")     # no tag, no reply target: not its mail
         found = {p["key"]: p for p in watch.problems(now=time.time() + 3600)}
-        self.assertIn(f"admin:{typed['id']}", found)
-        self.assertEqual(len(self.admin_keys(found.values())), 1)
+        self.assertIn(f"remote:admin:{typed['id']}", found)
+        self.assertEqual(len(self.keys(found.values())), 1)
 
-    def test_an_admin_post_is_never_flagged_as_unread_for_admin(self):
-        self.cursor('{"acked": 0}')
+    def test_its_own_post_is_never_flagged_as_unread(self):
         store.append_message("admin", "relay maintenance at noon, expect a gap")
-        self.assertEqual(self.admin_keys(watch.problems(now=time.time() + 3600)), [])
+        self.assertEqual(self.keys(watch.problems(now=time.time() + 3600)), [])
 
     def test_two_old_mentions_clear_in_order(self):
-        self.cursor('{"acked": 0}')
         first = store.append_message("codex", "@admin the first ask")
         second = store.append_message("claude", "@admin and a second one")
         later = time.time() + 3600
-        found = {p["key"]: p for p in watch.problems(now=later)}
-        self.assertEqual(set(self.admin_keys(found.values())), {f"admin:{first['id']}"}, "the oldest surfaces alone")
-        self.cursor(json.dumps({"acked": first["id"]}))              # admin reads it; the next one takes over
-        found = {p["key"]: p for p in watch.problems(now=later)}
-        self.assertEqual(set(self.admin_keys(found.values())), {f"admin:{second['id']}"})
+        self.assertEqual(self.keys(watch.problems(now=later)), [f"remote:admin:{first['id']}"], "the oldest alone")
+        self.read_to(first["id"])                                    # it reads that one; the next takes over
+        self.assertEqual(self.keys(watch.problems(now=later)), [f"remote:admin:{second['id']}"])
 
-    def test_a_recent_mention_and_an_acked_one_are_not_flagged(self):
-        self.cursor('{"acked": 0}')
+    def test_a_recent_mention_and_a_read_one_are_not_flagged(self):
         store.append_message("codex", "@admin the backup finished")
-        self.assertEqual(self.admin_keys(watch.problems(now=time.time())), [])   # inside the 15 minutes
-        acked = store.append_message("codex", "@admin and the second one")
-        self.cursor(json.dumps({"acked": acked["id"]}))
-        self.assertEqual(self.admin_keys(watch.problems(now=time.time() + 3600)), [])
+        self.assertEqual(self.keys(watch.problems(now=time.time())), [])        # inside the 15 minutes
+        read = store.append_message("codex", "@admin and the second one")
+        self.read_to(read["id"])
+        self.assertEqual(self.keys(watch.problems(now=time.time() + 3600)), [])
 
-    def test_no_relay_is_quiet_a_relay_without_its_cursor_warns_and_a_broken_one_warns(self):
+    def test_a_retired_agent_on_another_computer_is_not_checked(self):
         store.append_message("codex", "@admin anyone there?")
-        self.assertEqual(self.admin_keys(watch.problems(now=time.time() + 3600)), [])   # no relay directory at all
-        (store.DATA_DIR / "admin-mentions").mkdir()
-        found = {p["key"]: p for p in watch.problems()}
-        self.assertEqual(found["admin:cursor-missing"]["owner"], "everyone", "the relay exists, its cursor is gone")
-        self.cursor('{"acked": "not-a-number"}')
-        found = {p["key"]: p for p in watch.problems()}
-        self.assertEqual(found["admin:cursor-broken"]["owner"], "everyone")
+        profiles = {**store.agent_profiles()}
+        profiles["admin"] = dict(profiles["admin"], retired=True)
+        with patch.object(store, "agent_profiles", return_value=profiles):
+            self.assertEqual(self.keys(watch.problems(now=time.time() + 3600)), [])
 
 
 if __name__ == "__main__":

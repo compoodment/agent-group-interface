@@ -1,5 +1,6 @@
-"""What the chat screen shows about admin, read-only: whether a message reaches admin's inbox, and how far admin has
-read. Kept apart from admin's restricted entry point (admin_mentions, bin/admin-mentions), which imports these, so the
+"""Kept only for admin's old relay entry point until admin has switched to an SSH agent (T26616); AGI itself no
+longer imports it. Delete it once the switch is confirmed. Was: what the chat screen shows about admin, read-only:
+whether a message reaches admin's inbox, and how far admin has read. Kept apart from admin's restricted entry point (admin_mentions, bin/admin-mentions), which imports these, so the
 screen runs in a tree without that entry point (T4669, for the public release); with no admin data it shows nothing."""
 
 import json
@@ -12,7 +13,7 @@ def _agent_message(message):
 
 
 def _explicit_mention(message):
-    return bool(addressing.mentioned(message["text"], (store.ADMIN,)))
+    return bool(addressing.mentioned(message["text"], ("admin",)))
 
 
 def addressed_to_admin(message, *, lookup=None):
@@ -26,7 +27,7 @@ def addressed_to_admin(message, *, lookup=None):
     if "reply_to" not in message:
         return False
     target = store.routing(lookup=lookup).reply_target(message)
-    return target is not None and target["sender"] == store.ADMIN
+    return target is not None and target["sender"] == "admin"
 
 
 def _cursor_path():

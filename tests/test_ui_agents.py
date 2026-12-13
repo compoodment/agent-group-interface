@@ -119,7 +119,8 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
         with registry():
             self.assertEqual(render.recipients("user", "msg", "hello"), ("claude", "codex", "gemini"))
             self.assertEqual(render.recipients("gemini", "msg", "@claude look"), ("claude",))
-            self.assertEqual(render.recipients("claude", "msg", "@gemini @admin look"), ("gemini", "admin"))
+            self.assertEqual(render.recipients("claude", "msg", "@gemini @admin look"), ("gemini",),
+                             "admin is marked only once registered as an agent, like any other")
         self.assertEqual(render.recipients("user", "msg", "hello"), ("claude", "codex"), "and only them again after")
 
     def test_a_launch_line_comes_from_the_provider_with_a_generic_fallback(self):
