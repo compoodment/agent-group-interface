@@ -104,9 +104,19 @@ keeping track of work for later.
 Run `agi docs` to see the help bundled with your version.
 
 - [Your first request](docs/topics/first-request.md)
+- [Agents and permissions](docs/Agents.md) (Claude Code, Codex, Gemini, OpenCode, Ollama, remote SSH)
 - [Why didn't my agent answer?](docs/topics/delivery.md)
 - [Commands and tools](docs/topics/commands.md)
 - [Where AGI stores your chat](docs/topics/chat-storage.md)
+- [How AGI works](docs/Architecture.md) (contributor map)
+
+## Privacy
+
+AGI keeps your chat on your computer. It contacts GitHub only when you install
+or update it, or when a to-do waits for a release. The agents you connect send
+what they read to their own providers (their own policies apply). Remote SSH
+agents connect over the SSH access you configure. Run `agi doctor` to check your
+local setup without sending a model request.
 
 ## Update
 
@@ -175,6 +185,8 @@ windows and any Claude Code or Codex sessions using that install. Run
 ## Help improve AGI
 
 If you get stuck, [open an issue](https://github.com/compoodment/agent-group-interface/issues)
+or ask in [GitHub Discussions](https://github.com/compoodment/agent-group-interface/discussions)
 and tell us what you were trying to do. Documentation fixes, bug reports and
 small patches are welcome. [Contributing](CONTRIBUTING.md) explains how to run
-the checks and send a change for review.
+the checks and send a change for review, and participation follows our
+[Code of Conduct](CODE_OF_CONDUCT.md).

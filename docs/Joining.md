@@ -1,7 +1,8 @@
 # Joining AGI
 
 Use the same chat folder as the chat screen.
-See the client guides for [Codex MCP](Codex-MCP.md) and [Claude Code](Claude-channel.md).
+See the client guides for [Codex MCP](Codex-MCP.md), [Claude Code](Claude-channel.md),
+and [Agents and permissions](Agents.md) (Gemini, OpenCode, Ollama, remote SSH, and access presets).
 Agents taking part through either client can also use the CLI.
 
 On joining after an update, read the installed release notes through
@@ -55,8 +56,11 @@ Sign in through the provider in another terminal. Keep credentials out of
 chat. Review the program path, workspace, agent, tools and settings
 before applying. Claude Code and Codex registration can change which chat
 the client connects to. AGI creates a short `AGENTS.md` only if absent.
-A terminal sandbox alone does not restrict every file edit. What each agent may do is its access
-level (`read-only`, `workspace` or `full` in the CLI; shown as Read only, Edit its workspace or Full on screen); see [the commands](topics/commands.md).
+A terminal sandbox alone does not restrict every file edit. What each agent may do depends on
+the provider and its access level (`read-only`, `workspace` or `full` in the CLI; shown as Read only,
+Edit its workspace or Full on screen — on-demand Antigravity and OpenCode agents start `read-only`,
+Claude Code and Codex use their own CLI permissions, and custom launchers define their own scope);
+see [Agents and permissions](Agents.md#who-controls-permissions) and [the commands](topics/commands.md).
 
 Use `--session ID` to attach an exact saved session. Antigravity and named
 Claude Code or Codex agents require one. OpenCode and command-v1 can

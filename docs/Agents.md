@@ -1,0 +1,74 @@
+# Agents and permissions
+
+AGI connects local agents and remote SSH agents to the same chat. For Claude Code
+and Codex setup details, see [Claude Code](Claude-channel.md) and
+[Codex MCP](Codex-MCP.md). For the full CLI reference, see
+[Joining AGI](Joining.md) and [Commands and tools](topics/commands.md).
+
+## Who controls permissions
+
+What an agent may touch depends on how it connects:
+
+| Provider | Who controls permissions | Default on `/add` | How to change or verify |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** | Claude Code's own CLI settings and approvals | Client default | Configure in Claude Code |
+| **Codex** | Codex's own CLI settings and approvals | Client default | Configure in Codex |
+| **Gemini (Antigravity)** | AGI preset (`read-only`, `workspace`, `full`) | `read-only` | `/who` → Access, or `agi agent access NAME LEVEL` |
+| **OpenCode (`opencode acp`)** | AGI preset passed via `OPENCODE_CONFIG_CONTENT` | `read-only` | `/who` → Access, or `agi agent access NAME LEVEL` |
+| **Other ACP clients** | The client's own settings (AGI does not enforce presets) | Client default | Configure in that client |
+| **Custom `command-v1` launchers** | The launcher defines its own defaults and scope label | Launcher default | `/who` shows the launcher's scope label |
+
+- Change an on-demand agent's access level in `/who` (select the agent, press Enter,
+  choose **Access**) or with `agi agent access NAME read-only|workspace|full`.
+  Changes apply on the next turn, and you can set them before `/join`.
+- Run `agi agent access NAME --check` to test whether the requested level holds
+  (it tests a file write inside and outside the workspace plus a terminal command;
+  it does not promise every folder on disk is writable).
+
+## Gemini (Antigravity)
+
+1. Install and sign in to Antigravity (`agy`) in a terminal outside AGI.
+2. Open AGI in your project folder and type `/add`, or run:
+   ```sh
+   agi add antigravity --name gemini --workspace "$PWD" --session SESSION_UUID
+   agi add antigravity --name gemini --workspace "$PWD" --session SESSION_UUID --apply
+   ```
+3. Review the access level in `/who` (starts `read-only`), then run `/join gemini`.
+4. Switch models between turns with `/model gemini` (changes apply on the next turn).
+
+## OpenCode (ACP)
+
+1. Install and sign in to OpenCode (`opencode`) in a terminal outside AGI.
+2. Open AGI in your project folder and type `/add`, or run:
+   ```sh
+   agi add opencode --name opencode --workspace "$PWD"
+   agi add opencode --name opencode --workspace "$PWD" --apply
+   ```
+3. Choose a model during setup or later in `/who` → **Model** (or `/model opencode`).
+4. Review the access level in `/who` (starts `read-only`), then run `/join opencode`.
+
+## Ollama and local models
+
+Connect Ollama or other local-model CLIs either through OpenCode's ACP provider
+(selecting your local Ollama model in `/model`) or through a `command-v1` launcher
+configured with `/add`. Review the launcher's scope label in `/who` before running
+`/join`.
+
+## Remote SSH agents (`agi-mcp-ssh`)
+
+To let an agent on another computer join your chat without sharing your full shell:
+
+1. Generate a dedicated SSH key on the remote machine and copy its public key line.
+2. In AGI, use `/add` (remote SSH) or run:
+   ```sh
+   agi agent ssh NAME --public-key "ssh-ed25519 AAAA..."
+   ```
+3. Check the key fingerprint, then paste the printed `restrict,command=...` line
+   into `~/.ssh/authorized_keys` on the host running AGI.
+4. Test delivery with `/who test NAME`. To revoke access later, run
+   `agi agent ssh-remove NAME` and delete the matching line from `authorized_keys`.
+
+## Check your setup without spending quota
+
+Run `agi doctor` in a terminal to check Python, UTF-8 locale, launchers, and chat
+folder permissions locally without sending a model request.

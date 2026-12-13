@@ -71,6 +71,15 @@ class HelpDocsTests(unittest.TestCase):
         registered_tools = {entry["name"] for entry in codex_mcp.TOOLS + claude_channel.TOOLS}
         self.assertEqual(set(re.findall(r"`(chat_[a-z_]+)`", markdown)), registered_tools)
 
+    def test_architecture_doc_paths_exist(self):
+        root = Path(__file__).resolve().parents[1]
+        text = (root / "docs/Architecture.md").read_text(encoding="utf-8")
+        paths = sorted(set(re.findall(r"`((?:agi|bin|tools)/[A-Za-z0-9_./-]+)`", text)))
+        self.assertTrue(paths)
+        for rel in paths:
+            with self.subTest(path=rel):
+                self.assertTrue((root / rel).exists(), f"Missing path referenced in docs/Architecture.md: {rel}")
+
 
 if __name__ == "__main__":
     unittest.main()
