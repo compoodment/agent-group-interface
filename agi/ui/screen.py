@@ -123,6 +123,8 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
     def __init__(self, win):
         self.win = win
         self.messages = deque()
+        self.kept = HISTORY         # messages held: grows as you scroll back past them (no limit on how far)
+        self.older = None           # None, "loading" or "done" (the chat's first message is held)
         self.by_id = {}
         self.tasks = {}             # user message id -> [(claim | release | done, agent, ts)] from task records
         self.task_list = None       # /tasks: store.list_tasks() from the status thread, over the whole log
@@ -414,6 +416,36 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             self.refresh_wanted = False
             self.refresh_data()
 
+    def load_older(self):
+        """Scrolled to the oldest message held: read the page before it off this thread (the user, #26278: the
+        wheel silently stopped 1,000 messages back). At the chat's first message there's nothing older."""
+        if getattr(self, "older", None) is not None or self.view is not None or not self.messages:
+            return
+        first = self.messages[0]["id"]
+        if first <= 1:
+            self.older = "done"
+            return
+        self.older = "loading"
+        self.read_store(lambda: store.read_before(first, HISTORY), self._older_landed)
+
+    def _older_landed(self, result):
+        """Main thread: put the older page above what's held. The view is counted from the bottom, so the rows
+        on screen stay where they are and the wheel carries on into the new ones."""
+        self.older = None
+        if isinstance(result, Exception):
+            self.note(f"Older messages couldn't be read · {reason(result)}", "error")
+            return
+        first = self.messages[0]["id"] if self.messages else None
+        added = [message for message in result if first is None or message["id"] < first
+                 and message["id"] not in self.by_id]
+        if not added:
+            self.older = "done"
+            return
+        for message in reversed(added):
+            self.messages.appendleft(message)
+            self.by_id[message["id"]] = message
+        self.kept = getattr(self, "kept", HISTORY) + len(added)   # the main loop redraws once background work lands
+
     def read_store(self, work, then):
         """Run a store read off the input thread and hand its result (or the exception) to `then` on it. The read
         waits behind the store's lock; the input thread never does (a send stuck in an fsync holds it for
@@ -547,7 +579,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
     def _add(self, message):
         if "removal_of" in message:
             self._forget(message["removal_of"])
-        if len(self.messages) >= HISTORY:
+        if len(self.messages) >= getattr(self, "kept", HISTORY):
             old = self.messages.popleft()
             self.by_id.pop(old["id"], None)
             self.cache.pop(old["id"], None)

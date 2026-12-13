@@ -924,20 +924,31 @@ class Renderer:
     def body_rows(self, width, height):
         """Rows ending at the bottom of the transcript, enough for `height` + scroll."""
         need = height + self.scroll
-        rows, owners, offsets, exhausted = [], [], [], True
+        parts, count, exhausted = [], 0, True     # (message id, its rows), newest first: references, never copies
         for message, block in self.blocks_backward(width, drawing=True):
-            rows[:0] = block
-            owners[:0] = [message["id"]] * len(block)
-            offsets[:0] = range(len(block))
-            if len(rows) >= need:
+            parts.append((message["id"], block))
+            count += len(block)
+            if count >= need:
                 exhausted = False
                 break
         if exhausted:
-            self.scroll = max(0, min(self.scroll, len(rows) - height))
-        end = len(rows) - self.scroll
-        self.row_owners = owners[max(0, end - height):end]   # which message each shown row belongs to (clicks)
-        self.row_offsets = offsets[max(0, end - height):end]  # and where in its rows: a selection stays on its words
-        return rows[max(0, end - height):end]                 # while the chat scrolls or grows
+            self.scroll = max(0, min(self.scroll, count - height))
+            if self.view is None and self.scroll and self.scroll + height >= count:
+                getattr(self, "load_older", lambda: None)()     # at the top of what's held: read further back
+        # Only the rows on screen are copied: building every row above them, each message's in front of the last,
+        # cost the square of how far back you were (the user, #26278: deep scrolls lagged and then stalled)
+        window, below = [], 0                 # below: rows under this message, counted up from the bottom
+        for message_id, block in parts:
+            size = len(block)
+            if below + size > self.scroll and below < self.scroll + height:
+                for offset, row in enumerate(block):
+                    if self.scroll <= below + size - 1 - offset < self.scroll + height:
+                        window.append((below + size - 1 - offset, row, message_id, offset))
+            below += size
+        window.sort(key=lambda entry: -entry[0])
+        self.row_owners = [entry[2] for entry in window]    # which message each shown row belongs to (clicks)
+        self.row_offsets = [entry[3] for entry in window]   # and where in its rows: a selection stays on its words
+        return [entry[1] for entry in window]               # while the chat scrolls or grows
 
     # -- selection: drag over the transcript, Ctrl+C copies (the user, #4320) ----------------------------
 

@@ -3544,6 +3544,23 @@ def read_messages(after_id=None, limit=None):
     return [_copy_message(message) for message in messages]
 
 
+def read_before(before_id, limit=1000):
+    """Up to `limit` messages with ids below `before_id`, in id order; empty once the journal's start is reached.
+    Backward paging for the chat screen."""
+    _integer(before_id, "before_id")
+    _integer(limit, "limit")
+    if limit == 0 or before_id <= 1:
+        return []
+    with _locked():
+        page = _indexed(lambda rows: rows.before(before_id, limit))
+        if page is not _UNAVAILABLE:
+            return page
+        records = _records()
+        end = bisect_right(records, before_id - 1, key=lambda message: message["id"])
+        messages = records[max(0, end - limit):end]
+    return [_copy_message(message) for message in messages]
+
+
 def last_id():
     """Latest committed id; sequence metadata can lag the durable log."""
     with _locked():

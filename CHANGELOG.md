@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Scrolling back in a long chat no longer stops after the newest 1,000 messages: older ones load as you reach them, and each redraw copies only the rows on screen, so scrolling stays quick however far back you are.
 - With no agent program installed, /add says so and where the setup steps are, and choosing one says to install it first instead of asking for its file.
 - Before you add an agent, its setup says who decides what it may touch: its own app for Claude Code and Codex, a read-only start you can change in /who for Gemini and OpenCode, or its launcher.
 - A documentation change alone no longer makes Watch report that a running agent needs a restart.

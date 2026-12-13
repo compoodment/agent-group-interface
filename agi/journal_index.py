@@ -370,6 +370,12 @@ class Journal:
                                (min(MAX_ID, number), -1 if limit is None else min(MAX_ID, limit)))
         return map(self._row, rows)
 
+    def before(self, number, limit):
+        """The `limit` records just older than `number`, oldest first: scrolling back a page at a time."""
+        rows = self.db.execute("SELECT id,day,offset FROM record WHERE id<? ORDER BY id DESC LIMIT ?",
+                               (min(MAX_ID, number), min(MAX_ID, limit)))
+        return [self._row(entry) for entry in rows][::-1]
+
     def has_sender(self, sender):
         return self.db.execute("SELECT 1 FROM record WHERE sender=? LIMIT 1", (sender,)).fetchone() is not None
 
