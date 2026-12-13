@@ -2347,6 +2347,20 @@ class StoreTests(StoreFixture):
         with self.assertRaisesRegex(ValueError, "requires result"):
             store.release_task("claude", self.user("another")["id"], result=" ")
 
+    def test_check_or_skills_alone_reach_the_task_list_and_a_retry_returns_the_same_record(self):
+        # Codex, #26645: the task list copied check and skills as a pair
+        for given in (dict(check="test_x passes"), dict(skills="review-code-change")):
+            with self.subTest(given=given):
+                request = self.user("one more thing")
+                store.take_task("codex", request["id"])
+                done = store.release_task("codex", request["id"], done=True, result="did it", **given)
+                row = next(task for task in store.list_tasks() if task["id"] == request["id"])
+                self.assertEqual(row["state"], "done")
+                for name in ("check", "skills"):
+                    self.assertEqual(row.get(name), given.get(name))
+                again = store.release_task("codex", request["id"], done=True, result="did it", **given)
+                self.assertEqual(again, done, "an identical retry returns the committed record")
+
     def test_handoff_note_requires_the_owner_and_valid_release_record(self):
         request = self.user("handoff")
         task = request["id"]

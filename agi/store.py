@@ -1870,7 +1870,7 @@ def append_message(sender, text, kind="msg", *, request_id=None, attachments=Non
                 raise ValueError("Task ownership is for agents; use a file path for a user claim")
             _agent(sender)
             if kind == "release":
-                raise ValueError("Use done or release-task to record the task's result, check and skills")
+                raise ValueError("Use done or release-task to record the task's result (check and skills optional)")
         else:
             text = _normalize_claim(text)
             if kind == "claim" and text.startswith("task:"):
@@ -2257,8 +2257,8 @@ def _task_rows(messages, summary):
                    owner=event["sender"] if state != "released" else None,
                    result=event.get("result"), event_id=event["id"],
                    event_ts=event["ts"])
-        if "check" in event and (state != "done" or not event.get("deferred_todos")):
-            row.update(check=event["check"], skills=event["skills"])
+        if state != "done" or not event.get("deferred_todos"):
+            row.update({name: event[name] for name in ("check", "skills") if name in event})   # each optional
         if key in summary["task_actions"]:
             row["doing"] = summary["task_actions"][key]["doing"]
         if state == "claimed" and "until_done" in event:
