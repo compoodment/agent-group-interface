@@ -1,7 +1,9 @@
 """Colours for the chat screen: names and #rrggbb to terminal colours, and the readable shade a colour is drawn in
 on this terminal's background."""
 
+import colorsys
 import curses
+import functools
 
 NAMED_COLOURS = {"white": (255, 255, 255), "lightblue": (190, 225, 255), "blue": (106, 134, 242),
                  "cyan": (95, 215, 215), "teal": (0, 175, 175), "green": (135, 215, 135), "yellow": (215, 175, 95),
@@ -61,9 +63,30 @@ def nearest_256(rgb):
     levels = (0, 95, 135, 175, 215, 255)
     cube = [min(range(6), key=lambda i: abs(levels[i] - channel)) for channel in rgb]
     best = (16 + 36 * cube[0] + 6 * cube[1] + cube[2], tuple(levels[i] for i in cube))
+    if max(rgb) - min(rgb) > 24:
+        return _nearest_coloured(tuple(rgb))
     grey = min(range(24), key=lambda i: abs(8 + 10 * i - sum(rgb) / 3))
     candidates = [best, (232 + grey, (8 + 10 * grey,) * 3)]
     return min(candidates, key=lambda item: sum((a - b) ** 2 for a, b in zip(item[1], rgb)))[0]
+
+
+def _hue(rgb):
+    return colorsys.rgb_to_hls(*(channel / 255 for channel in rgb))[0] * 360
+
+
+@functools.lru_cache(maxsize=256)
+def _nearest_coloured(rgb):
+    """A coloured input stays that colour on a 256-colour terminal. By distance alone the shades a light background
+    gets land on greys or mud: violet darkened to #4f3d73 became grey 240, and orange and yellow the same olive. So
+    the pick is the nearest cell of the cube that isn't grey, with a hue difference counting 5 per degree."""
+    levels = (0, 95, 135, 175, 215, 255)
+    hue = _hue(rgb)
+
+    def cost(cell):
+        turn = abs(_hue(cell[1]) - hue)
+        return sum((a - b) ** 2 for a, b in zip(cell[1], rgb)) + (5 * min(turn, 360 - turn)) ** 2
+    return min(((16 + 36 * r + 6 * g + b, (levels[r], levels[g], levels[b]))
+                for r in range(6) for g in range(6) for b in range(6) if not r == g == b), key=cost)[0]
 
 
 def nearest_8(rgb):

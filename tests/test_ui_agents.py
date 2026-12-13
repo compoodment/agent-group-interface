@@ -286,6 +286,26 @@ class ColourTests(unittest.TestCase):
         self.assertNotIn("name:agent39", screen.attr)
         self.assertEqual(screen.attr["name:agent39"], screen.attr["agent"], "no pair left: the shared style")
 
+    def test_every_named_colour_stays_a_colour_on_a_256_colour_terminal(self):
+        # violet darkened for a light background (#4f3d73) was drawn grey 240, so Gemini's name lost its colour
+        levels = (0, 95, 135, 175, 215, 255)
+        for name, rgb in colours.NAMED_COLOURS.items():
+            if max(rgb) - min(rgb) <= 24:
+                continue
+            for light in (True, False):
+                with self.subTest(name=name, light=light):
+                    index = colours.nearest_256(colours.readable(rgb, light)) - 16
+                    self.assertLess(index, 216, "not the grey ramp")
+                    cell = (levels[index // 36], levels[index // 6 % 6], levels[index % 6])
+                    self.assertNotEqual(len(set(cell)), 1, "not the cube's own greys")
+                    turn = abs(colours._hue(cell) - colours._hue(rgb))
+                    self.assertLess(min(turn, 360 - turn), 40, f"{name} keeps its hue")
+
+    def test_orange_and_yellow_stay_apart_on_a_light_256_colour_terminal(self):
+        shown = {name: colours.nearest_256(colours.readable(colours.NAMED_COLOURS[name], True))
+                 for name in ("orange", "yellow")}
+        self.assertNotEqual(shown["orange"], shown["yellow"])
+
 
 class StyleKeyAndPairTests(ColourTests):
     """an agent's style is kept under its own `name:ID` / `mention:ID`, and the pairs of names,
