@@ -81,10 +81,6 @@ class HelpDocsTests(unittest.TestCase):
                 self.assertTrue((root / rel).exists(), f"Missing path referenced in docs/Architecture.md: {rel}")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PublicDocsDescribeTheProductTests(unittest.TestCase):
     """The public docs describe AGI for anyone who installs it, not the team that builds it: no file owned by one
     of the default agents, no room of exactly two agents, no chat message or to-do numbers as sources. These kept
@@ -102,3 +98,7 @@ class PublicDocsDescribeTheProductTests(unittest.TestCase):
                  for page in pages if page.exists()
                  for hit in self.TEAM_WORDING.finditer(" ".join(page.read_text(encoding="utf-8").split()))]
         self.assertEqual(found, [], "describe the product, not our team (see the class docstring)")
+
+
+if __name__ == "__main__":
+    unittest.main()
