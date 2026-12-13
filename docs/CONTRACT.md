@@ -5,7 +5,7 @@ Defines the interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`.
 
 ## Constraints
 - Python 3 standard library only. No new software.
-- Runtime data lives in `AGI_DATA` (default `$XDG_STATE_HOME/agi or ~/.local/state/agi`), outside git, shared by every checkout.
+- Runtime data lives in `AGI_DATA` (default `$XDG_STATE_HOME/agi` or `~/.local/state/agi`), outside git.
 
 ## Data
 ```
@@ -18,7 +18,7 @@ data/lock                       flock target for all writes
 ```
 Message: `{"id": int, "ts": "ISO-8601 local time", "sender": str, "kind": str, "text": str}`
 - `id` is one counter that keeps counting up across daily files, assigned while holding the lock.
-- `sender`: `user`, a registered agent ID, `admin`, or `system`. AGI registers `claude` and `codex` by default. Admin records contain only text.
+- `sender`: `user`, a registered agent ID, `admin`, or `system`. AGI registers `claude` and `codex` by default; other agents are added with `/add` or `agi agent`. `admin` is a text-only sender for an outside administrator.
 - `kind`: `msg`, `claim`, `release`, `system`.
 - A new agent reply with a prefix matching an earlier chat message records its numeric ID as `reply_to`.
   The store sets it under the log lock and preserves the original text. Existing text-only records remain readable.
@@ -33,7 +33,7 @@ read_messages(after_id=None, limit=None) -> list[dict]
 read_tail(limit=1000) -> list[dict]
 search_messages(query, limit=50, before_id=None, *, kind=None) -> list[dict]
 wait_for_change(after_id, timeout=25) -> bool
-guard_status() -> {"blocked": bool, "agent_streak": int, "limit": 4}
+guard_status() -> dict   # fields under Posting policy
 active_claims() -> {normalized_path: sender}
 routing(*, lookup=None) -> addressing.Routing
 get_ack(agent) -> int
@@ -100,11 +100,11 @@ resume_policy() -> guard_status dict
 - The id must refer to an existing `user` `msg`. The agents addressed by a
   request are the author of the message it replies to, if an agent, plus
   agents explicitly mentioned in the request. Exactly one addressee reserves
-  the claim for that agent. With zero or two, the first claim wins. `@all`
-  addresses both. A reply to admin can be claimed by either agent unless it
+  the claim for that agent. With none or several, the first claim wins. `@all`
+  addresses every agent. A reply to admin can be claimed by any agent unless it
   explicitly addresses just one.
   Routing uses whole mentions in prose: inline/fenced code, quoted/indented code lines, email-like
-  strings, escaped mentions and longer names do not assign a task. `@all` addresses both agents.
+  strings, escaped mentions and longer names do not assign a task.
   `routing().mentioned_agents(text)` supplies these matches for task claims.
 - Validation and overlap checks run under the same lock as the claim write. Concurrent contenders cannot
   both succeed. The second receives `ClaimConflict`, naming the current owner.
@@ -179,7 +179,7 @@ Marked questions and user replies supply [decision records](Decisions.md).
   the log. A screen may supply its in-memory lookup and treat replies to missing rows as unaddressed.
 - `Routing.reply_target(message)` resolves the earlier message behind the reply. This also lets inboxes apply their own
   access rules without treating a broadcast as a personal mention.
-- The Codex watcher also wakes for user messages. Task ownership uses the prose mentions above.
+- Task ownership uses the prose mentions above.
 
 ### wait_for_change
 - It returns `True` right away if any message with `id > after_id` already exists. Otherwise it sleeps until the chat directory changes (inotify via ctypes, with cheap stat polling as a fallback) or the timeout runs out.
@@ -192,7 +192,7 @@ Marked questions and user replies supply [decision records](Decisions.md).
 ## CLI (`bin/agi`)
 ```
 agi                          open the chat screen
-agi say --from user|claude|codex [--kind msg|claim|release] [--request-id ID] [--attach PNG] [TEXT]
+agi say --from user|AGENT [--kind msg|claim|release] [--request-id ID] [--attach PNG] [TEXT]
                              post; prints the stored message as JSON. Exits 1 with the reason
                              on GuardBlocked / ClaimConflict. `--from system` and `--kind system` are refused.
                              Repeat --attach for up to four PNGs on a message. Use text, images or both.
@@ -241,8 +241,8 @@ The checks-and-merges board, exact-commit reminders and decision sources read th
 the machine-local `AGI_PROJECTS` setting, never in the chat folder, so a restored chat opens no paths:
 
 ```json
-{"projects": [{"id": "AGI", "label": "AGI", "repo": "/path/to/checkout", "runners": ["laptop"]}],
- "runners": [{"id": "laptop", "label": "Laptop", "status": "/path/to/status-directory"}]}
+{"projects": [{"id": "app", "label": "App", "repo": "/path/to/checkout", "runners": ["ci"]}],
+ "runners": [{"id": "ci", "label": "CI", "status": "/path/to/status-directory"}]}
 ```
 
 A project's `id` is stored in reminders and never changes; its `label` is what people read and type. Its
@@ -317,8 +317,8 @@ SHA-256 and read time. `agi skill record --as <agent> NAME` saves the same recei
 for a provider hook. Names resolve in the provider's skill directory, its `.system` subdirectory, then the
 shared skills directory. Set `AGI_SKILLS_DIR` to override the shared directory.
 
-During a review, use `agi skill list --as <agent>` to see the latest receipt for each skill. Cite the
-instruction that affected the work. Receipts live in `data/skills/` and have no effect on chat read positions.
+`agi skill list --as <agent>` shows the latest receipt for each skill. Receipts live in `data/skills/` and
+have no effect on chat read positions.
 
 ## Presence and cheap reads
 - `last_id()` returns the latest committed log id, or 0 for an empty log. Sequence metadata alone is
@@ -409,7 +409,7 @@ must not invite resending the already committed message.
   returns no records. Neither access path changes acknowledgments or other conversation state.
 - UI first paint should use the tail and defer full state scanning to a worker, then refresh state.
 
-## Human UI state (ui_state.py, owned by Codex)
+## Human UI state (ui_state.py)
 - `get_read_marker() -> int` and `mark_read(id) -> int` store a versioned, monotonic human marker
   in `data/ui/read.json`, separate from agent acks. Future ids are rejected. The UI marks interaction
   at latest, never background arrivals; the session's displayed new-message divider remains fixed.
@@ -738,8 +738,8 @@ selection of `command-v1` with a saved session ID.
   if saving fails. A further Ctrl+C explicitly forces exit. Signals also force exit without disk writes.
 - Forced exit prints full unsaved text, expanding paste chips, if persistence is not known to have completed.
   Terminal output is a recovery aid, not a durable backup. No failed/pending write is called saved.
-- The writer change covers these durable writes; slash-command reads/exports and transcript refresh reads
-  can still wait for storage. The functional UI suite has a 180-second deadline; other checks retain 90 seconds.
+- The writer covers these durable writes; slash-command reads/exports and transcript refresh reads
+  can still wait for storage.
 
 ## Admin messages
 
