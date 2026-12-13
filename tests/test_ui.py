@@ -3201,7 +3201,7 @@ class ChatScreenTests(ScreenCase):
         screen.type("/add\r")
         self.assertTrue(screen.until(lambda: "No agent programs found" in screen.term.text()), screen.term.text())
         self.assertIn("Claude Code · not installed", screen.term.text())
-        self.assertIn("docs/Agents.md", screen.term.text())
+        self.assertIn("docs/Connecting-agents.md", screen.term.text())
         screen.type("\r")                                                  # the first row: Claude Code
         self.assertTrue(screen.until(lambda: "Install Claude Code first" in screen.term.text()), screen.term.text())
         self.assertIn("/add claude --executable", screen.term.text())

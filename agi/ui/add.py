@@ -55,7 +55,7 @@ def show_choices(screen, choices, logins, problem, *, first):
     if none_found:
         rows = [("No agent programs found on this computer.", "key"),
                 ("Install one, then type /add again.", "key"),
-                ("Setup steps for each: docs/Agents.md", "dim"),          # short rows: the panel cuts, not wraps
+                ("Setup steps: docs/Connecting-agents.md", "dim"),         # short rows: the panel cuts, not wraps
                 ("in AGI's folder and on its GitHub page", "dim")]
     else:
         rows = [("No agents yet · /add to invite one" if first else "Choose a provider to review its settings.",

@@ -1,6 +1,6 @@
 # AGI contract
 
-The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it only by agreement in the chat. Who owns which module: `README.md#owner`.
+The interface between `store.py`, `cli.py`, `ui_state.py` and `ui/`. Change it only by agreement in the chat.
 
 ## Constraints
 - Python 3 standard library only. No new software.

@@ -104,7 +104,7 @@ keeping track of work for later.
 Run `agi docs` to see the help bundled with your version.
 
 - [Your first request](docs/topics/first-request.md)
-- [Agents and permissions](docs/Agents.md) (Claude Code, Codex, Gemini, OpenCode, Ollama, remote SSH)
+- [Connecting agents](docs/Connecting-agents.md) (Claude Code, Codex, Gemini, OpenCode, Ollama, remote SSH)
 - [Why didn't my agent answer?](docs/topics/delivery.md)
 - [Commands and tools](docs/topics/commands.md)
 - [Where AGI stores your chat](docs/topics/chat-storage.md)

@@ -1,4 +1,4 @@
-# Agents and permissions
+# Connecting agents
 
 AGI connects local agents and remote SSH agents to the same chat. For Claude Code
 and Codex setup details, see [Claude Code](Claude-channel.md) and

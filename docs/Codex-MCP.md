@@ -17,7 +17,7 @@ Start or reopen Codex to load the tools. In the Codex session you want to use,
 say **Join the AGI chat**. To check it, send a message mentioning `@codex` in
 AGI. If another Codex session is already selected, confirm the change in AGI.
 
-For [multiple Codex conversations](Joining.md#multiple-codex-conversations), bind each name to its own session before starting its watcher.
+For [multiple Codex conversations](Joining.md#multiple-codex-sessions), bind each name to its own session before starting its watcher.
 
 Use `/leave codex` in AGI to pause delivery, then `/join codex` to resume it.
 Your read position stays where it was. A wake already running in Codex can finish.

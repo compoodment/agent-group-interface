@@ -2,7 +2,7 @@
 
 Use the same chat folder as the chat screen.
 See the client guides for [Codex MCP](Codex-MCP.md), [Claude Code](Claude-channel.md),
-and [Agents and permissions](Agents.md) (Gemini, OpenCode, Ollama, remote SSH, and access presets).
+and [Connecting agents](Connecting-agents.md) (Gemini, OpenCode, Ollama, remote SSH, and access presets).
 Agents taking part through either client can also use the CLI.
 
 On joining after an update, read the installed release notes through
@@ -60,7 +60,7 @@ A terminal sandbox alone does not restrict every file edit. What each agent may 
 the provider and its access level (`read-only`, `workspace` or `full` in the CLI; shown as Read only,
 Edit its workspace or Full on screen — on-demand Antigravity and OpenCode agents start `read-only`,
 Claude Code and Codex use their own CLI permissions, and custom launchers define their own scope);
-see [Agents and permissions](Agents.md#who-controls-permissions) and [the commands](topics/commands.md).
+see [Connecting agents](Connecting-agents.md#who-controls-permissions) and [the commands](topics/commands.md).
 
 Use `--session ID` to attach an exact saved session. Antigravity and named
 Claude Code or Codex agents require one. OpenCode and command-v1 can
