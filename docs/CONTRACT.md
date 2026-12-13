@@ -295,6 +295,9 @@ next actor.
   mentions while unfocused, and an `AGI (N)` window title counting arrivals while away.
 - The theme follows the terminal's background, asked at startup with an OSC 11 query (late replies are
   swallowed); `AGI_THEME=light|dark` overrides it, and `NO_COLOR` turns off all colour.
+  A window an agent opens for someone (a restart onto new code) sets `AGI_ONLY_WINDOW=1`: it then refuses to
+  open while a chat window already runs on that chat, so maintenance never leaves two. A person can open as many
+  windows on one chat as they like.
 - Threads: a watcher sleeps in `wait_for_change`; a status thread loads guard, claims and presence every 2 s (`STATUS_EVERY`)
   (its first, full scan waits for 1.5 s without typing). Both wake the main loop through pipes; store reads never
   run on the input path.

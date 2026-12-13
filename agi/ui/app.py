@@ -483,7 +483,25 @@ def main():
         print("agi: the chat screen needs a terminal", file=sys.stderr)
         return 1
     from agi import runtime
-    runtime.record("screen", None)
+    if os.environ.pop("AGI_ONLY_WINDOW", None) == "1":
+        # a launch an agent makes (a restart onto new code) never adds a second window to a chat that has one; a
+        # person can still open as many as they like (#25168; Codex, #25184). The check and this window's record
+        # happen under one lock, so two such launches at once can't both pass (Codex, #25190)
+        with ui_state.launch_lock():
+            running = [row["pid"] for row in runtime.processes()
+                       if row["role"] == "screen" and row["pid"] != os.getpid()]
+            if running:
+                print(f"agi: this chat is already open in a window (process {running[0]}); not opening another.",
+                      file=sys.stderr)
+                return 1
+            runtime.record("screen", None)
+            if not any(row["pid"] == os.getpid() for row in runtime.processes()):
+                # recording is best effort; unrecorded, this window would be invisible to the next launch
+                print("agi: this window couldn't register itself, so another could open beside it; not opening.",
+                      file=sys.stderr)
+                return 1
+    else:
+        runtime.record("screen", None)
     if "AGI_THEME" in os.environ:          # set before AGI started: it controls the palette, not /settings (#23990)
         os.environ["AGI_THEME_FROM_LAUNCH"] = "1"
     elif "NO_COLOR" not in os.environ:

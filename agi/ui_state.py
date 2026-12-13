@@ -1,4 +1,5 @@
 """Durable human read position and per-window drafts. Owner: Codex."""
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -19,6 +20,13 @@ def _path(name):
     """A file in ui/ for reading: never creates the folder. On a fresh data folder _directory() syncs the data folder,
     which ran on the main thread before the first frame (T23236.1, Codex #23914); only writes call it."""
     return store.DATA_DIR / 'ui' / name
+
+
+@contextmanager
+def launch_lock():
+    """Held while a window an agent opens checks for others and registers itself (Codex, #25190)."""
+    with store._file_lock(_directory() / "launch.lock"):
+        yield
 
 
 def _directory():

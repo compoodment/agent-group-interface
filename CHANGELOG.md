@@ -4,6 +4,7 @@
 
 ### Added
 
+- A chat window an agent opens with `AGI_ONLY_WINDOW=1` refuses when one is already open on that chat.
 - Codex's AGI tool server follows main by itself when idle, as Claude's channel does, keeping its connection.
 - `agi schedules` lists scheduled jobs, their latest notice and notices still waiting for a reply.
 - A scheduled job can require its owner to answer each notice; Watch lists one handled without an answer.
