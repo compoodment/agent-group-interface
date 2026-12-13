@@ -72,10 +72,15 @@ def catch_up(after):
                 represented.add(record_id)
 
         for decision in summary["decisions"].values():
-            if decision["closure"] or decision["question_id"] < start_tracking:
+            if decision["question_id"] < start_tracking:
+                continue
+            # a tracked question is shown as a question or not at all: handled, it never comes back as a plain
+            # message addressed to the user (Codex, #25224)
+            represented.add(decision["question_id"])
+            if decision["closure"]:
                 continue
             missing = {choice[:-1] for choice in decision["choices"]} - decision["selections"].keys()
-            if missing or decision["review_answer_id"] is not None:
+            if missing and decision["review_answer_id"] is None:   # a reply to read is the asker's (#25206)
                 number = decision["question_id"]
                 row = store._record_at(rows, number)
                 add(waiting, "decision", number, row["text"], record_id=number)

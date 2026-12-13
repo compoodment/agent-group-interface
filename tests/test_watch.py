@@ -164,6 +164,34 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(len(late), 1)
         self.assertRegex(late[0]["text"], r"for 2[0-9] min")
 
+    def test_a_reply_in_words_to_an_answered_question_goes_to_its_asker_not_the_user(self):
+        # #25206: the user answered 1b, then asked something else under it; the question went back under Needs
+        # you. Now it leaves the user's list and Watch tells the asker to read and close it
+        from agi.ui import app
+        asked = store.append_message("codex", "@user Long notes: 1a, 1b or 1c?",
+                                     decision_prompt={"project": "AGI", "choices": ["1a", "1b", "1c"]})
+        store.append_message("user", "1b", reply_to=asked["id"])
+        self.assertEqual(app.open_questions(store.list_decisions()), [])
+        words = store.append_message("user", "Can I see another example?", reply_to=asked["id"])
+        self.assertEqual(app.open_questions(store.list_decisions()), [])     # still nothing for the user
+        review = [p for p in watch.problems() if p["key"].startswith("review:")]
+        self.assertEqual([(p["key"], p["owner"]) for p in review], [(f"review:{asked['id']}:{words['id']}", "codex")])
+
+    def test_a_question_with_a_point_still_open_asks_the_asker_to_settle_it_and_catch_up_never_repeats_it(self):
+        # Codex, #25224: part 2 unanswered, a reply in words: the asker settles or asks again, never just closes;
+        # and the catch-up never brings a handled question back as a plain message
+        from agi import history_view
+        asked = store.append_message("codex", "@user Pick a colour and a style?",
+                                     decision_prompt={"project": "AGI", "choices": ["1a", "1b", "2a", "2b"]})
+        store.append_message("user", "1b", reply_to=asked["id"])
+        store.append_message("user", "Could you explain the other options?", reply_to=asked["id"])
+        text, = [p["text"] for p in watch.problems() if p["key"].startswith("review:")]
+        self.assertIn("settle or ask again point 2", text)
+        self.assertNotIn("close", text)
+        waiting = [(row["kind"], row["id"]) for row in history_view.catch_up(0)["waiting"]]
+        self.assertNotIn(("message", asked["id"]), waiting)
+        self.assertNotIn(("decision", asked["id"]), waiting)
+
     def test_only_whats_new_since_the_callers_own_last_look(self):
         source = store.append_message("user", "Please fix the thing")
         overdue = store.add_todo("claude", source["id"], "AGI", "Overdue", "claude", "do it",

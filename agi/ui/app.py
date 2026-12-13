@@ -26,14 +26,15 @@ MODIFIED_KEYS = os.environ.get("AGI_KEYS") != "legacy"   # ask terminals to repo
 
 def open_questions(records):
     """Marked questions that still wait on the user (T23638): asked since this room began tracking them, not closed,
-    with a number not yet answered or a reply that needs a look; oldest first. The selections stay as given."""
+    with a number not yet answered; oldest first. Once the user has replied in words the asker must read (a reply that
+    needs a look), it waits on the asker, not on them: an answered question stayed on the user's list (#25206)."""
     waiting = []
     for record in records:
         if not record.get("tracked") or record.get("closure") is not None:
             continue
         asked = sorted({code[:-1] for code in record["choices"]}, key=int)
         missing = [number for number in asked if number not in record["selections"]]
-        if missing or record["review_answer_id"]:
+        if missing and not record["review_answer_id"]:
             waiting.append(dict(record, missing=missing))
     return sorted(waiting, key=lambda record: record["question_id"])
 

@@ -1792,14 +1792,17 @@ class QuestionCountTests(unittest.TestCase):
             self.record(10),                                                         # nothing answered: counts
             self.record(11, ("1a", "1b", "2a", "2b"), {"1": {"letter": "a"}}),      # 2 still open: counts
             self.record(12, selections={"1": {"letter": "b"}}),                     # answered: no
-            self.record(13, selections={"1": {"letter": "a"}}, review=14),          # an unclear reply: counts
+            # answered, then a reply in words (#25206): the words are the asker's to read; the user has nothing
+            # left to do here
+            self.record(13, selections={"1": {"letter": "a"}}, review=14),
+            self.record(18, review=19),                                              # a reply in words only: the asker's
             self.record(15, tracked=False),                                         # before tracking: no
             self.record(16, closure={"actor": "user", "reason": "withdrawn", "reference_id": None, "id": 17}),
         ]
         screen = self.screen(records)
-        self.assertEqual([q["question_id"] for q in screen.open_questions()], [10, 11, 13])
-        self.assertEqual([q["missing"] for q in screen.open_questions()], [["1"], ["2"], []])
-        self.assertEqual(screen.needs_you(), 3)
+        self.assertEqual([q["question_id"] for q in screen.open_questions()], [10, 11])
+        self.assertEqual([q["missing"] for q in screen.open_questions()], [["1"], ["2"]])
+        self.assertEqual(screen.needs_you(), 2)
 
     def test_a_to_do_asked_by_a_question_stands_for_it(self):
         # counted once, as the to-do; back with an agent or closed, it leaves the user's count (Codex, #23720)

@@ -89,6 +89,21 @@ def problems(now=None):
         if handled:
             found.append(dict(key=f"unanswered:{notice['id']}", owner=owner,
                               text=f"{owner} handled the {turn['schedule']} notice #{notice['id']} without answering it"))
+    # a question the user replied to in words the parser couldn't read as picks: its asker has to read and close it
+    # (#25206); it no longer sits on the user's list
+    try:
+        decisions = store.list_decisions()
+    except (OSError, ValueError):
+        decisions = []
+    for question in decisions:
+        if question.get("tracked") and question.get("closure") is None and question.get("review_answer_id"):
+            missing = sorted({code[:-1] for code in question["choices"]} - question["selections"].keys(), key=int)
+            then = (f"settle or ask again point{'s' if len(missing) > 1 else ''} {', '.join(missing)}" if missing
+                    else "close the question")       # a point still open isn't closed for the user (Codex, #25224)
+            found.append(dict(key=f"review:{question['question_id']}:{question['review_answer_id']}",
+                              owner=question["asker"],
+                              text=f"{question['asker']}: the user replied to question #{question['question_id']} in "
+                                   f"#{question['review_answer_id']}; read it, then {then}"))
     for task in claimed:
         since = max(last_post.get(task["owner"], 0), _seconds(task.get("event_ts")) or 0)
         if since and now - since > QUIET_CLAIM:

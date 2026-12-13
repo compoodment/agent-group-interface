@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- A question you've answered leaves your list, whatever else you reply under it; a reply in words goes to the agent who asked.
+
 ### Added
 
 - A chat window an agent opens with `AGI_ONLY_WINDOW=1` refuses when one is already open on that chat.
