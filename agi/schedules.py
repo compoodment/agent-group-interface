@@ -135,6 +135,18 @@ def _dispatch_job(job, now, previous):
             return (agent in store.RETIRED or not member.get("joined") or not member.get("reachable")
                     or member.get("delivery_paused"))
 
+        def failing(agent):
+            # an on-demand runner whose last turn failed stays reachable, yet can't take a turn until a new wake or
+            # a retry clears it (Gemini's exit 3, #25526; #25527, #25533): out until then, its failed notice kept
+            if (store.agent_profiles().get(agent) or {}).get("provider") != "on-demand":
+                return False
+            from agi.on_demand import Agent
+            try:
+                runner = Agent(agent).status()
+            except (OSError, ValueError):
+                return False
+            return bool(runner.get("enabled")) and runner.get("status") == "error"
+
         def busy(agent):    # in a turn: its own window is skipped as before, never handed on (#25411)
             return (presence.get(agent) or {}).get("state") == "working"
         store._repair_tails()
@@ -156,11 +168,13 @@ def _dispatch_job(job, now, previous):
         def unhandled(agent):   # its previous turn of this job not yet handled (its ack before that notice)
             return entry["last"].get(agent) is not None and store._ack(agent) < entry["last"][agent]
         owner = due
-        if out(due):
+        if out(due) or failing(due):
             # a stand-in must be able to act now, its own last turn handled too, or the next one gets the window
-            # (Codex, #25446)
-            owner = next((agent for agent in job["fallback"]
-                          if agent != due and not out(agent) and not busy(agent) and not unhandled(agent)), None)
+            # (Codex, #25446); an errored primary with nobody to stand in keeps its turn: the notice is a new wake,
+            # its chance to recover (#25533)
+            owner = next((agent for agent in job["fallback"] if agent != due and not out(agent)
+                          and not failing(agent) and not busy(agent) and not unhandled(agent)),
+                         None if out(due) else due)
         if owner is not None and not busy(owner):
             # with only_if_new, a turn needs an agent message after the job's last turn, or any at all before
             # its first: an empty room has nothing to look at (Codex, #23852)

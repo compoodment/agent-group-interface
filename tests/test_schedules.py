@@ -266,6 +266,54 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(second["schedule_turn"]["owner"], "reviewer")
         self.assertIn("standing in for claude", second["text"])
 
+    def on_demand(self, states):
+        """claude and codex as on-demand runners whose saved status is states[agent] (default listening)."""
+        real = store.agent_profiles
+
+        def profiles():
+            return {name: dict(profile, provider="on-demand") if name in ("claude", "codex") else profile
+                    for name, profile in real().items()}
+
+        class Runner:
+            def __init__(self, agent):
+                self.agent = agent
+
+            def status(self):
+                return {"enabled": True, "status": states.get(self.agent, "listening"), "error": ""}
+        self.enterContext(patch.object(store, "agent_profiles", profiles))
+        self.enterContext(patch("agi.on_demand.Agent", Runner))
+
+    def test_a_reachable_runner_whose_last_turn_failed_is_out_until_a_good_wake(self):
+        # Gemini's exit 3 (#25526): joined, reachable, unpaused, yet its runner says error; its turn goes to the
+        # stand-in, and once a wake succeeds (listening) its turns are its own again (#25527, #25538)
+        states = {"claude": "error"}
+        self.on_demand(states)
+        self.fallback()
+        notice, = self.awake(START)
+        self.assertEqual(notice["schedule_turn"]["owner"], "codex")
+        self.assertIn("standing in for claude", notice["text"])
+        store.set_ack("codex", notice["id"])
+        states["claude"] = "listening"                                # a successful wake cleared it
+        back, = self.awake(START + LENGTH)
+        self.assertEqual(back["schedule_turn"]["owner"], "claude")
+
+    def test_an_errored_primary_with_nobody_to_stand_in_keeps_its_turn_as_a_new_wake(self):
+        self.on_demand({"claude": "error"})
+        self.enterContext(patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["claude"])])))
+        notice, = self.awake(START)
+        self.assertEqual(notice["text"], "@claude Review: check one recent change")
+
+    def test_an_errored_first_stand_in_is_passed_over_for_the_next(self):
+        store.configure_agent("reviewer", "Reviewer", "cyan", provider="claude")
+        importlib.reload(store)
+        self.joined["reviewer"] = True
+        self.on_demand({"codex": "error"})
+        self.enterContext(patch.dict(os.environ, AGI_SCHEDULES=json.dumps([dict(REVIEW, turns=["claude"],
+                                                                                fallback=["codex", "reviewer"])])))
+        membership.set_delivery_paused("claude", True)
+        notice, = self.awake(START)
+        self.assertEqual(notice["schedule_turn"]["owner"], "reviewer")
+
     def test_a_fallback_must_name_known_agents(self):
         for bad in ("codex", ["nobody"], [1]):
             with self.subTest(bad=bad), patch.dict(os.environ,

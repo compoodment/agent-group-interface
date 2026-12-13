@@ -268,7 +268,9 @@ reply is required, the latest notice, the owner's last answer to one (notice, re
 waiting for its owner's reply (and whether they've handled it). It covers the jobs configured now: a removed job's
 unanswered notices still show in Watch. A job may list a `fallback`: when the agent whose turn it is is out (paused,
 retired, not joined or unreachable), the first able agent there gets the notice, which says whose turn it was; a busy
-agent's turn is skipped, not handed on. Watch names a paused agent's open to-dos once, for everyone. Retirement refuses a setting that names the retiring agent at that moment;
+agent's turn is skipped, not handed on. An on-demand agent whose last turn failed counts as out too, until a wake
+succeeds or `agi agent retry` clears it; with nobody able to stand in, it keeps its turn, which wakes it again, as
+long as it has handled its previous notice of that job. Watch names a paused agent's open to-dos once, for everyone. Retirement refuses a setting that names the retiring agent at that moment;
 Watch also flags a job whose turn list still names a retired agent.
 
 ## Secret grants

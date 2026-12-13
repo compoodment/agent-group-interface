@@ -12,6 +12,7 @@
 
 ### Added
 
+- A scheduled turn also goes to the fallback while an on-demand agent's last turn has failed.
 - An idle chat window starts itself again on new AGI code, in the same terminal and on the same chat; `/reload` does it by hand.
 - A scheduled job can name a fallback: when the agent whose turn it is is paused or away, the turn goes to the first able one; Watch lists a paused agent's open to-dos.
 - Finishing a request whose to-dos still have open checklist rows warns about them in the receipt.
