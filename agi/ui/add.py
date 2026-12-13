@@ -50,7 +50,16 @@ def open_add(screen, argument="", *, quiet=False):
 
 
 def show_choices(screen, choices, logins, problem, *, first):
-    rows = [("No agents yet · /add to invite one" if first else "Choose a provider to review its settings.", "key")]
+    # nothing installed: say so and where the setup steps are, not a list of paths to type (OpenCode's walkthrough)
+    none_found = not any(item.path for item in choices if item.provider != "command-v1")
+    if none_found:
+        rows = [("No agent programs found on this computer.", "key"),
+                ("Install one, then type /add again.", "key"),
+                ("Setup steps for each: docs/Agents.md", "dim"),          # short rows: the panel cuts, not wraps
+                ("in AGI's folder and on its GitHub page", "dim")]
+    else:
+        rows = [("No agents yet · /add to invite one" if first else "Choose a provider to review its settings.",
+                 "key")]
     actions = {}
 
     def edit(command):
@@ -74,14 +83,24 @@ def show_choices(screen, choices, logins, problem, *, first):
         elif key == "antigravity" and item.path:
             actions[len(rows)] = ("/add antigravity --session ", edit)
         else:
-            actions[len(rows)] = (f"/add {key} --executable ", edit)
-        rows.append((f"{spec.label} · {item.state}", "panel"))
+            actions[len(rows)] = (f"/add {key} --executable ", lambda command, label=spec.label, key=key:
+                                  installed_elsewhere(screen, edit, command, label, key))
+        state = "not installed" if item.state == "missing" and key != "command-v1" else item.state
+        rows.append((f"{spec.label} · {state}", "panel"))
     actions[len(rows)] = ("/add ssh ", edit)
     rows.append(("Another computer, over SSH", "panel"))
     actions[len(rows)] = ("/add ", edit)
     rows.extend([("Use this file…", "panel"), ("/add PROVIDER --executable FILE", "dim"),
                  ("Add --workspace DIR, --name NAME or --session ID.", "dim")])
     screen.show_read("add", "Add an agent", rows, actions)
+
+
+def installed_elsewhere(screen, edit, command, label, key):
+    """A program AGI didn't find: install it first; the path to type is for one installed somewhere unusual."""
+    edit(command)
+    if key == "command-v1":
+        return
+    screen.note(f"Install {label} first, then /add again · installed elsewhere? add its file", sticky=True)
 
 
 def confirm_sign_in(screen, login):

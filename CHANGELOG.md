@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- With no agent program installed, /add says so and where the setup steps are, and choosing one says to install it first instead of asking for its file.
 - Before you add an agent, its setup says who decides what it may touch: its own app for Claude Code and Codex, a read-only start you can change in /who for Gemini and OpenCode, or its launcher.
 - A documentation change alone no longer makes Watch report that a running agent needs a restart.
 - Timed-out agent turns record the stage and elapsed time locally without saving provider output.

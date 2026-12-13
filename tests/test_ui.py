@@ -3192,6 +3192,20 @@ class ChatScreenTests(ScreenCase):
         screen.type("/add\r")
         self.assertTrue(screen.until(lambda: "Choose a provider" in screen.term.text()))
 
+    def test_add_with_nothing_installed_says_to_install_one_first(self):
+        # OpenCode's clean-account walkthrough: every provider read "missing" and Enter asked for a file path to a
+        # program the person doesn't have
+        (Path(self.data) / "agents.json").unlink()
+        home = Path(self.folder.name)
+        screen = self.open(HOME=str(home), PATH="/usr/bin:/bin")
+        screen.type("/add\r")
+        self.assertTrue(screen.until(lambda: "No agent programs found" in screen.term.text()), screen.term.text())
+        self.assertIn("Claude Code · not installed", screen.term.text())
+        self.assertIn("docs/Agents.md", screen.term.text())
+        screen.type("\r")                                                  # the first row: Claude Code
+        self.assertTrue(screen.until(lambda: "Install Claude Code first" in screen.term.text()), screen.term.text())
+        self.assertIn("/add claude --executable", screen.term.text())
+
     def test_short_task_board_keeps_the_handoff_and_composer_visible(self):
         screen = self.open()
         request = screen.chat("say", "--from", "user", "Verify the new build")["id"]
