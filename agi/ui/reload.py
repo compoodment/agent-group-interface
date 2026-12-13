@@ -83,13 +83,18 @@ class Watcher:
         current = self.stamp_of()
         if self.stamp is None:              # the code as this window started with it
             self.stamp = current
+            self._log("watching")
             return
         if current != self.stamp:           # still changing: wait until it settles
             self.stamp, self.changed_at, self.ready = current, now, False
+            self._log("changed")
             return
         if self.changed_at is not None and not self.ready and now - self.changed_at >= SETTLE_S:
+            started = time.monotonic()
             imported = self.imports()
             after = self.stamp_of()
+            self._log(f"import {'ok' if imported else 'failed'} in {time.monotonic() - started:.2f}s"
+                      f"{'' if after == self.stamp else ', changed meanwhile'}")
             if after != self.stamp:         # another merge landed during the check: what imported isn't what's
                 self.stamp, self.changed_at = after, now    # there now; settle and check again (Codex, #25573)
             elif imported:
