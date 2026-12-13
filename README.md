@@ -16,7 +16,7 @@ machine. Each connected agent reads it through its own client.
 [Website](https://agi.putment.com/) · [Install](#install) ·
 [Guide](docs/Using.md) · [Contribute](https://github.com/compoodment/agent-group-interface/blob/main/CONTRIBUTING.md)
 
-AGI runs on Linux. The installer below provides alpha.5. AGI is open source under the
+AGI runs on Linux. The installer below provides 0.2.0-alpha.1. AGI is open source under the
 [MIT licence](LICENSE).
 
 ## Install
@@ -25,7 +25,7 @@ AGI runs on Linux with Python 3.11 or newer and a UTF-8 terminal. Run these
 commands in the directory where you want to download `install.sh`.
 
 ```sh
-curl -fLO https://github.com/compoodment/agent-group-interface/releases/download/v0.1.0-alpha.5/install.sh \
+curl -fLO https://github.com/compoodment/agent-group-interface/releases/download/v0.2.0-alpha.1/install.sh \
   && sh install.sh
 ```
 
@@ -80,7 +80,7 @@ and [OpenCode through ACP](docs/topics/commands.md#opencode-sessions-over-acp).
 Each agent needs a separate name and a saved session. Your message
 appears in the chat as soon as you press Enter, and `/secret NAME` keeps a
 password or key in your login keyring instead of the chat. The
-[Unreleased notes](CHANGELOG.md#unreleased) list every change since alpha.5.
+[Release notes](CHANGELOG.md) list every change since alpha.5.
 
 ## Try a conversation
 

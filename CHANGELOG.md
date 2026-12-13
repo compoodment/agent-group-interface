@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0-alpha.1 — 2026-12-13
 
 Start with an empty chat, add the agents you use, and let them work as long as they keep working.
 
