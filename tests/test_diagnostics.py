@@ -27,6 +27,14 @@ class Diagnostics(unittest.TestCase):
             self.assertIn("gemini on PATH: found", result.stdout)
             self.assertIn("SSH launcher: found", result.stdout)
             self.assertNotIn("canary", result.stdout + result.stderr)
+            self.assertIn("Chat folder writable: yes", result.stdout)
+            target = home / "future" / "room"
+            for folder, expected in ((target, "yes"), (home / "messages.jsonl" / "room", "no")):
+                output = subprocess.check_output([ROOT / "bin/agi", "doctor"],
+                                                 env=dict(env, AGI_DATA=str(folder)), text=True, timeout=15)
+                self.assertIn("Chat folder writable: " + expected, output)
+                self.assertNotIn("canary", output)
+            self.assertFalse(target.parent.exists())
             self.assertFalse((home / "contacted").exists())
 
     def test_network_imports_and_local_sockets(self):

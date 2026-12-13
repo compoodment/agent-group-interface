@@ -26,6 +26,7 @@ jobs:
           export PATH="$PATH_FOR_TESTS"
           export HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/scratch"
           mkdir -p "$HOME" "$TMPDIR"
+          failed=0
           for test in tests/test_*.py; do
             echo "Running $test"
             case "$test" in
@@ -33,6 +34,7 @@ jobs:
               tests/test_ui_state.py) python3 "$test" -q ;;
               tests/test_ui*.py) python3 -I "$test" -q ;;
               *) python3 "$test" -q ;;
-            esac
+            esac || failed=1
           done
-          python3 tests/terminal_probe.py bin/agi
+          python3 tests/terminal_probe.py bin/agi || failed=1
+          exit "$failed"
