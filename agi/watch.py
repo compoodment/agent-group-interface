@@ -5,7 +5,8 @@ from datetime import datetime
 import json
 import time
 
-from agi import membership, schedules, store
+from agi import addressing, membership, schedules, store
+from agi import decisions as choice_text
 
 QUIET_CLAIM = 2 * 3600          # a claim with no post from its holder for this long
 STALE_TODO = 24 * 3600          # a to-do untouched for this long while it waits on an agent
@@ -57,6 +58,19 @@ def problems(now=None):
             last_post[message["sender"]] = _seconds(message.get("ts")) or 0
             last_post_id[message["sender"]] = message["id"]
     todos = store.list_todos()
+    # a choice put to the user (1a/1b) that only a post holds: it never reached the user's list, so the user found it by
+    # chance (#26609). Answered, marked or asked by a to-do: fine
+    asked = {item.get("asked_id") for item in todos}
+    replied = {message.get("reply_to") for message in recent if message["sender"] == store.USER}
+    for message in recent:
+        if (message.get("kind") == "msg" and message["sender"] in profiles and "decision_prompt" not in message
+                and message["id"] not in asked and message["id"] not in replied
+                and choice_text.unmarked_choices(addressing.prose_lines(
+                    addressing.REPLY_PREFIX.sub("", message["text"], count=1)))):
+            found.append(dict(key=f"question:{message['id']}", owner=message["sender"],
+                              text=f"{message['sender']} put a numbered choice to the user in #{message['id']} that "
+                                   f"isn't on their list: add a to-do with --next-actor user --asked "
+                                   f"{message['id']}, or mark the question"))
     # a paused agent's open to-dos: its role is taken over (the user, #25344, 1a #25388), so the room is told once per
     # pause what it left; the key holds while the pause does, so a week away is one finding (Gemini, #25411)
     for agent, profile in profiles.items():

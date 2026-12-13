@@ -57,6 +57,23 @@ class WatchTests(unittest.TestCase):
         self.assertNotIn(f"todo:{stuck['id']}:stale", found)    # a day has not passed
         self.assertIn(f"todo:{stuck['id']}:stale", self.keys(watch.problems(now=time.time() + 2 * 86400)))
 
+    def test_a_choice_put_to_the_user_that_is_not_on_their_list_is_flagged(self):
+        # #26570 asked the user 1a/1b in a post alone; Watch ran every 30 minutes and never said (the user, #26609)
+        request = store.append_message("user", "Please tidy the contract")
+        loose = store.append_message("claude", "One choice for you:\n1a Keep them\n1b Move them out")
+        recorded = store.append_message("claude", "Another choice:\n1a Ship it\n1b Wait")
+        store.add_todo("claude", request["id"], "AGI", "Ship it or wait?", "claude",
+                       "Ship it or wait? 1a or 1b in the thread", next_actor="user", asked_id=recorded["id"])
+        answered = store.append_message("claude", "A third:\n1a Red\n1b Blue")
+        store.append_message("user", f"↪ #{answered['id']} 1a")
+        plain = store.append_message("claude", "Done: the contract is tidy.")
+        found = {problem["key"]: problem for problem in watch.problems()}
+        self.assertIn(f"question:{loose['id']}", found)
+        self.assertEqual(found[f"question:{loose['id']}"]["owner"], "claude")
+        self.assertIn(f"--asked {loose['id']}", found[f"question:{loose['id']}"]["text"])
+        for fine in (recorded, answered, plain, request):
+            self.assertNotIn(f"question:{fine['id']}", found)
+
     def test_a_to_do_dated_later_or_waiting_on_another_is_not_stuck(self):
         # Codex, #24611: due nine days out, two days on, it read "hasn't moved for a day"
         source = store.append_message("user", "Please fix the thing")
