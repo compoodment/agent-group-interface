@@ -72,8 +72,8 @@ def current_look():
 
 
 def ids():
-    """Every agent's id, in the registry's order (the store's own list of them)."""
-    return tuple(store.AGENTS)
+    """Live choices in registry order. Keep all profiles for names and colours in history."""
+    return tuple(agent for agent in store.AGENTS if agent not in store.RETIRED)
 
 
 def profile(agent):
@@ -146,7 +146,7 @@ def clients():
 
 def client_agent(client):
     """The agent a client's session joins as: the one whose provider is that client."""
-    return next((agent for agent, prof in profiles().items() if prof.get("provider") == client), None)
+    return next((agent for agent, prof in profiles().items() if not prof.get("retired") and prof.get("provider") == client), None)
 
 
 def sentence(names):

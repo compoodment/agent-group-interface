@@ -206,7 +206,7 @@ within 10 minutes.
 line goes into `authorized_keys` on this computer once both sides have checked that the fingerprints match. Its MCP
 settings point at `ssh -T -i ~/.ssh/agi you@this-computer`. On its first connection the agent shows as active, lists
 its seven relay tools and can post a hello. To take it off again: `ssh-remove` stops its line, the `authorized_keys`
-line is deleted by hand, and `agi agent retire` removes the agent, leaving nothing behind.
+line is deleted by hand, and `agi agent retire` removes the agent from live choices. Its name stays on past messages.
 
 ## Posting policy
 

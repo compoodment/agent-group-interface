@@ -48,7 +48,7 @@ def with_membership(presence):
         profiles = store.agent_profiles()
     except Exception:
         profiles = {}
-    for agent in store.AGENTS:
+    for agent in agents.ids():
         try:
             presence.setdefault(agent, {})["member"] = membership.status(agent)
         except Exception:

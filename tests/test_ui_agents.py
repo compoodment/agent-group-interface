@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the scratch chat helper, beside these tests
 
 from agi import membership, agent_registry, store, ui_state  # noqa: E402
-from agi.ui import colours, composer, agents, render, who_panel  # noqa: E402
+from agi.ui import add, colours, composer, agents, render, who_panel  # noqa: E402
 from agi.ui import screen as screen_module  # noqa: E402
 from scratch_chat import setUpModule, tearDownModule  # noqa: E402,F401  (no test touches the live chat)
 from tests.test_ui import ChatScreen, ScreenCase  # noqa: E402
@@ -554,6 +554,27 @@ class WhoSettingsTests(unittest.TestCase):
         screen.attr = screen_module.Attrs({"agent": 1, "name:claude": 2, "name:gemini": 3, "user": 4})
         screen.todo_list = None
         return screen
+
+    def test_retired_name_stays_in_history_only(self):
+        old = {"former": {"label": "Former agent", "colour": "cyan", "provider": "ssh", "retired": True}}
+        with registry(old):
+            screen = self.screen()
+            screen.attr["dim"] = 0
+            screen.presence = {"claude": {"state": "idle"}}
+            self.assertEqual(agents.label("former"), "Former agent")
+            self.assertIn("retired", add._taken("former"))
+            self.assertIn("former", store.AGENTS)
+            self.assertNotIn("former", [row.item[0] for row in screen.who_rows() if row.item])
+            self.assertNotIn("former", str(screen.activity(200)))
+            self.assertNotIn("former", dict(composer.argument_choices("/model")))
+            self.assertNotIn("former", dict(composer.argument_choices("/join")))
+            self.assertEqual(agents.placeholder(), "Message Claude and Codex · @ to mention")
+            screen.draft, screen.cursor = "@for", 4
+            screen.complete()
+            self.assertEqual(screen.draft, "@for")
+            screen.draft, screen.cursor = "@cod", 4
+            screen.complete()
+            self.assertEqual(screen.draft, "@codex ")
 
     def test_every_agent_has_a_swatch_label_both_switches_and_a_colour(self):
         with registry(), mock.patch.object(store, "get_ack", lambda agent: 0), \

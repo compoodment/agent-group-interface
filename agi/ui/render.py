@@ -1424,7 +1424,7 @@ class Renderer:
             return [("○ checking who's here…", self.attr["dim"])]
         parts = []
         now = time.time()
-        for agent in store.AGENTS:
+        for agent in agents.ids():
             # Each word is true or it isn't shown (the user, #1500, #1505): "working" only while the agent's own
             # turn is running (its hooks or bridge report it, with a lease), "waiting" when it holds a task
             # between turns, "idle · 40m" after its report expires, "idle" when reachable with nothing held,

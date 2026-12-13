@@ -28,7 +28,7 @@ class WhoPanel:
         """Every disk read /who's rows need, in one call that runs off the input thread (`off_thread`): per
         agent its ack, wake timings, connection line and the two switches. A read that fails shows as unknown."""
         facts = {}
-        for agent in store.AGENTS:
+        for agent in agents.ids():
             try:
                 timing = store.wake_timing(agent)
             except (OSError, ValueError):
@@ -63,8 +63,7 @@ class WhoPanel:
         that agent's settings (agent_rows). Your own colour last."""
         rows = []
         facts = self.off_thread(self.who_facts)
-        for agent in store.AGENTS:
-            fact = facts[agent]
+        for agent, fact in facts.items():
             parts = [self.state_text(agent) if self.presence else "checking…"]   # unread: in its settings
             parts.append(fact.get("model"))         # a client's own window chooses its model: said in its settings
             parts.append(fact.get("access_brief"))
@@ -138,7 +137,7 @@ class WhoPanel:
         def switches(agent):
             member = (self.presence.get(agent) or {}).get("member") or {}
             return member.get("all_user_messages"), member.get("delivery_paused")
-        return (tuple((agent, switches(agent), agents.profile(agent).get("colour")) for agent in store.AGENTS),
+        return (tuple((agent, switches(agent), agents.profile(agent).get("colour")) for agent in agents.ids()),
                 self.look[1] if self.look else None)
 
     def refresh_who(self):
@@ -186,6 +185,9 @@ class WhoPanel:
     def show_agent(self, agent, chosen=None, fresh=True):
         """One agent's settings from its /who line (T22848): Enter changes the chosen one, Esc goes back to the list
         on that agent's line."""
+        if agent not in agents.ids():
+            self.show_who()
+            return
         old = getattr(self, "panel_state", None)
         keep = None if fresh or old is None or old.kind != "who-agent" or old.agent != agent else old
         panel = self.panel_state = panel_state.Panel("who-agent", agents.label(agent), self.agent_rows(agent))

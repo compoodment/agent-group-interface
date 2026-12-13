@@ -1296,8 +1296,8 @@ class Composer:
         self.note(f"Backup saved · {os.path.basename(str(path))} · in {folder}", sticky=True)
 
     def membership_command(self, command, agent):
-        if agent not in store.AGENTS:
-            choices = " · ".join(f"{command} {name}" for name in store.AGENTS)
+        if agent not in agents.ids():
+            choices = " · ".join(f"{command} {name}" for name in agents.ids())
             self.note(f"Usage: {choices}", "error")
             return False
         name = agents.label(agent)
@@ -1678,7 +1678,7 @@ class Composer:
             start -= 1
         token = self.draft[start:self.cursor]
         if token.startswith("@"):
-            pool = tuple(f"@{agent}" for agent in (*store.AGENTS, "all"))
+            pool = tuple(f"@{agent}" for agent in (*agents.ids(), "all"))
         elif token.startswith("/") and start == 0:
             pool = COMMANDS
             token = ALIASES.get(token.lower(), token)
@@ -2619,7 +2619,7 @@ class Composer:
             elif command == "/remove":
                 if not self.remove(argument):
                     return
-            elif command == "/who" and argument.startswith("test ") and argument[5:].strip() in store.AGENTS:
+            elif command == "/who" and argument.startswith("test ") and argument[5:].strip() in agents.ids():
                 if not agents.has_delivery_test(argument[5:].strip()):
                     self.note(f"{agents.label(argument[5:].strip())} can't be sent a test", "error")
                     return

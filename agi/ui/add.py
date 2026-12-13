@@ -233,6 +233,8 @@ def _taken(name):
     profile = store.agent_profiles().get(name)
     if profile is None:
         return None
+    if profile.get("retired"):
+        return f"{name} is retired. Choose a new name."
     if profile["provider"] != "ssh":
         return f"{name} is already a {profile['provider']} agent. Choose a new name."
     if name in ssh_agents._read():
