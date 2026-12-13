@@ -170,6 +170,10 @@ class StdioServer:
                     changed_at = None
                     if imports_cleanly(self.RELOAD_MODULE):
                         self._restart()
+                    else:
+                        # a merge that doesn't start must not strand a server silently (#25189): say so, and stay
+                        print(f"{type(self).__name__}: new {self.RELOAD_MODULE} doesn't import; "
+                              f"staying on the running version", file=sys.stderr, flush=True)
             raw, buffer = buffer.split(b"\n", 1)
             if len(raw) + 1 > MAX_REQUEST:   # each request with its newline, as readline's cap counted it
                 self.error(None, -32700, 'Request too large')

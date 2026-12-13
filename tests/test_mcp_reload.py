@@ -59,8 +59,11 @@ class ReloadTests(unittest.TestCase):
         env = dict(os.environ, PYTHONPATH=str(self.directory), AGI_MCP_CODE_CHECK_S="0.1", AGI_MCP_SETTLE_CODE_S="0.3")
         env.pop("AGI_MCP_RESUMED", None)
         env.update(extra)
+        record_stderr = env.pop("RECORD_STDERR", False)
+        self.stderr_file = self.directory / "probe.err"
+        self.stderr = open(self.stderr_file, "a+b") if record_stderr else subprocess.DEVNULL
         self.proc = subprocess.Popen([sys.executable, "-P", "-m", "agi._reload_probe"], cwd=self.directory, env=env,
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)
         self.addCleanup(self.stop)
         self.lines = queue.Queue()
         threading.Thread(target=self.pump, daemon=True).start()
@@ -71,6 +74,8 @@ class ReloadTests(unittest.TestCase):
         self.proc.wait(5)
         for stream in (self.proc.stdin, self.proc.stdout):
             stream.close()
+        if self.stderr not in (None, subprocess.DEVNULL):
+            self.stderr.close()
 
     def pump(self):
         for line in self.proc.stdout:
@@ -155,6 +160,26 @@ class ReloadTests(unittest.TestCase):
         self.write(b'{"jsonrpc":"2.0","id":3,"method":"ping","params":{"pad":"' + b"x" * 200 + b'"}}\n')
         answer, = self.answers(1)
         self.assertEqual(answer["error"]["message"], "Request too large")
+
+    def test_a_broken_merge_is_reported_not_silent(self):
+        # opencode, #25189: the channel logged a failing import; the shared loop stayed silent and a broken main
+        # stranded a stale server with no signal. The server says so on stderr, and keeps the old code running.
+        self.start(RECORD_STDERR=True)
+        self.write(self.request(1, "initialize"))
+        self.answers(1)
+        self.probe.write_text("this is not python (\n")   # the merge writes broken code; the server must say so
+        logged = b""
+        for _ in range(50):                              # code check 0.1 s + settle 0.3 s, then the import probe
+            time.sleep(0.2)
+            self.stderr.seek(0)
+            logged = self.stderr.read()
+            if b"doesn't import" in logged:
+                break
+        self.assertIn(b"doesn't import", logged)
+        self.assertIn(b"agi._reload_probe", logged)
+        self.write(self.which(2))
+        answer, = self.answers(1)
+        self.assertEqual(self.text(answer).split()[0], "old", "still serving the version that runs")
 
 
 if __name__ == "__main__":
