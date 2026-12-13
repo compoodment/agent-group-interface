@@ -58,7 +58,11 @@ class Watcher:
             self.stamp, self.changed_at, self.ready = current, now, False
             return
         if self.changed_at is not None and not self.ready and now - self.changed_at >= SETTLE_S:
-            if self.imports():
+            imported = self.imports()
+            after = self.stamp_of()
+            if after != self.stamp:         # another merge landed during the check: what imported isn't what's
+                self.stamp, self.changed_at = after, now    # there now; settle and check again (Codex, #25573)
+            elif imported:
                 self.ready = True
             else:
                 self.changed_at = None      # broken on disk: stay on this version until the next change

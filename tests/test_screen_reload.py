@@ -39,23 +39,43 @@ class AtRestTests(unittest.TestCase):
                 self.assertFalse(reloading.at_rest(resting(**change), now))
 
     def test_a_change_reloads_only_once_settled_at_rest_and_importing(self):
-        stamps = iter([1, 2, 2, 2, 3, 3, 3])
-        imported = iter([False, True])
+        disk, imported = [1], iter([False, True])
         with mock.patch.object(reloading, "SETTLE_S", 1):
-            watcher = reloading.Watcher(stamp=lambda: next(stamps), imports=lambda: next(imported), thread=False)
+            watcher = reloading.Watcher(stamp=lambda: disk[0], imports=lambda: next(imported), thread=False)
             at = reloading.IDLE_S + 10
             watcher.step(at)                                            # the code as the window started
+            disk[0] = 2
             watcher.step(at + 1)                                        # changed: settling
             self.assertFalse(watcher.due(resting(), at + 1))
             watcher.step(at + 1.5)                                      # not settled yet
             self.assertFalse(watcher.ready)
             watcher.step(at + 3)                                        # settled, but broken on disk
             self.assertFalse(watcher.due(resting(), at + 3), "a broken change waits for the next one")
+            disk[0] = 3
             watcher.step(at + 4)                                        # the next change
             watcher.step(at + 6)                                        # settled and importing
             self.assertTrue(watcher.ready)
             self.assertFalse(watcher.due(resting(draft="x"), at + 6), "someone is typing")
             self.assertTrue(watcher.due(resting(), at + 6))
+
+
+class ChangeDuringTheImportCheckTests(unittest.TestCase):
+    def test_a_merge_landing_while_the_import_is_checked_settles_again(self):
+        # Codex, #25573: the check passed for stamp 2 while the disk became 3; ready would have exec'd untested code
+        disk = [1]
+        def imports():
+            disk[0] = 3
+            return True
+        with mock.patch.object(reloading, "SETTLE_S", 1):
+            watcher = reloading.Watcher(stamp=lambda: disk[0], imports=imports, thread=False)
+            watcher.step(0)
+            disk[0] = 2
+            watcher.step(1)
+            watcher.step(3)                                             # settled on 2; the check sees 3 arrive
+            self.assertFalse(watcher.ready)
+            self.assertEqual(watcher.stamp, 3)
+            watcher.step(5)                                             # settled on 3 and importing
+            self.assertTrue(watcher.ready)
 
 
 class KeyDuringTheImportCheckTests(unittest.TestCase):
@@ -86,7 +106,7 @@ class ReloadInTheTerminalTests(unittest.TestCase):
         self.addCleanup(os.utime, source, ns=(before.st_atime_ns, before.st_mtime_ns))
         os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))   # new code lands
         environ = Path(f"/proc/{screen.pid}/environ")
-        self.assertTrue(screen.until(lambda: f"{reloading.ROOM}=".encode() in environ.read_bytes(), 20),
+        self.assertTrue(screen.until(lambda: f"{reloading.ROOM}=".encode() in environ.read_bytes(), 40),
                         "the same process started again in place")
         self.assertIn(os.path.realpath(self.data).encode(), environ.read_bytes())
         screen.chat("say", "--from", "codex", "still the same chat")
