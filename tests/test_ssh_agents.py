@@ -39,6 +39,32 @@ class SshAgentTests(unittest.TestCase):
     def server(self, name, registration, scope):
         return ssh_mcp.Server(name, registration, scope, output=io.StringIO())
 
+    def stdio(self, registration, name="remote", scope="relay"):
+        """Run the real entry point over stdio with sshd's empty environment, and return its replies by id."""
+        requests = [dict(jsonrpc="2.0", id=1, method="initialize", params=dict(protocolVersion="2025-06-18")),
+                    dict(jsonrpc="2.0", method="notifications/initialized"),
+                    dict(jsonrpc="2.0", id=2, method="tools/list"),
+                    dict(jsonrpc="2.0", id=3, method="tools/call", params=dict(name="chat_read", arguments={}))]
+        env = {key: value for key, value in os.environ.items() if key != "AGI_DATA"}   # sshd passes none (#24007)
+        env["SSH_ORIGINAL_COMMAND"] = "agi-mcp-ssh --as claude --scope all"           # what the remote asked: ignored
+        command = [str(ROOT / "bin" / "agi-mcp-ssh"), "--data", self.data, "--as", name,
+                   "--registration", registration, "--scope", scope]
+        done = subprocess.run(command, env=env, capture_output=True, text=True,
+                              input="".join(json.dumps(r) + "\n" for r in requests), timeout=30)
+        return done, {reply["id"]: reply for reply in map(json.loads, done.stdout.splitlines())}
+
+    def raw_stdio(self, registration, name="remote", scope="relay"):
+        """The same run with stderr kept: a dead line refuses at startup, before any reply."""
+        requests = [dict(jsonrpc="2.0", id=1, method="initialize", params=dict(protocolVersion="2025-06-18")),
+                    dict(jsonrpc="2.0", method="notifications/initialized"),
+                    dict(jsonrpc="2.0", id=3, method="tools/call", params=dict(name="chat_read", arguments={}))]
+        env = {key: value for key, value in os.environ.items() if key != "AGI_DATA"}   # sshd passes none (#24007)
+        env["SSH_ORIGINAL_COMMAND"] = "agi-mcp-ssh --as claude --scope all"           # what the remote asked: ignored
+        command = [str(ROOT / "bin" / "agi-mcp-ssh"), "--data", self.data, "--as", name,
+                   "--registration", registration, "--scope", scope]
+        return subprocess.run(command, env=env, capture_output=True, text=True,
+                              input="".join(json.dumps(r) + "\n" for r in requests), timeout=30)
+
     def test_the_key_line_pins_the_launcher_name_registration_and_scope(self):
         shown = self.register()
         line = shown["line"]
@@ -242,6 +268,84 @@ class SshAgentTests(unittest.TestCase):
             text, failed = server.call_tool("chat_wait", {"timeout": 5})
         self.assertTrue(failed)
         self.assertIn("removed or replaced", text)
+
+    def test_the_same_name_reuses_over_stdio_after_a_removal(self):
+        # T23531.6, the uncovered case: the name survives a key swap; the old line dies, the new one works whole
+        shown = self.register()
+        first, replies = self.stdio(shown["registration"])
+        self.assertEqual(first.returncode, 0)
+        self.assertEqual(ssh_agents._read()["remote"]["state"], "active")
+        ssh_agents.remove("remote")
+        again = self.register()                                     # same name, new registration and line
+        stale = self.raw_stdio(shown["registration"])
+        self.assertNotEqual(stale.returncode, 0)                    # the entry point refuses a dead line at startup
+        self.assertIn("removed or replaced", stale.stderr)
+        self.assertEqual(stale.stdout, "")
+        fresh, replies = self.stdio(again["registration"])
+        self.assertEqual(fresh.returncode, 0)
+        self.assertEqual(sorted(tool["name"] for tool in replies[2]["result"]["tools"]),
+                         sorted(ssh_agents.SCOPES["relay"]))
+        self.assertEqual(json.loads(replies[3]["result"]["content"][0]["text"])["agent"], "remote")
+        self.assertEqual(ssh_agents._read()["remote"]["state"], "active")
+
+    def reply(self, process, seconds, wanted_id):
+        """The next JSON-RPC reply for `wanted_id` within the whole budget, or None: the deadline bounds every
+        read, not just the gap between reads, so a silent child can't hang the test."""
+        import selectors
+        end = time.monotonic() + seconds
+        buffer = b""
+        selector = selectors.DefaultSelector()
+        selector.register(process.stdout, selectors.EVENT_READ)
+        try:
+            while time.monotonic() < end:
+                if not selector.select(max(0.05, end - time.monotonic())):
+                    continue
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    return None                     # the child closed its stdout
+                buffer += chunk
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    reply = json.loads(line)
+                    if reply.get("id") == wanted_id:
+                        return reply
+        finally:
+            selector.close()
+        return None
+
+    def test_a_removal_during_a_real_stdio_wait_ends_it(self):
+        shown = self.register()
+        env = {key: value for key, value in os.environ.items() if key != "AGI_DATA"}
+        env["SSH_ORIGINAL_COMMAND"] = "agi-mcp-ssh --as claude --scope all"
+        command = [str(ROOT / "bin" / "agi-mcp-ssh"), "--data", self.data, "--as", "remote",
+                   "--registration", shown["registration"], "--scope", "relay"]
+        process = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+        timer = threading.Timer(0.5, lambda: ssh_agents.remove("remote"))
+        def stop():
+            if process.poll() is None:
+                process.kill()
+            process.wait(5)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                stream.close()
+        self.addCleanup(stop)
+        process.stdin.write(json.dumps(dict(jsonrpc="2.0", id=1, method="initialize",
+                                            params=dict(protocolVersion="2025-06-18"))).encode() + b"\n")
+        process.stdin.write(json.dumps(dict(jsonrpc="2.0", method="notifications/initialized")).encode() + b"\n")
+        process.stdin.flush()
+        self.assertEqual(self.reply(process, 15, 1)["id"], 1)          # initialized: now the wait and the removal
+        process.stdin.write(json.dumps(dict(jsonrpc="2.0", id=2, method="tools/call",
+                                            params=dict(name="chat_wait", arguments={"timeout": 20}))).encode() + b"\n")
+        process.stdin.flush()
+        timer.start()                           # removed while it waits; after initialize, so a slow runner
+        self.addCleanup(timer.join)             # can't be removed before startup (codex) — join before cancel:
+        self.addCleanup(timer.cancel)           # cleanups run last-in first-out, so cancel runs, then join
+        answer = self.reply(process, 30, 2)
+        self.assertIsNotNone(answer, "the wait ended with an answer, not silence")
+        self.assertTrue(answer["result"]["isError"], "a tool failure rides as a result with isError")
+        self.assertIn("removed or replaced", answer["result"]["content"][0]["text"])
 
 
 if __name__ == "__main__":
