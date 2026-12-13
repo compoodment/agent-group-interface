@@ -53,6 +53,7 @@ def _path():
 
 
 def _lock():
+    store._prepare()
     agent_registry.check_format(store.DATA_DIR)
     return store._file_lock(store.DATA_DIR / "ssh-agents.lock")
 
