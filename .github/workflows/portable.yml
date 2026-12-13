@@ -20,5 +20,7 @@ jobs:
           tar -xzf agent-group-interface-*.tar.gz
           export HOME="$RUNNER_TEMP/empty-home"
           mkdir "$HOME"
-          agent-group-interface-*/bin/agi install
+          launchers=(agent-group-interface-*/bin/agi)
+          test "${#launchers[@]}" = 1
+          "${launchers[0]}" install
           "$HOME/.local/bin/agi" --version | grep -F "($GITHUB_SHA)"

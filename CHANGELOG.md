@@ -5,12 +5,10 @@
 ### Fixed
 
 - A documentation change alone no longer makes Watch report that a running agent needs a restart.
-
 - Timed-out agent turns record the stage and elapsed time locally without saving provider output.
 - Preview packages include the SSH launcher. New remote connections keep working when AGI retires an older version.
 - You can switch to a newer stable release with `agi update --channel stable`. Failed installs explain how to choose writable folders or free disk space.
 - Command help lists registered agents. The schedule list names the setting that supplied each job.
-
 - A question you've answered leaves your list, whatever else you reply under it; a reply in words goes to the agent who asked.
 - A note longer than the line above the typing box shows whole, in a small box over the newest messages, until your next key; the chat doesn't move.
 - Enter on `/model` lists every agent's model, and Enter on an agent in its menu opens that agent's choices.
@@ -47,8 +45,7 @@
 ### Added
 
 - Run `agi doctor` to check local prerequisites without starting an agent. Use `agi uninstall --check --disconnect-agents` to preview cleanup in this chat.
-- Daily Previews use a numbered archive, an installer pinned to its checksum and a link to the tested revision.
-
+- Daily Previews use a numbered archive, an installer pinned to its checksum and the tested commit ID.
 - A to-do waiting on you shows the question you're asked; an agent can't hand you one without a plain question first.
 - A helper can link several to-dos to one request. Before closing it, the driver must finish the open linked work or explicitly keep it as follow-up work.
 - `/model` switches an Antigravity agent's model for its next turn, and a model that ran out of usage says so plainly.
