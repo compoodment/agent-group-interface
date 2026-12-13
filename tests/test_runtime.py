@@ -64,7 +64,9 @@ class Runtime(unittest.TestCase):
         self.listener = runtime.Listener("runner", "worker")
         self.git = self.home / ".git"
         self.git.mkdir()
-        (self.git / "agi-refresh").write_text(self.new)
+        self.head = self.enterContext(patch.object(runtime, "head", return_value=self.new))
+        self.clean = self.enterContext(patch.object(runtime, "clean", return_value=True))
+        self.enterContext(patch.object(runtime, "SETTLE_S", 0))
         self.rev = self.enterContext(patch.object(runtime, "revision", return_value=self.new))
         self.probe = self.enterContext(patch.object(runtime.subprocess, "run"))
         self.probe.return_value.returncode = 0
@@ -129,6 +131,25 @@ with runtime.Listener("runner", "worker", sys.argv[1]).acquire(path) as lease:
         self.assertEqual(draft.read_text(), "unsent")
         self.assertEqual(store.last_id(), message)
 
+    def test_a_new_head_waits_until_it_has_settled(self):
+        with patch.object(runtime, "SETTLE_S", 60):
+            self.refresh()
+            self.refresh()
+        self.replace.assert_not_called()                     # seen, but not yet for a minute
+        self.listener.seen = (self.new, runtime.time.monotonic() - 61)
+        self.refresh()
+        self.replace.assert_called_once()
+
+    def test_a_dirty_or_switching_checkout_keeps_the_loaded_code(self):
+        # Codex, #26627: a branch change is a reload, a half-done checkout or local edits are not
+        self.clean.return_value = False
+        self.refresh()
+        self.refresh()
+        self.replace.assert_not_called()
+        self.clean.return_value = True
+        self.refresh()
+        self.replace.assert_called_once()
+
     def test_import_failure_leaves_the_existing_listener_alone(self):
         self.probe.return_value.returncode = 1
         self.refresh()
@@ -182,3 +203,39 @@ with runtime.Listener("runner", "worker", sys.argv[1]).acquire(path) as lease:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeadAndCleanTests(unittest.TestCase):
+    """What a listener reads to decide: the commit checked out, and whether the tree is settled."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.getenv("AGI_SCRATCH"))))
+        run = lambda *args: subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+        run("init", "-q", "-b", "main")
+        run("config", "user.email", "test@example.invalid")
+        run("config", "user.name", "Test")
+        (self.root / "file.txt").write_text("one\n")
+        run("add", "file.txt")
+        run("commit", "-q", "-m", "one")
+        self.run_git = run
+        self.tip = subprocess.run(["git", "-C", str(self.root), "rev-parse", "HEAD"], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+    def test_head_reads_a_branch_a_packed_branch_and_a_detached_head(self):
+        git = self.root / ".git"
+        self.assertEqual(runtime.head(git), self.tip)
+        self.run_git("pack-refs", "--all")
+        self.assertFalse((git / "refs/heads/main").exists())
+        self.assertEqual(runtime.head(git), self.tip)
+        self.run_git("checkout", "-q", "--detach")
+        self.assertEqual(runtime.head(git), self.tip)
+
+    def test_clean_ignores_untracked_files_but_not_edits_or_a_checkout_under_way(self):
+        self.assertTrue(runtime.clean(self.root))
+        (self.root / "new.txt").write_text("untracked\n")
+        self.assertTrue(runtime.clean(self.root))
+        (self.root / "file.txt").write_text("two\n")
+        self.assertFalse(runtime.clean(self.root))
+        self.run_git("checkout", "-q", "--", "file.txt")
+        (self.root / ".git" / "index.lock").write_text("")
+        self.assertFalse(runtime.clean(self.root))

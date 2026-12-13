@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 from agi import __version__, gates, membership, store
 
@@ -77,13 +78,47 @@ def processes():
     return found
 
 
+SETTLE_S = 5                # how long a new HEAD must stay before a listener loads it
+
+
+def head(git):
+    """The checked-out commit, read from .git without starting Git: HEAD, the branch it names, or packed-refs."""
+    text = (git / "HEAD").read_text(encoding="ascii").strip()
+    if REVISION.fullmatch(text):
+        return text
+    if not text.startswith("ref: refs/"):
+        return None
+    ref = text[5:]
+    loose = git / ref
+    if loose.is_file():
+        value = loose.read_text(encoding="ascii").strip()
+        return value if REVISION.fullmatch(value) else None
+    with suppress(FileNotFoundError):
+        for line in (git / "packed-refs").read_text(encoding="ascii").splitlines():
+            value, _, name = line.partition(" ")
+            if name == ref and REVISION.fullmatch(value):
+                return value
+    return None
+
+
+def clean(root):
+    """No checkout under way and no uncommitted change to tracked files; untracked files don't count."""
+    if (root / ".git" / "index.lock").exists():
+        return False
+    try:
+        return subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+                              capture_output=True, timeout=5, text=True, check=True).stdout == ""
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 class Listener:
     """Only the live listener can replace itself. A checkout marker is never a command or a path."""
     def __init__(self, role, agent, inherited=None):
         self.inherited = inherited
         self.role, self.agent = role, agent
         self.loaded = record(role, agent)
-        self.attempted = self.checked = None
+        self.attempted = self.checked = self.seen = None
 
     def acquire(self, path):
         """Keep the one-runner lock continuously held across exec, including during imports."""
@@ -107,13 +142,22 @@ class Listener:
             os.set_inheritable(fd, False)  # exec failed, keep the current lease private
 
     def refresh(self, directory, read_state, session, *, prefix=""):
+        """Load the checkout's new commit once it has settled: HEAD moved and stayed for SETTLE_S, the tree is clean
+        and no checkout is under way. Anyone's `git pull` or merge counts; a tool that changes the tree holds
+        `.git/agi-integration.lock` exclusively meanwhile, and a reload takes it shared."""
         git = ROOT / ".git"
         if not self.loaded or not git.is_dir():
             return
         try:
-            tip = (git / "agi-refresh").read_text(encoding="ascii").strip()
-            if tip in (self.loaded, self.attempted) or not REVISION.fullmatch(tip):
+            tip = head(git)
+            if tip is None or tip in (self.loaded, self.attempted):
+                self.seen = None
                 return
+            now = time.monotonic()
+            if self.seen is None or self.seen[0] != tip:
+                self.seen = (tip, now)
+            if now - self.seen[1] < SETTLE_S or not clean(ROOT):
+                return              # still moving, uncommitted changes or a checkout under way: stay on the loaded code
             module = "agi.bridge" if self.role == "bridge" else "agi.on_demand"
             # Share the integration lock only while checking and replacing. Only the runner
             # lease survives exec. A competing start must always see a live listener.
