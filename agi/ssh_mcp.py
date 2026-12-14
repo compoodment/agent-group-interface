@@ -13,6 +13,7 @@ connection. The relay scope reads only the messages addressed to this agent.
 """
 
 import argparse
+import contextlib
 import re
 import time
 
@@ -22,6 +23,8 @@ from agi.mcp_tools import MAX_READ_CHARS, BoundTools, TOOLS, encode
 
 WAIT_LIMIT = 50                     # seconds: one call at a time on a connection, so a wait must end (Codex, #23973)
 WAIT_STEP = 1.0
+REACH_TTL = 90                      # seconds a call counts as contact, past a whole wait: a client between two waits stays
+                                    # listening; one gone longer shows "last seen … ago"
 PAGE = 500
 WAIT_TOOL = dict(
     name="chat_wait",
@@ -120,8 +123,17 @@ class Server(StdioServer):
             raise ValueError(f"{name} isn't available to {self.agent}.")
         return entry
 
+    def _contact(self):
+        """Count this as contact for REACH_TTL; two writes cover a whole wait (WAIT_LIMIT < REACH_TTL), and a failed
+        write never fails the call it rides on (Codex, #26953)."""
+        with contextlib.suppress(OSError):
+            store.set_reachable(self.agent, ttl=REACH_TTL)
+
     def call(self, name, args):
         entry = self._check(name)
+        # its live calls are its contact: an SSH agent has no session for the status row to read, so without this the
+        # row said "not joined" while it talked; a wait's end refreshes it again
+        self._contact()
         if name == "chat_wait":
             return self.wait(args)
         if (narrow := _narrower(self.scope, entry["scope"])) != "all":
@@ -251,9 +263,11 @@ class Server(StdioServer):
                 waiting, _ = self._unread(after, 1000)
             if waiting:
                 self._check("chat_wait")            # still this connection's and registration's on the way out
+                self._contact()
                 return dict(waiting=len(waiting), newest=waiting[-1]["id"], acked=after)
             left = deadline - time.monotonic()
             if left <= 0:
+                self._contact()                     # checked at the top of this pass: a removed key ended it there
                 return dict(waiting=0, newest=None, acked=after)
             time.sleep(min(WAIT_STEP, left))
 

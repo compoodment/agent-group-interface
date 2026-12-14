@@ -340,6 +340,30 @@ class SshAgentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.call("chat_wait", {"timeout": 51})
 
+    def test_its_calls_and_waits_are_its_contact(self):
+        # an agent on another computer talked over its connection while the status row said "not joined"
+        shown = self.register()
+        self.assertFalse(store.get_presence().get("remote", {}).get("reachable"), "no contact before it calls")
+        server = self.server("remote", shown["registration"], "relay")
+        server.call("chat_read", {})
+        self.assertTrue(store.get_presence()["remote"]["reachable"], "a call is contact")
+        store.set_reachable("remote", ttl=0)                       # its lease ran out
+        self.assertFalse(store.get_presence()["remote"]["reachable"])
+        # a short lease: a wait that ends a second later is in contact as it returns, from its own end
+        with mock.patch.object(ssh_mcp, "WAIT_STEP", 0.05), mock.patch.object(ssh_mcp, "REACH_TTL", 0.3):
+            server.call("chat_wait", {"timeout": 1})
+            self.assertTrue(store.get_presence()["remote"]["reachable"], "a wait's end is contact")
+        # a superseded connection can't refresh it
+        store.set_reachable("remote", ttl=0)
+        self.server("remote", shown["registration"], "relay")          # a newer connection
+        with self.assertRaises(ValueError):
+            server.call("chat_read", {})
+        self.assertFalse(store.get_presence()["remote"]["reachable"], "the old connection made no contact")
+        # a failed contact write never fails the read it rides on
+        newer = self.server("remote", shown["registration"], "relay")
+        with mock.patch.object(store, "set_reachable", side_effect=OSError("disk full")):
+            self.assertIn("messages", newer.call("chat_read", {}))
+
     def test_a_delivery_test_is_confirmed_only_by_its_own_ack(self):
         # T23531.8: a marker addressed to it; confirmed when that computer acknowledges it
         from agi import delivery_probe
