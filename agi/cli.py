@@ -45,7 +45,7 @@ def _todo_parser(commands):
             command.add_argument("--to", metavar="ITEM", help="Item that replaces it, if any")
     ready = actions.add_parser("ready", help="List an agent's ready to-do IDs and revisions")
     ready.add_argument("--as", dest="actor", choices=store.AGENTS, required=True)
-    ready.add_argument("--until-done", action="store_true", help="Read only work under the active marked request")
+    ready.add_argument("--until-done", action="store_true", help="Read the work the stop hooks keep you on: the marked request's, else all ready work")
     pause = actions.add_parser("pause", help="Hold automatic work for one project or lane")
     scope = pause.add_mutually_exclusive_group(required=True)
     scope.add_argument("--project", help="Hold to-dos in this project")

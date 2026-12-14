@@ -3206,7 +3206,8 @@ def lint_todos(owner=None):
 
 
 def ready_todos(agent, *, until_done=False, now=None):
-    """Read eligible work, optionally under the agent's current marked request."""
+    """Read eligible work. until_done is what the stop hooks keep the agent on: the marked request's project, or
+    all its ready work when nothing is marked; nothing while "Agents keep going" is off or posting is paused."""
     from agi import ui_state
 
     _agent(agent)
@@ -3221,10 +3222,11 @@ def ready_todos(agent, *, until_done=False, now=None):
         if until_done:
             marked = next(((key, event) for key, event in summary["tasks"].items()
                            if summary["claims"].get(key) == agent and "until_done" in event), None)
-            if marked is None:
-                return {"request": None, "todos": []}
-            key, claim = marked
-            request, project = int(key[5:]), claim["until_done"].casefold()
+            # Unmarked, the agent keeps going on all its ready work: after a fresh session nothing was marked, so
+            # the stop hooks let both agents stop with four to-dos ready (#27414, #27418).
+            if marked is not None:
+                key, claim = marked
+                request, project = int(key[5:]), claim["until_done"].casefold()
         items = _ordered_ready_work(agent, summary, now, project=project)
         return {"request": request, "todos": [{"id": item["id"], "revision": item["revision"], "why": why}
                                               for item, why in items]}

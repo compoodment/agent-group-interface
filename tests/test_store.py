@@ -462,7 +462,10 @@ class TodoTests(StoreFixture):
         store.add_todo("claude", request["id"], "Artlab", "Prerequisite", "claude",
                        "Wait first", wait_for=f"todo:{parked['id']}")
         store.set_next_todo("claude", chosen["id"])
-        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": None, "todos": []})
+        unmarked = store.ready_todos("claude", until_done=True)   # nothing marked: all ready work keeps it going
+        self.assertIsNone(unmarked["request"])
+        self.assertEqual(unmarked, store.ready_todos("claude"))
+        self.assertIn(chosen["id"], [row["id"] for row in unmarked["todos"]])
         claim = store.take_task("claude", request["id"], until_done="Artlab")
         self.assertEqual(claim["until_done"], "Artlab")
         store.set_task_doing("claude", request["id"], "Working on the first item")
@@ -478,7 +481,7 @@ class TodoTests(StoreFixture):
                       {"id": item["id"], "revision": item["revision"], "why": "actor"}],
         })
         store.release_task("claude", request["id"], result=TASK_RESULT, check=TASK_CHECK, skills=TASK_SKILLS)
-        self.assertEqual(store.ready_todos("claude", until_done=True), {"request": None, "todos": []})
+        self.assertEqual(store.ready_todos("claude", until_done=True), store.ready_todos("claude"))
         self.assertEqual(store.take_task("claude", second["id"], until_done="AGI")["until_done"], "AGI")
 
     def test_switches_independently_control_stop_and_idle_reminders(self):
