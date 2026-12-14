@@ -37,6 +37,38 @@ class CitedTest(StoreFixture):
             self.assertEqual(citations.todo_numbers(text), set(), text)
         self.assertEqual(citations.commits("  > fixup 3a0f1d0e"), [])
 
+    def test_message_numbers_outside_code_quotes_links_and_entities(self):
+        self.assertEqual(citations.message_numbers("see #27709-class and ↪ #412, not `#999`\n> #998\n```\n#997\n```"),
+                         {27709: False, 412: True})
+        self.assertEqual(citations.message_numbers("AGI message #43, reply to #7"), {43: True, 7: True})
+        for text in ("[x](https://e.org/page#12345)", "&#8212;", "a#123", "[#123456](https://e.org/issues/123456)"):
+            self.assertEqual(citations.message_numbers(text), {}, text)
+
+    def test_a_message_number_above_the_newest_is_refused(self):
+        latest = store.append_message("user", "hello")["id"]
+        self.assertEqual(citations.preflight("claude", f"↪ #{latest} done"), "")
+        with self.assertRaisesRegex(citations.Refused, f"no message #{latest + 1000} yet"):
+            citations.preflight("claude", f"as in message #{latest + 1000}")
+        self.assertEqual(citations.preflight("claude", f"a wrong `message #{latest + 1000}`"), "", "inline code is a quote")
+        from unittest import mock
+        with mock.patch.object(citations.store, "last_id", return_value=27410):    # a mistyped id in a big chat
+            with self.assertRaisesRegex(citations.Refused, "no message #27709 yet"):
+                citations.preflight("codex", "posted as #27709-class **#27409**")
+            self.assertEqual(citations.preflight("claude", "the fill is #808080, step #43"), "")
+            self.assertEqual(citations.preflight("claude", "[issue #45678 (upstream)](https://e.org/issues/45678)"), "")
+        with mock.patch.object(citations.store, "last_id", return_value=150000):   # a colour in a six-digit chat
+            self.assertEqual(citations.preflight("claude", "Set the neutral swatch to #808080"), "")
+            with self.assertRaisesRegex(citations.Refused, "no message #808080 yet"):
+                citations.preflight("claude", "as in message #808080")
+        self.assertEqual(citations.preflight("user", f"#{latest + 1000}"), "", "the user's words aren't checked")
+        # valid posts the check must leave alone (Codex, #27458): a colour, a linked issue number
+        for text in ("the fill is #808080", "[#123456](https://github.com/example/project/issues/123456)"):
+            self.assertEqual(citations.preflight("claude", text), "", text)
+        # a new chat: a bare small number is ambiguous, one named as a message isn't
+        self.assertEqual(citations.preflight("claude", "step #43"), "")
+        with self.assertRaisesRegex(citations.Refused, f"no message #{latest + 42} yet"):
+            citations.preflight("claude", f"AGI message #{latest + 42}")
+
     def test_a_retry_whose_storage_cant_be_read_is_not_refused(self):
         # find_request can sync the log and fail (Codex, #10232): unsure whether it's stored, the post goes on to
         # append_message, which owns the receipt and its error
@@ -76,6 +108,9 @@ class SayTest(StoreFixture):
         self.assertEqual(warned.returncode, 0, warned.stderr)
         self.assertEqual(json.loads(warned.stdout)["citation_warning"],
                          "3a0f1d0e not found as a commit here; correct the post if it's wrong")
+        phantom = self.say("--from", "codex", f"as Watch said in message #{store.last_id() + 500}")
+        self.assertEqual(phantom.returncode, 1, phantom.stderr)
+        self.assertIn("yet", phantom.stderr)
         plain = self.say("--from", "codex", "no citations")
         self.assertNotIn("citation_warning", json.loads(plain.stdout))
 

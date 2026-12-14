@@ -1,4 +1,4 @@
-"""Before an agent's post is stored: the T numbers and commits it cites that don't exist (T9939).
+"""Before an agent's post is stored: the T numbers, message numbers and commits it cites that don't exist (T9939, T27435).
 
 Numbers typed from memory were wrong again and again (#6579, #9318, #9935, #10030). A note after the post came too
 late: the wrong number was already in the chat. So an unknown T number now refuses the post, and the agent corrects it.
@@ -24,6 +24,10 @@ from agi import addressing, store
 SECONDS = 1.5                               # the whole check, the to-do list and every repository together
 
 _TODO = re.compile(r"(?<![\w/#=.-])T(\d{3,6})\b")         # not the end of a link or path
+_MESSAGE = re.compile(r"(?<![\w/&=.\[-])#(\d{1,7})\b(?!\]\()")  # not a #fragment, an entity or a [#123](link)
+_LINK = re.compile(r"\[[^\]\n]*\]\([^)\n]*\)")          # a Markdown link, its label and destination
+_COLOUR = (3, 4, 6, 8)                                       # digits a bare #808080 colour can have
+_NAMED = re.compile(r"(?:↪|\b(?:message|msg|post|reply|replied|answer(?:ed)?)(?: to)?)\s*$", re.I)
 _COMMIT = re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b")
 _DIGEST = re.compile(r"(?:sha-?256|sha-?1|checksum|hash|manifest|digest)\b[\s:(]*(?:[A-Za-z][\w-]*[\s:(]+){0,3}$", re.I)
 _ATTACHED = "/-=_.…"                         # inside a link or path, or the tail of a shortened checksum
@@ -41,6 +45,34 @@ def prose(text, keep_inline_code=True):
 def todo_numbers(text):
     """The T numbers cited in prose, outside inline code too."""
     return {int(number) for number in _TODO.findall(prose(text, keep_inline_code=False))}
+
+
+def message_numbers(text):
+    """The #N numbers cited in prose, outside inline code too, each with whether it is named as a message
+    (↪ #N, "message #N", "reply to #N"): a bare #808080 may be a colour (Codex, #27458)."""
+    text = _LINK.sub(" ", prose(text, keep_inline_code=False))   # [issue #45678 (upstream)](…) (Codex, #27465)
+    found = {}
+    for match in _MESSAGE.finditer(text):
+        number = int(match.group(1))
+        found[number] = found.get(number, False) or bool(_NAMED.search(text[max(0, match.start() - 24):match.start()]))
+    return found
+
+
+def unknown_messages(numbers, deadline):
+    """The cited messages above the newest one, which can't exist yet (Ollama cited #27709 at #27410 and #27883 at
+    #27311; the 14 Dec audit). A bare #N counts only when it has as many digits as the newest id, at least three, as
+    a mistyped id has, and not a colour's 3, 4, 6 or 8 (Codex, #27464); one named as a message counts at any size, so
+    a new chat is checked too. None when the newest
+    id can't be read in time."""
+    if not numbers:
+        return []
+    latest = bounded(store.last_id, deadline)
+    if latest is None:
+        return []
+    width = len(str(latest))
+    return [f"#{number}" for number, named in sorted(numbers.items())
+            if number > latest and (named or (width >= 3 and len(str(number)) == width
+                                              and len(str(number)) not in _COLOUR))]
 
 
 def commits(text):
@@ -123,8 +155,11 @@ def preflight(sender, text, kind="msg", *, request_id=None, deadline=None):
         stored = bounded(lambda: store.find_request(request_id) is not None, deadline)   # whether it's stored: so
         if stored is not False:              # is that (Codex, #10224, #10232)
             todos = []
-    if todos:
-        raise Refused(f"not posted: no to-do {', '.join(todos)}. Fix the number and send again (a wrong number you "
+    # ids only grow, so a retry of a stored post never cites one above the newest
+    messages = [] if todos else unknown_messages(message_numbers(text), deadline)
+    if todos or messages:
+        what = f"no to-do {', '.join(todos)}" if todos else f"no message {', '.join(messages)} yet"
+        raise Refused(f"not posted: {what}. Fix the number and send again (a wrong number you "
                       f"are quoting goes in `code` or a > quote)")
     missing = unknown_commits(commits(text), deadline)
     if not missing:
