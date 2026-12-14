@@ -174,6 +174,28 @@ class ClaimConflict(Exception):
     """Another sender holds an overlapping claim, or a release is invalid."""
 
 
+DISK_BY_UUID = Path("/dev/disk/by-uuid")
+UDEV_DATA = Path("/run/udev/data")
+
+
+def _mount_has_uuid(mount, wanted):
+    """Whether the filesystem at mount is the one with this UUID. A sandbox such as Codex's has no /dev/disk but
+    still sees udev's database, which is where findmnt reads the UUID too (#27372, #27383)."""
+    try:
+        device = mount.stat().st_dev
+    except OSError:
+        return False
+    try:
+        return device == (DISK_BY_UUID / wanted).stat().st_rdev
+    except OSError:
+        pass
+    try:
+        record = (UDEV_DATA / f"b{os.major(device)}:{os.minor(device)}").read_text(errors="replace")
+    except OSError:
+        return False
+    return any(line.strip().lower() == f"e:id_fs_uuid={wanted.lower()}" for line in record.splitlines())
+
+
 def _prepare():
     if DATA_MOUNT is not None or DATA_MOUNT_UUID is not None:
         if not DATA_MOUNT or not re.fullmatch(r"[a-fA-F0-9-]+", DATA_MOUNT_UUID or ""):
@@ -181,12 +203,7 @@ def _prepare():
         mount = Path(DATA_MOUNT).expanduser().resolve()
         if not DATA_DIR.resolve().is_relative_to(mount):
             raise OSError("The AGI data directory must be on the configured mount")
-        expected = Path("/dev/disk/by-uuid") / DATA_MOUNT_UUID
-        try:
-            available = os.path.ismount(mount) and mount.stat().st_dev == expected.stat().st_rdev
-        except OSError:
-            available = False
-        if not available:
+        if not (os.path.ismount(mount) and _mount_has_uuid(mount, DATA_MOUNT_UUID)):
             raise OSError("The configured AGI data mount is unavailable")
     agent_registry.check_format(DATA_DIR)
     room_format.check(DATA_DIR)
