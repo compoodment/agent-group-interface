@@ -12,7 +12,9 @@ UUID = "0123abcd-4567-89ef-0123-456789abcdef"
 
 class MountUuidTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(dir=os.environ.get("AGI_SCRATCH")))
+        scratch = tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH"))
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
         self.mount = self.root / "mount"
         self.mount.mkdir()
         device = self.mount.stat().st_dev
