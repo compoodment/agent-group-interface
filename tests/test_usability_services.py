@@ -57,24 +57,24 @@ class UsabilityServicesTests(unittest.TestCase):
     def test_probe_requires_selected_session_and_reserves_at_most_one_send(self):
         membership.observe("claude", "primary")
         with self.assertRaisesRegex(ValueError, "Join"):
-            delivery_probe.request()
+            delivery_probe.request("claude")
         selected = membership.request_join("claude", "primary")
-        request = delivery_probe.request()
+        request = delivery_probe.request("claude")
         self.assertEqual(request["state"], "queued")
         with self.assertRaisesRegex(ValueError, "pending"):
-            delivery_probe.request()
-        self.assertIsNone(delivery_probe.take_pending("another", selected["revision"]))
-        self.assertEqual(delivery_probe.take_pending("primary", selected["revision"]), request["id"])
-        self.assertIsNone(delivery_probe.take_pending("primary", selected["revision"]))
+            delivery_probe.request("claude")
+        self.assertIsNone(delivery_probe.take_pending("another", selected["revision"], agent="claude"))
+        self.assertEqual(delivery_probe.take_pending("primary", selected["revision"], agent="claude"), request["id"])
+        self.assertIsNone(delivery_probe.take_pending("primary", selected["revision"], agent="claude"))
         with self.assertRaisesRegex(ValueError, "matching"):
-            delivery_probe.confirm("another", request["id"])
-        self.assertEqual(delivery_probe.confirm("primary", request["id"])["state"], "confirmed")
+            delivery_probe.confirm("another", request["id"], agent="claude")
+        self.assertEqual(delivery_probe.confirm("primary", request["id"], agent="claude")["state"], "confirmed")
         self.assertEqual(store.get_ack("claude"), 0)
-        pending = delivery_probe.request()
+        pending = delivery_probe.request("claude")
         membership.leave("claude")
         membership.resume("claude")
-        self.assertEqual(delivery_probe.status()["state"], "cancelled")
-        self.assertIsNone(delivery_probe.take_pending("primary", pending["revision"]))
+        self.assertEqual(delivery_probe.status("claude")["state"], "cancelled")
+        self.assertIsNone(delivery_probe.take_pending("primary", pending["revision"], agent="claude"))
 
     def test_probe_wakes_the_native_wait_without_appending_to_chat(self):
         membership.observe("claude", "primary")
@@ -89,23 +89,23 @@ class UsabilityServicesTests(unittest.TestCase):
         with (ThreadPoolExecutor(max_workers=1) as pool,
               mock.patch.object(store.select, "select", side_effect=watch)):
             future = pool.submit(store.wait_for_change, 0, 4,
-                                 wake_when=lambda: delivery_probe.pending_for("primary"))
+                                 wake_when=lambda: delivery_probe.pending_for("primary", agent="claude"))
             self.assertTrue(listening.wait(2))
-            delivery_probe.request()
+            delivery_probe.request("claude")
             self.assertTrue(future.result(timeout=2))
         self.assertEqual(store.read_messages(), [])
 
     def test_confirmed_probe_does_not_carry_over_to_a_new_join(self):
         membership.observe("claude", "primary")
         membership.request_join("claude", "primary")
-        probe = delivery_probe.request()
-        delivery_probe.take_pending("primary", probe["revision"])
-        self.assertEqual(delivery_probe.confirm("primary", probe["id"])["state"], "confirmed")
+        probe = delivery_probe.request("claude")
+        delivery_probe.take_pending("primary", probe["revision"], agent="claude")
+        self.assertEqual(delivery_probe.confirm("primary", probe["id"], agent="claude")["state"], "confirmed")
         membership.leave("claude")
         membership.resume("claude")
-        self.assertEqual(delivery_probe.status()["state"], "cancelled")
+        self.assertEqual(delivery_probe.status("claude")["state"], "cancelled")
         with self.assertRaisesRegex(ValueError, "matching"):
-            delivery_probe.confirm("primary", probe["id"])
+            delivery_probe.confirm("primary", probe["id"], agent="claude")
 
     def test_resume_command_targets_the_selected_provider_conversation(self):
         session = "11111111-1111-4111-8111-111111111111"

@@ -10,7 +10,7 @@ from agi import membership, store
 TIMEOUT = 60
 
 
-def _path(agent="claude"):
+def _path(agent):
     store._agent(agent)
     if store.agent_profiles()[agent]["provider"] != "claude":
         raise ValueError("A Claude delivery test needs a Claude agent.")
@@ -18,7 +18,7 @@ def _path(agent="claude"):
     return store.DATA_DIR / f".claude-delivery-test{suffix}.json"
 
 
-def _read(agent="claude"):
+def _read(agent):
     try:
         record = json.loads(_path(agent).read_text())
     except FileNotFoundError:
@@ -35,7 +35,7 @@ def _read(agent="claude"):
     return record
 
 
-def _state(record, now, agent="claude"):
+def _state(record, now, agent):
     if record is None:
         return {"state": "idle"}
     if not membership.can_deliver(agent, record["session"], revision=record["revision"]):
@@ -54,7 +54,7 @@ def _provider(agent):
     return store.agent_profiles()[agent]["provider"]
 
 
-def status(agent="claude"):
+def status(agent):
     provider = _provider(agent)
     if provider == "ssh":                   # another computer: confirmed by its own ack (T23531.8)
         from agi import ssh_agents
@@ -68,12 +68,12 @@ def status(agent="claude"):
     return _state(_read(agent), time.time(), agent)
 
 
-def pending_for(session, agent="claude"):
+def pending_for(session, agent):
     current = status(agent)
     return current["state"] == "queued" and current["session"] == session
 
 
-def request(agent="claude", *, expected=None):
+def request(agent, *, expected=None):
     """Queue a ping only when a person asks to test the selected live session."""
     provider = _provider(agent)
     if provider == "ssh":
@@ -101,7 +101,7 @@ def request(agent="claude", *, expected=None):
         return _state(record, time.time(), agent)
 
 
-def take_pending(session, revision, agent="claude"):
+def take_pending(session, revision, agent):
     """Reserve one send for the selected channel. Expired requests stay quiet, and a paused delivery reserves nothing:
     the test stays queued until it resumes (or expires)."""
     with store._locked(exclusive=True):
@@ -117,7 +117,7 @@ def take_pending(session, revision, agent="claude"):
         return record["id"]
 
 
-def unreserve(session, revision, probe_id, agent="claude"):
+def unreserve(session, revision, probe_id, agent):
     """Put a reservation back to queued when its send was refused before anything was written (the watcher held it on
     purpose, e.g. a pause that landed after the reservation). Only that exact test: the id, session and revision
     must match, and it must still be a sent, unconfirmed, unexpired one. False when nothing was put back. A send
@@ -132,7 +132,7 @@ def unreserve(session, revision, probe_id, agent="claude"):
         return True
 
 
-def confirm(session, probe_id, agent="claude"):
+def confirm(session, probe_id, agent):
     """Accept a reply to the current probe without changing the conversation ack."""
     store._request_id(probe_id)
     with store._locked(exclusive=True):

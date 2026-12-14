@@ -222,12 +222,12 @@ class ChannelTest(unittest.TestCase):
         from agi import delivery_probe
         self.start()
         before = self.store.get_ack("claude")
-        delivery_probe.request()
+        delivery_probe.request("claude")
         notice = self.notification(ARRIVES)
         probe = notice["params"]["meta"]["delivery_test"]
         self.assertIn("AGI delivery test", notice["params"]["content"])
         self.assertIn("confirmed", self.call("chat_confirm_delivery", id=probe))
-        self.assertEqual(delivery_probe.status()["state"], "confirmed")
+        self.assertEqual(delivery_probe.status("claude")["state"], "confirmed")
         self.assertEqual(self.store.get_ack("claude"), before)
         self.assertEqual([m for m in self.store.read_messages(0) if m["kind"] == "msg"], [])   # nothing posted
 
@@ -994,7 +994,7 @@ class ChannelTest(unittest.TestCase):
         self.start()
         membership.set_delivery_paused("claude", True)
         time.sleep(0.5)
-        delivery_probe.request()
+        delivery_probe.request("claude")
         self.assertIsNone(self.notification(QUIET))        # the test is an event too: held until it resumes
         membership.set_delivery_paused("claude", False)
         self.assertIn("delivery test", self.notification(ARRIVES)["params"]["content"])
@@ -1164,7 +1164,7 @@ class HoldTest(unittest.TestCase):
         # wait_for_change returned at once on every pass until it expired
         from agi import delivery_probe, membership
         channel = self.joined_channel()
-        delivery_probe.request()
+        delivery_probe.request("claude")
         membership.set_delivery_paused("claude", True)
         calls, real = [], self.store.wait_for_change
 
@@ -1176,7 +1176,7 @@ class HoldTest(unittest.TestCase):
             watcher.start()
             time.sleep(2.0)
             waits_paused = len(calls)
-            self.assertTrue(delivery_probe.pending_for(channel.session), "the test is still queued")
+            self.assertTrue(delivery_probe.pending_for(channel.session, agent="claude"), "the test is still queued")
             self.assertFalse(channel.wake_wanted(), "paused: a queued test is not a reason to wake")
             self.stop_watching(channel, watcher)
         self.assertLessEqual(waits_paused, 4, f"{waits_paused} waits in 2 s: it spins")
@@ -1187,7 +1187,7 @@ class HoldTest(unittest.TestCase):
         channel = self.channel.Channel(out=out)
         membership.observe("claude", channel.session, ttl=300)
         membership.request_join("claude", channel.session)
-        delivery_probe.request()
+        delivery_probe.request("claude")
         membership.set_delivery_paused("claude", True)
         watcher = threading.Thread(target=channel.watch, daemon=True)
         watcher.start()
@@ -1209,18 +1209,18 @@ class HoldTest(unittest.TestCase):
         channel = self.joined_channel()
         channel.send = sent.append
         self.assertTrue(channel.joined())               # takes the membership revision a delivery is made under
-        delivery_probe.request()
+        delivery_probe.request("claude")
         self.assertFalse(channel.paused)                # the pass-level check passed
         membership.set_delivery_paused("claude", True)  # ... and now the pause lands
         channel.answer_probe()
         self.assertEqual(sent, [])
-        self.assertEqual(delivery_probe.status()["state"], "queued", "not reserved: still queued while paused")
-        self.assertIsNone(delivery_probe.take_pending(channel.session, channel.revision))
+        self.assertEqual(delivery_probe.status("claude")["state"], "queued", "not reserved: still queued while paused")
+        self.assertIsNone(delivery_probe.take_pending(channel.session, channel.revision, agent="claude"))
         membership.set_delivery_paused("claude", False)
         channel.answer_probe()                          # resumed: it goes now, once
         channel.answer_probe()
         self.assertEqual([m["params"]["meta"].keys() for m in sent], [{"delivery_test": 0}.keys()])
-        self.assertEqual(delivery_probe.status()["state"], "sent")
+        self.assertEqual(delivery_probe.status("claude")["state"], "sent")
 
     def test_a_pause_after_the_reservation_stops_the_send_at_the_final_check(self):
         from agi import delivery_probe, membership
@@ -1228,7 +1228,7 @@ class HoldTest(unittest.TestCase):
         channel = self.joined_channel()
         channel.send = sent.append
         self.assertTrue(channel.joined())
-        delivery_probe.request()
+        delivery_probe.request("claude")
         real = delivery_probe.take_pending
 
         def reserve_then_pause(session, revision, agent):
@@ -1239,30 +1239,30 @@ class HoldTest(unittest.TestCase):
             channel.answer_probe()
         self.assertTrue(membership.delivery_paused("claude"))
         self.assertEqual(sent, [], "paused at the moment of sending: nothing goes out")
-        self.assertEqual(delivery_probe.status()["state"], "queued", "put back: the panel doesn't show it as sent")
+        self.assertEqual(delivery_probe.status("claude")["state"], "queued", "put back: the panel doesn't show it as sent")
         channel.answer_probe()
         self.assertEqual(sent, [], "still paused")
         membership.set_delivery_paused("claude", False)
         channel.answer_probe()
         channel.answer_probe()
         self.assertEqual(len(sent), 1, "one delivery on resume")
-        self.assertEqual(delivery_probe.status()["state"], "sent")
+        self.assertEqual(delivery_probe.status("claude")["state"], "sent")
 
     def test_only_the_exact_unconfirmed_reservation_is_put_back_and_a_failed_write_stays_reserved(self):
         from agi import delivery_probe
         channel = self.joined_channel()
         self.assertTrue(channel.joined())
-        delivery_probe.request()
-        probe = delivery_probe.take_pending(channel.session, channel.revision)
+        delivery_probe.request("claude")
+        probe = delivery_probe.take_pending(channel.session, channel.revision, agent="claude")
         session, revision = channel.session, channel.revision
         for wrong in ((session, revision, "0" * 32), ("other-session", revision, probe), (session, "1" * 32, probe)):
-            self.assertFalse(delivery_probe.unreserve(*wrong), wrong)
-            self.assertEqual(delivery_probe.status()["state"], "sent")
-        delivery_probe.confirm(session, probe)
-        self.assertFalse(delivery_probe.unreserve(session, revision, probe), "a confirmed test stays confirmed")
-        self.assertEqual(delivery_probe.status()["state"], "confirmed")
+            self.assertFalse(delivery_probe.unreserve(*wrong, agent="claude"), wrong)
+            self.assertEqual(delivery_probe.status("claude")["state"], "sent")
+        delivery_probe.confirm(session, probe, agent="claude")
+        self.assertFalse(delivery_probe.unreserve(session, revision, probe, agent="claude"), "a confirmed test stays confirmed")
+        self.assertEqual(delivery_probe.status("claude")["state"], "confirmed")
         # a send that raised after the reservation: delivery can't be ruled out, so it stays reserved
-        delivery_probe.request()
+        delivery_probe.request("claude")
         failing = []
 
         def broken(message):
@@ -1271,7 +1271,7 @@ class HoldTest(unittest.TestCase):
         channel.send = broken
         channel.answer_probe()
         self.assertEqual(len(failing), 1)
-        self.assertEqual(delivery_probe.status()["state"], "sent")
+        self.assertEqual(delivery_probe.status("claude")["state"], "sent")
 
     def test_the_never_joined_nudge_does_not_go_out_while_paused(self):
         from agi import membership
