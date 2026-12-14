@@ -1,4 +1,4 @@
-"""Run one hosted test group. Evaluate a narrower documentation check without skipping tests."""
+"""Run one hosted test group, with a shorter plan for ordinary prose-only changes."""
 import argparse
 import os
 from pathlib import Path
@@ -33,9 +33,21 @@ def prose_only(paths):
 def changed(base):
     if not re.fullmatch("[0-9a-f]{40}", base) or not base.strip("0"):
         return []
-    diff = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"],
+    # Read modes as well as paths. Additions, deletions, renames and type changes can affect packaged files.
+    diff = subprocess.run(["git", "diff", "--no-renames", "--raw", "-z", base, "HEAD", "--"],
                           stdout=subprocess.PIPE)
-    return diff.stdout.rstrip(b"\0").split(b"\0") if diff.returncode == 0 else []
+    if diff.returncode or not diff.stdout.endswith(b"\0"):
+        return []
+    records = diff.stdout[:-1].split(b"\0")
+    if len(records) % 2:
+        return []
+    paths = []
+    entries = iter(records)
+    for metadata, path in zip(entries, entries):
+        if not re.fullmatch(rb":100644 100644 [0-9a-f]+ [0-9a-f]+ M", metadata):
+            return []
+        paths.append(path)
+    return paths
 
 
 def command(path):
@@ -45,22 +57,22 @@ def command(path):
     return [sys.executable, *(["-I"] if isolated else []), str(path), "-q"]
 
 
-def run(group, base):
+def run(group, base, *, event=""):
     files = sorted(Path("tests").glob("test_*.py"))
     selected = partition(files)[group]
-    shadow = prose_only(changed(base))
-    print("Documentation-only candidate:", shadow, flush=True)
+    shorter = (event in ("push", "pull_request") and prose_only(changed(base))
+               and DOC_CHECKS <= {path.name for path in files})
+    print("Hosted check plan:", "documentation only" if shorter else "full", flush=True)
     failed = False
     for path in selected:
-        if shadow and path.name not in DOC_CHECKS:
-            print("Would omit", path, flush=True)
+        if shorter and path.name not in DOC_CHECKS:
+            print("Skipped for prose-only change:", path, flush=True)
+            continue
         print("Running", path, flush=True)
         if subprocess.run(command(path)).returncode:
             print(f"::error file={path}::Test suite failed", flush=True)
             failed = True
-    if group == "core":
-        if shadow:
-            print("Would omit terminal probe", flush=True)
+    if group == "core" and not shorter:
         if subprocess.run([sys.executable, "tests/terminal_probe.py", "bin/agi"]).returncode:
             failed = True
     return int(failed)
@@ -69,4 +81,5 @@ def run(group, base):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("group", choices=GROUPS)
-    sys.exit(run(parser.parse_args().group, os.environ.get("CHECK_BASE", "")))
+    sys.exit(run(parser.parse_args().group, os.environ.get("CHECK_BASE", ""),
+                 event=os.environ.get("GITHUB_EVENT_NAME", "")))
