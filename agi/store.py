@@ -3338,8 +3338,19 @@ def _idle_nudge_target(agent, messages, summary, now, triage_through):
     return lines, {"idle_nudge": dict(receipt, todo_revision=revision)}, max(revision, selection)
 
 
+IDLE_REPEAT_S = 30 * 60      # the same ready work is nudged again at most this often while its agent stays idle
+
+
+def _message_time(record):
+    try:
+        return datetime.fromisoformat(record["ts"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def dispatch_idle_nudges(now=None):
-    """Notify ready work once per selection or revision, or prompt for triage."""
+    """Notify ready work once per selection or revision, again every IDLE_REPEAT_S while its agent stays idle with it,
+    or prompt for triage."""
     from agi import membership, ui_state
 
     now = time.time() if now is None else _reminder_time(now)
@@ -3359,7 +3370,13 @@ def dispatch_idle_nudges(now=None):
         if _guard_state(messages, now)[0]["blocked"]:
             return []
         summary = _summary(messages)
-        sent = {frozenset(record["idle_nudge"].items()) for record in messages if "idle_nudge" in record}
+        # each receipt's latest notice: the same ready work is nudged again once IDLE_REPEAT_S have passed and the agent
+        # ended a turn after it without taking the work; once and never again left an idle agent idle for good
+        # (one nudge for a ready to-do on 12 Dec, none in the two days after)
+        sent = {}
+        for record in messages:
+            if "idle_nudge" in record:
+                sent[frozenset(record["idle_nudge"].items())] = (record["id"], _message_time(record))
         triaged = {agent: 0 for agent in agents}
         digests = {}
         for record in messages:
@@ -3369,7 +3386,7 @@ def dispatch_idle_nudges(now=None):
                 triaged[owner] = max(triaged[owner], receipt["through"])
             check = record.get("todo_check", {})
             for entry in check.get("checks", ()):
-                digests[check["recipient"], entry["id"]] = record["id"]
+                digests[check["recipient"], entry["id"]] = (record["id"], _message_time(record))
         delivered = []
         for agent in agents:
             target = _idle_nudge_target(agent, messages, summary, now, triaged[agent])
@@ -3377,15 +3394,30 @@ def dispatch_idle_nudges(now=None):
                 continue
             lines, metadata, through = target
             nudge = metadata.get("idle_nudge")
-            if nudge and (frozenset(nudge.items()) in sent or digests.get((agent, nudge["todo_id"]), 0) >= through):
-                continue
+            # the last notice that woke it about this work: its own nudge, or a deadline digest for it since this
+            # revision; the next comes IDLE_REPEAT_S after that, from a turn that ended with it in view, so a digest
+            # stands in for a nudge without silencing the item for good (Codex, #26992, #26997)
+            earlier = None
+            if nudge:
+                digest = digests.get((agent, nudge["todo_id"]))
+                notices = [notice for notice in (sent.get(frozenset(nudge.items())),
+                                                 digest if digest and digest[0] >= through else None) if notice]
+                earlier = max(notices, default=None)
+                if earlier and (earlier[1] is None or now - earlier[1] < IDLE_REPEAT_S):
+                    continue
+            ended_after = earlier[0] if earlier else through        # a repeat needs a turn that ended with the last one in view
             with _file_lock(directory / f"{agent}.lock"):
                 record = _lease(directory / f"{agent}.json")
                 transition = record.get("transition") if record else None
+                # a repeat comes after the idle report's own lease (15 minutes from a Stop): then its listener's live
+                # contact stands in for it, with the membership checked again below (Codex, #26992)
+                live = _live_contact(record, now) if record else False
+                if earlier and not live:
+                    live = _live_contact(_lease(directory / f"{agent}.reach.json"), now)
                 if (not isinstance(transition, dict) or transition.get("agent") != agent
                         or record.get("state") != "idle" or not _observed_activity(record, now)
-                        or not _live_contact(record, now) or type(transition.get("through")) is not int
-                        or transition["through"] < through
+                        or not live or type(transition.get("through")) is not int
+                        or transition["through"] < max(through, ended_after)
                         or not isinstance(transition.get("session"), str)
                         or not membership.SESSION_ID.fullmatch(transition["session"])
                         or not isinstance(transition.get("membership_revision"), str)

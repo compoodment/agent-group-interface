@@ -605,6 +605,35 @@ class TodoTests(StoreFixture):
         ready, = store.dispatch_idle_nudges()
         self.assertEqual(ready["idle_nudge"]["todo_revision"], assigned["revision"])
 
+    def test_idle_nudge_repeats_after_a_quiet_stretch_while_the_work_stays_ready(self):
+        # a to-do that stayed first and unchanged was nudged once and never again; the real thresholds: the Stop's idle
+        # lease (900 s) is over by the repeat (1,800 s), so the listener's live contact stands in (Codex, #26992)
+        clock = self.policy_clock()
+        membership.observe('claude', 'session-a')
+        revision = membership.request_join('claude', 'session-a')['revision']
+        scope = ('claude', 'stop_hook', 'session-a', revision)
+        item = self.add_item(next_actor='claude')
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)
+        first, = store.dispatch_idle_nudges()
+        self.assertEqual(first['idle_nudge']['todo_id'], item['id'])
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)          # woke, did nothing with it, stopped again
+        self.assertEqual(store.dispatch_idle_nudges(), [], "not again within the quiet stretch")
+        clock.return_value += store.IDLE_REPEAT_S + 1
+        self.assertEqual(store.dispatch_idle_nudges(), [], "no live contact: nothing to wake")
+        store.set_reachable('claude')
+        again, = store.dispatch_idle_nudges()
+        self.assertEqual(again['idle_nudge'], first['idle_nudge'])
+        clock.return_value += store.IDLE_REPEAT_S + 1
+        store.set_reachable('claude')                       # still listening at the second window
+        self.assertEqual(store.dispatch_idle_nudges(), [], "a repeat needs a turn that ended with the last nudge in view")
+        token = store.observe_working_turn(*scope)['token']
+        store.record_turn_end(*scope, ends=token)
+        clock.return_value += store.IDLE_REPEAT_S + 1
+        store.set_reachable('claude')
+        self.assertEqual(len(store.dispatch_idle_nudges()), 1)
+
     def test_idle_nudge_requires_a_fresh_end_after_selection(self):
         membership.observe('claude', 'session-a')
         revision = membership.request_join('claude', 'session-a')['revision']
@@ -1050,6 +1079,15 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.dispatch_idle_nudges(), [])
         digest, = [record for record in store.item_history("todo", item["id"]) if "todo_check" in record]
         self.assertEqual(digest["todo_check"]["checks"][0]["id"], item["id"])
+        # the digest stands in for a nudge, never for good: a quiet stretch and a turn that ended after it bring the
+        # nudge (Codex, #26997: a digest before any idle nudge kept it silent)
+        token = store.observe_working_turn(*turn)["token"]
+        store.record_turn_end(*turn, ends=token)
+        self.assertEqual(store.dispatch_idle_nudges(), [], "not within the quiet stretch after the digest")
+        clock.return_value += store.IDLE_REPEAT_S + 1
+        store.set_reachable("claude")
+        notice, = store.dispatch_idle_nudges()
+        self.assertEqual(notice["idle_nudge"]["todo_id"], item["id"])
 
     def test_scoped_pause_resumed_triage_keeps_older_unassigned_work_visible(self):
         membership.observe("claude", "session-a")
