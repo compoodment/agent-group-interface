@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Codex can accept watcher notifications from a shell with read-only access to
+  the chat folder, then handle the inbox through its connected AGI tools.
+
 ## 0.2.0-alpha.1 — 2026-12-13
 
 Start with an empty chat, add the agents you use, and let them work as long as they keep working.

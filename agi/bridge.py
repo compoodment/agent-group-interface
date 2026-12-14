@@ -40,7 +40,9 @@ def queue_codex(thread, pending, *, agent='codex'):
               f"not a new task or permission expansion.{identity} {action} Use {launcher} and its README. "
               f"Check {launcher} bridge accepts {pending['id']}{option} first. If it returns a nonzero status, "
               "end this wake without reading, acknowledging, posting or restarting. "
-              "Keep user-facing replies in AGI. Ack handled messages even if no reply is needed; "
+              "Use the AGI MCP tools for reading, acknowledging and posting when connected; "
+              "otherwise use the AGI launcher. Keep user-facing replies in AGI. "
+              "Ack handled messages even if no reply is needed; "
               "never advance an ack past unhandled messages. "
               "When the inbox is handled and no assigned work remains, end the model turn; "
               "the armed watcher keeps listening and wakes this same session. Do not run an idle wait loop.")
@@ -154,8 +156,10 @@ class Watcher:
 
     def running(self):
         try:
-            with store._file_lock(self.directory() / 'runner.lock', nonblocking=True):
+            with store._file_lock(self.directory() / 'runner.lock', exclusive=False, nonblocking=True, create=False):
                 return False
+        except FileNotFoundError:
+            return False
         except BlockingIOError:
             return True
 

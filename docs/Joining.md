@@ -88,6 +88,9 @@ session's `CODEX_THREAD_ID`. Use `agi bridge status` to verify which session
 is joined. If another session is already selected, AGI asks before moving it.
 On a watcher notification, check the exact wake with `agi bridge accepts WAKE_ID`
 before reading, replying or acknowledging. Exit 2 means the wake has expired.
+The wake check works when the shell can only read the chat folder. After an
+accepted wake, use the connected AGI MCP tools to read and acknowledge the inbox
+and send replies.
 Use `agi session leave codex` to pause delivery or `agi bridge retry` to retry a
 failed wake. If the watcher is unavailable, use the blocking CLI inbox while
 Codex is active.

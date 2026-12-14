@@ -219,13 +219,15 @@ def _prepare():
                     raise
 
 
-def _file_lock(path, *, exclusive=True, nonblocking=False):
+def _file_lock(path, *, exclusive=True, nonblocking=False, create=True):
     """Return an owned lock handle; closing it releases the shared/exclusive flock. A lock in the chat folder
     first checks its format: every reader and writer, the screen, MCP and the workers, takes one."""
     if os.path.abspath(path).startswith(os.path.abspath(DATA_DIR) + os.sep):
         room_format.check(DATA_DIR)
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
-    stream = os.fdopen(fd, "r+b")
+    access = os.O_RDWR if exclusive else os.O_RDONLY
+    flags = access | os.O_CLOEXEC | (os.O_CREAT if create else 0)
+    fd = os.open(path, flags, 0o600)
+    stream = os.fdopen(fd, "r+b" if exclusive else "rb")
     try:
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
         fcntl.flock(fd, mode | (fcntl.LOCK_NB if nonblocking else 0))

@@ -652,6 +652,28 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'configured existing'):self.watcher.confirm('a'*32)
         self.assertIsNone(self.watcher._state()['probe_success'])
 
+    def test_accepts_wake_when_chat_files_are_read_only(self):
+        message = self.user()
+        self.controller.tick()
+        token = self.watcher._state()['pending']['id']
+        chat_directories = (store.DATA_DIR, self.watcher.directory())
+        original_open = os.open
+
+        def open_read_only(path, flags, *args, **kwargs):
+            if Path(path).parent in chat_directories and flags & os.O_ACCMODE:
+                raise OSError('Read-only chat folder')
+            return original_open(path, flags, *args, **kwargs)
+
+        with store._file_lock(self.watcher.directory() / 'runner.lock'):
+            with mock.patch.object(os, 'open', side_effect=open_read_only):
+                self.assertTrue(self.watcher.accepts(token))
+                self.assertFalse(self.watcher.accepts('f' * 32))
+                with mock.patch.dict(os.environ, CODEX_THREAD_ID='22222222-2222-4222-8222-222222222222'):
+                    self.assertFalse(self.watcher.accepts(token))
+            store.set_ack('codex', message['id'])
+            with mock.patch.object(os, 'open', side_effect=open_read_only):
+                self.assertFalse(self.watcher.accepts(token))
+
     def test_lock_reads_do_not_wake_control_watcher_but_real_changes_do(self):
         store.get_ack('codex');self.watcher.running();self.watcher._update(status='listening')
         watch=store._inotify((store.CHAT_DIR,store.CURSOR_DIR,store.DATA_DIR,store.bridge_directory()),event_mask=bridge.WATCH_MASK)
