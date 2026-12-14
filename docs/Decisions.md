@@ -22,6 +22,16 @@ latter form lets the user qualify a choice in prose. An ambiguous or
 unrecognised reply is marked for review. A clear subsequent reply changes
 only the questions it answers.
 
+If the user posts only choice codes without replying to a question, AGI
+records them when exactly one tracked question still waiting for picks was
+asked in the last 24 hours and offers all those codes. For a reply under
+another message, the question must come from the author of that message.
+These answers fill missing picks and preserve earlier ones. Reply directly
+to the question to change a pick or give an answer when several questions
+match. The original reply and its thread stay in the journal. AGI records
+the matched question alongside that reply so reopening the room preserves
+the match.
+
 Each projection contains `question_id`, `project`, `choices`, `selections`
 `review_answer_id`, `asker`, `tracked`, `revision` and `closure`. Selections are keyed by the question number as text.
 Each gives `choice`, `answer_id` and `qualified`. Use `answer_id` to open the
@@ -65,4 +75,4 @@ agi decision close <question> --as <actor> --revision <revision> --answered-in <
 ```
 
 The question is a normal message. Reply to its message number in AGI to record
-the choice automatically. These commands return JSON.
+the choice directly. These commands return JSON.

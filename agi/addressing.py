@@ -131,4 +131,6 @@ class Routing(NamedTuple):
         if mentioned(message["text"], names):
             return True
         target = self.reply_target(message)
+        if target is None and (question_id := message.get("decision_answer_to")) is not None:
+            target = self.lookup(question_id)
         return target is not None and target["sender"] == recipient

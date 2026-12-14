@@ -546,6 +546,13 @@ def _parse_record(line, location):
                     or type(target_id) is not int or not 0 < target_id < message["id"]
                     or target_id != addressing.reply_id(message["text"])):
                 raise ValueError("Invalid reply target")
+        if "decision_answer_to" in message:
+            question_id = message["decision_answer_to"]
+            if (message["sender"] != USER or message["kind"] != "msg"
+                    or type(question_id) is not int or not 0 < question_id < message["id"]
+                    or question_id == message.get("reply_to") or message.get("attachments")
+                    or not decisions.bare_choices(addressing.REPLY_PREFIX.sub("", message["text"], count=1))):
+                raise ValueError("Invalid implicit decision answer")
         if "primary_answer" in message:
             todo.positive_id(message["primary_answer"], "Primary answer target")
             if (not agent_registry.valid_id(message["sender"]) or message.get("reply_to") != message["primary_answer"]):
@@ -708,7 +715,8 @@ def _parse_record(line, location):
             _validate_todo_pause(message["todo_pause"], message["id"])
         if "todo_answer_targets" in message:
             targets = message["todo_answer_targets"]
-            if (message["kind"] != "msg" or message["sender"] != USER or "reply_to" not in message
+            if (message["kind"] != "msg" or message["sender"] != USER
+                    or not {"reply_to", "decision_answer_to"}.intersection(message)
                     or not isinstance(targets, list) or not targets):
                 raise ValueError("To-do answer targets require a user reply")
             for target in targets:
@@ -976,7 +984,8 @@ def _fold_summary(old, tail):
         for target in message.get("todo_answer_targets", ()):
             item = items.get(target["id"])
             if (item is not None and item["revision"] == target["revision"]
-                    and todo.is_answer_to(item, message["reply_to"])
+                    and any(todo.is_answer_to(item, message[key])
+                            for key in ("reply_to", "decision_answer_to") if key in message)
                     and item["owner"] == target["owner"]):
                 todo_answers[item["id"]] = dict(target, answer=message["id"])
         if (cue := message.get("todo_answer")) is not None and todo_answers.get(cue["id"]) == cue:
@@ -1013,7 +1022,7 @@ def _fold_summary(old, tail):
                 result["decisions"][number] = dict(question, revision=message["id"], closure=closure)
         if kind == "msg" and sender == USER:
             result["streak"], result["noticed"] = 0, False
-            question_id = message.get("reply_to") or addressing.reply_id(text)
+            question_id = message.get("decision_answer_to") or message.get("reply_to") or addressing.reply_id(text)
             question = result["decisions"].get(question_id)
             if question is not None and not message.get("removed"):
                 body = addressing.REPLY_PREFIX.sub("", text, count=1)
@@ -1386,6 +1395,28 @@ def _write_record(sender, text, kind, messages, request_id=None, **fields):
     return message
 
 
+def _implicit_decision_target(message, target, messages, summary, now):
+    if (target is not None and ("decision_prompt" in target or target.get("removed"))
+            or target is None and addressing.reply_id(message["text"]) is not None):
+        return None
+    codes = decisions.bare_choices(addressing.REPLY_PREFIX.sub("", message["text"], count=1))
+    if not codes or not summary["decisions"]:
+        return None
+    first = _ensure_decision_start()
+    earliest = now - 86400
+    matches = [
+        row for question_id, row in summary["decisions"].items()
+        if question_id >= first and decisions.awaits_choices(row, codes)
+        and _timestamp(_record_at(messages, question_id), 0) >= earliest
+    ]
+    if len(matches) == 1:
+        question, = matches
+        if ((target is None or question["asker"] == target["sender"])
+                and decisions.fills_unanswered_choices(question, codes)):
+            return question["question_id"]
+    return None
+
+
 def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False, result=None, note=None,
                   task_reminder=None, task_reminder_ids=None, attachments=None, todo_event=None, task_helper=None,
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
@@ -1405,14 +1436,18 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
         target = routing(lookup=lambda msg_id: _record_at(messages, msg_id)).reply_target(message)
         if target is not None:
             message["reply_to"] = target["id"]
-            if sender == USER:
-                summary = _summary(messages)
-                matches = [dict(id=item["id"], revision=item["revision"], owner=item["owner"])
-                           for item in summary["todos"].values()
-                           if todo.is_answer_to(item, target["id"]) and item["owner"] in AGENTS
-                           and _todo_can_notify(item, summary)]
-                if matches:
-                    message["todo_answer_targets"] = matches
+        if sender == USER and (target is not None or decisions.bare_choices(text)):
+            summary = _summary(messages)
+            if not attachments and (question_id := _implicit_decision_target(message, target, messages, summary,
+                                                                            now.timestamp())) is not None:
+                message["decision_answer_to"] = question_id
+            answer_targets = [message[key] for key in ("reply_to", "decision_answer_to") if key in message]
+            matches = [dict(id=item["id"], revision=item["revision"], owner=item["owner"])
+                       for item in summary["todos"].values() if item["owner"] in AGENTS
+                       and any(todo.is_answer_to(item, number) for number in answer_targets)
+                       and _todo_can_notify(item, summary)]
+            if matches:
+                message["todo_answer_targets"] = matches
     if request_id is not None:
         message["request_id"] = request_id
     if primary_answer is not None:

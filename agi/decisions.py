@@ -118,6 +118,30 @@ def parse_choices(body, allowed):
     return picks
 
 
+def bare_choices(body):
+    """Choice codes only. An indirect answer must leave no prose or alternatives to interpret."""
+    text = body.strip()
+    if _COMPACT.fullmatch(text):
+        codes = _CODE_WORD.findall(text)
+        if len({code[:-1] for code in codes}) == len(codes):
+            return codes
+    return []
+
+
+def awaits_choices(question, codes):
+    """Include every waiting question that offers all of the codes."""
+    return (question["closure"] is None and question["review_answer_id"] is None
+            and all(code in question["choices"] for code in codes)
+            and any(choice[:-1] not in question["selections"] for choice in question["choices"]))
+
+
+def fills_unanswered_choices(question, codes):
+    """Fill at least one unanswered point without changing an earlier selection."""
+    selected = question["selections"]
+    return (any(code[:-1] not in selected for code in codes)
+            and all(selected.get(code[:-1], {}).get("choice", code) == code for code in codes))
+
+
 def apply_reply(row, body, reply_id):
     row = dict(row, revision=reply_id)
     choices = parse_choices(body, row["choices"])

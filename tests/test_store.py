@@ -1661,6 +1661,63 @@ class TodoItemTests(StoreFixture):
 
 
 class DecisionTests(StoreFixture):
+    def test_choice_codes_on_the_askers_previous_message_answer_the_open_question(self):
+        from agi.ui.app import open_questions
+
+        request = self.user("Please review the design.")
+        previous = store.append_message("codex", "Here is the result of the last check.")
+        asked = store.append_message("codex", "Choose the review format and timing.",
+                                     decision_prompt={"project": "AGI", "choices": ["1a", "1b", "2a", "2b"]})
+        item = store.add_todo("codex", request["id"], "AGI", "Set review format and timing", "codex",
+                              "Which format and timing do you prefer?", next_actor="user", asked_id=asked["id"])
+        answer = store.append_message("user", "1b\n2a", reply_to=previous["id"], request_id="b" * 32)
+        self.assertEqual(answer["reply_to"], previous["id"])
+        self.assertEqual(answer.get("decision_answer_to"), asked["id"])
+        self.assertEqual(store.append_message("user", "1b\n2a", reply_to=previous["id"],
+                                              request_id="b" * 32), answer)
+        importlib.reload(store)
+        row, = store.list_decisions()
+        self.assertEqual([pick["choice"] for pick in row["selections"].values()], ["1b", "2a"])
+        self.assertEqual({pick["answer_id"] for pick in row["selections"].values()}, {answer["id"]})
+        self.assertEqual(open_questions([row]), [])
+        self.assertEqual(store.read_tail(1)[0]["text"], answer["text"])
+        cue, = store.dispatch_todo_answers()
+        self.assertEqual((cue["todo_answer"]["id"], cue["todo_answer"]["answer"]), (item["id"], answer["id"]))
+
+    def test_two_matching_questions_require_an_explicit_reply(self):
+        first, second = self.ask(), self.ask()
+        self.assertNotIn("decision_answer_to", self.user("1b"))
+        self.assertTrue(all(not row["selections"] for row in store.list_decisions()))
+        answer = store.append_message("user", "1b", reply_to=second["id"])
+        rows = {row["question_id"]: row for row in store.list_decisions()}
+        self.assertEqual(rows[first["id"]]["selections"], {})
+        self.assertEqual(rows[second["id"]]["selections"]["1"]["answer_id"], answer["id"])
+        self.assertNotIn("decision_answer_to", self.user("1a 2b"))
+        store.remove_message(first["id"])
+        self.assertEqual(store.list_decisions()[0]["selections"].keys(), {"1"})
+
+    def test_implicit_answer_does_not_attach_to_an_old_question(self):
+        clock = self.policy_clock()
+        asked = self.ask()
+        clock.return_value += 86400 + 1
+        self.assertNotIn("decision_answer_to", self.user("1a"))
+        answer = store.append_message("user", "1a", reply_to=asked["id"])
+        self.assertEqual(store.list_decisions()[0]["selections"]["1"]["answer_id"], answer["id"])
+
+    def test_implicit_answer_leaves_words_and_unrelated_replies_unassigned(self):
+        previous = store.append_message("claude", "Here is the result of another check.")
+        asked = self.ask()
+        for answer in (self.user("1a because it reads better"),
+                       self.user("1a 1b"), self.user("1a 4b"),
+                       store.append_message("user", "1a", reply_to=previous["id"])):
+            self.assertNotIn("decision_answer_to", answer)
+        self.assertEqual(store.list_decisions()[0]["selections"], {})
+        answer = self.user("1a")
+        self.assertEqual(answer.get("decision_answer_to"), asked["id"])
+        self.assertTrue(store.routing().addressed_to(answer, "codex"))
+        self.assertNotIn("decision_answer_to", self.user("1b 2a"))
+        self.assertEqual(store.list_decisions()[0]["selections"]["1"]["choice"], "1a")
+
     def test_decision_command_links_consulted_sources_and_can_retry(self):
         source = self.user("Use the existing project rule.")["id"]
         repo = Path(self.directory.name) / "project"
@@ -1865,7 +1922,6 @@ class DecisionTests(StoreFixture):
         question = self.ask()
         reply = f'↪ #{question["id"]} '
         store.append_message('claude', reply + '1b')
-        self.user('1b')
         self.assertEqual(store.list_decisions()[0]['selections'], {})
         first = self.user(reply + '1a 2b')
         uncertain = self.user(reply + '1. a or b')
