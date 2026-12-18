@@ -98,6 +98,9 @@ class BackupTests(unittest.TestCase):
         latest = ui_state.DraftSession()
         self.addCleanup(latest.close)
         latest.save("Latest draft", 12, {}, 0)
+        # Separate the fixtures even when both saves land in one filesystem timestamp tick.
+        older_time = latest.path.stat().st_mtime_ns - 1_000_000_000
+        os.utime(older.path, ns=(older_time, older_time))
         item = store.add_personal_todo("Review the recovered example")
         membership.observe("claude", "selected-session")
         membership.request_join("claude", "selected-session", workspace=str(self.data.parent))
