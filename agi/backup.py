@@ -17,7 +17,7 @@ import zlib
 from agi import __version__, addressing, membership, on_demand, agent_registry, store, todo, room_format
 
 
-DIRECTORIES = ("admin-mentions", "attachments", "chat", "cursors", "recovery", "skills", "ui", "updates")
+DIRECTORIES = ("attachments", "chat", "cursors", "recovery", "skills", "ui", "updates")
 FILES = ("autonomy.json", "decision-start.json", "delivery-settings.json", "membership.json", "agents.json",
          "policy.json", "seq", "session-workspaces.json", "format.json", "schedule-config.json")
 TRANSIENT = {Path("ui/sounds.log")}

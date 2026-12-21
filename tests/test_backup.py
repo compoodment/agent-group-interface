@@ -105,9 +105,10 @@ class BackupTests(unittest.TestCase):
         membership.observe("claude", "selected-session")
         membership.request_join("claude", "selected-session", workspace=str(self.data.parent))
         ui_state.set_user_setting("notifications", False)
+        # the retired admin relay's cursor (T26933) is no longer part of the chat's data
         receipt = self.data / "admin-mentions/cursor.json"
         receipt.parent.mkdir()
-        receipt.write_text('{"version":1,"read_through":1}')
+        receipt.write_text('{"acked":1}')
         (self.data / "ui/sounds.log").write_text("playing sound")
         original = {p.relative_to(self.data): p.read_bytes() for p in self.data.rglob("*") if p.is_file()}
         with redirect_stdout(io.StringIO()) as output:
@@ -119,7 +120,7 @@ class BackupTests(unittest.TestCase):
             self.assertIsNone(contents.testzip())
             record = json.loads(contents.read("backup.json"))
             self.assertNotIn("ui/sounds.log", record["files"])
-            self.assertIn("admin-mentions/cursor.json", record["files"])
+            self.assertNotIn("admin-mentions/cursor.json", record["files"])
         recovered = self.root / "recoveries" / "today" / "recovered chat"
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(["restore", str(archive), "--into", str(recovered)]), 0)
