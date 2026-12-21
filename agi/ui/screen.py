@@ -939,7 +939,8 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
     def capture_seen(self):
         """After an interaction at the live bottom, everything on screen counts as seen."""
         # typing a /command isn't reading the chat (#6113: /catchup at the bottom marked 38 messages read)
-        if self.interacted and self.view is None and not self.scroll and not self.draft.startswith("/"):
+        if (self.interacted and not getattr(self, "report", None) and self.view is None
+                and not self.scroll and not self.draft.startswith("/")):
             self.seen = max(self.seen, self.last_id)
         self.interacted = False
 

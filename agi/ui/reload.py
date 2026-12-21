@@ -20,7 +20,7 @@ ROOM = "AGI_RELOAD_ROOM"    # the chat folder the old process had open, for the 
 def at_rest(screen, now):
     """The six conditions (Gemini, #25186): nothing typed or kept, the live bottom, no question, no panel or pick,
     no thread or jump, and no key for IDLE_S. Also nothing still being written."""
-    return (not screen.draft and screen.kept_draft is None
+    return (not getattr(screen, "report", None) and not screen.draft and screen.kept_draft is None
             and screen.view is None and not screen.scroll and getattr(screen, "thread_pending", None) is None
             and not screen.confirming
             and getattr(screen, "panel_state", None) is None and screen.pick is None

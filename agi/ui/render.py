@@ -1621,6 +1621,11 @@ class Renderer:
             self._show()
             return
         now = time.monotonic()
+        if getattr(self, "report", None):
+            self.left = 0
+            self.report.draw(self, height, width)
+            self._show()
+            return
         # the message a reply answers stays while the draft is that reply (screen audit B4: it went at the first key)
         self.notes = [n for n in self.notes if (n[2] is None or n[2] > now)
                       and (n[1] != "quote" or self.draft.startswith("/reply"))]
@@ -2208,7 +2213,7 @@ def safe_target(target):
     nothing that would run (an executable, or a .desktop launcher)."""
     if target.startswith(("http://", "https://")):
         return target, None
-    path = os.path.realpath(os.path.expanduser(target))
+    path = os.path.realpath(os.path.join(os.environ.get("AGI_LINK_BASE", ""), os.path.expanduser(target)))
     if not path.startswith(LINK_ROOT + os.sep):
         return None, f"only links inside {LINK_ROOT.replace(os.path.expanduser('~'), '~', 1)} open"
     if not os.path.exists(path):

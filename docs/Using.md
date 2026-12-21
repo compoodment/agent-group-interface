@@ -69,6 +69,12 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
 - Click an underlined link with ↗ to open a web page in your browser or a file or folder in its usual app. AGI
   opens local links only inside your home folder and refuses links to executables and desktop launchers. Set
   `AGI_LINK_ROOT` before starting AGI to use a different folder for local links.
+  For relative to-do reports, set `AGI_LINK_BASE` to the folder they start from. The same access limits apply.
+- Over SSH or WSL without a desktop, click a report or press Ctrl+O on an open to-do to read it in the terminal.
+  Use the arrow keys to scroll, [ and ] to switch between a report and its local pictures, + and - to zoom,
+  and Esc to return to chat. Pictures use terminal colours and need Python GTK 3 on the host. Text previews show
+  the first 256 KiB. HTML appears as text without running scripts or fetching web content.
+  A custom `AGI_OPEN` command still takes precedence.
 - Drag over the chat to select words, then Ctrl+C copies them as written: wrapped lines joined back, without names,
   times or marks; it stays on the clipboard after AGI closes. Esc clears the selection, and Ctrl+C with none still
   quits. The terminal's own selection is Shift+drag (`/mouse off` gives it back fully, `AGI_MOUSE=0` starts that way).

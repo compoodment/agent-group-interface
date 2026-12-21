@@ -605,6 +605,28 @@ class TranscriptTests(ScreenCase):
 class LinkTests(ScreenCase):
     """the user (#1476): links in messages should be clickable and open."""
 
+    def test_report_and_picture_open_over_ssh_then_escape_restores_the_draft(self):
+        root = Path(self.folder.name)
+        pic = root / "picture.png"
+        pic.write_bytes((ROOT / "docs/images/agi-lockup-dark.png").read_bytes())
+        page = root / "check.html"
+        page.write_text('<p>The comparison</p><img src="picture.png">')
+        screen = self.open(0, rows=24, cols=80, AGI_LINK_ROOT=str(root), AGI_OPEN="",
+                           DISPLAY="", WAYLAND_DISPLAY="", SSH_TTY="/dev/pts/1")
+        screen.chat("say", "--from", "codex", f"See [Results]({page})")
+        self.assertTrue(screen.until(lambda: "Results ↗" in screen.term.text()))
+        screen.type("still typing")
+        lines = screen.term.text().splitlines()
+        row = next(n for n, line in enumerate(lines) if "Results ↗" in line)
+        self.click(screen, row, lines[row].index("Results") + 1)
+        self.assertTrue(screen.until(lambda: "The comparison" in screen.term.text()))
+        screen.type("]")
+        self.assertTrue(screen.until(lambda: "zoom 1x" in screen.term.text()))
+        screen.type("+")
+        self.assertTrue(screen.until(lambda: "zoom 2x" in screen.term.text()))
+        screen.type("\x1b")
+        self.assertTrue(screen.until(lambda: "still typing" in screen.term.text()))
+
     def test_a_link_shows_its_words_and_a_click_opens_it(self):
         import os, stat, tempfile
         root = tempfile.mkdtemp(dir=os.path.dirname(self.data))

@@ -358,6 +358,8 @@ class Composer:
         return True
 
     def alt_keys(self):
+        if getattr(self, "report", None):
+            return dict.fromkeys(("\r", "\n", curses.KEY_ENTER, "b", "f", "\x7f", curses.KEY_BACKSPACE, "t", "y"), lambda: None)
         newline = self.newline
         return {"\r": newline, "\n": newline, curses.KEY_ENTER: newline, "b": self.word_left,
                 "f": self.word_right, "\x7f": self.delete_word, curses.KEY_BACKSPACE: self.delete_word,
@@ -548,6 +550,8 @@ class Composer:
         """Insert pasted text; a large paste becomes a chip so the composer stays fast. An empty paste (the
         clipboard holds an image, not text) attaches the clipboard's image; a paste that is only image files
         (a file dropped on the terminal pastes its path) attaches them."""
+        if getattr(self, "report", None):
+            return
         if self.secret is not None:          # the masked field: a pasted password goes there, not the draft;
             self.secret["value"] += "".join(text.splitlines())   # a trailing newline doesn't save it (#10642)
             return
@@ -676,6 +680,8 @@ class Composer:
     def newline(self):
         """A typed new line (never a paste): continues a list, so "4. x" is followed by "5. ", and an empty
         item after other items ends the list instead. A lone "1." starts one."""
+        if getattr(self, "report", None):
+            return
         if self._answer_newline():
             return
         found = LIST_ITEM.match(self.draft, self._line_bounds()[0])
@@ -830,6 +836,13 @@ class Composer:
         path, refused = safe_target(target)
         if refused:
             self.note(f"Not opened: {refused}", "error")
+            return
+        if (not os.environ.get("AGI_OPEN") and not path.startswith(("https://", "http://"))
+                and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+                and (clipboard.over_ssh() or on_wsl())):
+            from agi.ui.report import Report
+            self.report = Report(path)
+            self.report.load(self, 0)
             return
         command = link_command(path)
         try:
@@ -1532,6 +1545,10 @@ class Composer:
         return True
 
     def escape(self):
+        if getattr(self, "report", None):
+            self.report = None
+            self.interacted = False
+            return
         now = time.time()
         if self.secret is not None:          # Esc as the terminal sends it alone reaches here, not secret_key: the
             return self.secret_key("\x1b")   # masked field closes, nothing kept (Codex's audit, T11065)
@@ -1709,6 +1726,12 @@ class Composer:
                                             # you couldn't read (#22917, T22907.1); Ctrl+C still quits
         if self.secret is not None:          # the masked field takes every key until Enter or Esc
             return self.secret_key(key)
+        if getattr(self, "report", None):
+            if isinstance(key, int) and key > 255 and self.is_focus_key(key):
+                self.focus(curses.keyname(key) == b"kxIN")
+                return True
+            self.report.key(self, key)
+            return True
         self.check_picker()
         if self.picker is not None and key not in (curses.KEY_MOUSE, curses.KEY_RESIZE, "\x03") and not (
                 isinstance(key, int) and key > 255 and self.is_focus_key(key)):

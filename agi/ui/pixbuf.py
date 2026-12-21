@@ -76,6 +76,15 @@ def _main(command, *args):
         return b""
     pixbuf = GdkPixbuf.Pixbuf.new_from_file(args[0])
     pixbuf = pixbuf.apply_embedded_orientation() or pixbuf
+    if command == "preview":
+        import struct
+        width, height = pixbuf.get_width(), pixbuf.get_height()
+        scale = min(1, 1600 / max(width, height))
+        w, h = max(1, round(width * scale)), max(1, round(height * scale))
+        image = pixbuf.composite_color_simple(w, h, GdkPixbuf.InterpType.BILINEAR, 255, 8, 0x777777, 0x999999)
+        pixels = image.get_pixels()
+        stride = image.get_rowstride()
+        return struct.pack(">II", w, h) + b"".join(pixels[i:i+w*3] for i in range(0, h*stride, stride))
     if command == "file":
         return _png(pixbuf)
     return b""
