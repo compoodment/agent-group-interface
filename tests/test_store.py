@@ -1050,6 +1050,37 @@ class TodoTests(StoreFixture):
         self.assertEqual(cli("resume")["mode"], "normal")
         self.assertEqual(cli("todo", "ready", "--as", "claude")["todos"][0]["id"], item["id"])
 
+    def test_holding_all_todos_covers_new_ones_leaves_direct_requests_and_restores_the_queue(self):
+        first, second = self.add_item(next_actor="claude"), self.add_item(next_actor="claude")
+        store.set_next_todo("claude", second["id"])
+        queue = store.ready_todos("claude", until_done=True)
+        self.assertEqual({row["id"] for row in queue["todos"]}, {first["id"], second["id"]})
+        hold = store.pause_todos("Paused for tonight", everything=True)
+        self.assertEqual(store.pause_todos("Paused for tonight", everything=True), hold)
+        with self.assertRaisesRegex(ValueError, "already has an active hold"):
+            store.pause_todos("Another reason", everything=True)
+        late = self.add_item(next_actor="claude")
+        for until_done in (True, False):
+            self.assertEqual(store.ready_todos("claude", until_done=until_done)["todos"], [])
+        self.assertEqual(set(store.held_todos()), {first["id"], second["id"], late["id"]})
+        store.set_ack("claude", store.last_id())
+        request = self.user("@claude one question")
+        self.assertIn(request["id"], [message["id"] for message in store.read_messages(request["id"] - 1)])
+        self.assertTrue(store.routing().addressed_to(request, "claude"))
+        store.take_task("claude", request["id"], doing="Answering")
+        self.assertEqual(store.guard_status()["mode"], "normal")
+        importlib.reload(store)                          # the hold is in the journal, not in memory
+        self.assertEqual(store.ready_todos("claude", until_done=True)["todos"], [])
+        store.resume_todos(hold["id"])
+        rows = store.ready_todos("claude", until_done=True)["todos"]
+        self.assertEqual([row for row in rows if row["id"] != late["id"]], queue["todos"])
+        self.assertIn(late["id"], [row["id"] for row in rows])
+
+    def test_a_hold_names_one_scope(self):
+        for scope in ({}, {"everything": True, "project": "AGI"}, {"everything": True, "todo_ids": [1]}):
+            with self.subTest(scope=scope), self.assertRaises(ValueError):
+                store.pause_todos("Paused", **scope)
+
     def test_scoped_pause_digest_survives_a_lost_receipt_and_suppresses_the_idle_nudge(self):
         clock = self.policy_clock()
         due_at = clock.return_value + 30

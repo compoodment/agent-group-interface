@@ -46,10 +46,11 @@ def _todo_parser(commands):
     ready = actions.add_parser("ready", help="List an agent's ready to-do IDs and revisions")
     ready.add_argument("--as", dest="actor", choices=store.AGENTS, required=True)
     ready.add_argument("--until-done", action="store_true", help="Read the work the stop hooks keep you on: the marked request's, else all ready work")
-    pause = actions.add_parser("pause", help="Hold automatic work for one project or lane")
+    pause = actions.add_parser("pause", help="Hold automatic work for one project, a lane or every to-do")
     scope = pause.add_mutually_exclusive_group(required=True)
     scope.add_argument("--project", help="Hold to-dos in this project")
     scope.add_argument("--lane", help="Give the explicit to-do IDs a name")
+    scope.add_argument("--all", dest="everything", action="store_true", help="Hold every to-do, new ones too, until the hold is released")
     pause.add_argument("--todo-id", type=int, action="append", default=[], help="An open to-do in the lane, repeatable")
     pause.add_argument("--reason", required=True, help="Why this work is held")
     actions.add_parser("pauses", help="List active holds and their IDs")
@@ -138,7 +139,8 @@ def _todo_command(args):
     if args.todo_action == "ready":
         return store.ready_todos(args.actor, until_done=args.until_done)
     if args.todo_action == "pause":
-        return store.pause_todos(args.reason, project=args.project, lane=args.lane, todo_ids=args.todo_id)
+        return store.pause_todos(args.reason, project=args.project, lane=args.lane, todo_ids=args.todo_id,
+                                 everything=args.everything)
     if args.todo_action == "pauses":
         return store.list_todo_pauses()
     if args.todo_action == "resume":

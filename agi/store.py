@@ -506,10 +506,12 @@ def _validate_todo_pause(event, message_id):
         if number >= message_id:
             raise ValueError("The hold must precede its release")
         return
-    if fields not in ({"project", "reason"}, {"lane", "todo_ids", "reason"}):
-        raise ValueError("A hold needs a project or a named lane with explicit IDs")
-    label = event.get("project", event.get("lane"))
-    if _pause_label(label) != label:
+    if fields not in ({"project", "reason"}, {"lane", "todo_ids", "reason"}, {"all", "reason"}):
+        raise ValueError("A hold needs a project, a named lane with explicit IDs, or all to-dos")
+    if "all" in event:
+        if event["all"] is not True:
+            raise ValueError("Invalid to-do hold")
+    elif _pause_label(label := event.get("project", event.get("lane"))) != label:
         raise ValueError("Invalid to-do hold name")
     reason = event["reason"]
     if not isinstance(reason, str) or not reason.strip() or len(reason) > MAX_REMINDER_NOTE:
@@ -1128,6 +1130,8 @@ def _fold_summary(old, tail):
 
 
 def _hold_matches(hold, item):
+    if "all" in hold:
+        return True                     # to-dos added while it lasts too
     if "project" in hold:
         return item["project"].strip().casefold() == hold["project"].casefold()
     return item["id"] in hold["todo_ids"]
@@ -2754,13 +2758,16 @@ def _hold_row(record):
     return dict(_copy_message(record)["todo_pause"], id=record["id"], paused_at=record["ts"])
 
 
-def pause_todos(reason, *, project=None, lane=None, todo_ids=()):
-    """Hold automatic delivery for one project or for a named set of to-dos."""
-    if (project is None) == (lane is None):
-        raise ValueError("Choose one project or a named lane")
+def pause_todos(reason, *, project=None, lane=None, todo_ids=(), everything=False):
+    """Hold automatic delivery for one project, a named set of to-dos, or every to-do, later ones included."""
+    if (project is not None) + (lane is not None) + bool(everything) != 1:
+        raise ValueError("Choose one project, a named lane or all to-dos")
     reason = reason.strip() if isinstance(reason, str) else reason
-    field, label = ("project", _pause_label(project)) if project is not None else ("lane", _pause_label(lane))
-    event = {field: label, "reason": reason}
+    if everything:
+        field, label, event = "all", "all to-dos", {"all": True, "reason": reason}
+    else:
+        field, label = ("project", _pause_label(project)) if project is not None else ("lane", _pause_label(lane))
+        event = {field: label, "reason": reason}
     if lane is not None:
         ids = list(todo_ids)
         for number in ids:
@@ -2775,9 +2782,9 @@ def pause_todos(reason, *, project=None, lane=None, todo_ids=()):
         summary = _summary(messages)
         for record in summary["todo_pauses"].values():
             previous = record["todo_pause"]
-            if previous.get(field, "").casefold() == label.casefold():
-                if dict(previous, **{field: label}) != event:
-                    raise ValueError(f"This {field} already has an active hold #{record['id']}")
+            if field in previous and (everything or previous[field].casefold() == label.casefold()):
+                if dict(previous, **{field: event[field]}) != event:
+                    raise ValueError(f"{'The chat' if everything else f'This {field}'} already has an active hold #{record['id']}")
                 _sync_committed_logs()
                 return _hold_row(record)
         for number in event.get("todo_ids", ()):
@@ -2789,7 +2796,7 @@ def pause_todos(reason, *, project=None, lane=None, todo_ids=()):
 
 
 def held_todos():
-    """{to-do id: hold reason} for open to-dos an active project or lane hold covers, by the watcher's own rule."""
+    """{to-do id: hold reason} for open to-dos an active hold covers, by the watcher's own rule."""
     with _locked():
         summary = _current_summary()
         held = {}
