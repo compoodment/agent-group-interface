@@ -364,11 +364,16 @@ class WatchTests(unittest.TestCase):
         notice = self._skip_notice("claude", "Review", 100)
         with schedule_file(before):
             first = watch.since_last("codex")
-            self.assertNotIn("reassigned or retired schedule", first["new"][0]["text"])
+            self.assertNotIn("schedule reassigned", first["new"][0]["text"])
             store.append_message("codex", "Watch: claude skipped Review")
+        for value in (before, "broken"):
+            with self.subTest(value=value), schedule_file(value, enabled=False):
+                inactive = {p["key"]: p for p in watch.problems()}[f"unanswered:{notice['id']}"]
+                self.assertIn("(schedule inactive or unavailable)", inactive["text"])
+                self.assertEqual(inactive["group"], "unanswered:claude:Review")
         with schedule_file(after):
             reassigned = {p["key"]: p for p in watch.problems()}[f"unanswered:{notice['id']}"]
-            self.assertIn("(reassigned or retired schedule)", reassigned["text"])
+            self.assertIn("(schedule reassigned)", reassigned["text"])
             self.assertEqual(reassigned["group"], "unanswered:claude:Review")
             second = watch.since_last("codex")
             self.assertEqual((second["new"], second["still"], second["solved"]), ([], 1, 0))

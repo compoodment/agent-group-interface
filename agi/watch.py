@@ -127,7 +127,11 @@ def problems(now=None):
             continue
         if handled:
             eligible = active_schedule_owners.get(schedule_name)
-            suffix = "" if eligible and owner in eligible else " (reassigned or retired schedule)"
+            suffix = ""
+            if eligible is None:
+                suffix = " (schedule inactive or unavailable)"
+            elif owner not in eligible:
+                suffix = " (schedule reassigned)"
             found.append(dict(key=f"unanswered:{notice['id']}",
                               group=f"unanswered:{owner}:{schedule_name}",
                               owner=owner,
