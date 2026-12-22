@@ -2936,6 +2936,8 @@ def reopen_decision(actor, question_id, *, revision, review_answer_id, clarifica
                  clarification_id=clarification_id)
 
     def check(messages):
+        if question_id < start:
+            raise ValueError("Only tracked questions can be reopened")
         row = _summary(messages)["decisions"].get(question_id)
         if not row or row["revision"] != revision or row["closure"] is not None:
             raise ValueError("Question missing, changed or closed. Reload the decision list.")
@@ -2946,16 +2948,18 @@ def reopen_decision(actor, question_id, *, revision, review_answer_id, clarifica
         if not any(code[:-1] not in row["selections"] for code in row["choices"]):
             raise ValueError("Question already has answers for every point. Reload the decision list.")
         clarification = _record_at(messages, clarification_id)
+        reply_target = (clarification.get("reply_to") or addressing.reply_id(clarification["text"])) if clarification else None
         if (not clarification or clarification["kind"] != "msg" or clarification.get("removed")
                 or clarification["sender"] != actor or clarification_id <= review_answer_id
-                or "decision_prompt" in clarification):
-            raise ValueError("Cite your own clarifying reply sent after the user's message")
+                or "decision_prompt" in clarification or reply_target != review_answer_id):
+            raise ValueError("Cite your own clarifying reply sent directly to the user's message")
         decisions.validate_reopen(event, _latest(messages) + 1)
         return _prepare_record("system", f"Question #{question_id} returned to the user by {actor} after #{clarification_id}.",
                                "system", messages, decision_reopen=event)
 
     with _locked(exclusive=True):
         _repair_tails()
+        start = _ensure_decision_start()
         record = _projection(check)
         _commit_record(record)
         return dict(id=record["id"], question_id=question_id, actor=actor, revision=record["id"],

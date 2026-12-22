@@ -1880,9 +1880,10 @@ class DecisionTests(StoreFixture):
         self.assertEqual(row["selections"]["1"]["choice"], "1a")
         self.assertIn(f"review:{q}:{prose}", [p["key"] for p in watch.problems()])
 
+        unrelated = store.append_message("codex", "Unrelated status update.")["id"]
         clarify = store.append_message("codex", f"↪ #{prose} 2b keeps the original edge.", reply_to=prose)["id"]
 
-        # Refusals: wrong actor, stale revision, wrong review_answer_id, invalid clarification
+        # Refusals: wrong actor, stale revision, wrong review_answer_id, invalid/unrelated clarification
         with self.assertRaisesRegex(ValueError, "Only the agent who asked"):
             store.reopen_decision("claude", q, revision=row["revision"],
                                   review_answer_id=prose, clarification_id=clarify)
@@ -1895,52 +1896,78 @@ class DecisionTests(StoreFixture):
         with self.assertRaisesRegex(ValueError, "clarifying reply"):
             store.reopen_decision("codex", q, revision=row["revision"],
                                   review_answer_id=prose, clarification_id=prose)
+        with self.assertRaisesRegex(ValueError, "clarifying reply"):
+            store.reopen_decision("codex", q, revision=row["revision"],
+                                  review_answer_id=prose, clarification_id=unrelated)
 
-        # Shared MCP path (chat_decision) reopens it cleanly
-        tools = mcp_tools.BoundTools("codex")
-        listed = tools.call("chat_decision", {"action": "list"})["decisions"]
-        self.assertEqual(listed[0]["review_answer_id"], prose)
-        receipt = tools.call("chat_decision", {
-            "action": "reopen", "id": q, "revision": row["revision"],
-            "review_answer_id": prose, "clarification_id": clarify,
-        })
-        self.assertEqual(receipt["clarification_id"], clarify)
+        # Force the indexed path (matching test_journal_index.py:29) and build the index before reopening
+        with mock.patch.object(store, "_INDEX_BYTES", 0):
+            self.assertEqual(store.list_decisions()[0]["review_answer_id"], prose)
 
-        # Already-open refusal
-        with self.assertRaisesRegex(ValueError, "not waiting for review"):
-            store.reopen_decision("codex", q, revision=receipt["revision"],
-                                  review_answer_id=prose, clarification_id=clarify)
+            # Shared MCP path (chat_decision) reopens it cleanly
+            tools = mcp_tools.BoundTools("codex")
+            listed = tools.call("chat_decision", {"action": "list"})["decisions"]
+            self.assertEqual(listed[0]["review_answer_id"], prose)
+            receipt = tools.call("chat_decision", {
+                "action": "reopen", "id": q, "revision": row["revision"],
+                "review_answer_id": prose, "clarification_id": clarify,
+            })
+            self.assertEqual(receipt["clarification_id"], clarify)
 
-        # Journal replay vs indexed read equivalence
-        reopened_indexed, = store.list_decisions()
-        self.assertIsNone(reopened_indexed["review_answer_id"])
-        self.assertEqual(reopened_indexed["clarification_id"], clarify)
-        self.assertEqual(reopened_indexed["selections"]["1"]["choice"], "1a")
-        self.assertNotIn(f"review:{q}:{prose}", [p["key"] for p in watch.problems()])
+            # Already-open refusal
+            with self.assertRaisesRegex(ValueError, "not waiting for review"):
+                store.reopen_decision("codex", q, revision=receipt["revision"],
+                                      review_answer_id=prose, clarification_id=clarify)
 
-        reopened_journal = dict(store._summary(store.read_messages())["decisions"][q], tracked=True)
-        self.assertEqual(reopened_journal, reopened_indexed)
-        store.Store(store.DATA_DIR).discard()
-        reopened_rebuilt, = store.list_decisions()
-        self.assertEqual(reopened_rebuilt, reopened_indexed)
+            # Assert indexed read runs without falling back to _records(), matches replay and full rebuild
+            with mock.patch.object(store, "_records", side_effect=AssertionError("unexpected journal fallback")):
+                reopened_indexed, = store.list_decisions()
+            self.assertIsNone(reopened_indexed["review_answer_id"])
+            self.assertEqual(reopened_indexed["clarification_id"], clarify)
+            self.assertEqual(reopened_indexed["selections"]["1"]["choice"], "1a")
+            self.assertNotIn(f"review:{q}:{prose}", [p["key"] for p in watch.problems()])
 
-        # Returned to user's open list & linked T row resumes missing codes without duplicating
-        catchup = history_view.catch_up(0)
-        self.assertEqual([item["id"] for item in catchup["waiting"] if item["kind"] == "decision"], [q])
-        self.assertEqual([item["id"] for item in catchup["waiting"] if item["kind"] == "todo"], [linked["id"]])
-        choices = todo_status.open_choices(store.list_decisions(), lambda _qid: "Which options fit T999?")
-        self.assertEqual(choices[999], ["2a", "2b", "3a", "3b"])
+            reopened_journal = dict(store._summary(store.read_messages())["decisions"][q], tracked=True)
+            self.assertEqual(reopened_journal, reopened_indexed)
+            store.Store(store.DATA_DIR).discard()
+            with mock.patch.object(store, "_records", side_effect=AssertionError("unexpected journal fallback")):
+                reopened_rebuilt, = store.list_decisions()
+            self.assertEqual(reopened_rebuilt, reopened_indexed)
 
-        # Bare reply matches within 24 h
-        bare = self.user("2b 3a")["id"]
-        done_row, = store.list_decisions()
-        self.assertEqual(done_row["selections"]["2"]["choice"], "2b")
-        self.assertEqual(done_row["selections"]["3"]["choice"], "3a")
-        self.assertEqual(done_row["selections"]["2"]["answer_id"], bare)
+            # Returned to user's open list & linked T row resumes missing codes without duplicating
+            catchup = history_view.catch_up(0)
+            self.assertEqual([item["id"] for item in catchup["waiting"] if item["kind"] == "decision"], [q])
+            self.assertEqual([item["id"] for item in catchup["waiting"] if item["kind"] == "todo"], [linked["id"]])
+            choices = todo_status.open_choices(store.list_decisions(), lambda _qid: "Which options fit T999?")
+            self.assertEqual(choices[999], ["2a", "2b", "3a", "3b"])
 
-        # Fully answered refusal
-        with self.assertRaisesRegex(ValueError, "not waiting for review|answers for every point"):
-            store.reopen_decision("codex", q, revision=done_row["revision"],
+            # Incremental index update after reopen: bare reply matches within 24 h without fallback
+            bare = self.user("2b 3a")["id"]
+            with mock.patch.object(store, "_records", side_effect=AssertionError("unexpected journal fallback")):
+                done_row, = store.list_decisions()
+            self.assertEqual(done_row["selections"]["2"]["choice"], "2b")
+            self.assertEqual(done_row["selections"]["3"]["choice"], "3a")
+            self.assertEqual(done_row["selections"]["2"]["answer_id"], bare)
+            self.assertEqual(done_row, dict(store._summary(store.read_messages())["decisions"][q], tracked=True))
+
+            # Fully answered refusal
+            with self.assertRaisesRegex(ValueError, "not waiting for review|answers for every point"):
+                store.reopen_decision("codex", q, revision=done_row["revision"],
+                                      review_answer_id=prose, clarification_id=clarify)
+
+    def test_reopen_decision_rejects_pre_tracking_questions(self):
+        # T29318: questions predating decision-start.json must be rejected so they cannot appear reopened while hidden
+        clock = self.policy_clock()
+        old_q = self.ask()["id"]
+        prose = self.user(f"↪ #{old_q} what does 1a mean?")["id"]
+        clarify = store.append_message("codex", f"↪ #{prose} 1a keeps defaults.", reply_to=prose)["id"]
+        (store.DATA_DIR / "decision-start.json").unlink(missing_ok=True)
+        clock.return_value += 86400 * 2
+        self.ask()
+        old_row = store.list_decisions()[0]
+        self.assertFalse(old_row["tracked"])
+        with self.assertRaisesRegex(ValueError, "Only tracked questions can be reopened"):
+            store.reopen_decision("codex", old_q, revision=old_row["revision"],
                                   review_answer_id=prose, clarification_id=clarify)
 
     def test_reopen_decision_cli_refuses_new_answer_and_keeps_24h_bare_match_cutoff(self):
