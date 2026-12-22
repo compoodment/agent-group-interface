@@ -106,8 +106,10 @@ def clean(root):
     if (root / ".git" / "index.lock").exists():
         return False
     try:
-        return subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
-                              capture_output=True, timeout=5, text=True, check=True).stdout == ""
+        return subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True, timeout=5, text=True, check=True,
+        ).stdout == ""
     except (OSError, subprocess.SubprocessError):
         return False
 

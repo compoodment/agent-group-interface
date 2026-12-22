@@ -256,3 +256,24 @@ class HeadAndCleanTests(unittest.TestCase):
         self.run_git("checkout", "-q", "--", "file.txt")
         (self.root / ".git" / "index.lock").write_text("")
         self.assertFalse(runtime.clean(self.root))
+
+    def test_clean_uses_no_optional_locks_and_does_not_write_index(self):
+        # T29281: read-only status checks must never take .git/index.lock or refresh the index
+        index = self.root / ".git" / "index"
+        tracked = self.root / "file.txt"
+        before_stat = index.stat()
+        os.utime(tracked, (before_stat.st_atime + 60, before_stat.st_mtime + 60))
+        seen_commands = []
+        real_run = runtime.subprocess.run
+
+        def spy(cmd, *args, **kwargs):
+            seen_commands.append(list(cmd))
+            return real_run(cmd, *args, **kwargs)
+
+        with patch.object(runtime.subprocess, "run", side_effect=spy):
+            self.assertTrue(runtime.clean(self.root))
+        self.assertEqual(len(seen_commands), 1)
+        self.assertIn("--no-optional-locks", seen_commands[0])
+        self.assertFalse((self.root / ".git" / "index.lock").exists())
+        after_stat = index.stat()
+        self.assertEqual((after_stat.st_ino, after_stat.st_mtime_ns), (before_stat.st_ino, before_stat.st_mtime_ns))
