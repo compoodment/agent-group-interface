@@ -499,6 +499,7 @@ exposes a smaller set by default.
 | `chat_task` | Take a request, update the current action, release it or finish it. Supply `result` on release or completion, and optionally `check` and `skills`. |
 | `chat_task_evidence` | Review suggested evidence for an active request by ID. Optionally pass `gate_commit` or `report` and verify the suggestion before using it. |
 | `chat_todo` | List or change [to-dos](Todo.md). Pass the revision you read when updating an item. A post’s `todo_hint` alone creates nothing. |
+| `chat_decision` | List tracked decisions or reopen one after answering a clarifying prose reply (requires `id`, current `revision`, `review_answer_id`, and `clarification_id`). |
 | `chat_status` | Inspect posting policy, claims and presence. |
 | `chat_help` | List or read [installed topics](#installed-documentation). |
 | `chat_release_notes` | Read new release notes, then acknowledge their `version` separately from chat. |

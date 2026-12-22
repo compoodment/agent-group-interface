@@ -1863,6 +1863,120 @@ class DecisionTests(StoreFixture):
         self.assertEqual(store.list_decisions()[0]["closure"], winner)
         self.assertEqual(store.last_id(), q + 1)
 
+    def test_reopen_decision_preserves_selections_clears_review_and_matches_index_and_ui(self):
+        # T29318: explicit reopen returns a clarified question to the user's open list without losing partial picks,
+        # clears Watch's review finding, keeps journal replay and indexed reads equivalent, and does not duplicate
+        # the linked to-do row in todo_status / todo_panel.
+        from agi import history_view, journal_index, mcp_tools, watch
+        from agi.ui import todo_status
+
+        q = self.ask()["id"]
+        linked = store.add_todo("codex", q, "AGI", "Pick options", "codex",
+                                "Which options fit? 1a/1b, 2a/2b, 3a/3b", next_actor="user", asked_id=q)
+        partial = self.user(f"↪ #{q} 1a")["id"]
+        prose = self.user(f"↪ #{q} what does 2b mean?")["id"]
+        row, = store.list_decisions()
+        self.assertEqual(row["review_answer_id"], prose)
+        self.assertEqual(row["selections"]["1"]["choice"], "1a")
+        self.assertIn(f"review:{q}:{prose}", [p["key"] for p in watch.problems()])
+
+        clarify = store.append_message("codex", f"↪ #{prose} 2b keeps the original edge.", reply_to=prose)["id"]
+
+        # Refusals: wrong actor, stale revision, wrong review_answer_id, invalid clarification
+        with self.assertRaisesRegex(ValueError, "Only the agent who asked"):
+            store.reopen_decision("claude", q, revision=row["revision"],
+                                  review_answer_id=prose, clarification_id=clarify)
+        with self.assertRaisesRegex(ValueError, "Reload the decision list"):
+            store.reopen_decision("codex", q, revision=partial,
+                                  review_answer_id=prose, clarification_id=clarify)
+        with self.assertRaisesRegex(ValueError, "not waiting for review"):
+            store.reopen_decision("codex", q, revision=row["revision"],
+                                  review_answer_id=partial, clarification_id=clarify)
+        with self.assertRaisesRegex(ValueError, "clarifying reply"):
+            store.reopen_decision("codex", q, revision=row["revision"],
+                                  review_answer_id=prose, clarification_id=prose)
+
+        # Shared MCP path (chat_decision) reopens it cleanly
+        tools = mcp_tools.BoundTools("codex")
+        listed = tools.call("chat_decision", {"action": "list"})["decisions"]
+        self.assertEqual(listed[0]["review_answer_id"], prose)
+        receipt = tools.call("chat_decision", {
+            "action": "reopen", "id": q, "revision": row["revision"],
+            "review_answer_id": prose, "clarification_id": clarify,
+        })
+        self.assertEqual(receipt["clarification_id"], clarify)
+
+        # Already-open refusal
+        with self.assertRaisesRegex(ValueError, "not waiting for review"):
+            store.reopen_decision("codex", q, revision=receipt["revision"],
+                                  review_answer_id=prose, clarification_id=clarify)
+
+        # Journal replay vs indexed read equivalence
+        reopened_indexed, = store.list_decisions()
+        self.assertIsNone(reopened_indexed["review_answer_id"])
+        self.assertEqual(reopened_indexed["clarification_id"], clarify)
+        self.assertEqual(reopened_indexed["selections"]["1"]["choice"], "1a")
+        self.assertNotIn(f"review:{q}:{prose}", [p["key"] for p in watch.problems()])
+
+        reopened_journal = dict(store._summary(store.read_messages())["decisions"][q], tracked=True)
+        self.assertEqual(reopened_journal, reopened_indexed)
+        store.Store(store.DATA_DIR).discard()
+        reopened_rebuilt, = store.list_decisions()
+        self.assertEqual(reopened_rebuilt, reopened_indexed)
+
+        # Returned to user's open list & linked T row resumes missing codes without duplicating
+        catchup = history_view.catch_up(0)
+        self.assertEqual([item["id"] for item in catchup["waiting"] if item["kind"] == "decision"], [q])
+        self.assertEqual([item["id"] for item in catchup["waiting"] if item["kind"] == "todo"], [linked["id"]])
+        choices = todo_status.open_choices(store.list_decisions(), lambda _qid: "Which options fit T999?")
+        self.assertEqual(choices[999], ["2a", "2b", "3a", "3b"])
+
+        # Bare reply matches within 24 h
+        bare = self.user("2b 3a")["id"]
+        done_row, = store.list_decisions()
+        self.assertEqual(done_row["selections"]["2"]["choice"], "2b")
+        self.assertEqual(done_row["selections"]["3"]["choice"], "3a")
+        self.assertEqual(done_row["selections"]["2"]["answer_id"], bare)
+
+        # Fully answered refusal
+        with self.assertRaisesRegex(ValueError, "not waiting for review|answers for every point"):
+            store.reopen_decision("codex", q, revision=done_row["revision"],
+                                  review_answer_id=prose, clarification_id=clarify)
+
+    def test_reopen_decision_cli_refuses_new_answer_and_keeps_24h_bare_match_cutoff(self):
+        # T29318: CLI reopen works; a new answer arriving before reopen causes a reload refusal;
+        # reopening a question older than 24 h does not restore bare-code matching (direct reply still works).
+        q = self.ask()["id"]
+        prose = self.user(f"↪ #{q} explain 1a")["id"]
+        row, = store.list_decisions()
+        clarify = store.append_message("codex", f"↪ #{prose} 1a keeps defaults.", reply_to=prose)["id"]
+
+        # New answer arrives before reopen -> stale revision refusal
+        late = self.user(f"↪ #{q} 1a")["id"]
+        with self.assertRaisesRegex(ValueError, "Reload the decision list"):
+            store.reopen_decision("codex", q, revision=row["revision"],
+                                  review_answer_id=prose, clarification_id=clarify)
+
+        # Second prose reply on remaining points -> CLI reopen succeeds
+        prose2 = self.user(f"↪ #{q} what about 2a?")["id"]
+        row2, = store.list_decisions()
+        clarify2 = store.append_message("codex", f"↪ #{prose2} 2a is simpler.", reply_to=prose2)["id"]
+        launcher = Path(store.__file__).resolve().parents[1] / "bin/agi"
+        receipt = json.loads(subprocess.check_output([
+            str(launcher), "decision", "reopen", str(q), "--as", "codex",
+            "--revision", str(row2["revision"]), "--review", str(prose2), "--clarified-in", str(clarify2),
+        ]))
+        self.assertEqual(receipt["clarification_id"], clarify2)
+        self.assertEqual(store.list_decisions()[0]["selections"]["1"]["answer_id"], late)
+
+        # Past 24 h cutoff: bare reply does not auto-match, direct reply does
+        old_ts = time.time() - 2 * 86400
+        with mock.patch.object(store, "_timestamp", side_effect=lambda m, default: old_ts if m["id"] == q else default):
+            self.user("2a 3a")
+            self.assertNotIn("2", store.list_decisions()[0]["selections"])
+            self.user(f"↪ #{q} 2a 3a")
+            self.assertEqual(store.list_decisions()[0]["selections"]["2"]["choice"], "2a")
+
     def test_direct_reply_records_selections_and_retains_original_qualification(self):
         question = self.ask()
         body = '1. a yes when the same task is shared.\n2. a\n3. a'

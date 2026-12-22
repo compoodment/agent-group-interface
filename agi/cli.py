@@ -177,6 +177,12 @@ def _decision_parser(commands):
     reason = close.add_mutually_exclusive_group(required=True)
     reason.add_argument("--withdraw", action="store_true")
     reason.add_argument("--answered-in", type=int, metavar="MESSAGE")
+    reopen = actions.add_parser("reopen", help="Return a clarified question to the user's open list")
+    reopen.add_argument("id", type=int)
+    reopen.add_argument("--as", dest="actor", choices=store.AGENTS, required=True)
+    reopen.add_argument("--revision", type=int, required=True)
+    reopen.add_argument("--review", dest="review_answer_id", type=int, required=True, metavar="MESSAGE")
+    reopen.add_argument("--clarified-in", dest="clarification_id", type=int, required=True, metavar="MESSAGE")
     ask = actions.add_parser("ask", help="Send a question with explicit choice codes")
     ask.add_argument("--as", dest="agent", choices=store.AGENTS, required=True)
     ask.add_argument("--project", required=True)
@@ -701,6 +707,10 @@ def main(argv=None):
                 value = store.close_decision(args.actor, args.id, revision=args.revision,
                                              reason="withdrawn" if args.withdraw else "answered_elsewhere",
                                              reference_id=args.answered_in)
+            elif args.decision_action == "reopen":
+                value = store.reopen_decision(args.actor, args.id, revision=args.revision,
+                                              review_answer_id=args.review_answer_id,
+                                              clarification_id=args.clarification_id)
             else:
                 value = store.list_decisions()
             print(json.dumps(value, ensure_ascii=False))

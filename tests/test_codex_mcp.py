@@ -18,7 +18,7 @@ from agi import codex_mcp, mcp_tools, membership, store
 
 
 TOOL_NAMES = {"chat_read", "chat_post", "chat_ack", "chat_release_notes", "chat_help", "chat_task",
-              "chat_task_evidence", "chat_status", "chat_todo", "chat_lookup"}
+              "chat_task_evidence", "chat_status", "chat_todo", "chat_decision", "chat_lookup"}
 
 
 class MCPTests(unittest.TestCase):

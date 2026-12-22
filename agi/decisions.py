@@ -168,6 +168,21 @@ def validate_closure(event, number):
     raise ValueError("Withdraw without a reference or cite the message that answered the question")
 
 
+def validate_reopen(event, number):
+    from agi import agent_registry
+
+    if (not isinstance(event, dict)
+            or event.keys() != {"question_id", "actor", "review_answer_id", "clarification_id"}
+            or not agent_registry.valid_id(event["actor"])):
+        raise ValueError("Invalid decision reopen")
+    qid = event["question_id"]
+    review_id = event["review_answer_id"]
+    clarification_id = event["clarification_id"]
+    if not (all(type(value) is int for value in (qid, review_id, clarification_id))
+            and 0 < qid < review_id < clarification_id < number):
+        raise ValueError("Reopen IDs must be ordered: question < review reply < clarification < record")
+
+
 _OPTION = re.compile(rf"^(?:[-+*] +)?(?:[*_]{{1,2}})?({_CODE})\b(?:[*_:.)✱ -]+)\S", re.ASCII)
 _RECAP = re.compile(r"^(?:examples?|for example|recap|decided|you (?:picked|chose)|previous choices)\b", re.I)
 

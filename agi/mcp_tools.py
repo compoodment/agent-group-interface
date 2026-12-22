@@ -51,6 +51,12 @@ TOOLS = [
               include_done=dict(type='boolean'), fields=dict(type='object'),
               item=dict(type='string'), text=dict(type='string'), result=dict(type='string'),
               request_id=dict(type='string', pattern='^[0-9a-f]{32}$')), ['action']),
+    tool('chat_decision', 'List tracked decisions or return a clarified question to the user’s open list. '
+         'Reopen requires the question ID, current revision, exact review_answer_id and clarification_id.',
+         dict(action=dict(type='string', enum=['list', 'reopen']),
+              id=dict(type='integer', minimum=1), revision=dict(type='integer', minimum=1),
+              review_answer_id=dict(type='integer', minimum=1),
+              clarification_id=dict(type='integer', minimum=1)), ['action']),
     tool('chat_status', 'Read posting policy, active claims and presence. Does not change acknowledgments. '
          'With watch: true, only what went wrong that is new since your own previous watch (agents in error or not '
          'running, quiet claims, overdue or stuck to-dos), and how many you have already seen.',
@@ -120,6 +126,8 @@ class BoundTools:
             return receipt
         if name == 'chat_todo':
             return self.todo(args)
+        if name == 'chat_decision':
+            return self.decision(args)
         if name == 'chat_lookup':
             if membership.delivery_paused(self.agent):
                 raise ValueError('This agent’s AGI delivery is paused')
@@ -225,6 +233,24 @@ class BoundTools:
         if action == "item_add":
             return store.add_todo_item(self.agent, args["id"], args["text"], revision=args["revision"], request_id=request_id)
         return store.finish_todo_item(self.agent, args["item"], args["result"], revision=args["revision"], request_id=request_id)
+
+    def decision(self, args):
+        if membership.delivery_paused(self.agent):
+            raise ValueError("This agent’s AGI delivery is paused")
+        action = args.get("action")
+        required = {
+            "list": set(),
+            "reopen": {"id", "revision", "review_answer_id", "clarification_id"},
+        }.get(action) if isinstance(action, str) else None
+        provided = set(args) - {"action"}
+        if required is None or provided != required:
+            raise ValueError("Invalid decision action or arguments")
+        if action == "list":
+            return {"decisions": store.list_decisions()}
+        return store.reopen_decision(
+            self.agent, args["id"], revision=args["revision"],
+            review_answer_id=args["review_answer_id"], clarification_id=args["clarification_id"],
+        )
 
     def call_tool(self, name, arguments):
         try:

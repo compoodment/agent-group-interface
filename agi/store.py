@@ -352,6 +352,8 @@ def _copy_message(message):
         copied["deferred_todos"] = list(message["deferred_todos"])
     if "decision_closure" in copied:
         copied["decision_closure"] = dict(copied["decision_closure"])
+    if "decision_reopen" in copied:
+        copied["decision_reopen"] = dict(copied["decision_reopen"])
     if "decision_prompt" in copied:
         prompt = copied["decision_prompt"]
         copied["decision_prompt"] = dict(prompt, choices=list(prompt["choices"]))
@@ -824,6 +826,11 @@ def _parse_record(line, location):
                     or message["sender"] != "system"):
                 raise ValueError("Closing a question requires a system record")
             decisions.validate_closure(message["decision_closure"], message["id"])
+        if "decision_reopen" in message:
+            if (message.keys() != _CORE_FIELDS | {"decision_reopen"} or message["kind"] != "system"
+                    or message["sender"] != "system"):
+                raise ValueError("Reopening a question requires a system record")
+            decisions.validate_reopen(message["decision_reopen"], message["id"])
         if "decision_prompt" in message:
             if message["kind"] != "msg" or not agent_registry.valid_id(message["sender"]):
                 raise ValueError("A decision question must be an agent message")
@@ -1039,8 +1046,8 @@ def _fold_summary(old, tail):
                 helpers.pop(role, None)      # leaving ends the role, not the record of work tracked here
         if "decision_prompt" in message:
             result["decisions"][message["id"]] = dict(message["decision_prompt"], question_id=message["id"],
-                                                      selections={}, review_answer_id=None, asker=sender,
-                                                      revision=message["id"], closure=None)
+                                                      selections={}, review_answer_id=None, clarification_id=None,
+                                                      asker=sender, revision=message["id"], closure=None)
         if "decision_closure" in message:
             event = message["decision_closure"]
             number = event["question_id"]
@@ -1051,6 +1058,17 @@ def _fold_summary(old, tail):
                 closure = dict(id=message["id"], actor=event["actor"], reason=event["reason"],
                                reference_id=event["reference_id"])
                 result["decisions"][number] = dict(question, revision=message["id"], closure=closure)
+        if "decision_reopen" in message:
+            event = message["decision_reopen"]
+            number = event["question_id"]
+            question = result["decisions"].get(number)
+            if question is not None:
+                has_missing = any(code[:-1] not in question["selections"] for code in question["choices"])
+                if (event["actor"] != question["asker"] or question["closure"] is not None
+                        or question["review_answer_id"] != event["review_answer_id"] or not has_missing):
+                    raise ValueError("Invalid decision reopen")
+                result["decisions"][number] = dict(question, revision=message["id"], review_answer_id=None,
+                                                   clarification_id=event["clarification_id"])
         if kind == "msg" and sender == USER:
             result["streak"], result["noticed"] = 0, False
             question_id = message.get("decision_answer_to") or message.get("reply_to") or addressing.reply_id(text)
@@ -1453,7 +1471,7 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
                   todo_next=None, handoff_to=None, deferred_todos=None, doing=None, doing_update=False,
                   todo_wait=_UNCHANGED_WAIT, todo_ready=False, todo_check=None, decision_prompt=None,
                   check=None, skills=None, todo_answer=None, task_revocation=None, idle_nudge=None, idle_triage=None,
-                  schedule_turn=None, decision_closure=None, until_done=None,
+                  schedule_turn=None, decision_closure=None, decision_reopen=None, until_done=None,
                   primary_answer=None, removal_of=None, task_name=None, todo_name=None, todo_pause=None):
     if sender not in SENDERS:
         raise ValueError(f"Unknown sender: {sender}")
@@ -1536,6 +1554,8 @@ def _prepare_record(sender, text, kind, messages, request_id=None, *, done=False
         message["schedule_turn"] = schedule_turn
     if decision_closure is not None:
         message["decision_closure"] = decision_closure
+    if decision_reopen is not None:
+        message["decision_reopen"] = decision_reopen
     if decision_prompt is not None:
         message["decision_prompt"] = decision_prompt
     if removal_of is not None:
@@ -2904,6 +2924,42 @@ def close_decision(actor, question_id, *, revision, reason, reference_id=None):
         record = _projection(check)
         _commit_record(record)
         return dict(id=record["id"], actor=actor, reason=reason, reference_id=reference_id)
+
+
+def reopen_decision(actor, question_id, *, revision, review_answer_id, clarification_id):
+    """Return a tracked question to the user's open list after answering a clarifying prose reply (T29318)."""
+    todo.positive_id(question_id, "Question")
+    todo.positive_id(revision, "Question revision")
+    todo.positive_id(review_answer_id, "Review reply")
+    todo.positive_id(clarification_id, "Clarification message")
+    event = dict(question_id=question_id, actor=actor, review_answer_id=review_answer_id,
+                 clarification_id=clarification_id)
+
+    def check(messages):
+        row = _summary(messages)["decisions"].get(question_id)
+        if not row or row["revision"] != revision or row["closure"] is not None:
+            raise ValueError("Question missing, changed or closed. Reload the decision list.")
+        if actor != row["asker"]:
+            raise ValueError("Only the agent who asked can reopen this question")
+        if row["review_answer_id"] is None or row["review_answer_id"] != review_answer_id:
+            raise ValueError("Question is not waiting for review of that reply. Reload the decision list.")
+        if not any(code[:-1] not in row["selections"] for code in row["choices"]):
+            raise ValueError("Question already has answers for every point. Reload the decision list.")
+        clarification = _record_at(messages, clarification_id)
+        if (not clarification or clarification["kind"] != "msg" or clarification.get("removed")
+                or clarification["sender"] != actor or clarification_id <= review_answer_id
+                or "decision_prompt" in clarification):
+            raise ValueError("Cite your own clarifying reply sent after the user's message")
+        decisions.validate_reopen(event, _latest(messages) + 1)
+        return _prepare_record("system", f"Question #{question_id} returned to the user by {actor} after #{clarification_id}.",
+                               "system", messages, decision_reopen=event)
+
+    with _locked(exclusive=True):
+        _repair_tails()
+        record = _projection(check)
+        _commit_record(record)
+        return dict(id=record["id"], question_id=question_id, actor=actor, revision=record["id"],
+                    review_answer_id=review_answer_id, clarification_id=clarification_id)
 
 
 def _reminder_time(value):

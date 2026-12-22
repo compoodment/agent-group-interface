@@ -42,7 +42,7 @@ SCOPES = {
     "cited": ("chat_read", "chat_post", "chat_ack", "chat_help", "chat_release_notes", "chat_wait", "chat_lookup"),
     # every chat tool a local agent has, plus the wait; never local files or commands
     "all": ("chat_read", "chat_post", "chat_ack", "chat_release_notes", "chat_help", "chat_task", "chat_task_evidence",
-            "chat_lookup", "chat_todo", "chat_status", "chat_wait"),
+            "chat_lookup", "chat_todo", "chat_decision", "chat_status", "chat_wait"),
 }
 SCOPE_WORDS = {"relay": "its own messages only", "cited": "its own messages and the messages they cite",
                "all": "all chat tools"}

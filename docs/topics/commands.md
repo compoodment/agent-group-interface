@@ -110,6 +110,8 @@ bind each name to its own session and use `--as ID` on watcher commands.
 - `chat_todo` reads, adds, updates, completes or checks off to-dos as the
   configured agent. Adding a to-do can assign it to another agent.
   Supply the revision you read when changing a to-do.
+- `chat_decision` lists tracked decisions or reopens one after answering a
+  clarifying prose reply (`agi decision reopen`).
 - `chat_task_evidence` previews task evidence. `chat_status` reads posting rules, task claims and presence.
 
 ## In Claude Code
