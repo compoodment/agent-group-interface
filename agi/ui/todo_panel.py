@@ -251,7 +251,7 @@ class TodoPanel:
         def group(todo):
             if todo.get("next_actor") == store.USER:
                 return 0
-            return 2 if todo.get("wait_for") or not todo.get("next_actor") else 1
+            return 2 if todo.get("wait_for") or todo.get("held") or not todo.get("next_actor") else 1
         # who can move it now (the user, #10933: "Ours" said nothing; Codex, #10958)
         groups = [("Needs you", store.USER), ("Ready for agents", "dim"), ("Waiting", "dim")]
         entries = []
@@ -295,7 +295,12 @@ class TodoPanel:
         if group == 0 and (ask := self.row_question(todo)):
             name = " ".join(clean(ask).split())     # what you're asked, not the agents' title (#25707)
         if group == 2:
-            who = ("on " + todo_state.wait_label(todo["wait_for"])) if todo.get("wait_for") else "no next step"
+            if todo.get("held"):
+                who = "on hold"
+            elif todo.get("wait_for"):
+                who = "on " + todo_state.wait_label(todo["wait_for"])
+            else:
+                who = "no next step"
         else:
             who = "you" if group == 0 else todo["owner"]
         when = ""
@@ -323,12 +328,17 @@ class TodoPanel:
         title = " ".join(clean(todo["title"]).split())
         lines = [(line, todo["owner"] if todo["owner"] in self.attr else "panel")
                  for line in textwrap.wrap(title, max(10, width - 4))]
+        held = not done and bool(todo.get("held"))
         if done:
             status = "Done"
         elif wait := todo.get("wait_for"):
-            status = "Waiting for " + todo_state.wait_label(wait)
+            status = "Waiting for " + todo_state.wait_label(wait) + (" · on hold" if held else "")
+        elif actor == store.USER:
+            status = "Needs you" + (" · on hold" if held else "")
+        elif held:
+            status = "On hold"
         elif actor:
-            status = ("Needs you" if actor == store.USER else f"Ready for {actor.capitalize()}")   # (#10958)
+            status = f"Ready for {actor.capitalize()}"   # (#10958)
         else:
             status = "No next step yet"
         status += f" · {todo['project']}" + (" · up next" if todo.get("is_next") and not done else "")
@@ -336,6 +346,9 @@ class TodoPanel:
         items = self.todo_item_rows(todo, width)
         fields = [("Done", clean(todo["result"]))] if done else []
         fields.append(("Next", clean(todo["next_action"])))
+        if held:
+            reasons = [clean(text).strip() for text in (todo.get("hold_reasons") or ()) if clean(text).strip()]
+            fields.append(("Hold", " · ".join(reasons) if reasons else "Automatic work is paused"))
         if todo.get("due_at") is not None:
             try:
                 fields.append(("Due", say(todo["due_at"])))

@@ -1233,5 +1233,127 @@ class TimeCheckProjectTests(unittest.TestCase):
                                   self.project("Checks", "Checks on requests")]}
         self.assertEqual(self.listed_project(all_taken), "Requests 2")
 
+
+class TodoHoldDisplayTests(unittest.TestCase):
+    """T29505: held to-dos show under Waiting as 'on hold' with their Hold reason in /todo detail,
+    enriched only on WindowBoard so CLI/agent views stay untouched."""
+
+    def _screen_with_todos(self, todos):
+        screen = test_ui.JoinLeaveTests.screen(self)
+        screen.attr = collections.defaultdict(int)
+        screen.guard = {"mode": "normal"}
+        screen.claims = {}
+        screen.presence = {}
+        screen.task_list = []
+        screen.acks = {}
+        screen.wakes = {}
+        screen.last_id = 0
+        screen.picker = None
+        screen.panel_state = None
+        screen.todo_all = todos
+        screen.todo_list = [todo for todo in todos if todo["result"] is None]
+        screen.todo_lines = {}
+        screen.questions = []
+        screen.by_id = {}
+        screen.set_guard = lambda guard: setattr(screen, "guard", guard)
+        screen.update_marks = lambda: None
+        screen.check_picker = lambda: None
+        screen.refresh_who = lambda: False
+        return screen
+
+    def _apply_board(self, screen, board):
+        result = ({"mode": "normal"}, {}, {}, 0, board.tasks, board.todos, {}, {}, [])
+        return screen.apply_status(result)
+
+    def test_overlapping_holds_release_one_then_both_and_refresh_open_panel(self):
+        from agi import store
+        source = store.append_message("user", "Hold display test")
+        ready = store.add_todo("claude", source["id"], "AGI", "Held agent item", "claude",
+                               "Do the work", next_actor="claude", name="held-agent")
+        store.set_next_todo("claude", ready["id"])
+        unassigned = store.add_todo("claude", source["id"], "AGI", "Held no-next item", "claude",
+                                    "Decide later", next_actor=None, name="held-none")
+        blocked = store.add_todo("claude", source["id"], "AGI", "Held with wait", "claude",
+                                 "Wait then run", next_actor="claude", wait_for=f"todo:{ready['id']}",
+                                 name="held-wait")
+        needs_user = store.add_todo("claude", source["id"], "AGI", "Held user ask", "claude",
+                                    "Pick 1a or 1b?", next_actor="user", name="held-user")
+        ready_rev = ready["revision"]
+
+        _, _, _, board0 = store.window_status()
+        screen = self._screen_with_todos(board0.todos)
+        screen.enter_todo()
+        screen.todo_focus = ready["id"]
+        before_rows = [text for text, _ in screen.todo_rows()]
+        self.assertTrue(any(row.startswith("  held-agent\tclaude · next") for row in before_rows), before_rows)
+
+        # Overlapping lane + --all holds: WindowBoard carries both reasons, CLI list_todos() stays untouched.
+        lane_hold = store.pause_todos("Waiting on Pavilion", lane="pavilion", todo_ids=[ready["id"]])
+        all_hold = store.pause_todos("Evening freeze", everything=True)
+        cli_ready = next(item for item in store.list_todos() if item["id"] == ready["id"])
+        self.assertNotIn("held", cli_ready)
+        self.assertNotIn("hold_reasons", cli_ready)
+        self.assertEqual(cli_ready["revision"], ready_rev)
+
+        _, _, _, board1 = store.window_status(board0)
+        changed = self._apply_board(screen, board1)
+        self.assertTrue(changed)
+        self.assertEqual(screen.todo_focus, ready["id"])
+
+        rows = [text for text, _ in screen.todo_rows()]
+        # Needs you stays in group 0 with its question accessible.
+        needs_idx = next(i for i, r in enumerate(rows) if r.startswith("Needs you · "))
+        waiting_idx = next(i for i, r in enumerate(rows) if r.startswith("Waiting · "))
+        self.assertFalse(any(r.startswith("Ready for agents · ") for r in rows), rows)
+        user_idx = next(i for i, r in enumerate(rows) if "Pick 1a or 1b?" in r)
+        self.assertGreater(user_idx, needs_idx)
+        self.assertLess(user_idx, waiting_idx)
+
+        # Held agent item keeps · next and moves under Waiting with 'on hold'; unassigned & wait_for also say 'on hold'.
+        ready_row = next(r for r in rows if r.startswith("  held-agent\t"))
+        self.assertIn("\ton hold · next · ", ready_row)
+        self.assertTrue(any(r.startswith("  held-none\ton hold · ") for r in rows), rows)
+        self.assertTrue(any(r.startswith("  held-wait\ton hold · ") for r in rows), rows)
+
+        # Running gate status is preserved in the row even while held.
+        screen.todo_lines = {ready["id"]: "checking · here · 2 min"}
+        self.assertIn("on hold · next · checking",
+                      next(text for text, _ in screen.todo_rows() if text.startswith("  held-agent\t")))
+
+        # Detail views explain the hold separately (both reasons, no stale Ready label, prerequisite preserved).
+        by_id = {item["id"]: item for item in board1.todos}
+        ready_detail = "\n".join(text for text, _ in screen.todo_detail(by_id[ready["id"]], 72))
+        self.assertIn("On hold · AGI · up next", ready_detail)
+        self.assertNotIn("Ready for", ready_detail)
+        self.assertIn("Hold", ready_detail)
+        self.assertIn("Waiting on Pavilion", ready_detail)
+        self.assertIn("Evening freeze", ready_detail)
+
+        blocked_detail = "\n".join(text for text, _ in screen.todo_detail(by_id[blocked["id"]], 72))
+        self.assertIn(f"Waiting for T{ready['id']} to finish · on hold", blocked_detail)
+        self.assertIn("Evening freeze", blocked_detail)
+
+        user_detail = "\n".join(text for text, _ in screen.todo_detail(by_id[needs_user["id"]], 72))
+        self.assertIn("Needs you · on hold", user_detail)
+        self.assertIn("Evening freeze", user_detail)
+
+        # Releasing one hold keeps it held under the remaining reason.
+        store.resume_todos(lane_hold["id"])
+        _, _, _, board2 = store.window_status(board1)
+        self.assertTrue(self._apply_board(screen, board2))
+        by_id2 = {item["id"]: item for item in board2.todos}
+        self.assertTrue(by_id2[ready["id"]].get("held"))
+        self.assertEqual(by_id2[ready["id"]]["hold_reasons"], ["Evening freeze"])
+
+        # Releasing the second hold returns ready to Ready for agents with next preserved.
+        store.resume_todos(all_hold["id"])
+        _, _, _, board3 = store.window_status(board2)
+        self.assertTrue(self._apply_board(screen, board3))
+        self.assertEqual(screen.todo_focus, ready["id"])
+        after_rows = [text for text, _ in screen.todo_rows()]
+        self.assertTrue(any(r.startswith("Ready for agents · ") for r in after_rows), after_rows)
+        self.assertTrue(any(r.startswith("  held-agent\tclaude · next") for r in after_rows), after_rows)
+
+
 if __name__ == "__main__":
     unittest.main()

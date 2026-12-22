@@ -4166,6 +4166,28 @@ class _BoardRevision(NamedTuple):
     guard: dict
 
 
+def _todo_hold_reasons(item, summary):
+    reasons = []
+    for record in summary["todo_pauses"].values():
+        hold = record["todo_pause"]
+        if _hold_matches(hold, item):
+            reason = (hold.get("reason") or "").strip()
+            if reason:
+                reasons.append(reason)
+    return reasons
+
+
+def _window_todo_rows(summary):
+    rows = []
+    for row in _todo_rows(summary, True):
+        item = summary["todos"][row["id"]]
+        if item["result"] is None and _todo_held(item, summary):
+            rows.append(dict(row, held=True, hold_reasons=_todo_hold_reasons(item, summary)))
+        else:
+            rows.append(row)
+    return rows
+
+
 def window_status(previous_board=None):
     """Reuse the read-only board, but always reevaluate the current policy and time window."""
     def project(messages):
@@ -4183,7 +4205,7 @@ def window_status(previous_board=None):
         else:
             summary = _summary(messages)
         if board is None or board.revision is not revision:
-            board = WindowBoard(revision, _task_rows(messages, summary), _todo_rows(summary, True))
+            board = WindowBoard(revision, _task_rows(messages, summary), _window_todo_rows(summary))
         return _guard_state(messages, summary=summary)[0], dict(summary["claims"]), _latest(messages), board
 
     with _locked():
