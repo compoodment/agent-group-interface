@@ -269,14 +269,77 @@ def _group(problem):
     return problem.get("group") or problem["key"]
 
 
+_REASONS = {
+    "question": "unmarked question",
+    "paused": "paused agent with open to-dos",
+    "idle": "idle with ready work",
+    "unanswered": "unanswered schedule",
+    "review": "reply needs review",
+    "claim": "quiet claim",
+    "process": "process on older code",
+    "check": "long-running check",
+}
+_AGENT_REASONS = {
+    "unreadable": "runner state unreadable",
+    "not-running": "agent not running",
+    "error": "agent error",
+    "silent": "agent unreachable",
+}
+_TODO_REASONS = {
+    "no-ask": "to-do missing plain question",
+    "overdue": "overdue to-do",
+    "stale": "stale to-do",
+}
+
+
+def _reason(problem):
+    """Short human-readable reason for a Watch finding's key."""
+    parts = problem["key"].split(":")
+    kind = parts[0]
+    if kind == "agent" and len(parts) >= 3:
+        return _AGENT_REASONS.get(parts[2], "agent issue")
+    if kind == "todo" and len(parts) >= 3:
+        return _TODO_REASONS.get(parts[2], "to-do issue")
+    if kind == "remote":
+        return "remote cursor unreadable" if len(parts) >= 3 and parts[2] == "cursor-broken" else "unread remote mention"
+    if kind == "schedule":
+        if len(parts) >= 3 and parts[2] == "retired":
+            return "schedule names retired agent"
+        if len(parts) >= 2 and parts[1] == "leftover-setting":
+            return "leftover schedule setting"
+        if len(parts) >= 2 and parts[1] == "invalid":
+            return "invalid schedule config"
+        return "schedule issue"
+    return _REASONS.get(kind, kind)
+
+
+def _still_summary(current, seen, seen_groups_map):
+    """Readable grouped breakdown of still-open groups from the same snapshot, in stable order (T29242)."""
+    by_group = {}
+    for problem in current:
+        key = problem["key"]
+        if key not in seen:
+            continue
+        group = seen_groups_map[key]
+        if group not in by_group:
+            by_group[group] = (problem["owner"], _reason(problem))
+    counts = {}
+    for owner, reason in by_group.values():
+        counts[(owner, reason)] = counts.get((owner, reason), 0) + 1
+    return [
+        dict(owner=owner, reason=reason, count=count)
+        for (owner, reason), count in sorted(counts.items(), key=lambda pair: (-pair[1], pair[0][0], pair[0][1]))
+    ]
+
+
 def since_last(agent, now=None):
     """The problems new since this agent's previous call, plus how many it has already seen and still stand.
 
     A call's new problems are only pending until the agent posts afterwards: a Watch turn that dies after reading
     gets the same problems as new next time, instead of consuming them (OpenCode, #24635). Per-notice keys stay
-    distinct through seen/pending so every new skip surfaces as new, while still and solved count distinct groups
-    using the persisted key -> group map (T29165). The record is the caller's own, in the chat folder's bridge
-    directory; anything unreadable counts as nothing seen."""
+    distinct through seen/pending so every new skip surfaces as new, while still, still_summary and solved count
+    distinct groups using the persisted key -> group map (T29165, T29242). The record is the caller's own, in the
+    chat folder's bridge directory; anything unreadable counts as nothing seen."""
     current = problems(now)
     path = store.bridge_directory() / f"watch-{agent}.json"
     keys = [problem["key"] for problem in current]
@@ -305,9 +368,10 @@ def since_last(agent, now=None):
                for problem in current if problem["key"] not in seen]
         seen_groups = set(seen_groups_map.values())
         still_groups = {seen_groups_map[key] for key in current_keys if key in seen}
+        summary = _still_summary(current, seen, seen_groups_map)
         kept_seen = [key for key in keys if key in seen]
         kept_pending = [problem["key"] for problem in new]
         persisted_groups = {key: key_to_group[key] for key in kept_seen + kept_pending}
         store._atomic_json(path, dict(seen=kept_seen, pending=kept_pending, groups=persisted_groups,
                                       reported_at=time.time()))
-    return dict(new=new, still=len(still_groups), solved=len(seen_groups - current_groups))
+    return dict(new=new, still=len(still_groups), still_summary=summary, solved=len(seen_groups - current_groups))

@@ -378,6 +378,55 @@ class WatchTests(unittest.TestCase):
             second = watch.since_last("codex")
             self.assertEqual((second["new"], second["still"], second["solved"]), ([], 1, 0))
 
+    def test_still_summary_empty_and_readable_ordered_breakdown_matches_still_total(self):
+        # T29242: empty summary when nothing is still open; readable reasons, stable order, and sum(counts) == still;
+        # a new skip in an already-seen group surfaces as new without inflating still_summary, and clearing removes it
+        from agi import membership
+        store.set_policy("custom", limit=100, window_s=60, duration_s=None)
+        empty = watch.since_last("codex")
+        self.assertEqual((empty["still"], empty["still_summary"]), (0, []))
+
+        source = store.append_message("user", "Please fix the thing")
+        overdue1 = store.add_todo("claude", source["id"], "AGI", "Overdue 1", "claude", "do it",
+                                  next_actor="claude", due_at=time.time() - 60)
+        overdue2 = store.add_todo("claude", source["id"], "AGI", "Overdue 2", "claude", "do it",
+                                  next_actor="claude", due_at=time.time() - 60)
+        store.take_task("claude", source["id"], doing="working")
+        schedule = json.dumps([{"name": "Review", "every": 60, "turns": ["claude"], "job": "review",
+                                "only_if_new": False, "required_reply": True}])
+        with schedule_file(schedule), patch.object(
+                membership, "status",
+                side_effect=lambda agent: {"joined": True, "reachable": agent != "claude", "delivery_paused": False}):
+            skip1 = self._skip_notice("claude", "Review", 100)
+            first = watch.since_last("codex")
+            self.assertEqual((first["still"], first["still_summary"]), (0, []))
+            store.append_message("codex", "Watch: reported initial findings")
+
+            skip2 = self._skip_notice("claude", "Review", 200)
+            second = watch.since_last("codex")
+            self.assertEqual([p["key"] for p in second["new"]], [f"unanswered:{skip2['id']}"])
+            self.assertEqual(second["still"], 4)
+            self.assertEqual(second["still_summary"], [
+                {"owner": "claude", "reason": "overdue to-do", "count": 2},
+                {"owner": "claude", "reason": "agent unreachable", "count": 1},
+                {"owner": "claude", "reason": "unanswered schedule", "count": 1},
+            ])
+            self.assertEqual(sum(row["count"] for row in second["still_summary"]), second["still"])
+            store.append_message("codex", "Watch: reported second skip")
+
+            store.append_message("claude", f"↪ #{skip1['id']} late 1", reply_to=skip1["id"])
+            store.append_message("claude", f"↪ #{skip2['id']} late 2", reply_to=skip2["id"])
+            third = watch.since_last("codex")
+            self.assertEqual(third["solved"], 1)
+            self.assertEqual(third["still"], 3)
+            self.assertEqual(third["still_summary"], [
+                {"owner": "claude", "reason": "overdue to-do", "count": 2},
+                {"owner": "claude", "reason": "agent unreachable", "count": 1},
+            ])
+            self.assertEqual(sum(row["count"] for row in third["still_summary"]), third["still"])
+            store.complete_todo("claude", overdue1["id"], store.get_todo(overdue1["id"])["revision"], "done")
+            store.complete_todo("claude", overdue2["id"], store.get_todo(overdue2["id"])["revision"], "done")
+
 
 class RetiredScheduleTests(unittest.TestCase):
     def setUp(self):
