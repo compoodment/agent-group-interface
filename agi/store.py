@@ -393,6 +393,18 @@ def _records():
         return _cached_records()
 
 
+def _journal_stamp(path, now_ns):
+    st = path.stat()
+    # Two writes in one filesystem clock tick can leave even ctime unchanged.
+    # Check content while the timestamp is fresh. Dropping the digest forces
+    # one final read in case the last write was just before the window closed.
+    digest = None
+    if now_ns - st.st_ctime_ns < 2_000_000_000:
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").digest()
+    return (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest)
+
+
 def _cached_records():
     global _record_signature, _record_cache, _record_generation, _record_revision
     try:
@@ -404,8 +416,8 @@ def _cached_records():
     # removal before another process reads. Its old append offsets are invalid.
     same_generation = generation == _record_generation
     paths = sorted(CHAT_DIR.glob("*.jsonl"))
-    signature = tuple((str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns,
-                       st.st_ctime_ns) for path in paths for st in [path.stat()])
+    now_ns = time.time_ns()
+    signature = tuple(_journal_stamp(path, now_ns) for path in paths)
     if same_generation and signature == _record_signature:
         return _record_cache
     messages = []

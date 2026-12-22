@@ -2102,6 +2102,24 @@ class StoreTests(StoreFixture):
             self.assertEqual(len(store.read_messages()), 2)
             self.assertGreater(read.call_args.args[2], 0)
 
+    def test_same_size_edits_in_one_filesystem_tick(self):
+        self.user("aaaa")
+        path = next(store.CHAT_DIR.glob("*.jsonl"))
+        stamp = path.stat()
+        stat = Path.stat
+
+        def same_tick(file, *args, **kwargs):
+            return stamp if file == path else stat(file, *args, **kwargs)
+
+        with mock.patch.object(Path, "stat", same_tick), mock.patch.object(
+                store.time, "time_ns", return_value=stamp.st_ctime_ns) as clock:
+            self.assertEqual(store.read_messages()[0]["text"], "aaaa")
+            path.write_text(path.read_text().replace("aaaa", "bbbb"))
+            self.assertEqual(store.read_messages()[0]["text"], "bbbb")
+            path.write_text(path.read_text().replace("bbbb", "cccc"))
+            clock.return_value += 3_000_000_000
+            self.assertEqual(store.read_messages()[0]["text"], "cccc")
+
     def test_replacement_truncation_same_size_and_removal(self):
         self.user('aaaa')
         old = store.read_messages()[0]
