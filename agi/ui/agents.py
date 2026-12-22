@@ -155,13 +155,14 @@ def sentence(names):
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1] if names else ""
 
 
-def placeholder(joined=None):
+def placeholder(joined=None, *, any_joined=False):
     """The empty box's hint: who a message reaches. `joined`, when given, is the agents that can read it now: a
-    registered agent that never joined isn't named, as if it would answer (#25914, #25924)."""
+    registered agent that never joined or isn't currently listening isn't named, as if it would answer (#25914,
+    #25924, T29378)."""
     if not ids():
         return "No agents yet · /add to invite one"
     names = [label(agent) for agent in (ids() if joined is None else joined)]
     if not names:
-        return "Waiting for an agent to join"
+        return "No agents listening · /who" if any_joined else "Waiting for an agent to join"
     who = sentence(names) if len(names) <= 3 else "everyone"
     return f"Message {who} · @ to mention"

@@ -1412,8 +1412,27 @@ class Renderer:
         return word
 
     def joined_agents(self):
-        """The registered agents that can read a message now: joined, or with a runner that's on."""
+        """The registered agents that have joined or have an enabled runner (used for onboarding/newcomer)."""
         return [agent for agent in agents.ids() if self.state_text(agent) not in ("not joined", "not running")]
+
+    def _can_read_now(self, agent):
+        """Whether cached status facts show this agent can read a message right now (T29378)."""
+        if self.agent_state(agent) not in ("idle", "waiting", "working"):
+            return False
+        info = self.presence.get(agent, {})
+        member = info.get("member") or {}
+        runner = info.get("runner")
+        if member.get("delivery_paused"):
+            return False
+        if runner is not None:
+            return bool(runner.get("enabled") and runner.get("alive") is not False and runner.get("status") != "error")
+        if member.get("joined") and not member.get("reachable"):
+            return False
+        return True
+
+    def listening_agents(self):
+        """Registered agents that can read a message right now, from cached status facts (T29378)."""
+        return [agent for agent in agents.ids() if self._can_read_now(agent)]
 
     def newcomer(self):
         """No agent can read the chat yet and none has ever written in it: the first minutes of a new chat, when a
@@ -1833,7 +1852,7 @@ class Renderer:
         # "? for shortcuts" once (the user, #5881): on the bottom line when it fits there, else in the empty box
         footer_has_hint = text_width(self.footer()[0]) + text_width(SHORTCUTS_HINT) + 6 <= full
         if not self.draft and getattr(self, "secret", None) is None:
-            placeholder = agents.placeholder(self.joined_agents())
+            placeholder = agents.placeholder(self.listening_agents(), any_joined=bool(self.joined_agents()))
             placeholder = placeholder if footer_has_hint else "? for shortcuts · " + placeholder   # first: cut last
             self._put(composer_top, 2, fit(placeholder, width - 3), self.attr["dim"])
         self._put(y, 0, "─" * width, self.attr["rule"])

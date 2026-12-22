@@ -106,9 +106,54 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
         self.assertEqual(agents.placeholder(), "Message Claude and Codex · @ to mention")
 
     def test_the_box_names_only_agents_that_can_read_a_message(self):
-        # registered but never joined isn't someone who'll answer (#25914, #25924)
+        # registered but never joined isn't someone who'll answer (#25914, #25924);
+        # joined agents that are all offline/paused/errored get "No agents listening · /who" (T29378)
         self.assertEqual(agents.placeholder([]), "Waiting for an agent to join")
+        self.assertEqual(agents.placeholder([], any_joined=True), "No agents listening · /who")
         self.assertEqual(agents.placeholder(["codex"]), "Message Codex · @ to mention")
+
+    def test_listening_agents_excludes_paused_error_disconnected_and_stale_working(self):
+        # T29378: composer hint uses cached status facts, keeps newcomer() separate, and applies >3 fallback to
+        # currently listening agents only
+        from agi.ui.screen import Screen
+        five = {
+            "claude": {"label": "Claude", "colour": "orange", "provider": "claude"},
+            "codex": {"label": "Codex", "colour": "blue", "provider": "codex"},
+            "gemini": {"label": "Gemini", "colour": "purple", "provider": "on-demand"},
+            "opencode": {"label": "OpenCode", "colour": "teal", "provider": "on-demand"},
+            "ollama": {"label": "Ollama", "colour": "cyan", "provider": "on-demand"},
+        }
+        with registry(five):
+            screen = Screen.__new__(Screen)
+            screen.messages = []
+            screen.claims = {}
+            screen.presence = {
+                "claude": {"state": "working", "member": {"joined": True, "reachable": False, "delivery_paused": False}},
+                "codex": {"state": "idle", "reachable": True, "member": {"joined": True, "reachable": True, "delivery_paused": True}},
+                "gemini": {"state": "idle", "reachable": True, "member": {"joined": True, "reachable": True, "delivery_paused": False},
+                           "runner": {"enabled": True, "alive": True, "status": "listening"}},
+                "opencode": {"state": "unknown", "member": {"joined": True, "reachable": False, "delivery_paused": False}},
+                "ollama": {"state": "working", "member": {"joined": True, "reachable": True, "delivery_paused": False},
+                           "runner": {"enabled": True, "alive": True, "status": "error"}},
+            }
+            # Only Gemini is actually listening (Claude stale working + unreachable, Codex paused, OpenCode no contact, Ollama error)
+            self.assertEqual(screen.listening_agents(), ["gemini"])
+            self.assertEqual(agents.placeholder(screen.listening_agents(), any_joined=bool(screen.joined_agents())),
+                             "Message Gemini · @ to mention")
+            # Everyone offline while joined -> "No agents listening · /who", and newcomer() stays False
+            screen.presence["gemini"]["runner"]["status"] = "error"
+            self.assertEqual(screen.listening_agents(), [])
+            self.assertTrue(bool(screen.joined_agents()))
+            self.assertFalse(screen.newcomer())
+            self.assertEqual(agents.placeholder(screen.listening_agents(), any_joined=bool(screen.joined_agents())),
+                             "No agents listening · /who")
+            # 4 listening out of 5 -> "everyone"
+            for name in ("claude", "codex", "gemini", "opencode"):
+                screen.presence[name] = {"state": "idle", "reachable": True,
+                                         "member": {"joined": True, "reachable": True, "delivery_paused": False}}
+            self.assertEqual(len(screen.listening_agents()), 4)
+            self.assertEqual(agents.placeholder(screen.listening_agents(), any_joined=bool(screen.joined_agents())),
+                             "Message everyone · @ to mention")
 
     def test_a_crowd_gets_a_short_hint(self):
         crowd = {f"agent{n}": {"label": f"Agent {n}", "colour": "teal", "provider": "on-demand"} for n in range(4)}
