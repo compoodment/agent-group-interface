@@ -179,7 +179,8 @@ with runtime.Listener("runner", "worker", sys.argv[1]).acquire(path) as lease:
         original = self.runner._state()
         for change in (dict(enabled=False), dict(error="quota"), dict(status="working"), dict(attempted=1),
                        dict(conversation="different"), dict(delivery_test=dict(state="queued")),
-                       dict(status="starting"), dict(reported_error=True)):
+                       dict(status="starting"), dict(status="error", error="quota", reported_error=False),
+                       dict(status="error", error="", reported_error=True)):
             self.runner._save(dict(original, **change))
             self.refresh()
         self.runner._save(original)
@@ -202,7 +203,8 @@ with runtime.Listener("runner", "worker", sys.argv[1]).acquire(path) as lease:
         original = self.runner._state()
         with patch.object(runtime, "clean", side_effect=AssertionError("unexpected clean()")):
             for change in (dict(enabled=False), dict(status="working"), dict(error="signed out"),
-                           dict(reported_error=True)):
+                           dict(status="error", error="signed out", reported_error=False),
+                           dict(status="error", error="", reported_error=True)):
                 self.runner._save(dict(original, **change))
                 self.refresh()
             self.runner._save(original)
@@ -234,6 +236,88 @@ with runtime.Listener("runner", "worker", sys.argv[1]).acquire(path) as lease:
             with self.assertRaises(InterruptedError):
                 self.runner.watch(refresh_revision=self.selected["revision"])
             claim.assert_called_once()
+
+    def test_post_retry_listening_with_reported_error_reloads_within_attempted_limit(self):
+        # T29540: agi agent retry clears error and sets listening while leaving reported_error=True
+        original = self.runner._state()
+        self.runner._save(dict(original, status="listening", error="", reported_error=True, attempted=1))
+        self.refresh()
+        self.replace.assert_not_called()
+
+        self.runner._save(dict(original, status="listening", error="", reported_error=True, attempted=0))
+        self.refresh()
+        self.replace.assert_called_once()
+
+    def test_resting_reported_error_runner_reloads_preserves_state_and_wakes_only_on_new_message(self):
+        # T29540: a completed, reported failure reloads with attempted > ack without re-running or re-reporting
+        old_msg = store.append_message("user", "@worker old failed ask")
+        original = self.runner._state()
+        errored = dict(original, status="error", error="signed out", reported_error=True,
+                       floor=0, attempted=old_msg["id"])
+        self.runner._save(errored)
+        before_reports = sum(1 for m in store.read_messages(0) if "signed out" in m.get("text", ""))
+
+        self.refresh()
+        self.replace.assert_called_once()
+        argv = self.replace.call_args.args[1]
+        self.assertEqual(argv[-3:-1], ["worker", self.selected["revision"]])
+
+        # Simulate the replacement process starting with --refresh-revision: no provider call on old batch.
+        provider_calls = []
+
+        class FakeAdapter:
+            @staticmethod
+            def run_turn(workspace, conversation, prompt, **kwargs):
+                provider_calls.append(prompt)
+                store.set_ack("worker", store.last_id())
+
+        adapter_name = errored.get("adapter") or "fake"
+        self.runner._save(dict(errored, adapter=adapter_name, workspace=str(self.git.parent), executable="fake",
+                               model="", timeout=30, tools={}))
+        with patch.dict(on_demand.ADAPTERS, {adapter_name: FakeAdapter}), \
+                patch.object(store, "wait_for_change", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                self.runner.watch(refresh_revision=self.selected["revision"])
+
+        self.assertEqual(provider_calls, [])
+        after = self.runner._state()
+        self.assertEqual(store.get_ack("worker"), 0)
+        self.assertEqual((after["status"], after["error"], after["reported_error"], after["floor"], after["attempted"]),
+                         ("error", "signed out", True, 0, old_msg["id"]))
+        after_reports = sum(1 for m in store.read_messages(0) if "signed out" in m.get("text", ""))
+        self.assertEqual(after_reports, before_reports)
+
+        # A newer eligible direct message still wakes the replaced runner normally.
+        new_msg = store.append_message("user", "@worker fresh ask")
+        with patch.dict(on_demand.ADAPTERS, {adapter_name: FakeAdapter}), \
+                patch.object(store, "wait_for_change", side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                self.runner.watch(refresh_revision=self.selected["revision"])
+        self.assertEqual(len(provider_calls), 1)
+        self.assertEqual(store.get_ack("worker"), new_msg["id"])
+
+    def test_resting_error_reload_aborts_on_pause_or_session_switch_during_probe(self):
+        original = self.runner._state()
+        errored = dict(original, status="error", error="signed out", reported_error=True, attempted=5)
+        self.runner._save(errored)
+
+        def pause_during_probe(*args, **kwargs):
+            membership.set_delivery_paused("worker", True)
+            return self.probe.return_value
+
+        self.probe.side_effect = pause_during_probe
+        self.refresh()
+        self.replace.assert_not_called()
+        membership.set_delivery_paused("worker", False)
+
+        def switch_session_during_probe(*args, **kwargs):
+            membership.request_join("worker", "other-session")
+            return self.probe.return_value
+
+        self.listener.checked = None
+        self.probe.side_effect = switch_session_during_probe
+        self.refresh()
+        self.replace.assert_not_called()
 
     def test_bridge_requires_same_process_and_no_pending_delivery(self):
         self.listener.role = "bridge"

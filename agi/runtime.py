@@ -202,13 +202,22 @@ class Listener:
             # A failed exec leaves this listener and its lease intact. Never spin on a failed revision.
             return
 
+    def _resting_error(self, state):
+        return (self.role == "runner" and state["status"] == "error"
+                and bool(state.get("error")) and bool(state.get("reported_error")))
+
     def _state_idle(self, state, session):
-        if not state["enabled"] or state["status"] != "listening" or state.get("error"):
+        if not state["enabled"]:
             return False
         if self.role == "bridge":
-            return (state["thread"] == session and state["pid"] == os.getpid() and not state["pending"]
+            return (state["status"] == "listening" and not state.get("error")
+                    and state["thread"] == session and state["pid"] == os.getpid() and not state["pending"]
                     and not state.get("probe_requested") and not state.get("withdrawals"))
-        return (state["conversation"] == session and not state.get("reported_error")
+        if self.role == "runner":
+            ok = (state["status"] == "listening" and not state.get("error")) or self._resting_error(state)
+        else:
+            ok = state["status"] == "listening" and not state.get("error") and not state.get("reported_error")
+        return (ok and state["conversation"] == session
                 and (state.get("delivery_test") or {}).get("state") not in ("queued", "sent"))
 
     def _membership_idle(self, selected, session):
@@ -219,6 +228,6 @@ class Listener:
     def idle(self, state, selected, session):
         if not self._state_idle(state, session) or not self._membership_idle(selected, session):
             return False
-        if self.role == "bridge":
+        if self.role == "bridge" or self._resting_error(state):
             return True
         return state["attempted"] <= max(state["floor"], store._ack(self.agent))
