@@ -272,6 +272,107 @@ class WatchTests(unittest.TestCase):
         third = watch.since_last("codex")
         self.assertEqual((third["new"], third["still"], third["solved"]), ([], 0, 1))
 
+    def test_an_explicitly_held_todo_is_not_stale_but_still_overdue(self):
+        # T29165: an explicit hold is not stuck, while an overdue held to-do still surfaces as overdue
+        source = store.append_message("user", "Please fix the thing")
+        held = store.add_todo("claude", source["id"], "AGI", "Held", "claude", "do it", next_actor="claude")
+        held_overdue = store.add_todo("claude", source["id"], "AGI", "Held overdue", "claude", "do it",
+                                      next_actor="claude", due_at=time.time() - 60)
+        free = store.add_todo("claude", source["id"], "AGI", "Free", "claude", "do it", next_actor="claude")
+        store.pause_todos("parked", lane="parked-ideas", todo_ids=(held["id"], held_overdue["id"]))
+        found = self.keys(watch.problems(now=time.time() + 2 * 86400))
+        self.assertNotIn(f"todo:{held['id']}:stale", found)
+        self.assertIn(f"todo:{held_overdue['id']}:overdue", found)
+        self.assertIn(f"todo:{free['id']}:stale", found)
+
+    def _skip_notice(self, owner, schedule_name, start):
+        with store._locked(exclusive=True):
+            notice = store._write_record(
+                "system", f"@{owner} {schedule_name}: run", "msg", store._records(),
+                schedule_turn={"schedule": schedule_name, "owner": owner, "start": start, "required_reply": True})
+        store.set_ack(owner, notice["id"])
+        return notice
+
+    def test_unanswered_notices_surface_each_skip_but_count_still_and_solved_by_group(self):
+        # T29165 (Codex #29157, #29164): skip A -> report -> skip B -> late reply B -> late reply A
+        store.set_policy("custom", limit=100, window_s=60, duration_s=None)
+        schedule = json.dumps([{"name": "Review", "every": 60, "turns": ["claude"], "job": "review",
+                                "only_if_new": False, "required_reply": True}])
+        with schedule_file(schedule):
+            first = self._skip_notice("claude", "Review", 100)
+            r1 = watch.since_last("codex")
+            self.assertEqual([p["key"] for p in r1["new"]], [f"unanswered:{first['id']}"])
+            self.assertEqual((r1["still"], r1["solved"]), (0, 0))
+            self.assertNotIn("group", r1["new"][0])
+            store.append_message("codex", "Watch: claude skipped Review")
+
+            second = self._skip_notice("claude", "Review", 200)
+            r2 = watch.since_last("codex")
+            self.assertEqual([p["key"] for p in r2["new"]], [f"unanswered:{second['id']}"])
+            self.assertEqual((r2["still"], r2["solved"]), (1, 0))
+            store.append_message("codex", "Watch: claude skipped Review again")
+
+            store.append_message("claude", f"↪ #{second['id']} late answer B", reply_to=second["id"])
+            r3 = watch.since_last("codex")
+            self.assertEqual((r3["new"], r3["still"], r3["solved"]), ([], 1, 0))
+            store.append_message("codex", "Watch: nothing new")
+
+            store.append_message("claude", f"↪ #{first['id']} late answer A", reply_to=first["id"])
+            r4 = watch.since_last("codex")
+            self.assertEqual((r4["new"], r4["still"], r4["solved"]), ([], 0, 1))
+            store.append_message("codex", "Watch: resolved")
+
+            r5 = watch.since_last("codex")
+            self.assertEqual((r5["new"], r5["still"], r5["solved"]), ([], 0, 0))
+
+    def test_unanswered_group_handoff_and_clearing_two_skips_together(self):
+        # T29165 (Codex #29164): A clears while B in the same group appears between checks -> B new, still 0, solved 0;
+        # clearing two reported skips together -> solved 1 once, then 0 on next check
+        store.set_policy("custom", limit=100, window_s=60, duration_s=None)
+        schedule = json.dumps([{"name": "Review", "every": 60, "turns": ["claude"], "job": "review",
+                                "only_if_new": False, "required_reply": True}])
+        with schedule_file(schedule):
+            first = self._skip_notice("claude", "Review", 100)
+            watch.since_last("codex")
+            store.append_message("codex", "Watch: first skip")
+
+            store.append_message("claude", f"↪ #{first['id']} late A", reply_to=first["id"])
+            second = self._skip_notice("claude", "Review", 200)
+            handoff = watch.since_last("codex")
+            self.assertEqual([p["key"] for p in handoff["new"]], [f"unanswered:{second['id']}"])
+            self.assertEqual((handoff["still"], handoff["solved"]), (0, 0))
+            store.append_message("codex", "Watch: second skip")
+
+            third = self._skip_notice("claude", "Review", 300)
+            watch.since_last("codex")
+            store.append_message("codex", "Watch: third skip")
+
+            store.append_message("claude", f"↪ #{second['id']} late B", reply_to=second["id"])
+            store.append_message("claude", f"↪ #{third['id']} late C", reply_to=third["id"])
+            cleared = watch.since_last("codex")
+            self.assertEqual((cleared["new"], cleared["still"], cleared["solved"]), ([], 0, 1))
+            store.append_message("codex", "Watch: all clear")
+            after = watch.since_last("codex")
+            self.assertEqual((after["new"], after["still"], after["solved"]), ([], 0, 0))
+
+    def test_reassigned_schedule_keeps_label_out_of_group_identity(self):
+        # T29165: a notice whose owner is no longer on the schedule is labeled, without changing its group identity
+        before = json.dumps([{"name": "Review", "every": 60, "turns": ["claude"], "job": "review",
+                              "only_if_new": False, "required_reply": True}])
+        after = json.dumps([{"name": "Review", "every": 60, "turns": ["codex"], "job": "review",
+                             "only_if_new": False, "required_reply": True}])
+        notice = self._skip_notice("claude", "Review", 100)
+        with schedule_file(before):
+            first = watch.since_last("codex")
+            self.assertNotIn("reassigned or retired schedule", first["new"][0]["text"])
+            store.append_message("codex", "Watch: claude skipped Review")
+        with schedule_file(after):
+            reassigned = {p["key"]: p for p in watch.problems()}[f"unanswered:{notice['id']}"]
+            self.assertIn("(reassigned or retired schedule)", reassigned["text"])
+            self.assertEqual(reassigned["group"], "unanswered:claude:Review")
+            second = watch.since_last("codex")
+            self.assertEqual((second["new"], second["still"], second["solved"]), ([], 1, 0))
+
 
 class RetiredScheduleTests(unittest.TestCase):
     def setUp(self):

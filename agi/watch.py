@@ -105,18 +105,33 @@ def problems(now=None):
             found.append(dict(key=f"idle:{agent}:{last_post_id.get(agent, 0)}", owner=agent,
                               text=f"{agent} has {len(ready)} ready to-do{'s' if len(ready) != 1 else ''} "
                                    f"(T{ready[0]['id']} first) and hasn't posted or worked for {int(quiet // 60)} min"))
+    # a scheduled job naming a retired agent would run at a reduced rate for good (retire refuses it at the
+    # retirement itself, #25070): a launcher edit afterwards is the remaining path, so Watch names the fix
+    try:
+        jobs = schedules.jobs()
+    except (OSError, ValueError):
+        jobs = []
+    active_schedule_owners = {
+        job["name"]: set(job.get("turns", ())) | set(job.get("fallback", ()))
+        for job in jobs
+    }
     # a required notice its owner handled without answering it (T24970): the notice's own reply, a normal
     # message, is the only proof; a notice not yet handled is a delivery matter, not a skip (Codex, #24991)
     for notice in store.unanswered_notices():          # the whole chat, not the recent window (Codex, #25047)
         turn = notice["schedule_turn"]
         owner = turn["owner"]
+        schedule_name = turn["schedule"]
         try:
             handled = store.get_ack(owner) >= notice["id"]
         except (OSError, ValueError):
             continue
         if handled:
-            found.append(dict(key=f"unanswered:{notice['id']}", owner=owner,
-                              text=f"{owner} handled the {turn['schedule']} notice #{notice['id']} without answering it"))
+            eligible = active_schedule_owners.get(schedule_name)
+            suffix = "" if eligible and owner in eligible else " (reassigned or retired schedule)"
+            found.append(dict(key=f"unanswered:{notice['id']}",
+                              group=f"unanswered:{owner}:{schedule_name}",
+                              owner=owner,
+                              text=f"{owner} handled the {schedule_name} notice #{notice['id']} without answering it{suffix}"))
     # a question the user replied to in words the parser couldn't read as picks: its asker has to read and close it
     # (#25206); it no longer sits on the user's list
     try:
@@ -132,12 +147,6 @@ def problems(now=None):
                               owner=question["asker"],
                               text=f"{question['asker']}: the user replied to question #{question['question_id']} in "
                                    f"#{question['review_answer_id']}; read it, then {then}"))
-    # a scheduled job naming a retired agent would run at a reduced rate for good (retire refuses it at the
-    # retirement itself, #25070): a launcher edit afterwards is the remaining path, so Watch names the fix
-    try:
-        jobs = schedules.jobs()
-    except (OSError, ValueError):
-        jobs = []
     for job in jobs:
         for agent in job.get("turns", ()):
             if (profiles.get(agent) or {}).get("retired"):
@@ -202,7 +211,8 @@ def problems(now=None):
             found.append(dict(key=f"todo:{item['id']}:overdue", owner=item["owner"],
                               text=f"T{item['id']} is overdue ({item.get('name') or item['title'][:50]})"))
         elif (actor and actor != store.USER and not item.get("wait_for")   # a wait isn't stuck (Codex, #24611)
-              and not (item.get("due_at") and item["due_at"] > now)   # nor is one dated later
+              and not item.get("held")                                     # an explicit hold isn't stuck (T29165)
+              and not (item.get("due_at") and item["due_at"] > now)        # nor is one dated later
               and now - (_seconds(item.get("updated_at")) or now) > STALE_TODO):
             found.append(dict(key=f"todo:{item['id']}:stale", owner=item["owner"],
                               text=f"T{item['id']} hasn't moved for a day; next: {actor}"))
@@ -250,27 +260,50 @@ def _posted_since(agent, when):
     return False
 
 
+def _group(problem):
+    """Stable group identity for still/solved counting; ordinary problems are their own group."""
+    return problem.get("group") or problem["key"]
+
+
 def since_last(agent, now=None):
     """The problems new since this agent's previous call, plus how many it has already seen and still stand.
 
     A call's new problems are only pending until the agent posts afterwards: a Watch turn that dies after reading
-    gets the same problems as new next time, instead of consuming them (OpenCode, #24635). The record is the
-    caller's own, in the chat folder's bridge directory; anything unreadable counts as nothing seen."""
+    gets the same problems as new next time, instead of consuming them (OpenCode, #24635). Per-notice keys stay
+    distinct through seen/pending so every new skip surfaces as new, while still and solved count distinct groups
+    using the persisted key -> group map (T29165). The record is the caller's own, in the chat folder's bridge
+    directory; anything unreadable counts as nothing seen."""
     current = problems(now)
     path = store.bridge_directory() / f"watch-{agent}.json"
     keys = [problem["key"] for problem in current]
+    current_keys = set(keys)
+    key_to_group = {problem["key"]: _group(problem) for problem in current}
+    current_groups = set(key_to_group.values())
     with store._file_lock(path.with_suffix(".lock")):   # one caller's read and update at a time (Codex, #24611)
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
             loaded = {}
+        raw_groups = loaded.get("groups", {}) if isinstance(loaded, dict) else None
         valid = (isinstance(loaded, dict) and all(isinstance(loaded.get(name, []), list) for name in ("seen", "pending"))
                  and all(isinstance(key, str) for name in ("seen", "pending") for key in loaded.get(name, []))
+                 and isinstance(raw_groups, dict)
+                 and all(isinstance(k, str) and isinstance(v, str) for k, v in raw_groups.items())
                  and type(loaded.get("reported_at", 0)) in (int, float))
+        saved_groups = raw_groups if valid else {}
         seen = set(loaded.get("seen", [])) if valid else set()
+        seen_groups_map = {key: saved_groups.get(key) or key_to_group.get(key) or key for key in seen}
         if valid and loaded.get("pending") and _posted_since(agent, loaded.get("reported_at", 0)):
-            seen |= set(loaded["pending"])          # it reported them: now they're seen
-        new = [problem for problem in current if problem["key"] not in seen]
-        store._atomic_json(path, dict(seen=[key for key in keys if key in seen], pending=[p["key"] for p in new],
+            for key in loaded["pending"]:
+                seen.add(key)
+                seen_groups_map[key] = saved_groups.get(key) or key_to_group.get(key) or key
+        new = [{k: v for k, v in problem.items() if k != "group"}
+               for problem in current if problem["key"] not in seen]
+        seen_groups = set(seen_groups_map.values())
+        still_groups = {seen_groups_map[key] for key in current_keys if key in seen}
+        kept_seen = [key for key in keys if key in seen]
+        kept_pending = [problem["key"] for problem in new]
+        persisted_groups = {key: key_to_group[key] for key in kept_seen + kept_pending}
+        store._atomic_json(path, dict(seen=kept_seen, pending=kept_pending, groups=persisted_groups,
                                       reported_at=time.time()))
-    return dict(new=new, still=sum(1 for key in keys if key in seen), solved=len(seen - set(keys)))
+    return dict(new=new, still=len(still_groups), solved=len(seen_groups - current_groups))

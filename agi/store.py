@@ -3183,7 +3183,9 @@ def watch_todos(agents, now):
     """Read open to-dos and each agent's ready work from the same board snapshot."""
     with _locked():
         summary = _current_summary()
-        return _todo_rows(summary, include_done=False), {
+        rows = [dict(row, held=_todo_held(summary["todos"][row["id"]], summary))
+                for row in _todo_rows(summary, include_done=False)]
+        return rows, {
             agent: [item for item, _ in _ordered_ready_work(agent, summary, now)]
             for agent in agents
         }
