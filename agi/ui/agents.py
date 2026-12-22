@@ -159,10 +159,13 @@ def placeholder(joined=None, *, any_joined=False):
     """The empty box's hint: who a message reaches. `joined`, when given, is the agents that can read it now: a
     registered agent that never joined or isn't currently listening isn't named, as if it would answer (#25914,
     #25924, T29378)."""
-    if not ids():
+    all_ids = ids()
+    if not all_ids:
         return "No agents yet · /add to invite one"
-    names = [label(agent) for agent in (ids() if joined is None else joined)]
+    names = [label(agent) for agent in (all_ids if joined is None else joined)]
     if not names:
         return "No agents listening · /who" if any_joined else "Waiting for an agent to join"
-    who = sentence(names) if len(names) <= 3 else "everyone"
+    who = (sentence(names) if len(names) <= 3
+           else "everyone" if len(names) == len(all_ids)
+           else f"{len(names)} agents")
     return f"Message {who} · @ to mention"

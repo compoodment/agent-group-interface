@@ -1424,10 +1424,10 @@ class Renderer:
         runner = info.get("runner")
         if member.get("delivery_paused"):
             return False
-        if runner is not None:
-            return bool(runner.get("enabled") and runner.get("alive") is not False and runner.get("status") != "error")
         if member.get("joined") and not member.get("reachable"):
             return False
+        if runner is not None:
+            return bool(runner.get("enabled") and runner.get("alive") is not False and runner.get("status") != "error")
         return True
 
     def listening_agents(self):

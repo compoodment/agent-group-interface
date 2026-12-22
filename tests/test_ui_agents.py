@@ -140,18 +140,32 @@ class EveryListFollowsTheRegistryTests(unittest.TestCase):
             self.assertEqual(screen.listening_agents(), ["gemini"])
             self.assertEqual(agents.placeholder(screen.listening_agents(), any_joined=bool(screen.joined_agents())),
                              "Message Gemini · @ to mention")
-            # Everyone offline while joined -> "No agents listening · /who", and newcomer() stays False
-            screen.presence["gemini"]["runner"]["status"] = "error"
+            # A hung runner (enabled/alive/listening) with expired membership contact drops from the hint and returns when contact does
+            screen.presence["gemini"]["member"]["reachable"] = False
             self.assertEqual(screen.listening_agents(), [])
             self.assertTrue(bool(screen.joined_agents()))
             self.assertFalse(screen.newcomer())
             self.assertEqual(agents.placeholder(screen.listening_agents(), any_joined=bool(screen.joined_agents())),
                              "No agents listening · /who")
-            # 4 listening out of 5 -> "everyone"
+            screen.presence["gemini"]["member"]["reachable"] = True
+            self.assertEqual(screen.listening_agents(), ["gemini"])
+            # Working with live contact stays in the hint while working-but-disconnected stays out
+            screen.presence["codex"] = {"state": "working", "reachable": True,
+                                        "member": {"joined": True, "reachable": True, "delivery_paused": False}}
+            self.assertEqual(screen.listening_agents(), ["codex", "gemini"])
+            self.assertEqual(agents.placeholder(screen.listening_agents(), any_joined=bool(screen.joined_agents())),
+                             "Message Codex and Gemini · @ to mention")
+            # 4 listening out of 5 -> "Message 4 agents", all 5 listening -> "Message everyone"
             for name in ("claude", "codex", "gemini", "opencode"):
                 screen.presence[name] = {"state": "idle", "reachable": True,
                                          "member": {"joined": True, "reachable": True, "delivery_paused": False}}
             self.assertEqual(len(screen.listening_agents()), 4)
+            self.assertEqual(agents.placeholder(screen.listening_agents(), any_joined=bool(screen.joined_agents())),
+                             "Message 4 agents · @ to mention")
+            screen.presence["ollama"] = {"state": "idle", "reachable": True,
+                                         "member": {"joined": True, "reachable": True, "delivery_paused": False},
+                                         "runner": {"enabled": True, "alive": True, "status": "listening"}}
+            self.assertEqual(len(screen.listening_agents()), 5)
             self.assertEqual(agents.placeholder(screen.listening_agents(), any_joined=bool(screen.joined_agents())),
                              "Message everyone · @ to mention")
 
