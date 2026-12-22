@@ -121,6 +121,76 @@ class WhoTests(unittest.TestCase):
         for old in ("Delivery", "Your messages"):
             self.assertNotIn(old, texts)
 
+    def test_errored_runner_shows_cleaned_reason_replaces_send_test_and_refreshes(self):
+        # T29585: show runner error in /who, replace Send test with a read-only hint while errored,
+        # keep stopped/left distinct, and refresh an open panel on error -> different error -> clear
+        from unittest import mock
+        from agi import store
+        from agi.ui import composer
+        screen = self.screen({})
+        facts = {"worker": {"connection": None, "timing": {}, "model": "glm-5",
+                            "access": "full", "access_brief": "full", "acked": 0,
+                            "switches": {"all_user_messages": False, "delivery_paused": False}}}
+        long_err = "line one\n\x1b[31m" + ("very long detail " * 12) + "\nline two"
+        screen.presence = {"worker": {
+            "state": "idle",
+            "member": {"joined": True, "reachable": True, "session": "s1",
+                       "all_user_messages": False, "delivery_paused": False},
+            "runner": {"enabled": True, "alive": True, "status": "error", "error": long_err},
+        }}
+        with mock.patch.object(store, "AGENTS", ("worker",)), \
+                mock.patch.object(composer.agents, "ids", return_value=("worker",)), \
+                mock.patch.object(composer.agents, "label", return_value="Worker"), \
+                mock.patch.object(composer.agents, "has_delivery_test", return_value=True), \
+                mock.patch.object(composer.agents, "is_native", return_value=False), \
+                mock.patch.object(type(screen), "who_facts", lambda self, f=facts: f):
+            # /who list row is coloured "error"
+            who_row = screen.who_rows()[0]
+            self.assertEqual(who_row.kind, "error")
+            self.assertIn("error", who_row.text)
+
+            # Open agent settings on Colour so focus preservation is tested across refreshes
+            screen.show_agent("worker", chosen=("worker", "colour"))
+            self.assertEqual(screen.panel_state.chosen, ("worker", "colour"))
+            rows = [(r.text, r.kind, r.item) for r in screen.panel_state.rows]
+            err_rows = [r for r in rows if r[1] == "error"]
+            self.assertEqual(len(err_rows), 1)
+            self.assertNotIn("\n", err_rows[0][0])
+            self.assertNotIn("\x1b", err_rows[0][0])
+            self.assertLessEqual(len(err_rows[0][0]), 120)
+            self.assertTrue(err_rows[0][0].endswith("…"))
+            self.assertIn(("Send test\tresolve the error first", "dim", None), rows)
+
+            # Error -> different error refreshes open panel and preserves focus
+            screen.presence["worker"]["runner"]["error"] = "it is signed out"
+            self.assertTrue(screen.refresh_who())
+            self.assertEqual(screen.panel_state.chosen, ("worker", "colour"))
+            rows2 = [(r.text, r.kind, r.item) for r in screen.panel_state.rows]
+            self.assertIn(("it is signed out", "error", None), rows2)
+
+            # Stopped and left stay distinct even if runner still has saved error text
+            screen.presence["worker"]["runner"]["alive"] = False
+            self.assertTrue(screen.refresh_who())
+            rows_stopped = [(r.text, r.kind, r.item) for r in screen.panel_state.rows]
+            self.assertFalse([r for r in rows_stopped if r[1] == "error"])
+            self.assertIn(("Send test\tmay use your quota", "panel", ("worker", "test")), rows_stopped)
+
+            screen.presence["worker"]["runner"]["alive"] = True
+            screen.presence["worker"]["member"]["joined"] = False
+            self.assertTrue(screen.refresh_who())
+            rows_left = [(r.text, r.kind, r.item) for r in screen.panel_state.rows]
+            self.assertFalse([r for r in rows_left if r[1] == "error"])
+
+            # Error -> clear refreshes open panel, restores active Send test, preserves focus
+            screen.presence["worker"]["member"]["joined"] = True
+            screen.presence["worker"]["runner"]["status"] = "listening"
+            screen.presence["worker"]["runner"]["error"] = ""
+            self.assertTrue(screen.refresh_who())
+            self.assertEqual(screen.panel_state.chosen, ("worker", "colour"))
+            rows_clear = [(r.text, r.kind, r.item) for r in screen.panel_state.rows]
+            self.assertFalse([r for r in rows_clear if r[1] == "error"])
+            self.assertIn(("Send test\tmay use your quota", "panel", ("worker", "test")), rows_clear)
+
     def test_a_missed_wake_is_red_only_when_a_wake_was_due(self):
         missed = {"claude": {"oldest_unacked": {"id": 1610, "age": 360, "queued": False},
                              "last": {"id": 1604, "ack_s": 40}}}

@@ -72,7 +72,8 @@ class WhoPanel:
             _, timing_kind = self._timing(agent, fact["timing"])
             missed = timing_kind == "error"
             broken = bool(fact["connection"]) and fact["connection"][1] == "error"
-            kind = "error" if missed or broken else "dim"
+            errored = bool(self.presence) and self.agent_state(agent) == "error"
+            kind = "error" if missed or broken or errored else "dim"
             name = f"● {agents.label(agent)}"
             if missed:                              # the short form; its settings say how long and whether queued
                 parts.append(f"#{fact['timing']['oldest_unacked']['id']} unhandled")
@@ -88,6 +89,18 @@ class WhoPanel:
     def _unread(self, agent, acked):
         return sum(1 for m in self.messages if m["id"] > acked and m["kind"] == "msg" and m["sender"] != agent)
 
+    def _runner_error(self, agent):
+        """Cleaned, single-line, bounded runner error text when the agent is currently in error state, else None."""
+        if not self.presence or self.agent_state(agent) != "error":
+            return None
+        runner = (self.presence.get(agent) or {}).get("runner")
+        if not isinstance(runner, dict):
+            return None
+        text = " ".join(clean(runner.get("error") or "").split())
+        if not text:
+            return None
+        return text if len(text) <= 120 else text[:119].rstrip() + "…"
+
     def agent_rows(self, agent):
         """One agent's settings, from its /who line (T22848): how it's doing, then what you can change, each a row
         Enter changes, in the settled words (#24292): Notify on, Messages, Model, Access, Colour, Send test."""
@@ -97,6 +110,8 @@ class WhoPanel:
         timing, kind = self._timing(agent, fact["timing"])
         rows = [panel_state.Row(f"{state} · {self._unread(agent, fact['acked'])} unread · spoke "
                                 + ("not yet" if spoke is None else self._ago(spoke)), "dim")]
+        if error_text := self._runner_error(agent):
+            rows.append(panel_state.Row(error_text, "error"))
         if timing:                              # its wake times, or the wake it missed, on a line of their own
             rows.append(panel_state.Row(timing.removeprefix(" · "), kind))
         if self.todo_list is not None:
@@ -127,17 +142,26 @@ class WhoPanel:
             if names:
                 rows.append(panel_state.Row("Secrets\t" + ", ".join(names), "dim"))
         if agents.has_delivery_test(agent):
-            rows.append(panel_state.Row("Send test\tmay use your quota", "panel",
-                                        (agent, "test"), self.who_open))
+            if self.presence and self.agent_state(agent) == "error":
+                rows.append(panel_state.Row("Send test\tresolve the error first", "dim"))
+            else:
+                rows.append(panel_state.Row("Send test\tmay use your quota", "panel",
+                                            (agent, "test"), self.who_open))
         return rows
 
     def who_signature(self):
         """What /who's settings rows show, to notice a change made in another window: from what the status pass
         already read (no disk here, on the input thread)."""
-        def switches(agent):
-            member = (self.presence.get(agent) or {}).get("member") or {}
-            return member.get("all_user_messages"), member.get("delivery_paused")
-        return (tuple((agent, switches(agent), agents.profile(agent).get("colour")) for agent in agents.ids()),
+        def agent_key(agent):
+            info = self.presence.get(agent) or {}
+            member = info.get("member") or {}
+            runner = info.get("runner")
+            runner_key = ((runner.get("enabled"), runner.get("alive"), runner.get("status"), runner.get("error"))
+                          if isinstance(runner, dict) else None)
+            return (agent, self.agent_state(agent) if self.presence else None,
+                    (member.get("all_user_messages"), member.get("delivery_paused")),
+                    runner_key, agents.profile(agent).get("colour"))
+        return (tuple(agent_key(agent) for agent in agents.ids()),
                 self.look[1] if self.look else None)
 
     def refresh_who(self):
