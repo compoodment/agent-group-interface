@@ -158,8 +158,13 @@ class Listener:
             now = time.monotonic()
             if self.seen is None or self.seen[0] != tip:
                 self.seen = (tip, now)
-            if now - self.seen[1] < SETTLE_S or not clean(ROOT):
-                return              # still moving, uncommitted changes or a checkout under way: stay on the loaded code
+            if now - self.seen[1] < SETTLE_S:
+                return              # still moving: stay on the loaded code
+            if (not self._state_idle(read_state(), session)
+                    or not self._membership_idle(membership.status(self.agent), session)):
+                return              # cheap unlocked skip before spawning git status or import probe (T29351)
+            if not clean(ROOT):
+                return              # uncommitted changes or a checkout under way: stay on the loaded code
             module = "agi.bridge" if self.role == "bridge" else "agi.on_demand"
             # Share the integration lock only while checking and replacing. Only the runner
             # lease survives exec. A competing start must always see a live listener.
@@ -197,14 +202,23 @@ class Listener:
             # A failed exec leaves this listener and its lease intact. Never spin on a failed revision.
             return
 
-    def idle(self, state, selected, session):
-        if (not selected["joined"] or not selected["reachable"] or not selected["revision"]
-                or selected["pending"] or selected["delivery_paused"] or selected["session"] != session
-                or not state["enabled"] or state["status"] != "listening" or state.get("error")):
+    def _state_idle(self, state, session):
+        if not state["enabled"] or state["status"] != "listening" or state.get("error"):
             return False
         if self.role == "bridge":
             return (state["thread"] == session and state["pid"] == os.getpid() and not state["pending"]
                     and not state.get("probe_requested") and not state.get("withdrawals"))
         return (state["conversation"] == session and not state.get("reported_error")
-                and (state.get("delivery_test") or {}).get("state") not in ("queued", "sent")
-                and state["attempted"] <= max(state["floor"], store._ack(self.agent)))
+                and (state.get("delivery_test") or {}).get("state") not in ("queued", "sent"))
+
+    def _membership_idle(self, selected, session):
+        return bool(selected["joined"] and selected["reachable"] and selected["revision"]
+                    and not selected["pending"] and not selected["delivery_paused"]
+                    and selected["session"] == session)
+
+    def idle(self, state, selected, session):
+        if not self._state_idle(state, session) or not self._membership_idle(selected, session):
+            return False
+        if self.role == "bridge":
+            return True
+        return state["attempted"] <= max(state["floor"], store._ack(self.agent))

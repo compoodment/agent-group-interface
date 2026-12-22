@@ -197,6 +197,33 @@ with runtime.Listener("runner", "worker", sys.argv[1]).acquire(path) as lease:
         self.refresh()
         self.replace.assert_not_called()
 
+    def test_early_rejection_skips_git_clean_and_import_probe(self):
+        # T29351: non-idle state or paused membership skips before clean(ROOT) or import probe
+        original = self.runner._state()
+        with patch.object(runtime, "clean", side_effect=AssertionError("unexpected clean()")):
+            for change in (dict(enabled=False), dict(status="working"), dict(error="signed out"),
+                           dict(reported_error=True)):
+                self.runner._save(dict(original, **change))
+                self.refresh()
+            self.runner._save(original)
+            membership.set_delivery_paused("worker", True)
+            self.refresh()
+            membership.set_delivery_paused("worker", False)
+        self.probe.assert_not_called()
+        self.replace.assert_not_called()
+
+    def test_state_change_between_precheck_and_locked_check_blocks_replace(self):
+        # T29351: a state transition after the unlocked pre-check must still be caught under lock
+        original = self.runner._state()
+
+        def mutate_during_clean(_root):
+            self.runner._save(dict(original, error="signed out"))
+            return True
+
+        with patch.object(runtime, "clean", side_effect=mutate_during_clean):
+            self.refresh()
+        self.replace.assert_not_called()
+
     def test_refresh_rechecks_membership_without_rejoining(self):
         with patch.object(membership, "request_join", side_effect=AssertionError), \
                 patch.object(membership, "resume", side_effect=AssertionError), \
