@@ -2900,14 +2900,29 @@ def _ensure_decision_start():
     return start
 
 
-def list_decisions():
-    """Return marked questions, including the original selections after explicit closure."""
+def list_decisions(*, with_questions=False):
+    """Return marked questions, including the original selections after explicit closure. With `with_questions=True`,
+    attach each question's live message text from the same snapshot (None when missing or removed; T29849)."""
     with _locked():
         start = _ensure_decision_start()
-        rows = _current_summary()["decisions"].values()
-        return [dict(row, choices=list(row["choices"]), tracked=row["question_id"] >= start,
-                     closure=dict(row["closure"]) if row["closure"] else None,
-                     selections={number: dict(pick) for number, pick in row["selections"].items()}) for row in rows]
+
+        def build(rows):
+            summary_rows = _summary(rows)["decisions"].values()
+            result = [dict(row, choices=list(row["choices"]), tracked=row["question_id"] >= start,
+                           closure=dict(row["closure"]) if row["closure"] else None,
+                           selections={number: dict(pick) for number, pick in row["selections"].items()})
+                      for row in summary_rows]
+            if with_questions:
+                texts = {}
+                for qid in {row["question_id"] for row in result}:
+                    msg = _record_at(rows, qid)
+                    if msg and msg.get("kind") == "msg" and not msg.get("removed"):
+                        texts[qid] = msg.get("text", "")
+                for row in result:
+                    row["question_text"] = texts.get(row["question_id"])
+            return result
+
+        return _projection(build)
 
 
 def close_decision(actor, question_id, *, revision, reason, reference_id=None):

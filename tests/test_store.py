@@ -3824,4 +3824,42 @@ class PolicyTests(StoreFixture):
             self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(sorted(Path(self.directory.name).rglob('*')), before)
 
+    def test_list_decisions_with_questions_covers_index_fallback_missing_and_removal(self):
+        # T29849 (Codex #29845, Claude #29844): opt-in with_questions=True projects question texts in one snapshot
+        # across both indexed and fallback paths, skips removed/missing IDs, and leaves default callers unchanged.
+        q1 = store.append_message("claude", "Question one: 1a or 1b?",
+                                  decision_prompt={"project": "AGI", "choices": ["1a", "1b"]})
+        q2 = store.append_message("codex", "Question two: 1a or 1b?",
+                                  decision_prompt={"project": "Artlab", "choices": ["1a", "1b"]})
+        plain = {row["question_id"]: row for row in store.list_decisions()}
+        self.assertNotIn("question_text", plain[q1["id"]])
+
+        # Unindexed fallback path
+        with mock.patch.object(store, "_indexed", return_value=store._UNAVAILABLE):
+            fallback = {row["question_id"]: row for row in store.list_decisions(with_questions=True)}
+        self.assertEqual(fallback[q1["id"]]["question_text"], "Question one: 1a or 1b?")
+        self.assertEqual(fallback[q2["id"]]["question_text"], "Question two: 1a or 1b?")
+
+        # Warm index path (force threshold=0 so Journal is built and used)
+        with mock.patch.object(store, "_INDEX_BYTES", 0):
+            indexed = {row["question_id"]: row for row in store.list_decisions(with_questions=True)}
+            self.assertEqual(indexed[q1["id"]]["question_text"], "Question one: 1a or 1b?")
+            # Removing q2 drops it from list_decisions and never exposes its old text
+            store.remove_message(q2["id"])
+            after_remove = {row["question_id"]: row for row in store.list_decisions(with_questions=True)}
+            self.assertEqual(set(after_remove), {q1["id"]})
+
+        # Missing/removed question ID in summary yields question_text=None without crashing
+        real_summary = store._summary
+        def with_ghost(rows):
+            summary = real_summary(rows)
+            summary["decisions"][999999] = {
+                "question_id": 999999, "asker": "claude", "project": "AGI", "choices": ["1a", "1b"],
+                "selections": {}, "review_answer_id": None, "clarification_id": None, "closure": None, "revision": 1,
+            }
+            return summary
+        with mock.patch.object(store, "_summary", side_effect=with_ghost):
+            rows = {row["question_id"]: row for row in store.list_decisions(with_questions=True)}
+        self.assertIsNone(rows[999999]["question_text"])
+
 if __name__ == '__main__':unittest.main()

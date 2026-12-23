@@ -19,7 +19,7 @@ from agi.ui.tasks_panel import TasksPanel
 from agi.ui.thread_view import ThreadView
 from agi.ui.todo_panel import TodoPanel
 from agi.ui.who_panel import WhoPanel
-from agi.ui import panel_style, pixbuf, sound
+from agi.ui import panel_state, panel_style, pixbuf, sound
 from agi.ui.desktop import Desktop
 from agi.ui.render import RAIL_WIDTH, Renderer
 from agi.ui.text import ME, TASK, clean, duration, fit, reason
@@ -577,9 +577,27 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             for message in view:            # shared rule (↪ #00101 is #101; Codex, #10649)
                 if message.get("reply_to") == number or addressing.reply_id(message["text"]) == number:
                     self.cache.pop(message["id"], None)
-        tag = f"#{number} "                 # a /find list showing its words
-        self.notes = [(f"#{number} (removed)", kind, until) if text.startswith(tag) else (text, kind, until)
-                      for text, kind, until in self.notes]
+        panel = getattr(self, "panel_state", None)
+        if panel is not None and panel.kind == "decisions" and self.notes == getattr(self, "panel_notes", None):
+            updated, changed, skip_preview = [], False, False
+            for row in panel.rows:
+                if skip_preview and row.item is None and row.text.startswith("  "):
+                    skip_preview = False
+                    continue
+                skip_preview = False
+                if row.item == number:
+                    updated.append(panel_state.Row(f"#{number} (removed)", row.kind, row.item, row.open))
+                    changed = skip_preview = True
+                else:
+                    updated.append(row)
+            if changed:
+                panel.rows = updated
+                self.sync_panel()
+                self.decision_board = self.notes
+        else:
+            tag = f"#{number} "                 # a /find list showing its words
+            self.notes = [(f"#{number} (removed)", kind, until) if text.startswith(tag) else (text, kind, until)
+                          for text, kind, until in self.notes]
         self.history = [text for text in self.history if text not in old_texts]
         if self.history_pos is not None and self.draft in old_texts:   # recalled into the box: it goes too
             self.draft, self.cursor = "", 0
@@ -1120,11 +1138,19 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         # (the gate's test_esc_hides_the_new_version_line_for_good quit in that gap, 12 Dec)
         self.whatsnew = None
 
+    @staticmethod
+    def _decision_preview(text):
+        """One readable preview line for /decisions: drop leading reply/mention prefixes and raw link targets (T29849)."""
+        stripped = re.sub(r"^(?:\s*(?:↪\s*#\d+|@[A-Za-z0-9_-]+[:,]?))+", "", clean(text))
+        stripped = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", stripped)
+        plain = re.sub(r"\*\*|`", "", " ".join(stripped.split()))
+        return plain[:200]
+
     def show_decisions(self):
-        """/decisions (T4178): each marked question, newest first, with the picks and where they were given, so
-        the user's own words, qualifiers included, are a click away; an unclear answer says it needs a look."""
+        """/decisions (T4178, T29849): each marked question, newest first, with the picks and where they were given,
+        so the user's own words, qualifiers included, are a click away; an unclear answer says it needs a look."""
         try:
-            records = self.off_thread(store.list_decisions)
+            records = self.off_thread(functools.partial(store.list_decisions, with_questions=True))
         except (OSError, ValueError) as error:
             self.note(f"Couldn't load the questions · {reason(error)}", "error")
             return
@@ -1154,10 +1180,11 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             elif open_ and chosen:
                 line += " · open: " + " ".join(open_)
             rows.append((line, "dim"))
-            question = self.by_id.get(record["question_id"])
-            if question:
-                plain = re.sub(r"\*\*|`", "", " ".join(clean(question["text"]).split()))
-                rows.append(("  " + plain[:200], "dim"))
+            question_text = record.get("question_text")
+            if question_text:
+                preview = self._decision_preview(question_text)
+                if preview:
+                    rows.append(("  " + preview, "dim"))
         self.show_read("decisions", "Decisions · newest first · ✎ you added words", rows, opens)
         self.decision_board = self.notes
 

@@ -2068,6 +2068,51 @@ class CatchUpAndFindTests(unittest.TestCase):
             self.assertIsNone(screen.found)
             self.assertIsNone(screen.found_list)
 
+    def test_decisions_shows_trimmed_previews_beyond_loaded_window_and_clears_on_live_removal(self):
+        # T29849 (Claude #29844, Codex #29845): /decisions shows trimmed previews for questions outside self.by_id,
+        # ignores stale self.by_id text, and live removal clears both header and preview while keeping ↑↓ working.
+        import curses
+        from unittest import mock
+        from agi import store
+
+        long_path = "/example/reports/2026-12-23-very-long-report-path/summary.md"
+        q_old = store.append_message(
+            "claude",
+            f"↪ #10 @alice Choose layout for [the sample report]({long_path}): **1a** or `1b`?",
+            decision_prompt={"project": "Artlab", "choices": ["1a", "1b"]},
+        )
+        q_new = store.append_message("codex", "Second question: 1a or 1b?",
+                                     decision_prompt={"project": "AGI", "choices": ["1a", "1b"]})
+        screen = self.screen()
+        screen.by_id = {q_old["id"]: dict(q_old, text="STALE BY_ID TEXT THAT MUST NOT APPEAR")}
+        screen.messages = collections.deque()
+        screen.view = None
+        screen.cache = {}
+        screen.panel_state = None
+        screen.panel_notes = None
+        screen.decision_board = None
+        screen.off_thread = lambda fn, *a, **k: fn(*a, **k)
+
+        screen.show_decisions()
+        shown = [text for text, _, _ in screen.notes]
+        self.assertIn("  Choose layout for the sample report: 1a or 1b?", shown)
+        self.assertNotIn(long_path, "\n".join(shown))
+        self.assertNotIn("STALE BY_ID", "\n".join(shown))
+        self.assertIn("  Second question: 1a or 1b?", shown)
+
+        # Live removal while /decisions is open clears removed words AND keeps ↑↓ navigation working
+        screen.panel_state.chosen = q_new["id"]
+        with mock.patch.object(store, "read_messages", return_value=[]):
+            screen._forget(q_new["id"])
+        after = [text for text, _, _ in screen.notes]
+        self.assertIn(f"#{q_new['id']} (removed)", after)
+        self.assertNotIn("Second question", "\n".join(after))
+        self.assertEqual(screen.notes, screen.panel_notes)
+        self.assertEqual(screen.decision_board, screen.notes)
+        # ↑↓ still moves between rows in the open Decisions panel
+        self.assertTrue(screen.panel_state.key(curses.KEY_DOWN))
+        self.assertEqual(screen.panel_state.chosen, q_old["id"])
+
     def test_the_place_is_the_one_before_the_command_menu_took_a_row(self):
         # Codex's split-keystroke run (#6116): top #24 before typing, #25 once the / menu opened, #25 after Tab
         screen = self.screen()
