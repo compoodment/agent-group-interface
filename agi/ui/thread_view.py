@@ -100,7 +100,7 @@ class ThreadView:
         back = asked[2]
         if not self.jumped_from or self.jumped_from[-1] != back:
             self.jumped_from = (self.jumped_from + [back])[-20:]
-        self.view, self.scroll = messages, 0
+        self.view, self.scroll, self.jumped_target = messages, 0, None
         self.panel_state = self.panel_back = self.task_detail_notes = self.task_detail_id = None
         self.rail_focus = self.pick = None
         self.row_actions = {}

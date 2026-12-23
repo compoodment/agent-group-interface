@@ -141,6 +141,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         self.body_height = 20       # transcript rows at the last draw, for /find jumps
         self.hint_shown = False     # whether that draw had the scroll/history hint row
         self.pinned = None          # a message a jump put at the top, measured again at the next draw
+        self.jumped_target = None   # retained jump target for Alt+T/Alt+Y until navigation (T30020)
         self.rows_top, self.shown_rows, self.row_owners = 0, [], []   # the drawn transcript, for clicks
         self.found = None           # (query, id) of the last /find match
         self.found_list = None      # {"query", "before", "exhausted", "shown_ids"} for /find from: paging (T29827)

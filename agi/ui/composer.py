@@ -399,9 +399,9 @@ class Composer:
                     return row[2], None, True
                 return None, "That row isn't a message", True
         owners = getattr(self, "row_owners", None) or []
-        pinned = getattr(self, "pinned", None)
-        if pinned and owners and owners[0] == pinned[0]:
-            return pinned[0], None, False
+        jumped = getattr(self, "jumped_target", None)
+        if jumped is not None and jumped in owners:
+            return jumped, None, False
         if getattr(self, "thread_target", None) and self.thread_target() is not None:
             return self.thread_target(), None, False
         hidden = getattr(self, "folded_away", set())
@@ -512,8 +512,10 @@ class Composer:
                     self.clicked(start_y, start_x)
         elif buttons & curses.BUTTON4_PRESSED:
             self.scroll += WHEEL_ROWS
+            self.jumped_target = None
         elif buttons & curses.BUTTON5_PRESSED:
             self.scroll = max(0, self.scroll - WHEEL_ROWS)
+            self.jumped_target = None
             if not self.scroll:
                 self.unseen = {}
 
@@ -1708,7 +1710,7 @@ class Composer:
     def jump_to_latest(self):
         """Back to the newest messages, out of history or a scroll: Esc's job once nothing else is open, and the
         centred jump button's whatever is open (Codex, #4373: it closed the / menu instead)."""
-        self.view, self.scroll, self.unseen = None, 0, {}
+        self.view, self.scroll, self.unseen, self.jumped_target = None, 0, {}, None
         self.nav += 1                       # a history view still being read for an earlier jump is dropped
 
     def _line_bounds(self):
@@ -1972,8 +1974,10 @@ class Composer:
                 self.go_back()
         elif key == curses.KEY_PPAGE:
             self.scroll += max(1, (height - 8) // 2)
+            self.jumped_target = None
         elif key == curses.KEY_NPAGE:
             self.scroll = max(0, self.scroll - max(1, (height - 8) // 2))
+            self.jumped_target = None
             if not self.scroll:
                 self.unseen = {}
         elif key == "\x0c":                 # Ctrl+L: a full repaint, inside the next frame

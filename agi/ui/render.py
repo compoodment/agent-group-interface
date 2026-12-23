@@ -1171,6 +1171,7 @@ class Renderer:
         self.interacted = False             # coming back isn't reading what's there: the read marker stays (#6103)
         if top is None or not self.jump_to(top):
             self.scroll = 0                 # you were at the latest (or that spot is gone): the latest
+        self.jumped_target = None
         thread = self.thread_note() if hasattr(self, "thread_note") else None
         self.note(thread or "Back where you were" + (" · Tab again" if self.jumped_from else ""))
 
@@ -1183,7 +1184,7 @@ class Renderer:
         scroll = self._scroll_to(message_id, rows, needle)
         if scroll is None:
             return False
-        self.scroll, self.pinned = scroll, (message_id, needle)
+        self.scroll, self.pinned, self.jumped_target = scroll, (message_id, needle), message_id
         return True
 
     @staticmethod

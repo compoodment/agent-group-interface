@@ -184,6 +184,7 @@ class AltFocusTests(unittest.TestCase):
         return screen
 
     def test_alt_t_and_alt_y_drop_hidden_question_and_target_overlays_rail_and_jumped_row(self):
+        import curses
         from unittest import mock
         from agi import store
         from agi.ui import panel_state
@@ -247,16 +248,17 @@ class AltFocusTests(unittest.TestCase):
         s.thread_key()
         self.assertEqual(opened, [str(old_id)])
 
-        # 5. Jumped-to top row (pinned == row_owners[0]) wins over bottom row; scrolling away falls back
+        # 5. Jumped-to target survives redraw (pinned cleared) and blank top rows; clears on scroll/navigation (#30034)
         s = self.make_screen()
         s.by_id[12] = {"id": 12, "kind": "msg", "sender": "user", "text": "jumped twelve", "ts": s.now}
-        s.row_owners = [12, 40, 41]
-        s.pinned = (12, None)
+        s.row_owners = [None, None, 12, 40, 41]                     # short transcript with blank top rows
+        s.pinned, s.jumped_target = None, 12                        # simulates pinned already consumed by draw()
         opened = []
         s.show_thread = lambda arg: opened.append(arg) or True
         s.thread_key()
         self.assertEqual(opened, ["12"])
-        s.row_owners = [40, 41]                                     # scrolled away from pinned
+        s.key(curses.KEY_PPAGE)                                     # navigation clears jumped_target
+        self.assertIsNone(s.jumped_target)
         s.thread_key()
         self.assertEqual(opened, ["12", "41"])
 
@@ -575,6 +577,19 @@ class ThreadPtyTests(test_ui.ScreenCase):
         store.append_message("codex", "unrelated news")
         self.assertTrue(screen.until(lambda: "live answer" in screen.term.text()), screen.term.text())
         self.assertFalse(screen.until(lambda: "unrelated news" in screen.term.text(), 2))
+
+    def test_alt_y_then_alt_t_after_find_opens_the_found_message_thread(self):
+        # T30020 (Codex #30034): /find saffron -> Found #1 -> redraw consumes pinned -> Alt+Y -> Alt+T opens #1
+        screen = self.open()
+        screen.chat("say", "--from", "user", "saffron note one")
+        screen.chat("say", "--from", "claude", "unrelated two")
+        screen.chat("say", "--from", "codex", "unrelated three")
+        self.assertTrue(screen.until(lambda: "unrelated three" in screen.term.text()), screen.term.text())
+        self.send(screen, "/find saffron")
+        self.assertTrue(screen.until(lambda: "Found #1" in screen.term.text()), screen.term.text())
+        screen.type("\x1by", 0.3)
+        screen.type("\x1bt")
+        self.assertTrue(screen.until(lambda: "Thread #1 ·" in screen.term.text()), screen.term.text())
 
     def test_alt_t_and_alt_y_leave_an_open_question_alone(self):
         # T30003: Alt+T put a thread where the /remove question was; Tab ("goes back") then Enter removed the message
