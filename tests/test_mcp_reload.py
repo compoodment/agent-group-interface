@@ -333,20 +333,92 @@ class SshMcpReloadTests(unittest.TestCase):
         reinit, = self._read(lines, 1)
         self.assertEqual(reinit["result"]["serverInfo"]["name"], "agi-ssh-v2")
 
+    def _wait_connection(self, seconds=10):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                return self._current_connection()
+            except subprocess.CalledProcessError:
+                time.sleep(0.05)
+        return self._current_connection()
+
     def test_ssh_mcp_reload_before_initialize_preserves_connection_without_notification(self):
         proc, lines = self._launch()
-        # Wait briefly for startup to write connection
-        time.sleep(0.3)
-        conn_before = self._current_connection()
+        conn_before = self._wait_connection()
         ssh_file = self.root / "agi" / "ssh_mcp.py"
         ssh_file.write_text(ssh_file.read_text(encoding="utf-8").replace('name="agi-ssh"', 'name="agi-ssh-preinit"'),
                             encoding="utf-8")
-        time.sleep(1.2)
-        self.assertEqual(self._read(lines, 1, seconds=0.2), [], "no notification before initialize")
+        # Poll until reload completes (serverInfo.name changes) without fixed sleep assumptions
+        deadline = time.monotonic() + 10
+        req_id = 1
+        reloaded = False
+        while time.monotonic() < deadline:
+            # Verify no unsolicited notifications arrived before initialize
+            self.assertEqual(self._read(lines, 1, seconds=0.05), [], "no notification before initialize")
+            self._send(proc, self._req(req_id, "ping"))
+            pong, = self._read(lines, 1, seconds=5)
+            self.assertEqual(pong["id"], req_id)
+            req_id += 1
+            # Once settled past CODE_CHECK_S + SETTLE_CODE, probe initialize on a fresh check
+            if time.monotonic() >= deadline - 8.5:
+                self._send(proc, self._req(req_id, "initialize", {"protocolVersion": "2025-11-25"}))
+                init, = self._read(lines, 1, seconds=5)
+                if init["result"]["serverInfo"]["name"] == "agi-ssh-preinit":
+                    reloaded = True
+                    break
+                req_id += 1
+            time.sleep(0.1)
+        self.assertTrue(reloaded, "pre-init server must reload without dropping the connection")
         self.assertEqual(self._current_connection(), conn_before, "pre-init reload must not call connect()")
-        self._send(proc, self._req(1, "initialize", {"protocolVersion": "2025-11-25"}))
-        init, = self._read(lines, 1)
-        self.assertEqual(init["result"]["serverInfo"]["name"], "agi-ssh-preinit")
+
+    def test_exec_failure_keeps_serving_original_connection_without_leaking_fd(self):
+        # T29621 (Codex, #29633): OSError in os.execve must log to stderr, close the resume pipe,
+        # skip retrying the same stamp, and keep serving the original connection ID.
+        code = (
+            "import io, json, os, sys, threading, time\n"
+            "from unittest import mock\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from agi import mcp_stdio, ssh_mcp, ssh_agents\n"
+            "srv = ssh_mcp.Server('remote', sys.argv[2], 'all', output=io.StringIO())\n"
+            "orig_conn = srv.connection\n"
+            "stamps = [(('a', 1, 1),), (('a', 2, 2),), (('a', 2, 2),), (('a', 2, 2),)]\n"
+            "idx = [0]\n"
+            "def fake_stamp():\n"
+            "    v = stamps[min(idx[0], len(stamps) - 1)]; idx[0] += 1; return v\n"
+            "exec_calls = [0]\n"
+            "def fail_exec(*args, **kwargs):\n"
+            "    exec_calls[0] += 1; raise OSError('exec boom')\n"
+            "stderr_buf = io.StringIO()\n"
+            "fds_before = set(os.listdir('/proc/self/fd'))\n"
+            "srv.CODE_CHECK_S = 0.01; srv.SETTLE_CODE = 0.0\n"
+            "r2, w2 = os.pipe()\n"
+            "os.write(w2, (json.dumps({'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25'}}) + '\\n').encode())\n"
+            "with mock.patch.object(sys, 'stdin', os.fdopen(r2, 'rb', closefd=True)), \\\n"
+            "     mock.patch.object(sys, 'stderr', stderr_buf), \\\n"
+            "     mock.patch.object(mcp_stdio, 'code_stamp', side_effect=fake_stamp), \\\n"
+            "     mock.patch.object(mcp_stdio, 'imports_cleanly', return_value=True), \\\n"
+            "     mock.patch.object(os, 'execve', side_effect=fail_exec):\n"
+            "    def feed():\n"
+            "        time.sleep(0.08)\n"
+            "        os.write(w2, (json.dumps({'jsonrpc':'2.0','id':2,'method':'ping','params':{}}) + '\\n').encode())\n"
+            "        time.sleep(0.05); os.close(w2)\n"
+            "    t = threading.Thread(target=feed); t.start()\n"
+            "    srv._serve_reloading(); t.join()\n"
+            "fds_after = set(os.listdir('/proc/self/fd'))\n"
+            "out_lines = [json.loads(line) for line in srv.output.getvalue().splitlines()]\n"
+            "assert [m['id'] for m in out_lines] == [1, 2], out_lines\n"
+            "assert exec_calls[0] == 1, exec_calls\n"
+            "assert 'failed to reload agi.ssh_mcp' in stderr_buf.getvalue(), stderr_buf.getvalue()\n"
+            "assert srv.connection == orig_conn\n"
+            "assert json.loads(ssh_agents._connection_path('remote').read_text())['connection'] == orig_conn\n"
+            "assert fds_after == fds_before, (fds_before, fds_after)\n"
+            "print('OK')\n"
+        )
+        env = dict(os.environ, AGI_DATA=str(self.data), PYTHONPATH=str(self.root))
+        out = subprocess.check_output(
+            [sys.executable, "-P", "-c", code, str(self.root), self.reg], env=env, text=True
+        ).strip()
+        self.assertEqual(out, "OK")
 
     def test_superseded_ssh_mcp_stays_up_skips_reload_and_keeps_refusing(self):
         proc1, lines1 = self._launch()

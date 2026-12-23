@@ -170,7 +170,11 @@ class StdioServer:
                 if imports_cleanly(self.RELOAD_MODULE):
                     if not self.can_reload():   # re-check after probe (e.g. superseded during probe)
                         return
-                    self._restart()
+                    try:
+                        self._restart()
+                    except OSError as error:
+                        print(f"{type(self).__name__}: failed to reload {self.RELOAD_MODULE}: {error}",
+                              file=sys.stderr, flush=True)
                 else:
                     # a merge that doesn't start must not strand a server silently (#25189): say so, and stay
                     print(f"{type(self).__name__}: new {self.RELOAD_MODULE} doesn't import; "
