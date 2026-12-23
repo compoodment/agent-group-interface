@@ -1445,3 +1445,24 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         expires = None if sticky else composer.UNTIL_KEY if until_key else time.monotonic() + NOTE_SECONDS
         self.notes = [(text, kind, expires)]
         self.pick, self.row_actions = None, {}
+
+    def overlay_note(self, text, kind="dim"):
+        """Show a status or error note beside an open panel or pick list without closing it (T30020)."""
+        panel = getattr(self, "panel_state", None)
+        if panel is not None and self.notes == getattr(self, "panel_notes", None):
+            panel.note = text
+            self.sync_panel()
+            return
+        if getattr(self, "pick", None) is not None and self.notes:
+            was_found = self.notes == getattr(self, "found_list_notes", None)
+            was_catchup = self.notes == getattr(self, "catchup_notes", None)
+            kept = list(self.notes[:-1]) if getattr(self, "_list_note", None) == self.notes[-1] else list(self.notes)
+            row = (text, kind, composer.UNTIL_KEY)
+            kept.append(row)
+            self.notes, self._list_note = kept, row
+            if was_found:
+                self.found_list_notes = self.notes
+            if was_catchup:
+                self.catchup_notes = self.notes
+            return
+        self.note(text, kind)

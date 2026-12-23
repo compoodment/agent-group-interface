@@ -433,7 +433,7 @@ class Composer:
         if from_overlay:
             self.interacted = False
         if notice:
-            self.note(notice)
+            self.overlay_note(notice)
             return
         if number is None:
             self.note("No message to show a thread for")
@@ -450,7 +450,7 @@ class Composer:
         if from_overlay:
             self.interacted = False
         if notice:
-            self.note(notice)
+            self.overlay_note(notice)
             return
         message = None if number is None else self._message_by_id(number)
         if message is None:
@@ -461,7 +461,7 @@ class Composer:
         text = blocks[0] if len(blocks) == 1 else REPLY.sub("", message["text"], count=1)
         if self.copy_text(text):
             what = "its code block" if len(blocks) == 1 else "the message"
-            self.note(f"#{message['id']}: copying {what}")
+            self.overlay_note(f"#{message['id']}: copying {what}", "user")
 
     def more_input(self):
         """Wait briefly for the rest of an escape sequence. True if more keys arrived."""

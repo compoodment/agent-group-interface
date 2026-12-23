@@ -343,8 +343,7 @@ class AltFocusTests(unittest.TestCase):
         self.assertIn("couldn't be shown", s.notes[-1][0])
         self.assertEqual(s.notes, s.found_list_notes)
 
-        # 5. Alt+Y on a /find hit replaces the list with its copied note and clears pick, so Alt+T right after
-        #    doesn't hit a stale pick ("That row isn't a message")
+        # 5. Alt+Y then Alt+T on a /find hit keeps the list open and opens that same hit's thread (#30027)
         s = self.make_screen()
         s.by_id[10] = {"id": 10, "kind": "msg", "sender": "codex", "text": "hit ten", "ts": s.now}
         s.notes = [("Found 1 for 'hit' · newest first", "key", None),
@@ -355,9 +354,29 @@ class AltFocusTests(unittest.TestCase):
         s.show_thread = lambda arg: opened.append(arg) or True
         s.copy_key()
         self.assertEqual(copied, ["hit ten"])
-        self.assertIsNone(s.pick)
+        self.assertEqual(s.pick, 1)
+        self.assertIn("#10 codex 09:00 · hit ten", [t for t, _, _ in s.notes])
+        self.assertIn("#10: copying the message", s.notes[-1][0])
         s.thread_key()
-        self.assertEqual(opened, ["41"])                            # transcript fallback, never stale-pick error
+        self.assertEqual(opened, ["10"])
+
+        # 6. Alt+Y then Alt+T on /decisions keeps the panel open and opens that same decision's thread (#30027)
+        s = self.make_screen()
+        s.by_id[10] = {"id": 10, "kind": "msg", "sender": "codex", "text": "decision ten", "ts": s.now}
+        s.panel_state = panel_state.Panel("decisions", "Decisions", [
+            panel_state.Row("#10 AGI · 1a", "dim", 10, s.go_to),
+        ])
+        s.panel_state.chosen = 10
+        s.sync_panel()
+        copied, opened = [], []
+        s.copy_text = lambda text: copied.append(text) or True
+        s.show_thread = lambda arg: opened.append(arg) or True
+        s.copy_key()
+        self.assertEqual(copied, ["decision ten"])
+        self.assertEqual(s.panel_state.chosen, 10)
+        self.assertIn("#10: copying the message", s.panel_state.note)
+        s.thread_key()
+        self.assertEqual(opened, ["10"])
 
 
 class ThreadLiveTests(ThreadScreenTests):

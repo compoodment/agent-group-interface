@@ -79,24 +79,7 @@ class ThreadView:
         if (self.nav, self.here()) != asked[:2] or (len(asked) > 4 and self._thread_selection() != asked[4]):
             return                           # you moved on (or changed selection) while it was read
         if isinstance(result, Exception):
-            error_note = f"Thread #{picked} couldn't be shown · {reason(result)}"
-            panel = getattr(self, "panel_state", None)
-            if panel is not None and self.notes == getattr(self, "panel_notes", None):
-                panel.note = error_note      # keep the open panel and its selection on a failed read (T30020)
-                self.sync_panel()
-            elif getattr(self, "pick", None) is not None and self.notes:
-                from agi.ui import composer
-                was_found = self.notes == getattr(self, "found_list_notes", None)
-                was_catchup = self.notes == getattr(self, "catchup_notes", None)
-                kept = [row for row in self.notes if row[1] != "error"]
-                kept.append((error_note, "error", composer.UNTIL_KEY))
-                self.notes = kept
-                if was_found:
-                    self.found_list_notes = self.notes
-                if was_catchup:
-                    self.catchup_notes = self.notes
-            else:
-                self.note(error_note, "error")
+            self.overlay_note(f"Thread #{picked} couldn't be shown · {reason(result)}", "error")
             return
         root, messages, complete = result
         removed = getattr(self, "thread_removed", {})
