@@ -181,6 +181,26 @@ class ReloadTests(unittest.TestCase):
         answer, = self.answers(1)
         self.assertEqual(self.text(answer).split()[0], "old", "still serving the version that runs")
 
+    def test_a_hung_import_probe_times_out_promptly_and_keeps_serving(self):
+        # T29621 (Codex, #29696): a hung import probe must abort within IMPORT_TIMEOUT_S so
+        # reload + chat_wait stays below admin's 44 s client deadline.
+        self.start(RECORD_STDERR=True, AGI_MCP_IMPORT_TIMEOUT_S="0.2")
+        self.write(self.request(1, "initialize"))
+        self.answers(1)
+        self.probe.write_text("import time\ntime.sleep(10)\n")
+        logged = b""
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            time.sleep(0.1)
+            self.stderr.seek(0)
+            logged = self.stderr.read()
+            if b"doesn't import" in logged:
+                break
+        self.assertIn(b"doesn't import", logged)
+        self.write(self.which(2))
+        answer, = self.answers(1, 5)
+        self.assertEqual(self.text(answer).split()[0], "old")
+
     def test_continuous_calls_reload_on_monotonic_deadline_without_idle_timeout(self):
         # T29621: a client sending back-to-back requests (e.g. chat_wait) still reloads once code settles
         self.start(AGI_MCP_CODE_CHECK_S="0.2", AGI_MCP_SETTLE_CODE_S="0.3")

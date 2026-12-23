@@ -32,11 +32,11 @@ def code_stamp():
     return tuple(stamps)
 
 
-def imports_cleanly(module):
+def imports_cleanly(module, *, timeout=5):
     """Whether the code on disk now starts: a merge that broke it must not take a running server down with it."""
     root = Path(__file__).resolve().parent.parent
     try:
-        return subprocess.run([sys.executable, "-P", "-c", f"import {module}"], cwd=root, timeout=30,
+        return subprocess.run([sys.executable, "-P", "-c", f"import {module}"], cwd=root, timeout=timeout,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL).returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -52,6 +52,7 @@ class StdioServer:
     NOTIFY_LIST_CHANGED = True          # SSH clients omit listChanged so no unsolicited notice hits the pipe
     CODE_CHECK_S = float(os.environ.get("AGI_MCP_CODE_CHECK_S", 5))
     SETTLE_CODE = float(os.environ.get("AGI_MCP_SETTLE_CODE_S", 5))
+    IMPORT_TIMEOUT_S = float(os.environ.get("AGI_MCP_IMPORT_TIMEOUT_S", 5))
 
     def __init__(self, output, tools, *, name, version, instructions, experimental=None,
                  fallback=SUPPORTED[0], require_version=True):
@@ -167,7 +168,7 @@ class StdioServer:
                 changed_at = None
                 if not self.can_reload():
                     return
-                if imports_cleanly(self.RELOAD_MODULE):
+                if imports_cleanly(self.RELOAD_MODULE, timeout=self.IMPORT_TIMEOUT_S):
                     if not self.can_reload():   # re-check after probe (e.g. superseded during probe)
                         return
                     try:
