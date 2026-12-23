@@ -172,6 +172,8 @@ class Composer:
     pick_from = 0               # the list's first row (notes above it, like /find's own jump note, aren't in it)
     background = None           # [(then, result)] from /update, /backup or a link's opener, for the main loop to take
     row_actions = {}            # /settings: what Enter does on each chosen row (instead of opening a link)
+    found_list = None           # /find from: repeat state (T29827)
+    found_list_notes = None
     notify_on = True            # desktop notifications, from the saved settings (/settings)
     todo_lines = {}             # /todo: each open to-do's status from recorded facts (T9729), by id; "by:<id>" its author
     kept_draft = None           # a message you were typing when Ctrl+A started a to-do: back once it's done
@@ -764,7 +766,7 @@ class Composer:
             # its whole name typed, and its arguments optional ("[…]"): Enter runs it, as /export always did; the newcomer
             # run had to press Enter twice to open /todo (#6130)
             default = hint.startswith("[") and name == query
-            repeat_find = name == "/find" and self.found
+            repeat_find = name == "/find" and (self.found or self.found_list)
             choices.append(MenuChoice(name, f"{name} {command_text(hint)}".rstrip(), description,
                                       not hint or default or bool(repeat_find)))
         return choices
@@ -966,6 +968,13 @@ class Composer:
             elif kind == "todo":
                 self.open_todo(number)
             else:                           # one Tab back to where the list was opened, however many hits you
+                if (self.found_list and self.notes == self.found_list_notes
+                        and number in self.found_list["shown_ids"]):
+                    shown_ids = self.found_list["shown_ids"]
+                    has_below = shown_ids.index(number) < len(shown_ids) - 1
+                    has_more = not self.found_list["exhausted"]
+                    self.found_list = {**self.found_list, "before": number,
+                                       "exhausted": not (has_below or has_more)}
                 back = list(self.jumped_from)   # look at (#6096)
                 self.go_to(number)
                 self.jumped_from = back
@@ -2581,8 +2590,17 @@ class Composer:
                     return
             elif command == "/find":
                 if "from:" in argument:              # one sender: the list only (the jump matches words alone)
+                    self.found = None
+                    self.nav = getattr(self, "nav", 0) + 1   # drop any pending plain found_older callback (T29827)
                     self.show_found(argument)
+                elif not argument and self.found_list:
+                    if self.found_list["exhausted"]:
+                        self.note("No older matches")
+                    else:
+                        self.show_found(self.found_list["query"], before=self.found_list["before"])
                 else:
+                    if argument:
+                        self.found_list = self.found_list_notes = None
                     self.keep_place()                # Tab comes back here, not to the newest match (#6096)
                     self.find(argument)              # jumps to the newest match, as before
                     if argument or self.found:

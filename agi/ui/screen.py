@@ -9,6 +9,7 @@ import threading
 import textwrap
 import time
 from collections import deque
+from datetime import datetime
 
 from agi import addressing, gates, store, ui_state, updates
 from agi.ui import colours, composer, agents
@@ -142,6 +143,8 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         self.pinned = None          # a message a jump put at the top, measured again at the next draw
         self.rows_top, self.shown_rows, self.row_owners = 0, [], []   # the drawn transcript, for clicks
         self.found = None           # (query, id) of the last /find match
+        self.found_list = None      # {"query", "before", "exhausted", "shown_ids"} for /find from: paging (T29827)
+        self.found_list_notes = None
         self.highlight = None       # the /find words shown highlighted, until Esc or a send
         self.view = None            # older messages shown by /find; None means the live transcript
         self.thread_pending = None  # (nav, place) of a /thread still being read (T22885)
@@ -1158,23 +1161,31 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         self.show_read("decisions", "Decisions · newest first · ✎ you added words", rows, opens)
         self.decision_board = self.notes
 
-    def show_found(self, query, before=None, below=False):
-        """/find (#6054): the matches as a list, each a click away (Tab returns to where you were). `below`: under
-        the note of the jump /find just made, listing the older ones after it. Looking leaves the read marker and the
-        reading position alone (#6079)."""
+    def show_found(self, query, before=None, below=False, paging=False):
+        """/find (#6054, T29827): the matches as a list, each a click away (Tab returns to where you were). `below`:
+        under the note of the jump /find just made, listing the older ones after it. Looking leaves the read marker
+        and the reading position alone (#6079)."""
         from agi import history_view
         try:
             result = self.off_thread(history_view.find, query, before=before, limit=8)
         except (OSError, ValueError) as error:
             if not below:
+                if before is None:
+                    self.found_list = self.found_list_notes = None
                 self.note(f"Search failed · {reason(error)}", "error")      # Codex, #24585: no raw path
             return
         hits = result["messages"]
         if not hits:
             if not below:
-                self.note(f"No messages match {query!r}", "error")
+                if before is None:
+                    self.found_list = self.found_list_notes = None
+                    self.note(f"No messages match {query!r}", "error")
+                else:
+                    self.found_list = {"query": query, "before": before, "exhausted": True, "shown_ids": []}
+                    self.found_list_notes = None
+                    self.note("No older matches")
             return
-        if not below:
+        if not below and not paging:
             self.keep_place()               # a from: list: Tab comes back here from its hits too (#6103)
         if below:
             rows = [(f"Older matches{' (more with /find)' if result['more'] else ''} · click a # to jump, Tab "
@@ -1182,13 +1193,29 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         else:
             rows = [(f"Found {len(hits)}{'+' if result['more'] else ''} for {query!r} · newest first · click a # "
                      "to jump, Tab returns · Esc closes", "key")]
+        today = datetime.now().astimezone().date()
         for hit in hits:
-            when = hit["ts"][11:16]
+            try:
+                moment = datetime.fromisoformat(hit["ts"])
+                when = moment.strftime("%-d %b %H:%M" if moment.date() != today else "%H:%M")
+            except ValueError:
+                when = hit["ts"][11:16]
             plain = re.sub(r"\*\*|`", "", " ".join(clean(hit["text"]).split()))
             rows.append((f"#{hit['id']} {hit['sender']} {when} · {plain[:160]}", "dim"))
-        found = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
         above = [(text, kind, composer.UNTIL_KEY) for text, kind, _ in self.notes] if below else []
+        self.row_actions = {}
+        if not below:
+            oldest = hits[-1]["id"]
+            self.found_list = {"query": query, "before": oldest, "exhausted": not result["more"],
+                               "shown_ids": [hit["id"] for hit in hits]}
+            if result["more"]:
+                action_index = len(above) + len(rows)
+                rows.append(("Older matches", "key"))
+                self.row_actions[action_index] = functools.partial(self.show_found, query, before=oldest, paging=True)
+        found = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
         self.notes = above + found
+        if not below:
+            self.found_list_notes = self.notes
         self.start_pick(len(above))
 
     def show_catchup(self):

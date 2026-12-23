@@ -1909,12 +1909,164 @@ class CatchUpAndFindTests(unittest.TestCase):
         with mock.patch.object(history_view, "find", lambda query, before=None, limit=8: hits), \
                 mock.patch.object(screen, "find", side_effect=AssertionError("no jump with from:"), create=True):
             JoinLeaveTests.run_command(self, screen, "/find needle from:codex")
-        self.assertIn("#90 codex 11:25 · the needle", [row[0] for row in screen.notes])
+        self.assertIn("#90 codex 22 Nov 11:25 · the needle", [row[0] for row in screen.notes])
         # #6103: the from: list saves your place, so Tab after opening a hit comes back here
         self.assertEqual(screen.jumped_from[-1], (None, None))
         screen.go_to = lambda number: screen.jumped_from.append(("hit", number))
         screen.key("\r")
         self.assertEqual(screen.jumped_from[-1], (None, None))
+
+    def test_find_from_pagination_repeat_open_hit_retry_tab_and_dates(self):
+        # T29827 (Codex #29821/#29824, Claude #29822/#29825): /find from: pages via "Older matches" and bare /find,
+        # continues from an opened hit without skipping remaining hits, formats non-today dates, keeps one Tab stop
+        # across pages, retries after a failed page, and keeps plain/sender repeat state mutually exclusive.
+        from datetime import datetime, timedelta
+        from unittest import mock
+        from agi import history_view
+
+        now = datetime.now().astimezone()
+        yesterday = now - timedelta(days=1)
+
+        def make_hits(count, *, start_id=100):
+            # newest first, matching history_view.find
+            rows = []
+            for idx in range(count):
+                msg_id = start_id + count - idx
+                ts = (now if idx == 0 else yesterday).replace(hour=9, minute=idx % 60, second=0, microsecond=0).isoformat()
+                rows.append({"id": msg_id, "sender": "codex", "ts": ts, "text": f"hit {msg_id}"})
+            return rows
+
+        def fake_find(all_hits):
+            calls = []
+            def _find(query, before=None, limit=8):
+                calls.append((query, before, limit))
+                pool = [m for m in all_hits if before is None or m["id"] < before]
+                return {"messages": pool[:limit], "more": len(pool) > limit}
+            return _find, calls
+
+        # 1. 17 hits: 8 / 8 / 1 via "Older matches", exhausted bare /find says "No older matches" without re-querying
+        hits17 = make_hits(17, start_id=100)  # ids 117 down to 101
+        finder, calls = fake_find(hits17)
+        screen = self.screen()
+        screen.view, screen.scroll, screen.row_owners = None, 5, [55, 56]
+        with mock.patch.object(history_view, "find", finder):
+            JoinLeaveTests.run_command(self, screen, "/find gate from:codex")
+            # Today's hit has HH:MM only; yesterday's hit includes the day
+            rows = [r[0] for r in screen.notes]
+            self.assertIn(f"#117 codex {now.replace(hour=9, minute=0).strftime('%H:%M')} · hit 117", rows)
+            self.assertIn(f"#116 codex {yesterday.replace(hour=9, minute=1).strftime('%-d %b %H:%M')} · hit 116", rows)
+            self.assertEqual(rows[-1], "Older matches")
+            self.assertEqual(len(screen.row_actions), 1)
+            # Page twice via Older matches (page 2: 109..102, page 3: 101)
+            screen.pick = max(screen.row_actions)
+            self.assertTrue(screen.pick_key("\r"))
+            self.assertEqual(len(screen.found_list["shown_ids"]), 8)
+            self.assertEqual(screen.found_list["shown_ids"][0], 109)
+            self.assertEqual(screen.notes[-1][0], "Older matches")
+            screen.pick = max(screen.row_actions)
+            self.assertTrue(screen.pick_key("\r"))
+            self.assertEqual(screen.found_list["shown_ids"], [101])
+            self.assertEqual(screen.row_actions, {})                    # last page clears row_actions
+            self.assertNotIn("Older matches", [r[0] for r in screen.notes])
+            # Opening hit on page 3 after paging twice still has only one Tab stop back to (None, 55)
+            screen.go_to = lambda number: screen.jumped_from.append(("hit", number))
+            screen.key("\r")
+            self.assertEqual(screen.jumped_from, [(None, 55)])
+            # Menu offers Enter for bare /find even when exhausted, and bare /find reports "No older matches"
+            screen.draft = "/find"
+            menu = [c for c in screen.menu() if c.draft == "/find"]
+            self.assertTrue(menu and menu[0].runnable)
+            screen.draft = ""
+            calls_before = len(calls)
+            JoinLeaveTests.run_command(self, screen, "/find")
+            self.assertEqual(len(calls), calls_before)                  # no re-query or wrap
+            self.assertEqual(screen.notes[0][0], "No older matches")
+
+        # 2. On page 2 of 17, opening its first hit (#109) then bare /find lists the 7 after it plus #101 (8 hits)
+        finder, calls = fake_find(hits17)
+        screen = self.screen()
+        with mock.patch.object(history_view, "find", finder):
+            JoinLeaveTests.run_command(self, screen, "/find gate from:codex")
+            screen.pick = max(screen.row_actions)
+            screen.pick_key("\r")                                       # page 2: 109..102
+            screen.go_to = lambda number: screen.note(f"#{number}")
+            screen.key("\r")                                            # opens first hit #109
+            JoinLeaveTests.run_command(self, screen, "/find")
+            self.assertEqual(screen.found_list["shown_ids"], [108, 107, 106, 105, 104, 103, 102, 101])
+            self.assertTrue(screen.found_list["exhausted"])
+
+        # 3. Exactly 8 hits (more=False): opening hit 1 or 3 allows bare /find for remaining; opening hit 8 exhausts
+        hits8 = make_hits(8, start_id=200)                              # 208 down to 201
+        for open_index, expected_next in ((0, [207, 206, 205, 204, 203, 202, 201]),
+                                          (2, [205, 204, 203, 202, 201]),
+                                          (7, None)):
+            with self.subTest(open_index=open_index):
+                finder, calls = fake_find(hits8)
+                screen = self.screen()
+                with mock.patch.object(history_view, "find", finder):
+                    JoinLeaveTests.run_command(self, screen, "/find exact from:codex")
+                    self.assertEqual(screen.row_actions, {})
+                    screen.go_to = lambda number: screen.note(f"#{number}")
+                    screen.pick = 1 + open_index                        # row 0 is header
+                    screen.key("\r")
+                    calls_before = len(calls)
+                    JoinLeaveTests.run_command(self, screen, "/find")
+                    if expected_next is None:
+                        self.assertEqual(len(calls), calls_before)
+                        self.assertEqual(screen.notes[0][0], "No older matches")
+                    else:
+                        self.assertEqual(screen.found_list["shown_ids"], expected_next)
+
+        # 4. Failed page leaves cursor untouched so retry succeeds
+        finder, calls = fake_find(hits17)
+        fail_once = {"fail": True}
+        def flaky(query, before=None, limit=8):
+            if before is not None and fail_once["fail"]:
+                fail_once["fail"] = False
+                raise OSError("disk busy")
+            return finder(query, before=before, limit=limit)
+        screen = self.screen()
+        with mock.patch.object(history_view, "find", flaky):
+            JoinLeaveTests.run_command(self, screen, "/find gate from:codex")
+            self.assertEqual(screen.found_list["before"], 110)
+            screen.pick = max(screen.row_actions)
+            screen.pick_key("\r")                                       # fails
+            self.assertIn("Search failed", screen.notes[0][0])
+            self.assertEqual(screen.found_list["before"], 110)          # cursor preserved
+            self.assertFalse(screen.found_list["exhausted"])
+            JoinLeaveTests.run_command(self, screen, "/find")           # retry succeeds
+            self.assertEqual(screen.found_list["shown_ids"][0], 109)
+
+        # 5. Plain -> sender -> bare -> plain with delayed found_older callback, and below=True has no Older matches row
+        finder, calls = fake_find(hits17)
+        screen = self.screen()
+        screen.messages, screen.by_id, screen.nav = collections.deque(), {}, 0
+        screen.set_highlight = lambda *a: None
+        screen.jump_to = lambda *a: False
+        pending = []
+        screen.read_store = lambda fn, cb: pending.append(cb)
+        with mock.patch.object(history_view, "find", finder):
+            JoinLeaveTests.run_command(self, screen, "/find needle")
+            self.assertEqual(len(pending), 1)                           # delayed found_older callback queued
+            self.assertEqual(screen.row_actions, {})                    # below=True has no Older matches action
+            self.assertNotIn("Older matches", [r[0] for r in screen.notes])
+            # Fresh sender search clears self.found and invalidates pending found_older
+            JoinLeaveTests.run_command(self, screen, "/find gate from:codex")
+            self.assertIsNone(screen.found)
+            pending[0](({"id": 50, "sender": "user", "text": "needle"}, [{"id": 50, "sender": "user", "text": "needle"}]))
+            self.assertIsNone(screen.found)                             # stale callback ignored
+            # Bare /find pages the sender search, not plain
+            JoinLeaveTests.run_command(self, screen, "/find")
+            self.assertEqual(screen.found_list["shown_ids"][0], 109)
+            # Fresh plain search clears found_list
+            JoinLeaveTests.run_command(self, screen, "/find other")
+            self.assertIsNone(screen.found_list)
+            # Invalid/empty fresh from: clears self.found and leaves no stale found_list
+            screen.found = ("other", 42)
+            with mock.patch.object(history_view, "find", side_effect=ValueError("Unknown sender.")):
+                JoinLeaveTests.run_command(self, screen, "/find from:nobody")
+            self.assertIsNone(screen.found)
+            self.assertIsNone(screen.found_list)
 
     def test_the_place_is_the_one_before_the_command_menu_took_a_row(self):
         # Codex's split-keystroke run (#6116): top #24 before typing, #25 once the / menu opened, #25 after Tab
