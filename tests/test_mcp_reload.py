@@ -399,12 +399,14 @@ class SshMcpReloadTests(unittest.TestCase):
             "     mock.patch.object(mcp_stdio, 'imports_cleanly', return_value=True), \\\n"
             "     mock.patch.object(os, 'execve', side_effect=fail_exec):\n"
             "    def feed():\n"
-            "        assert failed.wait(5), 'exec failure never triggered'\n"
-            "        os.write(w2, (json.dumps({'jsonrpc':'2.0','id':2,'method':'ping','params':{}}) + '\\n').encode())\n"
-            "        deadline = time.monotonic() + 5\n"
-            "        while len(srv.output.getvalue().splitlines()) < 2 and time.monotonic() < deadline:\n"
-            "            time.sleep(0.01)\n"
-            "        os.close(w2)\n"
+            "        try:\n"
+            "            assert failed.wait(5), 'exec failure never triggered'\n"
+            "            os.write(w2, (json.dumps({'jsonrpc':'2.0','id':2,'method':'ping','params':{}}) + '\\n').encode())\n"
+            "            deadline = time.monotonic() + 5\n"
+            "            while len(srv.output.getvalue().splitlines()) < 2 and time.monotonic() < deadline:\n"
+            "                time.sleep(0.01)\n"
+            "        finally:\n"
+            "            os.close(w2)\n"
             "    t = threading.Thread(target=feed); t.start()\n"
             "    srv._serve_reloading(); t.join()\n"
             "fds_after = set(os.listdir('/proc/self/fd'))\n"
@@ -419,7 +421,7 @@ class SshMcpReloadTests(unittest.TestCase):
         )
         env = dict(os.environ, AGI_DATA=str(self.data), PYTHONPATH=str(self.root))
         out = subprocess.check_output(
-            [sys.executable, "-P", "-c", code, str(self.root), self.reg], env=env, text=True
+            [sys.executable, "-P", "-c", code, str(self.root), self.reg], env=env, text=True, timeout=20
         ).strip()
         self.assertEqual(out, "OK")
 
