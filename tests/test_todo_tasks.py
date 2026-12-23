@@ -1460,15 +1460,31 @@ class TodoHoldDisplayTests(unittest.TestCase):
                 s.key("h")
                 self.assertEqual(s.draft, "h")
 
-        # 2. Unloaded request passes cleanly to go_to (e.g. history lookup)
-        s = make_screen()
-        s.by_id = {}
-        with mock.patch.object(s, "go_to") as go_to:
-            s.open_task(202)
-            self.assertIn("Esc closes", s.panel_state.key_row())
-            self.assertIn("Enter jumps to #202", s.panel_state.key_row())
-            s.key("\r")
-            go_to.assert_called_once_with(202)
+        # 1b. Submitting /tasks in a narrow window clears draft and immediately renders "Enter opens" in notes[0][0]
+        s_cmd = make_screen()
+        s_cmd.draft, s_cmd.cursor = "/tasks", 6
+        test_ui.JoinLeaveTests.run_command(self, s_cmd, "/tasks")
+        self.assertEqual(s_cmd.draft, "")
+        self.assertIn("Enter opens", s_cmd.notes[0][0])
+
+        # 2. Unloaded request runs real go_to() (opens history view for a message outside screen.by_id)
+        from agi import store
+        old_msg = store.append_message("user", "Older unloaded request")
+        s = test_ui.SelectionTests.screen(self, width=60)
+        s.row_owners, s.jumped_from, s.nav = [], [], 0
+        s.body_height, s.hint_shown, s.pinned, s.unfolded = 18, False, None, set()
+        s.rail_focus = s.panel_state = s.panel_back = s.task_detail_notes = None
+        s.read_store = lambda fn, cb: cb(fn())
+        s.task_list = [{"id": old_msg["id"], "text": old_msg["text"], "name": "Old task",
+                        "state": "done", "owner": "codex", "result": "done", "event_ts": now}]
+        s.open_task(old_msg["id"])
+        self.assertIn("Esc closes", s.notes[0][0])
+        self.assertIn(f"Enter jumps to #{old_msg['id']}", s.notes[0][0])
+        s.key("\r")
+        self.assertIsNone(s.panel_state)
+        self.assertIsNotNone(s.view)
+        self.assertEqual(s.pinned, (old_msg["id"], None))
+        self.assertIn(f"#{old_msg['id']} · Tab goes back", s.notes[0][0])
 
         # 3. Esc from /tasks preserves selected row; Esc standalone closes cleanly
         s = make_screen()

@@ -2686,7 +2686,9 @@ class Composer:
             self.interacted = False
         self.draft, self.cursor, self.history_pos, self.stash = "", 0, None, ""
         self.chips, self.stash_chips = {}, {}
-        if self.notes != getattr(self, "panel_notes", None):   # a panel the command just opened keeps its rows: /who
+        if self.notes == getattr(self, "panel_notes", None) and getattr(self, "panel_state", None) is not None:
+            self.sync_panel()               # command cleared the draft: refresh draft-sensitive key hints (T29769)
+        elif self.notes != getattr(self, "panel_notes", None):   # a panel the command just opened keeps its rows: /who
             self.notes = [n for n in self.notes if n[1] != "error"]   # draws away agents in red, and losing them
                                             # left notes != panel_notes, so the first ↑↓ closed it (the user, #23910)
         if getattr(self, "restore_after_submit", False):   # /todo done saved: the message you were typing is back
