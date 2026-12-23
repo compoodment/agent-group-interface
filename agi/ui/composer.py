@@ -383,6 +383,8 @@ class Composer:
         return self.by_id.get(number) or next((m for m in pool if m["id"] == number), None)
 
     def thread_key(self):
+        if getattr(self, "confirming", None):
+            return                          # a question is open: answer it first, never from behind a thread (T30003)
         message = self.focus_message()
         if message is None:
             self.note("No message to show a thread for")
@@ -392,6 +394,8 @@ class Composer:
     def copy_key(self):
         """Alt+Y: the message's only code block when it has exactly one (a command to paste), else the whole
         message; the note says which."""
+        if getattr(self, "confirming", None):
+            return                          # its note would take the question's place (T30003)
         message = self.focus_message()
         if message is None:
             self.note("No message to copy")
@@ -903,6 +907,12 @@ class Composer:
         """[ Cancel ]   [ Remove #12 ], the focused one marked; drawn reversed by the box."""
         return "   ".join(f"▸ {label} ◂" if at == self.confirm_focus else f"  {label}  "
                           for at, label in enumerate(self.confirm_labels))
+
+    def drop_hidden_question(self):
+        """A question whose buttons are no longer on screen (a note or a list took their place) is over, unanswered: Enter
+        must never say yes to something you can't see (T30003: a hidden /remove deleted a message for good)."""
+        if getattr(self, "confirming", None) and not any(kind == "buttons" for _, kind, _ in self.notes):
+            self.confirming = self.confirm_still = self.confirm_warning = None
 
     def answer(self, yes):
         if yes and getattr(self, "confirm_seen", True) is False:   # not all of it was on screen yet (Codex, #10991):
@@ -1560,6 +1570,7 @@ class Composer:
             self.interacted = False
             return
         now = time.time()
+        self.drop_hidden_question()
         if self.secret is not None:          # Esc as the terminal sends it alone reaches here, not secret_key: the
             return self.secret_key("\x1b")   # masked field closes, nothing kept (Codex's audit, T11065)
         if self.confirming:                 # a question waiting for Enter: Esc says no
@@ -1729,6 +1740,7 @@ class Composer:
 
     def key(self, key):
         """Handle one key. Returns False to quit."""
+        self.drop_hidden_question()
         if getattr(self, "too_small", False) and key not in ("\x03", curses.KEY_RESIZE):
             if key == curses.KEY_MOUSE and self.mouse_events:
                 self.mouse_events.popleft()     # its packet goes with it, as the masked field's does

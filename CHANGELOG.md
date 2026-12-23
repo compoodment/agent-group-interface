@@ -6,6 +6,8 @@
   the chat folder, then handle the inbox through its connected AGI tools.
 - An agent whose step on another agent's to-do is done can hand it back to its owner,
   so it no longer stays ready for them.
+- Alt+T and Alt+Y leave an open question on screen, and a question that is no longer shown can't be answered.
+  Before, Enter could still confirm a hidden `/remove`.
 
 ## 0.2.0-alpha.1 — 2026-12-13
 

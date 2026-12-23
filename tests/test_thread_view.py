@@ -142,6 +142,23 @@ class ThreadScreenTests(unittest.TestCase):
         self.assertIn("answers #3", screen.notes[-1][0])
 
 
+class HiddenQuestionTests(unittest.TestCase):
+    def test_a_question_a_note_replaced_cannot_be_answered(self):
+        # T30003: any note takes the question's rows; Tab then Enter still said yes to it, unseen
+        screen = test_ui.JoinLeaveTests.screen(self)
+        done = []
+        screen.ask("Remove #1 for good?", lambda: done.append("yes"), lambda: done.append("no"), danger=True)
+        screen.note("The chat couldn't be read", "error")
+        screen.key("\t")
+        screen.key("\r")
+        self.assertEqual(done, [])
+        self.assertIsNone(screen.confirming)
+        screen.ask("Remove #1 for good?", lambda: done.append("yes"), danger=True)
+        screen.key("\t")                                    # on screen, the same keys still answer it
+        screen.key("\r")
+        self.assertEqual(done, ["yes"])
+
+
 class ThreadLiveTests(ThreadScreenTests):
     """T22885.2 with Codex's cases (#24788): live replies join, your pending reply shows only in its own thread and
     is replaced by the saved one exactly once, whichever of the receipt and the watcher comes first."""
@@ -323,6 +340,21 @@ class ThreadPtyTests(test_ui.ScreenCase):
         store.append_message("codex", "unrelated news")
         self.assertTrue(screen.until(lambda: "live answer" in screen.term.text()), screen.term.text())
         self.assertFalse(screen.until(lambda: "unrelated news" in screen.term.text(), 2))
+
+    def test_alt_t_and_alt_y_leave_an_open_question_alone(self):
+        # T30003: Alt+T put a thread where the /remove question was; Tab ("goes back") then Enter removed the message
+        screen, _ = self.thread_screen()
+        screen.type("\x1b")
+        self.assertTrue(screen.until(lambda: "Something else entirely" in screen.term.text()))
+        for keys in ("\x1bt", "\x1by"):
+            with self.subTest(keys=keys):
+                self.send(screen, "/remove #1")
+                self.assertTrue(screen.until(lambda: "▸ Cancel ◂" in screen.term.text()), screen.term.text())
+                screen.type(keys, 0.5)
+                self.assertIn("▸ Cancel ◂", screen.term.text())
+                screen.type("\r")                           # Cancel, which is still what the screen shows
+                self.assertTrue(screen.until(lambda: "▸ Cancel ◂" not in screen.term.text()))
+                self.assertEqual(screen.messages()[0]["text"], "Plan the release")
 
     def test_a_plain_message_answers_the_thread(self):
         screen, picked = self.thread_screen()
