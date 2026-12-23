@@ -1139,16 +1139,35 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         self.whatsnew = None
 
     @staticmethod
-    def _decision_preview(text):
-        """One readable preview line for /decisions: drop leading reply/mention prefixes and raw link targets (T29849)."""
+    def _decision_plain(text):
+        """Readable question text for /decisions: drop leading reply/mention prefixes and raw link targets (T29849, T29887)."""
         stripped = re.sub(r"^(?:\s*(?:↪\s*#\d+|@[A-Za-z0-9_-]+[:,]?))+", "", clean(text))
         stripped = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", stripped)
-        plain = re.sub(r"\*\*|`", "", " ".join(stripped.split()))
-        return plain[:200]
+        return re.sub(r"\*\*|`", "", " ".join(stripped.split()))
 
-    def show_decisions(self):
-        """/decisions (T4178, T29849): each marked question, newest first, with the picks and where they were given,
-        so the user's own words, qualifiers included, are a click away; an unclear answer says it needs a look."""
+    @classmethod
+    def _decision_preview(cls, text, terms=()):
+        """One 200-char preview line for /decisions, shifting around the first match when it sits past char 200 (T29887)."""
+        plain = cls._decision_plain(text)
+        if not terms or len(plain) <= 200:
+            return plain[:200]
+        folded = plain.casefold()
+        hits = [(pos, len(term)) for term in terms if (pos := folded.find(term)) >= 0]
+        if not hits:
+            return plain[:200]
+        first, length = min(hits)
+        if first + length <= 200:
+            return plain[:200]
+        start = max(0, first - 40)
+        if start > 0:
+            space = plain.find(" ", start, first)
+            if space != -1:
+                start = space + 1
+        return "…" + plain[start:start + 199]
+
+    def show_decisions(self, query=""):
+        """/decisions [words] (T4178, T29849, T29887): each marked question, newest first, with the picks and where
+        they were given, optionally filtered across #id, project and full link-stripped question text."""
         try:
             records = self.off_thread(functools.partial(store.list_decisions, with_questions=True))
         except (OSError, ValueError) as error:
@@ -1157,8 +1176,19 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         if not records:
             self.note("No marked questions yet")
             return
-        rows, opens = [], {}                # ↑↓ choose a question, Enter goes to it (T6712)
+        clean_query = " ".join((query or "").split())
+        terms = clean_query.casefold().split()
+        rows, opens, matched = [], {}, 0    # ↑↓ choose a question, Enter goes to it (T6712)
         for record in sorted(records, key=lambda record: -record["question_id"]):
+            question_text = record.get("question_text")
+            plain = self._decision_plain(question_text) if question_text else ""
+            if terms:
+                fields = (f"#{record['question_id']}".casefold(),
+                          (record.get("project") or "").casefold(),
+                          plain.casefold())
+                if not all(any(term in field for field in fields) for term in terms):
+                    continue
+            matched += 1
             opens[len(rows)] = (record["question_id"], self.go_to)
             picks = sorted(record["selections"].items(), key=lambda pick: int(pick[0]))
             chosen = " ".join(pick["choice"] + ("✎" if pick["qualified"] else "") for _, pick in picks)
@@ -1180,12 +1210,14 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             elif open_ and chosen:
                 line += " · open: " + " ".join(open_)
             rows.append((line, "dim"))
-            question_text = record.get("question_text")
-            if question_text:
-                preview = self._decision_preview(question_text)
-                if preview:
-                    rows.append(("  " + preview, "dim"))
-        self.show_read("decisions", "Decisions · newest first · ✎ you added words", rows, opens)
+            if plain:
+                rows.append(("  " + self._decision_preview(question_text, terms), "dim"))
+        if terms and not matched:
+            self.note(f"No decisions mention “{clean_query}” · /decisions shows all")
+            return
+        title = (f"Decisions with “{clean_query}” · {matched} · newest first" if terms
+                 else "Decisions · newest first · ✎ you added words")
+        self.show_read("decisions", title, rows, opens)
         self.decision_board = self.notes
 
     def show_found(self, query, before=None, below=False, paging=False):

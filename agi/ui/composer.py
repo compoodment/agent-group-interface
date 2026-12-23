@@ -57,7 +57,7 @@ COMMAND_HELP = {            # the / menu: command -> (argument hint, what it doe
     "/update": ("", "check for a newer AGI and install it"),
     "/reload": ("", "start this window again on the code on disk, same chat and launch settings"),
     "/backup": ("", "save a copy of this chat as a ZIP"),
-    "/decisions": ("", "your answers to marked questions"),
+    "/decisions": ("[words]", "your answers to marked questions"),
     "/help": ("", "keys and commands"), "/quit": ("", "leave"),
 }
 ARGUMENT_CHOICES = {
@@ -2623,7 +2623,7 @@ class Composer:
             elif command == "/whatsnew":
                 self.show_release()
             elif command == "/decisions":
-                self.show_decisions()
+                self.show_decisions(argument)
             elif command == "/claims":
                 self.note("; ".join(f"{path} → {who}" for path, who in sorted(self.claims.items()))
                           or "No active claims.", until_key=True)

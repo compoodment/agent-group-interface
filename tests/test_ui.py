@@ -2113,6 +2113,78 @@ class CatchUpAndFindTests(unittest.TestCase):
         self.assertTrue(screen.panel_state.key(curses.KEY_DOWN))
         self.assertEqual(screen.panel_state.chosen, q_old["id"])
 
+    def test_decisions_filter_matches_whole_question_shifts_preview_and_handles_removal(self):
+        # T29887 (Codex #29882, Claude #29883): /decisions [words] matches #id, project and full link-stripped
+        # question text (excluding status words and link targets), shifts preview around late matches, keeps Enter
+        # targets aligned when first/last decisions are filtered out, and handles live removal on filtered panels.
+        from unittest import mock
+        from agi import store
+
+        padding = "intro " * 45  # > 260 chars so "telemetry" sits past char 200
+        q_first = store.append_message("claude", "First unrelated item: 1a or 1b?",
+                                       decision_prompt={"project": "AGI", "choices": ["1a", "1b"]})
+        q_mid = store.append_message(
+            "codex",
+            f"{padding}Should we keep telemetry off in [the checklist](/secret-link-only/doc.md)? 1a or 1b?",
+            decision_prompt={"project": "Artlab", "choices": ["1a", "1b"]},
+        )
+        q_last = store.append_message("claude", "Last unrelated item: 1a or 1b?",
+                                      decision_prompt={"project": "AGI", "choices": ["1a", "1b"]})
+
+        screen = self.screen()
+        screen.by_id, screen.messages, screen.view, screen.cache = {}, collections.deque(), None, {}
+        screen.panel_state = screen.panel_notes = screen.decision_board = None
+        screen.off_thread = lambda fn, *a, **k: fn(*a, **k)
+
+        # 1. Exact /decisions stays runnable on Enter in the command menu
+        screen.draft = "/decisions"
+        menu = [c for c in screen.menu() if c.draft == "/decisions"]
+        self.assertTrue(menu and menu[0].runnable)
+        screen.draft = ""
+
+        # 2. Word past char 200 matches and shows in "…"-prefixed preview; cross-field order works; Enter jumps right
+        for cmd in ("/decisions telemetry artlab", "/decisions artlab telemetry"):
+            with self.subTest(cmd=cmd):
+                jumped = []
+                screen.go_to = lambda target: (jumped.append(target), screen.note(f"#{target}"))
+                JoinLeaveTests.run_command(self, screen, cmd)
+                self.assertIn("Decisions with “", screen.notes[0][0])
+                self.assertIn("· 1 · newest first", screen.notes[0][0])
+                self.assertNotIn("✎", screen.notes[0][0])
+                previews = [text for text, _, _ in screen.notes if text.startswith("  ")]
+                self.assertEqual(len(previews), 1)
+                self.assertTrue(previews[0].startswith("  …"), previews[0])
+                self.assertIn("telemetry", previews[0])
+                # Omitted first and last decisions: Enter on the remaining row jumps to q_mid
+                self.assertTrue(screen.panel_state.open_chosen())
+                self.assertEqual(jumped, [q_mid["id"]])
+
+        # 3. Link-target-only word and status word "answer" do NOT match
+        JoinLeaveTests.run_command(self, screen, "/decisions secret-link-only")
+        self.assertEqual(screen.notes[0][0], "No decisions mention “secret-link-only” · /decisions shows all")
+        JoinLeaveTests.run_command(self, screen, "/decisions answer")
+        self.assertEqual(screen.notes[0][0], "No decisions mention “answer” · /decisions shows all")
+
+        # 4. Whitespace-only argument shows the full board
+        JoinLeaveTests.run_command(self, screen, "/decisions   ")
+        self.assertIn("Decisions · newest first · ✎ you added words", screen.notes[0][0])
+
+        # 5. Live removal on a filtered panel: excluded row is no-op; only match tombstones; dismissed stays closed
+        JoinLeaveTests.run_command(self, screen, "/decisions telemetry")
+        before_notes = list(screen.notes)
+        with mock.patch.object(store, "read_messages", return_value=[]):
+            screen._forget(q_first["id"])                               # excluded row: no-op
+            self.assertEqual(screen.notes, before_notes)
+            screen._forget(q_mid["id"])                                 # only match: tombstoned, preview dropped
+            self.assertIn(f"#{q_mid['id']} (removed)", [t for t, _, _ in screen.notes])
+            self.assertNotIn("telemetry", "\n".join(t for t, _, _ in screen.notes[1:]))
+            self.assertNotIn("the checklist", "\n".join(t for t, _, _ in screen.notes))
+            self.assertEqual(screen.notes, screen.panel_notes)
+            # Dismissed panel: opening a question replaces notes; removing it must NOT reopen /decisions
+            screen.note("viewing transcript")
+            screen._forget(q_mid["id"])
+            self.assertEqual(screen.notes[0][0], "viewing transcript")
+
     def test_the_place_is_the_one_before_the_command_menu_took_a_row(self):
         # Codex's split-keystroke run (#6116): top #24 before typing, #25 once the / menu opened, #25 after Tab
         screen = self.screen()
