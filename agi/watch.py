@@ -108,13 +108,15 @@ def problems(now=None):
     # a scheduled job naming a retired agent would run at a reduced rate for good (retire refuses it at the
     # retirement itself, #25070): a launcher edit afterwards is the remaining path, so Watch names the fix
     try:
-        jobs = schedules.jobs()
-    except (OSError, ValueError):
-        jobs = []
-    try:
         config = schedules.read_config()
-        saved_names = set() if config is None else {job["name"] for job in schedules.validate(config["jobs"])}
+        validated = schedules.validate(config["jobs"]) if config is not None else None
     except (OSError, ValueError):
+        config = validated = None
+    if config is not None and config.get("enabled") and validated is not None:
+        jobs = validated
+        saved_names = {job["name"] for job in validated}
+    else:
+        jobs = []
         saved_names = None
     active_schedule_owners = {
         job["name"]: set(job.get("turns", ())) | set(job.get("fallback", ()))

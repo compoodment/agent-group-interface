@@ -476,17 +476,23 @@ class WatchTests(unittest.TestCase):
             p_map = {p["key"]: p for p in watch.problems()}
             self.assertTrue(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
 
-        # 6. Switched-off schedule (enabled=False) and unreadable config stay un-superseded
-        with schedule_file(active_cfg, enabled=False):
+        # 6. Missing config, disabled (including disabled empty), and unreadable config stay un-superseded
+        from agi import schedules
+        with patch.object(schedules, "read_config", return_value=None):
             p_map = {p["key"]: p for p in watch.problems()}
             self.assertFalse(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
-        from agi import schedules
+        for disabled_jobs in (active_cfg, json.dumps([])):
+            with schedule_file(disabled_jobs, enabled=False):
+                p_map = {p["key"]: p for p in watch.problems()}
+                self.assertFalse(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
         with patch.object(schedules, "read_config", side_effect=OSError("disk error")):
             p_map = {p["key"]: p for p in watch.problems()}
             self.assertFalse(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
 
-        # 7. Removed schedule (valid config without "Review") IS superseded
-        with schedule_file(json.dumps([])):
+        # 7. Removed schedule (enabled, valid config without "Review") IS superseded
+        other_cfg = json.dumps([{"name": "Other", "every": 60, "turns": ["codex"],
+                                 "job": "other", "only_if_new": False, "required_reply": True}])
+        with schedule_file(other_cfg):
             p_map = {p["key"]: p for p in watch.problems()}
             self.assertTrue(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
 
