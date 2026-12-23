@@ -234,6 +234,36 @@ class TodoPanel:
             (self.draft, self.chips, self.images), self.kept_draft = self.kept_draft, None
             self.cursor = len(self.draft)
 
+    @staticmethod
+    def _todo_group(todo):
+        if todo.get("next_actor") == store.USER:
+            return 0
+        return 2 if todo.get("wait_for") or todo.get("held") or not todo.get("next_actor") else 1
+
+    @staticmethod
+    def _todo_who(todo, group):
+        if group == 2:
+            if todo.get("held"):
+                return "on hold"
+            if todo.get("wait_for"):
+                return "on " + todo_state.wait_label(todo["wait_for"])
+            return "no next step"
+        return "you" if group == 0 else todo["owner"]
+
+    def _todo_filter_fields(self, todo):
+        """Each searchable field normalized separately so cross-field phrases never false-match."""
+        raw = [todo.get("name"), todo.get("title"), self.row_question(todo),
+               todo.get("project"), todo.get("owner"), todo.get("next_actor")]
+        if "question" not in todo:
+            if (ident := todo.get("id")) is not None and ident > 0:
+                raw.append(f"T{ident}")
+            raw.append(self._todo_who(todo, self._todo_group(todo)))
+            if todo.get("held"):
+                raw.append("on hold")
+            if todo.get("wait_for"):
+                raw.append("on " + todo_state.wait_label(todo["wait_for"]))
+        return [" ".join(clean(str(value)).split()).casefold() for value in raw if value]
+
     def todo_entries(self):
         """/todo in order: what waits on the user first, then each owner's, oldest first: (text, style, to-do or
         None for a heading or a message). A line leads with its number, age and any date, which a narrow window
@@ -243,20 +273,16 @@ class TodoPanel:
         questions = [self.question_item(question) for question in self.open_questions()]
         if not self.todo_list and not questions:
             return [("Nothing promised for later yet", "dim", None)]     # the how-to was for agents, and was cut
-        wanted = (getattr(self, "todo_filter", None) or "").casefold()
-        # the find field also matches the question a Needs-you row shows (Codex, #25731)
-        shown = [todo for todo in self.todo_list + questions
-                 if wanted in f"{todo.get('name') or ''} {todo['title']} {self.row_question(todo) or ''}".casefold()]
-
-        def group(todo):
-            if todo.get("next_actor") == store.USER:
-                return 0
-            return 2 if todo.get("wait_for") or todo.get("held") or not todo.get("next_actor") else 1
+        wanted = " ".join(clean(getattr(self, "todo_filter", None) or "").split()).casefold()
+        # each field is searched separately (T29660; Codex #29653, Claude #29657)
+        all_items = self.todo_list + questions
+        shown = ([todo for todo in all_items if any(wanted in field for field in self._todo_filter_fields(todo))]
+                 if wanted else all_items)
         # who can move it now (the user, #10933: "Ours" said nothing; Codex, #10958)
         groups = [("Needs you", store.USER), ("Ready for agents", "dim"), ("Waiting", "dim")]
         entries = []
         for number, (label, colour) in enumerate(groups):
-            todos = [todo for todo in shown if group(todo) == number]
+            todos = [todo for todo in shown if self._todo_group(todo) == number]
             if not todos:
                 continue
             entries.append((f"{label} · {len(todos)}", colour if colour in self.attr else "dim", None))
@@ -268,7 +294,7 @@ class TodoPanel:
                 entries.append((self.todo_row(todo, number),
                                 todo["owner"] if todo.get("is_next") and todo["owner"] in self.attr else "dim", todo))
         if wanted and not shown:
-            entries.append((f"Nothing named or titled “{self.todo_filter}”", "dim", None))
+            entries.append((f"No matches for “{self.todo_filter}”", "dim", None))
         return entries
 
     def question_item(self, question):
@@ -294,15 +320,7 @@ class TodoPanel:
         name = " ".join(clean(todo.get("name") or todo["title"]).split())
         if group == 0 and (ask := self.row_question(todo)):
             name = " ".join(clean(ask).split())     # what you're asked, not the agents' title (#25707)
-        if group == 2:
-            if todo.get("held"):
-                who = "on hold"
-            elif todo.get("wait_for"):
-                who = "on " + todo_state.wait_label(todo["wait_for"])
-            else:
-                who = "no next step"
-        else:
-            who = "you" if group == 0 else todo["owner"]
+        who = self._todo_who(todo, group)
         when = ""
         if todo.get("due_at") is not None:
             try:

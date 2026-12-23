@@ -426,7 +426,7 @@ class TaskTests(unittest.TestCase):
         for key in "zzz":                                          # no match: the field keeps the keys (#10920)
             self.assertTrue(screen.todo_key(key))
         self.assertEqual(screen.todo_filter, "COPzzz")
-        self.assertEqual(screen.todo_rows()[-1][0], "Nothing named or titled “COPzzz”")
+        self.assertEqual(screen.todo_rows()[-1][0], "No matches for “COPzzz”")
         self.assertTrue(screen.todo_key("\x7f"))
         self.assertEqual(screen.todo_filter, "COPzz")
         screen.todo_filter = ""                                    # a paste goes to the field (Codex, #10931)
@@ -1353,6 +1353,57 @@ class TodoHoldDisplayTests(unittest.TestCase):
         after_rows = [text for text, _ in screen.todo_rows()]
         self.assertTrue(any(r.startswith("Ready for agents · ") for r in after_rows), after_rows)
         self.assertTrue(any(r.startswith("  held-agent\tclaude · next") for r in after_rows), after_rows)
+
+    def test_ctrl_f_matches_visible_metadata_per_field_and_normalizes_query(self):
+        # T29660 (Codex #29653, Claude #29657): search project, owner, next_actor, T<id>, on hold,
+        # prerequisite, you, no next step, and #question_id per field without cross-field false matches.
+        from datetime import datetime
+        made = datetime.fromtimestamp(time.time() - 60).astimezone().isoformat()
+        todos = [
+            {"id": 4172, "source_id": 4000, "project": "Artlab", "title": "Windows preview check",
+             "name": "Windows preview", "owner": "claude", "next_action": "Decide later", "next_actor": None,
+             "due_at": None, "reference": None, "result": None, "created_at": made, "updated_at": made,
+             "revision": 1, "is_next": False},
+            {"id": 21345, "source_id": 21300, "project": "Artlab", "title": "Live paint",
+             "name": "live-paint", "owner": "claude", "next_action": "Ship it", "next_actor": "codex",
+             "wait_for": "todo:4172", "held": True, "hold_reasons": ["Unique secret hold reason"],
+             "due_at": None, "reference": None, "result": None, "created_at": made, "updated_at": made,
+             "revision": 1, "is_next": True},
+            {"id": 29000, "source_id": 28990, "project": "AGI", "title": "User decision",
+             "name": "pick-colour", "owner": "gemini", "next_action": "Pick 1a or 1b?", "next_actor": "user",
+             "due_at": None, "reference": None, "result": None, "created_at": made, "updated_at": made,
+             "revision": 1, "is_next": False},
+        ]
+        screen = self._screen_with_todos(todos)
+        screen.questions = [{"question_id": 29147, "project": "AGI", "asker": "codex",
+                             "missing": ["1a"], "ts": made}]
+        screen.enter_todo()
+
+        def ids_for(query):
+            screen.todo_filter = query
+            return [todo["id"] for _, _, todo in screen.todo_entries() if todo]
+
+        self.assertEqual(ids_for("T4172"), [21345, 4172])          # T4172 itself + prerequisite of 21345 (is_next first)
+        self.assertEqual(ids_for("#29147"), [-29147])              # marked question by #id
+        self.assertEqual(ids_for("-29147"), [])                    # negative internal id never exposed
+        self.assertEqual(ids_for("on hold"), [21345])
+        self.assertEqual(ids_for("on T4172 to finish"), [21345])   # held row still found by prerequisite
+        self.assertEqual(ids_for("claude "), [21345, 4172])        # trailing space normalized
+        self.assertEqual(ids_for("codex"), [-29147, 21345])        # distinct next_actor + question asker
+        self.assertEqual(ids_for("you"), [29000])                  # visible "you" on Needs-you row
+        self.assertEqual(ids_for("no next step"), [4172])          # visible "no next step"
+        self.assertEqual(ids_for("Unique secret hold"), [])        # free-text hold_reasons excluded
+        self.assertEqual(ids_for("Artlab claude"), [])             # cross-field phrase must not match
+        self.assertEqual(ids_for(" "), [29000, -29147, 21345, 4172])  # lone space shows whole list
+
+        screen.todo_filter = "zzz-none"
+        self.assertEqual(screen.todo_rows(), [("No matches for “zzz-none”", "dim")])
+
+        # Clearing the filter restores the full list without changing is_next.
+        screen.todo_filter = None
+        restored = [todo for _, _, todo in screen.todo_entries() if todo]
+        self.assertEqual([t["id"] for t in restored], [29000, -29147, 21345, 4172])
+        self.assertTrue(next(t for t in restored if t["id"] == 21345)["is_next"])
 
 
 if __name__ == "__main__":
