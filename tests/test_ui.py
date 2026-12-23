@@ -33,7 +33,7 @@ SCRATCH = os.environ.get("AGI_SCRATCH") or tempfile.gettempdir()
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the scratch chat helper, beside these tests
-from scratch_chat import native_room, setUpModule, tearDownModule  # noqa: E402,F401  (no test touches the live chat)
+from scratch_chat import clean_env, native_room, setUpModule, tearDownModule  # noqa: E402,F401  (no test touches the live chat)
 
 def _cells(ch):
     if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
@@ -190,11 +190,13 @@ class ChatScreen:
 
     def __init__(self, data, rows=24, cols=80, background=None, typed_first=b"", **env):
         self.data = data
-        # never a real sound or a new-version line from a test: a test that checks one asks for it
-        self.env = dict(os.environ, AGI_DATA=data, TERM="xterm-256color", **{"AGI_SOUND_CMD": "agi-test-no-sound", "AGI_RELEASE_NOTICE": "0", "AGI_SETUP_NOTICE": "0", "AGI_GATES": "0", **env})
+        # never a real sound, host sign-in, or new-version line from a test: a test that checks one asks for it
+        defaults = {"AGI_DATA": data, "TERM": "xterm-256color", "AGI_SOUND_CMD": "agi-test-no-sound",
+                    "AGI_RELEASE_NOTICE": "0", "AGI_SETUP_NOTICE": "0", "AGI_GATES": "0"}
         if background is None:              # the test pty can't answer the colour query: don't wait for it
-            self.env.setdefault("AGI_THEME", "dark")
-        else:
+            defaults["AGI_THEME"] = "dark"
+        self.env = clean_env(**{**defaults, **env})
+        if background is not None and "AGI_THEME" not in env:
             self.env.pop("AGI_THEME", None)
         self.env.pop("NO_COLOR", None)
         self.term = Terminal(rows, cols)
@@ -345,7 +347,7 @@ def admin_agent(data):
 def admin_ack(data, message_id):
     """admin's read position, recorded as any agent's is."""
     subprocess.run([str(ROOT / "bin" / "agi"), "ack", "--as", "admin", str(message_id)], check=True,
-                   capture_output=True, timeout=30, env={**os.environ, "AGI_DATA": str(data)})
+                   capture_output=True, timeout=30, env=clean_env(AGI_DATA=str(data)))
 
 
 def woke(data, agent, last, first=None):
@@ -353,7 +355,7 @@ def woke(data, agent, last, first=None):
     code = ("import sys; sys.path.insert(0, sys.argv[1]); from agi import store; "
             "store.woke(sys.argv[2], int(sys.argv[3]), first_id=int(sys.argv[4]))")
     subprocess.run([sys.executable, "-c", code, str(ROOT), agent, str(last), str(first or last)],
-                   env=dict(os.environ, AGI_DATA=data), check=True)
+                   env=clean_env(AGI_DATA=str(data)), check=True)
 
 
 class SubmitTests(unittest.TestCase):
@@ -3230,7 +3232,7 @@ class ChatScreenTests(ScreenCase):
         self.assertIn("❯", screen.term.text())
 
     def test_gates_is_read_only_and_dismisses_on_the_next_key(self):
-        screen = self.open(rows=8, cols=30, AGI_GATES="1")          # the one test that reads this machine's gates
+        screen = self.open(rows=8, cols=30, AGI_GATES="1")          # checks /gates under scrubbed env; project rows live in test_projects
         screen.type("/gates\r")
         # the board's answer, whatever this machine's gates are: a project's row from a git checkout, or
         # "No projects are set up" or "… can't be read" (cut short at 30 columns) without AGI_PROJECTS or a readable

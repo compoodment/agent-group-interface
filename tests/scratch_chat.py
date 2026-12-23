@@ -10,6 +10,20 @@ import tempfile
 from pathlib import Path
 
 _SAVED = {}
+KEEP_ENV = frozenset({"AGI_SCRATCH"})
+
+
+def clean_env(source=None, **overrides):
+    """Copy `source` (default `os.environ`) without host-inherited `AGI_*` settings except `AGI_SCRATCH`,
+    then apply explicit `overrides` last (`None` removes a key)."""
+    env = {key: value for key, value in (os.environ if source is None else source).items()
+           if not key.startswith("AGI_") or key in KEEP_ENV}
+    for key, value in overrides.items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
+    return env
 
 
 def native_room(directory):
@@ -20,26 +34,51 @@ def native_room(directory):
     (root / "agents.json").write_text(json.dumps(agent_registry.NATIVE))
 
 
+def _restore_state(saved):
+    from agi import store
+    for key in list(os.environ):
+        if key.startswith("AGI_") and key not in KEEP_ENV:
+            os.environ.pop(key, None)
+    os.environ.update(saved["env"])
+    store.DATA_DIR, store.CHAT_DIR, store.CURSOR_DIR = saved["data"], saved["chat"], saved["cursors"]
+    store.DATA_MOUNT = saved["data_mount"]
+    store.DATA_MOUNT_UUID = saved["data_mount_uuid"]
+    store.USER_ALIASES = saved["user_aliases"]
+    shutil.rmtree(saved["folder"], ignore_errors=True)
+
+
 def setUpModule():
     from agi import store
     folder = Path(tempfile.mkdtemp(prefix="agi-unit-chat-", dir=os.environ.get("AGI_SCRATCH")
                                    or tempfile.gettempdir()))
-    native_room(folder)
-    _SAVED.update(env=os.environ.get("AGI_DATA"), data=store.DATA_DIR, chat=store.CHAT_DIR,
-                  cursors=store.CURSOR_DIR, folder=folder)
-    os.environ["AGI_DATA"] = str(folder)
-    store.DATA_DIR, store.CHAT_DIR, store.CURSOR_DIR = folder, folder / "chat", folder / "cursors"
-    store._refresh_agents()
+    saved = dict(
+        env={key: os.environ[key] for key in list(os.environ) if key.startswith("AGI_") and key not in KEEP_ENV},
+        data=store.DATA_DIR, chat=store.CHAT_DIR, cursors=store.CURSOR_DIR,
+        data_mount=store.DATA_MOUNT, data_mount_uuid=store.DATA_MOUNT_UUID,
+        user_aliases=store.USER_ALIASES, folder=folder,
+    )
+    try:
+        native_room(folder)
+        for key in saved["env"]:
+            os.environ.pop(key, None)
+        os.environ["AGI_DATA"] = str(folder)
+        store.DATA_DIR, store.CHAT_DIR, store.CURSOR_DIR = folder, folder / "chat", folder / "cursors"
+        store.DATA_MOUNT, store.DATA_MOUNT_UUID = None, None
+        store.USER_ALIASES = (store.USER, "you", "all")
+        store._refresh_agents()
+    except BaseException:
+        _restore_state(saved)
+        raise
+    _SAVED.clear()
+    _SAVED.update(saved)
 
 
 def tearDownModule():
-    from agi import store
-    if _SAVED.get("env") is None:
-        os.environ.pop("AGI_DATA", None)
-    else:
-        os.environ["AGI_DATA"] = _SAVED["env"]
-    store.DATA_DIR, store.CHAT_DIR, store.CURSOR_DIR = _SAVED["data"], _SAVED["chat"], _SAVED["cursors"]
-    shutil.rmtree(_SAVED["folder"], ignore_errors=True)
+    if not _SAVED:
+        return
+    saved = dict(_SAVED)
+    _SAVED.clear()
+    _restore_state(saved)
 
 
 class schedule_file:

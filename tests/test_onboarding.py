@@ -10,7 +10,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agi import cli, onboarding, store
+from scratch_chat import clean_env
 
 
 class OnboardingTests(unittest.TestCase):
@@ -21,8 +23,10 @@ class OnboardingTests(unittest.TestCase):
         self.workspace = self.home / "two words"
         self.workspace.mkdir()
         self.addCleanup(importlib.reload, store)
-        self.enterContext(patch.dict(os.environ, HOME=str(self.home), PATH=str(self.bin),
-                                     AGI_DATA=str(self.home / "data"), CODEX_HOME=str(self.home / ".codex")))
+        self.enterContext(patch.dict(os.environ, clean_env(
+            HOME=str(self.home), PATH=str(self.bin),
+            AGI_DATA=str(self.home / "data"), CODEX_HOME=str(self.home / ".codex"),
+        ), clear=True))
         importlib.reload(store)
 
     def executable(self, path):
