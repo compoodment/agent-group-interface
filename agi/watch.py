@@ -111,13 +111,21 @@ def problems(now=None):
         jobs = schedules.jobs()
     except (OSError, ValueError):
         jobs = []
+    try:
+        config = schedules.read_config()
+        saved_names = set() if config is None else {job["name"] for job in schedules.validate(config["jobs"])}
+    except (OSError, ValueError):
+        saved_names = None
     active_schedule_owners = {
         job["name"]: set(job.get("turns", ())) | set(job.get("fallback", ()))
         for job in jobs
     }
     # a required notice its owner handled without answering it (T24970): the notice's own reply, a normal
-    # message, is the only proof; a notice not yet handled is a delivery matter, not a skip (Codex, #24991)
-    for notice in store.unanswered_notices():          # the whole chat, not the recent window (Codex, #25047)
+    # message, is the only proof; a notice not yet handled is a delivery matter, not a skip (Codex, #24991).
+    # Superseded notices stay in problems() so an unseen skip still surfaces once in since_last(), then clear
+    # from still once seen (T29732; Claude #29729).
+    unanswered, answered_by_owner = store.schedule_notice_summary()
+    for notice in unanswered:                          # the whole chat, not the recent window (Codex, #25047)
         turn = notice["schedule_turn"]
         owner = turn["owner"]
         schedule_name = turn["schedule"]
@@ -128,14 +136,24 @@ def problems(now=None):
         if handled:
             eligible = active_schedule_owners.get(schedule_name)
             suffix = ""
+            superseded = False
             if eligible is None:
                 suffix = " (schedule inactive or unavailable)"
+                if saved_names is not None and schedule_name not in saved_names:
+                    superseded = True
             elif owner not in eligible:
                 suffix = " (schedule reassigned)"
-            found.append(dict(key=f"unanswered:{notice['id']}",
-                              group=f"unanswered:{owner}:{schedule_name}",
-                              owner=owner,
-                              text=f"{owner} handled the {schedule_name} notice #{notice['id']} without answering it{suffix}"))
+                superseded = any(answered_by_owner.get((other, schedule_name), 0) > notice["id"]
+                                 for other in eligible)
+            else:
+                superseded = answered_by_owner.get((owner, schedule_name), 0) > notice["id"]
+            item = dict(key=f"unanswered:{notice['id']}",
+                        group=f"unanswered:{owner}:{schedule_name}",
+                        owner=owner,
+                        text=f"{owner} handled the {schedule_name} notice #{notice['id']} without answering it{suffix}")
+            if superseded:
+                item["superseded"] = True
+            found.append(item)
     # a question the user replied to in words the parser couldn't read as picks: its asker has to read and close it
     # (#25206); it no longer sits on the user's list
     try:
@@ -343,35 +361,41 @@ def since_last(agent, now=None):
     current = problems(now)
     path = store.bridge_directory() / f"watch-{agent}.json"
     keys = [problem["key"] for problem in current]
-    current_keys = set(keys)
     key_to_group = {problem["key"]: _group(problem) for problem in current}
-    current_groups = set(key_to_group.values())
     with store._file_lock(path.with_suffix(".lock")):   # one caller's read and update at a time (Codex, #24611)
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
             loaded = {}
         raw_groups = loaded.get("groups", {}) if isinstance(loaded, dict) else None
+        raw_superseded = loaded.get("superseded", []) if isinstance(loaded, dict) else None
         valid = (isinstance(loaded, dict) and all(isinstance(loaded.get(name, []), list) for name in ("seen", "pending"))
                  and all(isinstance(key, str) for name in ("seen", "pending") for key in loaded.get(name, []))
                  and isinstance(raw_groups, dict)
                  and all(isinstance(k, str) and isinstance(v, str) for k, v in raw_groups.items())
+                 and isinstance(raw_superseded, list)
+                 and all(isinstance(key, str) for key in raw_superseded)
                  and type(loaded.get("reported_at", 0)) in (int, float))
         saved_groups = raw_groups if valid else {}
         seen = set(loaded.get("seen", [])) if valid else set()
+        prev_superseded = set(raw_superseded) if valid else set()
         seen_groups_map = {key: saved_groups.get(key) or key_to_group.get(key) or key for key in seen}
         if valid and loaded.get("pending") and _posted_since(agent, loaded.get("reported_at", 0)):
             for key in loaded["pending"]:
                 seen.add(key)
                 seen_groups_map[key] = saved_groups.get(key) or key_to_group.get(key) or key
-        new = [{k: v for k, v in problem.items() if k != "group"}
-               for problem in current if problem["key"] not in seen]
-        seen_groups = set(seen_groups_map.values())
-        still_groups = {seen_groups_map[key] for key in current_keys if key in seen}
-        summary = _still_summary(current, seen, seen_groups_map)
+        active = [problem for problem in current if not (problem.get("superseded") and problem["key"] in seen)]
+        active_keys = {problem["key"] for problem in active}
+        active_groups = {key_to_group[key] for key in active_keys}
+        new = [{k: v for k, v in problem.items() if k not in ("group", "superseded")}
+               for problem in active if problem["key"] not in seen]
+        seen_groups = {seen_groups_map[key] for key in seen if key not in prev_superseded}
+        still_groups = {seen_groups_map[key] for key in active_keys if key in seen}
+        summary = _still_summary(active, seen, seen_groups_map)
         kept_seen = [key for key in keys if key in seen]
         kept_pending = [problem["key"] for problem in new]
+        kept_superseded = [problem["key"] for problem in current if problem.get("superseded") and problem["key"] in seen]
         persisted_groups = {key: key_to_group[key] for key in kept_seen + kept_pending}
         store._atomic_json(path, dict(seen=kept_seen, pending=kept_pending, groups=persisted_groups,
-                                      reported_at=time.time()))
-    return dict(new=new, still=len(still_groups), still_summary=summary, solved=len(seen_groups - current_groups))
+                                      superseded=kept_superseded, reported_at=time.time()))
+    return dict(new=new, still=len(still_groups), still_summary=summary, solved=len(seen_groups - active_groups))

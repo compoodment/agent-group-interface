@@ -312,12 +312,12 @@ class WatchTests(unittest.TestCase):
             self.assertEqual((r2["still"], r2["solved"]), (1, 0))
             store.append_message("codex", "Watch: claude skipped Review again")
 
-            store.append_message("claude", f"↪ #{second['id']} late answer B", reply_to=second["id"])
+            store.append_message("claude", f"↪ #{first['id']} late answer A", reply_to=first["id"])
             r3 = watch.since_last("codex")
             self.assertEqual((r3["new"], r3["still"], r3["solved"]), ([], 1, 0))
             store.append_message("codex", "Watch: nothing new")
 
-            store.append_message("claude", f"↪ #{first['id']} late answer A", reply_to=first["id"])
+            store.append_message("claude", f"↪ #{second['id']} late answer B", reply_to=second["id"])
             r4 = watch.since_last("codex")
             self.assertEqual((r4["new"], r4["still"], r4["solved"]), ([], 0, 1))
             store.append_message("codex", "Watch: resolved")
@@ -426,6 +426,69 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(sum(row["count"] for row in third["still_summary"]), third["still"])
             store.complete_todo("claude", overdue1["id"], store.get_todo(overdue1["id"])["revision"], "done")
             store.complete_todo("claude", overdue2["id"], store.get_todo(overdue2["id"])["revision"], "done")
+
+    def test_superseded_schedule_skips_report_once_then_clear_with_all_edge_cases(self):
+        # T29732 (Claude #29729): superseded skips surface once as new (surviving a crashed Watch turn),
+        # then clear from still with one-time solved=1; stand-ins, late replies to older notices,
+        # unanswered reassignments, paused schedules and unreadable configs do not supersede.
+        active_cfg = json.dumps([{"name": "Review", "every": 60, "turns": ["claude"], "fallback": ["codex"],
+                                  "job": "review", "only_if_new": False, "required_reply": True}])
+        with schedule_file(active_cfg):
+            # 1. Skip then answer a newer notice BEFORE the first Watch
+            skip1 = self._skip_notice("claude", "Review", 100)
+            newer = self._skip_notice("claude", "Review", 200)
+            store.append_message("claude", f"↪ #{newer['id']} handled", reply_to=newer["id"])
+            # First Watch sees the superseded skip as new
+            w1 = watch.since_last("codex")
+            self.assertEqual([p["key"] for p in w1["new"]], [f"unanswered:{skip1['id']}"])
+            self.assertNotIn("superseded", w1["new"][0])
+            # 2. Simulate a crashed Watch turn (codex does NOT post): skip1 must still be new
+            w_retry = watch.since_last("codex")
+            self.assertEqual([p["key"] for p in w_retry["new"]], [f"unanswered:{skip1['id']}"])
+            # Now codex posts its Watch report -> next Watch clears skip1 with solved=1, then 0 after
+            store.append_message("codex", "Watch: reported skip1")
+            w2 = watch.since_last("codex")
+            self.assertEqual((w2["new"], w2["still"], w2["still_summary"], w2["solved"]), ([], 0, [], 1))
+            w3 = watch.since_last("codex")
+            self.assertEqual((w3["new"], w3["still"], w3["still_summary"], w3["solved"]), ([], 0, [], 0))
+
+            # 3. A stand-in's answer does NOT supersede an active owner's skip
+            skip2 = self._skip_notice("claude", "Review", 300)
+            standin = self._skip_notice("codex", "Review", 400)
+            store.append_message("codex", f"↪ #{standin['id']} stand-in", reply_to=standin["id"])
+            p_map = {p["key"]: p for p in watch.problems()}
+            self.assertFalse(p_map[f"unanswered:{skip2['id']}"].get("superseded"))
+
+            # 4. A late reply to an OLDER notice does NOT supersede a newer skip (compares notice IDs)
+            skip3 = self._skip_notice("claude", "Review", 500)
+            store.append_message("claude", f"↪ #{skip2['id']} late reply", reply_to=skip2["id"])
+            p_map = {p["key"]: p for p in watch.problems()}
+            self.assertFalse(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
+
+        # 5. Reassigned schedule: stays un-superseded until an eligible agent answers a newer notice
+        reassigned_cfg = json.dumps([{"name": "Review", "every": 60, "turns": ["codex"],
+                                      "job": "review", "only_if_new": False, "required_reply": True}])
+        with schedule_file(reassigned_cfg):
+            p_map = {p["key"]: p for p in watch.problems()}
+            self.assertFalse(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
+            reassigned_turn = self._skip_notice("codex", "Review", 600)
+            store.append_message("codex", f"↪ #{reassigned_turn['id']} new owner", reply_to=reassigned_turn["id"])
+            p_map = {p["key"]: p for p in watch.problems()}
+            self.assertTrue(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
+
+        # 6. Switched-off schedule (enabled=False) and unreadable config stay un-superseded
+        with schedule_file(active_cfg, enabled=False):
+            p_map = {p["key"]: p for p in watch.problems()}
+            self.assertFalse(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
+        from agi import schedules
+        with patch.object(schedules, "read_config", side_effect=OSError("disk error")):
+            p_map = {p["key"]: p for p in watch.problems()}
+            self.assertFalse(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
+
+        # 7. Removed schedule (valid config without "Review") IS superseded
+        with schedule_file(json.dumps([])):
+            p_map = {p["key"]: p for p in watch.problems()}
+            self.assertTrue(p_map[f"unanswered:{skip3['id']}"].get("superseded"))
 
 
 class RetiredScheduleTests(unittest.TestCase):

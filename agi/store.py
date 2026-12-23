@@ -4143,20 +4143,32 @@ def work_of(agent):
         return _work_of(agent, _current_summary())
 
 
-def unanswered_notices():
-    """Every scheduled notice that requires a reply and has none yet from its owner, over the whole chat: an old one
-    never ages out of view (Codex, #25047). A reply is the owner's own normal message with reply_to the notice."""
+def schedule_notice_summary():
+    """Return (unanswered_notices, latest_answered_by_owner) in one pass over the chat.
+
+    `latest_answered_by_owner` maps (owner, schedule_name) -> newest answered notice ID,
+    comparing notice IDs (never reply IDs) with the exact same reply rule as unanswered_notices."""
     with _locked():
         waiting = {}
+        answered = {}
         for message in _records():
             turn = message.get("schedule_turn")
             if turn and turn.get("required_reply"):
                 waiting[message["id"]] = message
             elif message["kind"] == "msg" and message.get("reply_to") in waiting:
                 notice = waiting[message["reply_to"]]
-                if message["sender"] == notice["schedule_turn"]["owner"]:
+                owner = notice["schedule_turn"]["owner"]
+                if message["sender"] == owner:
+                    key = (owner, notice["schedule_turn"]["schedule"])
+                    answered[key] = max(answered.get(key, 0), notice["id"])
                     del waiting[message["reply_to"]]
-        return [_copy_message(notice) for notice in waiting.values()]
+        return [_copy_message(notice) for notice in waiting.values()], answered
+
+
+def unanswered_notices():
+    """Every scheduled notice that requires a reply and has none yet from its owner, over the whole chat: an old one
+    never ages out of view (Codex, #25047). A reply is the owner's own normal message with reply_to the notice."""
+    return schedule_notice_summary()[0]
 
 
 def active_claims():
