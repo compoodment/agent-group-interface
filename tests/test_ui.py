@@ -2292,19 +2292,31 @@ class CatchUpAndFindTests(unittest.TestCase):
             s._forget(310)
             self.assertEqual(s.notes[1][0], "#310 (removed)")
             self.assertEqual(s.notes, s.found_list_notes)
-            # Older matches action still works
+            # Activating Older matches still pages to #302..#301 after _forget
             self.assertEqual(s.notes[-1][0], "Older matches")
-            # Open surviving middle hit #308 (row 3) and bare /find continues from #307
+            s.pick = max(s.row_actions)
+            self.assertTrue(s.pick_key("\r"))
+            self.assertEqual(s.found_list["shown_ids"], [302, 301])
+            # Re-run page 1, forget #310, open surviving middle hit #308 (row 3) and bare /find continues from #307
+            JoinLeaveTests.run_command(self, s, "/find hit from:codex")
+            s._forget(310)
             s.go_to = lambda target: s.note(f"#{target}")
             s.pick = 3
             s.key("\r")
             JoinLeaveTests.run_command(self, s, "/find")
             self.assertEqual(s.found_list["shown_ids"][0], 307)
 
-        # 5. Active /remove confirmation for #99 clears when #99 is removed elsewhere
+        # 5. Active /remove #00099 confirmation stays intact on _forget(9) and clears on _forget(99)
         s = make_screen()
-        s.ask("Remove #99 for good? user: secret text", lambda: None, action="Remove #99", danger=True)
+        msg99 = {"id": 99, "kind": "msg", "sender": "user", "text": "secret text"}
+        with mock.patch.object(store, "read_messages",
+                               side_effect=lambda after, limit=1: [msg99] if after == 98 else []):
+            self.assertTrue(s.remove("#00099"))
+        self.assertEqual(s.confirm_labels[1], "Remove #99")
         with mock.patch.object(store, "read_messages", return_value=[]):
+            s._forget(9)
+            self.assertIsNotNone(s.confirming)
+            self.assertIn("secret text", s.notes[0][0])
             s._forget(99)
         self.assertIsNone(s.confirming)
         self.assertEqual(s.notes[0][0], "#99 was already removed")

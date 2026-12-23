@@ -1371,24 +1371,25 @@ class Composer:
         """/remove #N (the user's 27c, #10606; T6551): one agent message, asked first, then gone for good:
         its words and the pictures only it used leave the chat files and the next backup (Codex's store)."""
         number = argument.strip().lstrip("#")
-        if not number.isdigit() or int(number) < 1:
+        if not number.isascii() or not number.isdigit() or int(number) < 1:
             self.note("Usage: /remove #N · removes message N for good", "error")
             return False
-        found = self.off_thread(store.read_messages, int(number) - 1, limit=1)
-        message = found[0] if found and found[0]["id"] == int(number) else None
+        target = int(number)
+        found = self.off_thread(store.read_messages, target - 1, limit=1)
+        message = found[0] if found and found[0]["id"] == target else None
         if message is None or message["kind"] != "msg" or message["sender"] not in (store.USER, *store.AGENTS):
-            self.note(f"#{number} isn't a message you or an agent posted", "error")
+            self.note(f"#{target} isn't a message you or an agent posted", "error")
             return False
         if message.get("removed"):
-            self.check_removed_copies(int(number))
+            self.check_removed_copies(target)
             return True
         words = " ".join(clean(message["text"]).split())
         pictures = len(message.get("attachments") or ())
         what = f"{message['sender']}: {words[:60]}{'…' if len(words) > 60 else ''}" + \
             (f" (+{pictures} image{'s' if pictures > 1 else ''})" if pictures else "")
-        self.ask(f"Remove #{number} for good? {what}", lambda: self.remove_now(int(number)),
-                 action=f"Remove #{number}", danger=True,
-                 still=lambda: [m["text"] for m in self.off_thread(store.read_messages, int(number) - 1, 1)][:1]
+        self.ask(f"Remove #{target} for good? {what}", lambda: self.remove_now(target),
+                 action=f"Remove #{target}", danger=True,
+                 still=lambda: [m["text"] for m in self.off_thread(store.read_messages, target - 1, 1)][:1]
                  == [message["text"]])
         return True
 
