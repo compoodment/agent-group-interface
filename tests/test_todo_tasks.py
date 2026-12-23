@@ -562,7 +562,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(panel.chosen, 9)
         screen.rail_shown = False
         self.assertTrue(panel.key("\r"))
-        self.assertTrue(screen.notes[0][0].startswith("── Docs pass · #9 · Esc closes"))   # the chosen one, by name
+        self.assertTrue(screen.notes[0][0].startswith("── Docs pass · #9 · Esc back"))   # the chosen one, by name
         screen.rail_shown, screen.gate_snapshot, screen.notes = False, None, []
         screen.show_gates = lambda: None
         screen.gate_board = screen.notes = [("Reading checks and merges…", "dim", None)]
@@ -1404,6 +1404,101 @@ class TodoHoldDisplayTests(unittest.TestCase):
         restored = [todo for _, _, todo in screen.todo_entries() if todo]
         self.assertEqual([t["id"] for t in restored], [29000, -29147, 21345, 4172])
         self.assertTrue(next(t for t in restored if t["id"] == 21345)["is_next"])
+
+    def test_opened_task_detail_enter_jumps_esc_backs_and_draft_hides_enter_hint(self):
+        # T29769 (Codex #29762, Claude #29766): detail-wide Enter jumps to #N after scrolling (both \r and
+        # KEY_ENTER), Esc returns to /tasks on the same row vs closes standalone, and a non-empty draft hides
+        # the Enter hint without losing the draft.
+        import curses
+        from datetime import datetime
+        from unittest import mock
+
+        now = datetime.now().astimezone().isoformat()
+        long_text = " ".join(f"word{i}" for i in range(60))
+        tasks = [
+            {"id": 101, "text": long_text, "name": "First task", "state": "claimed", "owner": "claude",
+             "doing": "checking", "event_ts": now},
+            {"id": 202, "text": "Second request", "name": "Second task", "state": "done", "owner": "codex",
+             "result": "shipped", "event_ts": now},
+        ]
+
+        def make_screen():
+            s = test_ui.JoinLeaveTests.screen(self)
+            s.attr = collections.defaultdict(int)
+            s.task_list = list(tasks)
+            s.rail_shown = False
+            s.rail_focus = None
+            s.panel_state = None
+            s.panel_back = None
+            s.task_detail_notes = None
+            s.draft = ""
+            s.cursor = 0
+            s.chat_width = lambda: 52
+            return s
+
+        # 1. Both Enter keys (\r and KEY_ENTER) jump after scrolling and leave no stale focus
+        for enter_key in ("\r", curses.KEY_ENTER):
+            with self.subTest(enter=enter_key):
+                s = make_screen()
+                jumped = []
+                s.go_to = lambda target: (jumped.append(target), s.note(f"Jumped to #{target}"))
+                s.show_board("tasks")
+                s.rail_focus = 101
+                self.assertIn("Enter opens", s.panel_state.key_row())
+                s.open_task(101)
+                self.assertIn("Esc back", s.panel_state.key_row())
+                self.assertIn("Enter jumps to #101", s.panel_state.key_row())
+                s.key(curses.KEY_DOWN)
+                self.assertGreater(s.panel_state.offset, 0)
+                s.key(enter_key)
+                self.assertEqual(jumped, [101])
+                self.assertIsNone(s.panel_state)
+                self.assertIsNone(s.panel_back)
+                self.assertIsNone(s.rail_focus)
+                self.assertIn("Jumped to #101", s.notes[0][0])
+                # Typing afterward goes straight into the draft
+                s.key("h")
+                self.assertEqual(s.draft, "h")
+
+        # 2. Unloaded request passes cleanly to go_to (e.g. history lookup)
+        s = make_screen()
+        s.by_id = {}
+        with mock.patch.object(s, "go_to") as go_to:
+            s.open_task(202)
+            self.assertIn("Esc closes", s.panel_state.key_row())
+            self.assertIn("Enter jumps to #202", s.panel_state.key_row())
+            s.key("\r")
+            go_to.assert_called_once_with(202)
+
+        # 3. Esc from /tasks preserves selected row; Esc standalone closes cleanly
+        s = make_screen()
+        s.show_board("tasks")
+        s.panel_state.chosen = 202
+        s.open_task(202)
+        self.assertIn("Esc back", s.panel_state.key_row())
+        s.key(curses.KEY_DOWN)
+        s.escape()
+        self.assertIsNotNone(s.panel_state)
+        self.assertEqual(s.panel_state.kind, "tasks")
+        self.assertEqual(s.panel_state.chosen, 202)
+        s.escape()
+        self.assertEqual(s.notes, [])
+
+        # Standalone open_task shows Esc closes and Esc closes cleanly
+        s2 = make_screen()
+        s2.open_task(202)
+        self.assertIn("Esc closes", s2.panel_state.key_row())
+        s2.escape()
+        self.assertEqual(s2.notes, [])
+
+        # 4. With a draft in the box, opening detail or /tasks hides the Enter hint and keeps the draft
+        s = make_screen()
+        s.draft, s.cursor = "half typed", 10
+        s.show_board("tasks")
+        self.assertNotIn("Enter opens", s.panel_state.key_row())
+        s.open_task(101)
+        self.assertNotIn("Enter jumps to #101", s.panel_state.key_row())
+        self.assertEqual(s.draft, "half typed")
 
 
 if __name__ == "__main__":

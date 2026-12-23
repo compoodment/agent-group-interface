@@ -1,8 +1,9 @@
 """/tasks and the side panel's requests: opening a task, its rows, and releasing a claim. A mixin of the chat
 screen, moved out of composer.py unchanged (T24731, from Ollama's map #24727)."""
+import curses
 import time
 from agi import store
-from agi.ui import panel_style, when
+from agi.ui import panel_state, panel_style, when
 from agi.ui.composer import UNTIL_KEY
 from agi.ui.text import clean, duration, fit, held_over_a_day, helpers_tag, problem, reason, waiting_for
 from datetime import datetime
@@ -50,6 +51,14 @@ class TasksPanel:
         self.note(f"#{number} released from {claim['owner']}")
         self.request_status()
 
+    def _jump_from_task(self, task_id):
+        """Close the opened task detail and rail focus before jumping so the jump note survives."""
+        self.panel_state = None
+        self.panel_back = None
+        self.task_detail_notes = None
+        self.leave_rail()
+        self.go_to(task_id)
+
     def open_task(self, task_id):
         """One task in a box (task_detail), from /tasks' Enter."""
         task = next((task for task in self.task_list or () if task["id"] == task_id), None)
@@ -59,7 +68,16 @@ class TasksPanel:
         back = self.panel_state if getattr(self, "panel_state", None) and self.panel_state.kind == "tasks" else None
         self.pick, self.row_actions = None, {}
         detail = self.task_detail(task, self.chat_width() - 2)   # its title row, then rows to read and scroll
-        self.show_read("task", detail[0][0].strip("─ ").strip(), detail[1:-1])
+        rows = [panel_state.Row(text, style) for text, style in detail[1:-1]]
+        panel = self.panel_state = panel_state.Panel("task", detail[0][0].strip("─ ").strip(), rows)
+        panel.actions = [
+            panel_state.Action("Esc back" if back is not None else "Esc closes", (), None, 0),
+            panel_state.Action(lambda: "" if self.draft else f"Enter jumps to #{task_id}",
+                               ("\r", curses.KEY_ENTER),
+                               lambda _item, target=task_id: self._jump_from_task(target), 1),
+            panel_state.Action("↑↓ scroll", (), None, 2),
+        ]
+        self.sync_panel()
         self.task_detail_notes, self.panel_back = self.notes, back   # Esc goes back to that list, same row (#11007)
 
     def task_detail(self, task, width):

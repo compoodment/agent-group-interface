@@ -2335,7 +2335,8 @@ class Composer:
         if fresh or panel is None or panel.kind != "tasks":
             panel = self.panel_state = panel_state.Panel("tasks", "Tasks", rows, [
                 panel_state.Action("Esc closes", (), None, 0),
-                panel_state.Action("Enter opens", ("\r", curses.KEY_ENTER), lambda item: panel.open_chosen(), 1),
+                panel_state.Action(lambda: "" if self.draft else "Enter opens", ("\r", curses.KEY_ENTER),
+                                   lambda item: panel.open_chosen(), 1),
                 panel_state.Action("↑↓ choose", (), None, 2)])
             panel.choose_first()
         else:
