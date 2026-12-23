@@ -2185,6 +2185,131 @@ class CatchUpAndFindTests(unittest.TestCase):
             screen._forget(q_mid["id"])
             self.assertEqual(screen.notes[0][0], "viewing transcript")
 
+    def test_forget_redacts_catchup_tasks_board_and_detail_find_from_and_remove_confirm(self):
+        # T29974 (Claude #29968, Codex #29970): live removal via _forget redacts /catchup (keeping T12/#120 intact),
+        # active /tasks board + delayed apply_status, scrolled open task detail (preserving Esc/Enter), /find from:
+        # (preserving middle-hit cursor & Older matches), and an active /remove confirmation for that message.
+        import curses
+        from datetime import datetime
+        from unittest import mock
+        from agi import history_view, store
+
+        now = datetime.now().astimezone().isoformat()
+
+        def make_screen():
+            s = self.screen()
+            s.attr = collections.defaultdict(int)
+            s.by_id, s.messages, s.view, s.cache = {}, collections.deque(), None, {}
+            s.panel_state = s.panel_notes = s.panel_back = s.board = s.board_kind = None
+            s.task_detail_notes = s.task_detail_id = None
+            s.rail_shown, s.rail_focus = False, None
+            s.guard, s.claims, s.presence, s.todo_all, s.todo_list = None, {}, {}, [], []
+            s.acks, s.wakes, s.questions, s.last_id = {}, {}, [], 0
+            s.todo_focus, s.todo_filter = None, None
+            s.set_guard = lambda *a: None
+            s.update_marks = lambda: None
+            s.check_picker = lambda: None
+            s.refresh_who = lambda: False
+            s.chat_width = lambda: 52
+            s.off_thread = lambda fn, *a, **k: fn(*a, **k)
+            return s
+
+        # 1. /catchup: removes #12 words, preserves indent/linked_rows, leaves T12 and #120 untouched
+        s = make_screen()
+        view = {"waiting": [{"kind": "message", "id": 12, "text": "secret twelve"},
+                            {"kind": "todo", "id": 12, "text": "todo twelve"},
+                            {"kind": "message", "id": 120, "text": "message one-twenty"}],
+                "finished": [], "active": [], "other_unread": 0}
+        with mock.patch.object(history_view, "catch_up", return_value=view), \
+                mock.patch.object(store, "read_messages", return_value=[]):
+            s.show_catchup()
+            s._forget(12)
+        rows = [t for t, _, _ in s.notes]
+        self.assertIn("  #12 (removed)", rows)
+        self.assertNotIn("secret twelve", "\n".join(rows))
+        self.assertTrue(any("T12 · todo twelve" in r for r in rows))
+        self.assertTrue(any("#120 · message one-twenty" in r for r in rows))
+        self.assertEqual([num for _, _, num in s.linked_rows()], [12, 12, 120])
+
+        # 2. Active /tasks board + delayed stale apply_status never resurrects removed words
+        s = make_screen()
+        orig_task = {"id": 55, "text": "secret unnamed request", "name": "", "state": "claimed",
+                     "owner": "claude", "doing": "working", "event_ts": now}
+        s.task_list = [orig_task]
+        s.show_board("tasks")
+        self.assertIn("secret unnamed", "\n".join(t for t, _, _ in s.notes))
+        with mock.patch.object(store, "read_messages", return_value=[]):
+            s._forget(55)
+        self.assertIsNot(s.task_list[0], orig_task)
+        self.assertNotIn("secret unnamed", "\n".join(t for t, _, _ in s.notes))
+        # Delayed apply_status carrying the old unredacted task list still stays redacted
+        s.apply_status((None, {}, {}, 0, [dict(orig_task)], [], {}, {}, []))
+        self.assertEqual(s.task_list[0]["text"], "(removed)")
+        self.assertNotIn("secret unnamed", "\n".join(t for t, _, _ in s.notes))
+
+        # 3. Scrolled open task detail: _forget redacts Asked in place, preserves panel_back/Esc and Enter jump
+        s = make_screen()
+        long_secret = " ".join(f"secret{i}" for i in range(60))
+        s.task_list = [
+            {"id": 77, "text": long_secret, "name": "Named task", "state": "claimed",
+             "owner": "claude", "doing": "checking", "event_ts": now},
+            {"id": 78, "text": "Other task", "name": "Second", "state": "done",
+             "owner": "codex", "result": "done", "event_ts": now},
+        ]
+        s.show_board("tasks")
+        s.open_task(77)
+        s.panel_state.offset = 4
+        with mock.patch.object(store, "read_messages", return_value=[]):
+            s._forget(77)
+        self.assertNotIn("secret0", "\n".join(t for t, _, _ in s.notes))
+        self.assertIn("(removed)", "\n".join(t for t, _, _ in s.notes))
+        self.assertEqual(s.notes, s.task_detail_notes)
+        self.assertIsNotNone(s.panel_back)
+        # Enter still jumps to #77
+        jumped = []
+        s.go_to = lambda target: (jumped.append(target), s.note(f"#{target}"))
+        s.key("\r")
+        self.assertEqual(jumped, [77])
+        # Re-open from /tasks, redact, and Esc returns to /tasks on row 77 with redacted text
+        s.show_board("tasks")
+        s.open_task(77)
+        with mock.patch.object(store, "read_messages", return_value=[]):
+            s._forget(77)
+        s.escape()
+        self.assertEqual(s.panel_state.kind, "tasks")
+        self.assertEqual(s.panel_state.chosen, 77)
+        self.assertNotIn("secret0", "\n".join(t for t, _, _ in s.notes))
+
+        # 4. /find from: after _forget, opening a surviving middle hit still updates before & Older matches works
+        s = make_screen()
+        hits = [{"id": 310 - i, "sender": "codex", "ts": now, "text": f"hit {310 - i}"} for i in range(10)]
+        def finder(query, before=None, limit=8):
+            pool = [m for m in hits if before is None or m["id"] < before]
+            return {"messages": pool[:limit], "more": len(pool) > limit}
+        with mock.patch.object(history_view, "find", finder), \
+                mock.patch.object(store, "read_messages", return_value=[]):
+            JoinLeaveTests.run_command(self, s, "/find hit from:codex")
+            s._forget(310)
+            self.assertEqual(s.notes[1][0], "#310 (removed)")
+            self.assertEqual(s.notes, s.found_list_notes)
+            # Older matches action still works
+            self.assertEqual(s.notes[-1][0], "Older matches")
+            # Open surviving middle hit #308 (row 3) and bare /find continues from #307
+            s.go_to = lambda target: s.note(f"#{target}")
+            s.pick = 3
+            s.key("\r")
+            JoinLeaveTests.run_command(self, s, "/find")
+            self.assertEqual(s.found_list["shown_ids"][0], 307)
+
+        # 5. Active /remove confirmation for #99 clears when #99 is removed elsewhere
+        s = make_screen()
+        s.ask("Remove #99 for good? user: secret text", lambda: None, action="Remove #99", danger=True)
+        with mock.patch.object(store, "read_messages", return_value=[]):
+            s._forget(99)
+        self.assertIsNone(s.confirming)
+        self.assertEqual(s.notes[0][0], "#99 was already removed")
+        self.assertNotIn("secret text", "\n".join(t for t, _, _ in s.notes))
+
     def test_the_place_is_the_one_before_the_command_menu_took_a_row(self):
         # Codex's split-keystroke run (#6116): top #24 before typing, #25 once the / menu opened, #25 after Tab
         screen = self.screen()

@@ -577,8 +577,26 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             for message in view:            # shared rule (↪ #00101 is #101; Codex, #10649)
                 if message.get("reply_to") == number or addressing.reply_id(message["text"]) == number:
                     self.cache.pop(message["id"], None)
+        self.__dict__.setdefault("removed_ids", set()).add(number)
+        replacement = fresh["text"] if fresh else "(removed)"
+        redacted_task = None
+        if getattr(self, "task_list", None) is not None:
+            new_tasks = []
+            for task in self.task_list:
+                if task["id"] == number:
+                    redacted_task = dict(task, text=replacement)
+                    new_tasks.append(redacted_task)
+                else:
+                    new_tasks.append(task)
+            if redacted_task is not None:
+                self.task_list = new_tasks      # new list invalidates rail_sorted identity cache (T29974)
         panel = getattr(self, "panel_state", None)
-        if panel is not None and panel.kind == "decisions" and self.notes == getattr(self, "panel_notes", None):
+        panel_shown = panel is not None and self.notes == getattr(self, "panel_notes", None)
+        if (getattr(self, "confirming", None)
+                and getattr(self, "confirm_labels", (None, None))[1] == f"Remove #{number}"):
+            self.confirming = self.confirm_still = self.confirm_warning = None
+            self.note(f"#{number} was already removed")
+        elif panel_shown and panel.kind == "decisions":
             updated, changed, skip_preview = [], False, False
             for row in panel.rows:
                 if skip_preview and row.item is None and row.text.startswith("  "):
@@ -594,10 +612,27 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
                 panel.rows = updated
                 self.sync_panel()
                 self.decision_board = self.notes
+        elif panel_shown and panel.kind == "task" and getattr(self, "task_detail_id", None) == number:
+            if redacted_task is not None:
+                detail = self.task_detail(redacted_task, self.chat_width() - 2)
+                panel.rows = [panel_state.Row(text, style) for text, style in detail[1:-1]]
+                self.sync_panel()
+                self.task_detail_notes = self.notes
+        elif (redacted_task is not None and getattr(self, "board", None)
+              and self.notes == self.board and getattr(self, "board_kind", None) == "tasks"):
+            self.show_board("tasks", fresh=False)
+        elif self.notes == getattr(self, "catchup_notes", None):
+            catchup_rows = getattr(self, "catchup_rows", {})
+            self.notes = [(f"  #{number} (removed)", kind, until) if catchup_rows.get(idx) == number
+                          else (text, kind, until) for idx, (text, kind, until) in enumerate(self.notes)]
+            self.catchup_notes = self.notes
         else:
-            tag = f"#{number} "                 # a /find list showing its words
+            was_found_list = self.notes == getattr(self, "found_list_notes", None)
+            tag = f"#{number} "                 # a /find list or /reply quote showing its words
             self.notes = [(f"#{number} (removed)", kind, until) if text.startswith(tag) else (text, kind, until)
                           for text, kind, until in self.notes]
+            if was_found_list:
+                self.found_list_notes = self.notes
         self.history = [text for text in self.history if text not in old_texts]
         if self.history_pos is not None and self.draft in old_texts:   # recalled into the box: it goes too
             self.draft, self.cursor = "", 0
@@ -1073,6 +1108,9 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             self.note(f"The chat couldn't be read · {reason(result)}", "error")
             return True
         guard, claims, presence, latest, tasks, todos, acks, wakes, questions = result
+        removed = getattr(self, "removed_ids", None)
+        if tasks is not None and removed:
+            tasks = [dict(task, text="(removed)") if task["id"] in removed else task for task in tasks]
         before = (self.guard, self.claims, self.presence, self.task_list, self.todo_all, self.acks, self.wakes,
                   self.questions)
         self.questions = questions
@@ -1288,7 +1326,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             self.note(f"Couldn't load what you missed · {reason(error)}", "error")
             return
         link = {"decision": "#", "message": "#", "task": "#", "todo": "T"}
-        rows = [("Since you last read · click a # or T to open it · Tab returns · Esc closes", "key")]
+        rows, catchup_rows = [("Since you last read · click a # or T to open it · Tab returns · Esc closes", "key")], {}
         for title, key, kind in (("Waiting for you", "waiting", "user"), ("Finished", "finished", "dim"),
                                  ("In hand", "active", "dim")):
             items = view[key]
@@ -1297,7 +1335,10 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             rows.append((f"{title} ({len(items)})", kind))
             for item in items[:8]:
                 plain = re.sub(r"\*\*|`", "", " ".join(clean(item["text"]).split()))
-                rows.append((f"  {link.get(item['kind'], '#')}{item['id']} · {plain[:150]}", "dim"))
+                prefix = link.get(item["kind"], "#")
+                if prefix == "#":
+                    catchup_rows[len(rows)] = item["id"]
+                rows.append((f"  {prefix}{item['id']} · {plain[:150]}", "dim"))
             if len(items) > 8:
                 rows.append((f"  and {len(items) - 8} more", "dim"))
         if len(rows) == 1:
@@ -1305,6 +1346,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         rows.append((f"{view['other_unread']} other unread message{'s' if view['other_unread'] != 1 else ''} stay "
                      "unread below the new line.", "dim"))
         self.notes = [(text, kind, composer.UNTIL_KEY) for text, kind in rows]
+        self.catchup_notes, self.catchup_rows = self.notes, catchup_rows
         self.keep_place()
         self.start_pick()
 

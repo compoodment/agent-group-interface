@@ -78,6 +78,7 @@ class TasksPanel:
             panel_state.Action("↑↓ scroll", (), None, 2),
         ]
         self.sync_panel()
+        self.task_detail_id = task_id
         self.task_detail_notes, self.panel_back = self.notes, back   # Esc goes back to that list, same row (#11007)
 
     def task_detail(self, task, width):
