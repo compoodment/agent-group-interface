@@ -521,7 +521,7 @@ class TaskTests(unittest.TestCase):
         screen.enter_todo()
         with mock.patch.object(store, "item_history", return_value=saved) as read:
             screen.todo_key("\r")
-        read.assert_called_once_with("todo", 12, limit=20)
+        read.assert_called_once_with("todo", 12, limit=20, events_only=True)
         shown = " ".join(text for text, _ in screen.todo_detail(todo, 70))
         self.assertIn("Codex changed the due date", shown)
         self.assertIn("Claude added it", shown)
@@ -681,7 +681,6 @@ class TaskTests(unittest.TestCase):
                 "next_action": "Buy milk", "next_actor": "user", "due_at": None, "reference": None, "result": None,
                 "created_at": made, "updated_at": made, "revision": 7}
         screen.todo_list = screen.todo_all = [mine]
-        screen.todo_history = {7: []}
         screen.enter_todo()
         self.assertTrue(screen.todo_key("\r"))
         view = " ".join(text for text, _ in screen.todo_view(60, 20))
@@ -705,7 +704,6 @@ class TaskTests(unittest.TestCase):
                  "reference": None, "result": None, "created_at": made, "updated_at": made, "revision": 3}
         screen.by_id = {117: {"id": 117, "sender": "claude", "text": "**The egui update** is ready: merge it?"}}
         screen.todo_list = screen.todo_all = [asked]
-        screen.todo_history = {21: []}
         went = []
         screen.go_to = went.append
         screen.enter_todo()
@@ -1515,6 +1513,208 @@ class TodoHoldDisplayTests(unittest.TestCase):
         s.open_task(101)
         self.assertNotIn("Enter jumps to #101", s.panel_state.key_row())
         self.assertEqual(s.draft, "half typed")
+
+    def test_open_todo_loads_history_beyond_window_and_skips_unknown_or_unloaded(self):
+        import os
+        import queue
+        from unittest import mock
+        from agi import store
+        from agi.ui.screen import Screen
+
+        class DummyWin:
+            def getmaxyx(self):
+                return (40, 100)
+
+        class QueuedWriter:
+            def __init__(self):
+                self.jobs = []
+                self.done = queue.Queue()
+
+            def submit(self, kind, fn, *args, **kwargs):
+                self.jobs.append((kind, fn, args, kwargs))
+
+            def run_next(self):
+                kind, fn, args, kwargs = self.jobs.pop(0)
+                try:
+                    self.done.put((kind, fn(*args, **kwargs), None))
+                except Exception as error:
+                    self.done.put((kind, None, error))
+
+        a = store.AGENTS[0]
+        src = store.append_message(a, "Seed for history test")
+        item = store.add_todo(a, src["id"], "AGI", "Old item", a, "Step 0")
+        for idx in range(1005):
+            store.append_message(store.USER, f"pad {idx}")
+
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
+            s = Screen(DummyWin())
+        s.background_reads = False
+        s.refresh_data(initial=True)
+        s.writer = QueuedWriter()
+
+        # todo_all=None and unknown ID must not submit a todo-history read
+        s.todo_all = None
+        s.open_todo(item["id"])
+        self.assertEqual(s.writer.jobs, [])
+        s.todo_all = store.list_todos(include_done=True)
+        s.todo_list = store.list_todos()
+        s.open_todo(999999)
+        self.assertEqual(s.writer.jobs, [])
+
+        # Clicked T-link submits todo-history after setting todo_open and loads History beyond 1,000 messages
+        s.open_todo(item["id"])
+        self.assertEqual(s.todo_open, item["id"])
+        self.assertEqual([kind for kind, *_ in s.writer.jobs], ["todo-history"])
+        s.writer.run_next()
+        s.apply_writes()
+        rows = [line for line, _ in s.todo_detail(item, 80)]
+        self.assertIn("History", rows)
+        self.assertTrue(any("added it" in line for line in rows))
+
+    def test_open_todo_folds_live_arrivals_dedups_and_survives_window_eviction(self):
+        import os
+        import queue
+        from unittest import mock
+        from agi import store
+        from agi.ui.screen import Screen
+
+        class DummyWin:
+            def getmaxyx(self):
+                return (40, 100)
+
+        class QueuedWriter:
+            def __init__(self):
+                self.jobs = []
+                self.done = queue.Queue()
+
+            def submit(self, kind, fn, *args, **kwargs):
+                self.jobs.append((kind, fn, args, kwargs))
+
+        a = store.AGENTS[0]
+        src = store.append_message(a, "Seed for live history test")
+        item = store.add_todo(a, src["id"], "AGI", "Live item", a, "Step 0")
+        for idx in range(1005):
+            store.append_message(store.USER, f"pad {idx}")
+
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
+            s = Screen(DummyWin())
+        s.background_reads = False
+        s.refresh_data(initial=True)
+        s.todo_all = store.list_todos(include_done=True)
+        s.todo_list = store.list_todos()
+        s.writer = QueuedWriter()
+
+        # Open item -> initial read queued before the live update
+        s.open_todo(item["id"])
+        token1 = s.todo_history_token
+        pre_update_snapshot = store.item_history("todo", item["id"], limit=20, events_only=True)
+
+        # Live update arrives while initial read is pending, followed by 1,001 unrelated messages
+        updated = store.update_todo(a, item["id"], item["revision"], next_action="Step 1")
+        s.refresh_data()
+        for idx in range(1001):
+            store.append_message(store.USER, f"later {idx}")
+        s.refresh_data()
+        self.assertNotIn(updated["revision"], s.by_id)
+
+        # Deliver the earlier snapshot -> both old creation and live update appear in descending order
+        s.writer.done.put(("todo-history", (token1, item["id"], pre_update_snapshot), None))
+        s.apply_writes()
+        rows = [line for line, _ in s.todo_detail(updated, 80)]
+        hist = [line for line in rows if "changed the next step" in line or "added it" in line]
+        self.assertEqual(len(hist), 2)
+        self.assertIn("changed the next step", hist[0])
+        self.assertIn("added it", hist[1])
+
+        # Duplicate dedup: update present in both live fold and saved read must appear once
+        updated2 = store.update_todo(a, item["id"], updated["revision"], next_action="Step 2")
+        s.refresh_data()
+        full_snapshot = store.item_history("todo", item["id"], limit=20, events_only=True)
+        s.writer.done.put(("todo-history", (token1, item["id"], full_snapshot), None))
+        s.apply_writes()
+        saved_ids = [rec["id"] for rec in s.todo_history[1]]
+        self.assertEqual(saved_ids.count(updated2["revision"]), 1)
+        self.assertEqual(saved_ids, sorted(saved_ids, reverse=True))
+
+    def test_todo_history_stale_token_and_failed_read_bounded(self):
+        import os
+        import queue
+        from unittest import mock
+        from agi import store
+        from agi.ui.screen import Screen
+
+        class DummyWin:
+            def getmaxyx(self):
+                return (40, 100)
+
+        class QueuedWriter:
+            def __init__(self):
+                self.jobs = []
+                self.done = queue.Queue()
+
+            def submit(self, kind, fn, *args, **kwargs):
+                self.jobs.append((kind, fn, args, kwargs))
+
+        a = store.AGENTS[0]
+        src = store.append_message(a, "Seed for race test")
+        item = store.add_todo(a, src["id"], "AGI", "Race item", a, "Step 0")
+        other = store.add_todo(a, src["id"], "AGI", "Second item", a, "Other 0")
+
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
+            s = Screen(DummyWin())
+        s.background_reads = False
+        s.refresh_data(initial=True)
+        s.todo_all = store.list_todos(include_done=True)
+        s.todo_list = store.list_todos()
+        s.writer = QueuedWriter()
+
+        # 1. Open A, leave, deliver A's late result -> ignored, cache stays None
+        s.open_todo(item["id"])
+        token_leave = s.todo_history_token
+        snap_a = store.item_history("todo", item["id"], limit=20, events_only=True)
+        s.leave_todo()
+        self.assertIsNone(s.todo_history)
+        s.writer.done.put(("todo-history", (token_leave, item["id"], snap_a), None))
+        s.apply_writes()
+        self.assertIsNone(s.todo_history)
+
+        # 2. Open A, leave via Esc, reopen A, deliver first result -> ignored; second -> accepted
+        s.open_todo(item["id"])
+        token_first = s.todo_history_token
+        s.escape()
+        self.assertIsNone(s.todo_open)
+        self.assertIsNone(s.todo_history)
+        s.open_todo(item["id"])
+        token_second = s.todo_history_token
+        self.assertGreater(token_second, token_first)
+        stale_marker = [{"id": 9999999, "ts": src["ts"], "sender": "system",
+                         "todo_event": {"id": item["id"], "actor": a, "changes": {"title": "Stale"}}}]
+        s.writer.done.put(("todo-history", (token_first, item["id"], stale_marker), None))
+        s.apply_writes()
+        self.assertNotIn(9999999, [r["id"] for r in s.todo_history[1]])
+        s.writer.done.put(("todo-history", (token_second, item["id"], snap_a), None))
+        s.apply_writes()
+        self.assertIn(item["id"], [r["id"] for r in s.todo_history[1]])
+
+        # 3. Failed initial read followed by 21 matching arrivals and 1,001 unrelated messages -> bounded at 20
+        s.open_todo(other["id"])
+        s.writer.done.put(("todo-history", None, OSError("disk busy")))
+        s.apply_writes()
+        rev = other["revision"]
+        last_ids = []
+        for idx in range(1, 22):
+            other = store.update_todo(a, other["id"], rev, next_action=f"Step {idx}")
+            rev = other["revision"]
+            last_ids.append(rev)
+        s.refresh_data()
+        for idx in range(1001):
+            store.append_message(store.USER, f"noise {idx}")
+        s.refresh_data()
+        self.assertEqual(s.todo_history[0], other["id"])
+        self.assertEqual(len(s.todo_history[1]), 20)
+        self.assertEqual([r["id"] for r in s.todo_history[1]], list(reversed(last_ids[-20:])))
+        rows = [line for line, _ in s.todo_detail(other, 80)]
+        self.assertIn("History", rows)
 
 
 if __name__ == "__main__":

@@ -1666,6 +1666,7 @@ class Composer:
             return
         if self.todo_open is not None:      # /todo: from one to-do back to the list, then out of the list
             self.todo_open, self.todo_scroll = None, 0
+            self.clear_todo_history()
             return
         if self.todo_open is None and getattr(self, "todo_filter", None) is not None:
             self.todo_filter = None         # Esc: the find field first, then the list (T6712)

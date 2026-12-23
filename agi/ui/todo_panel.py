@@ -397,8 +397,11 @@ class TodoPanel:
         for label, text in fields:
             if (label, text) not in first:
                 lines += panel_style.field_rows(label, text, width - 4)
-        saved = getattr(self, "todo_history", {}).get(todo["id"])   # the store's read, newest first, once it's in
-        source = saved if saved is not None else reversed(getattr(self, "messages", None) or [])
+        saved = getattr(self, "todo_history", None)                 # (item_id, records) newest-first when open
+        if isinstance(saved, tuple) and len(saved) == 2 and saved[0] == todo["id"]:
+            source = saved[1]
+        else:
+            source = reversed(getattr(self, "messages", None) or [])
         history = [(message, line) for message in source
                    if (line := panel_style.history_line(message, todo["id"]))][:8]
         if history:
@@ -474,12 +477,48 @@ class TodoPanel:
                          for text, spans in laid([(note, "dim")], [("    ", "dim")], "dim")]
         return rows + [("", "panel")]
 
+    def clear_todo_history(self):
+        """Drop the open to-do's cached history and invalidate any in-flight history read (T30081)."""
+        self.todo_history_token = getattr(self, "todo_history_token", 0) + 1
+        self.todo_history = None
+
+    @staticmethod
+    def _merge_todo_history(existing, incoming, item_id):
+        """Merge matching `todo_event` records by id, newest first, bounded to 20."""
+        by_id = {}
+        for record in existing or ():
+            if panel_style.history_line(record, item_id) is not None:
+                by_id[record["id"]] = record
+        for record in incoming or ():
+            if panel_style.history_line(record, item_id) is not None:
+                by_id[record["id"]] = record
+        return sorted(by_id.values(), key=lambda record: record["id"], reverse=True)[:20]
+
+    def todo_history_arrival(self, message):
+        """Fold a live arrival into the open to-do's bounded history when it is a matching event."""
+        item_id = getattr(self, "todo_open", None)
+        if item_id is None or panel_style.history_line(message, item_id) is None:
+            return
+        saved = getattr(self, "todo_history", None)
+        current = saved[1] if isinstance(saved, tuple) and len(saved) == 2 and saved[0] == item_id else ()
+        self.todo_history = (item_id, self._merge_todo_history(current, (message,), item_id))
+
+    def apply_todo_history(self, token, item_id, records):
+        """Merge a completed store history read into the open to-do's cache only if still current."""
+        if token != getattr(self, "todo_history_token", 0) or item_id != getattr(self, "todo_open", None):
+            return False
+        saved = getattr(self, "todo_history", None)
+        current = saved[1] if isinstance(saved, tuple) and len(saved) == 2 and saved[0] == item_id else ()
+        self.todo_history = (item_id, self._merge_todo_history(current, records, item_id))
+        return True
+
     def enter_todo(self):
         """/todo: the list below the transcript, the keyboard in it: ↑ ↓ choose, Enter opens one, Esc leaves."""
         self.show_board("todo")
         items = [todo["id"] for _, _, todo in self.todo_entries() if todo]
         first = items[0] if items else (0 if getattr(self, "todo_list", None) is None else None)   # not loaded: it waits
         self.todo_focus, self.todo_open, self.todo_scroll = first, None, 0
+        self.clear_todo_history()
 
     def open_todo(self, number):
         """A clicked T number: that to-do in full, open or done; the list behind it for Esc (#4257)."""
@@ -490,23 +529,32 @@ class TodoPanel:
         self.enter_todo()
         self.todo_focus = self.todo_open = number
         self.todo_scroll = 0
+        self.read_todo_history(number)
 
     def read_todo_history(self, item_id):
         """The opened to-do's saved history, off the keyboard (Codex, #10920: a fresh screen holds 1,000 messages, so
-        an older item's events may be outside them). Until it's in, the box shows what the screen holds."""
-        if getattr(self, "todo_history", None) is None:
-            self.todo_history = {}
+        an older item's events may be outside them). Seeds one bounded cache from visible messages immediately, then
+        merges the store read only when its request token and open ID still match (T30081)."""
+        token = getattr(self, "todo_history_token", 0) + 1
+        self.todo_history_token = token
+        visible = getattr(self, "messages", None) or ()
+        self.todo_history = (item_id, self._merge_todo_history((), visible, item_id))
         if self.writer:
-            self.writer.submit("todo-history", lambda: (item_id, store.item_history("todo", item_id, limit=20)))
+            self.writer.submit(
+                "todo-history",
+                lambda: (token, item_id, store.item_history("todo", item_id, limit=20, events_only=True)),
+            )
         else:
             try:
-                self.todo_history[item_id] = store.item_history("todo", item_id, limit=20)
+                records = store.item_history("todo", item_id, limit=20, events_only=True)
             except (OSError, ValueError):
-                pass
+                return
+            self.apply_todo_history(token, item_id, records)
 
     def leave_todo(self):
         self.todo_focus = self.todo_open = self.todo_filter = None
         self.todo_scroll = 0
+        self.clear_todo_history()
         self.notes = []
 
     def todo_key(self, key):
@@ -524,8 +572,9 @@ class TodoPanel:
                 self.leave_todo()
                 self.go_to(chosen["question"]["question_id"])
             return True
-        if self.todo_open not in everything:   # removed meanwhile (Codex, #4147): back to the list
+        if self.todo_open is not None and self.todo_open not in everything:   # removed meanwhile (Codex, #4147): back to the list
             self.todo_open, self.todo_scroll = None, 0
+            self.clear_todo_history()
         waiting = getattr(self, "todo_filter", None) is not None or getattr(self, "todo_list", None) is None   # no match,
         if self.todo_focus not in ids and self.todo_focus != self.todo_open:   # or the list not in yet: 0 keeps
             self.todo_focus = ids[0] if ids else (0 if waiting else None)      # the board and its keys (#10920, #10931)

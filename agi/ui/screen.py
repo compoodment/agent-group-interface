@@ -132,7 +132,8 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         self.task_list = None       # /tasks: store.list_tasks() from the status thread, over the whole log
         self.todo_list = None       # /todo: the open commitments (docs/Todo.md)
         self.todo_filter = None     # /todo's find field (Ctrl+F), None when closed (T6712)
-        self.todo_history = {}      # an opened to-do's history from the store, read once it opens (T6712)
+        self.todo_history = None    # (item_id, records) newest-first for the open to-do, capped at 20 (T30081)
+        self.todo_history_token = 0 # invalidates late todo-history reads after leaving or reopening
         self.todo_all = None        # every to-do, done ones too, so a clicked T number opens whatever it is
         self.questions = None       # marked questions still waiting on the user, from the status pass (T23638)
         self.board = None           # the notes /tasks or /todo put up: refreshed with each status pass while shown
@@ -497,6 +498,7 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         for message in new:
             self._add(message)
             self.thread_arrival(message)    # a reply to the open thread joins it (T22885.2)
+            self.todo_history_arrival(message)   # a matching event joins the open to-do's history (T30081)
             self._landed(message)
             if "removal_of" in message:     # housekeeping, not news: no unread mark, no bell (Codex, #10642)
                 continue
@@ -835,10 +837,10 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
             if kind == "todo-next":
                 self.next_todo_result(result, error)
                 continue
-            if kind == "todo-history":      # an opened to-do's saved history (Codex, #10920)
+            if kind == "todo-history":      # an opened to-do's saved history (Codex, #10920; T30081)
                 if error is None:
-                    item_id, records = result
-                    self.todo_history[item_id] = records
+                    token, item_id, records = result
+                    self.apply_todo_history(token, item_id, records)
                 continue
             if kind == "todo-check":
                 self.note(f"Not saved · {reason(error)}" if error else result, "error" if error else "dim")

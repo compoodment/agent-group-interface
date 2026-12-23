@@ -2840,8 +2840,12 @@ def resume_todos(pause_id):
         return {"id": pause_id, "resumed_at": record["ts"]}
 
 
-def item_history(kind, item_id, *, limit=20, before_id=None):
-    """Return recent journal records for one task or to-do, newest first."""
+def item_history(kind, item_id, *, limit=20, before_id=None, events_only=False):
+    """Return recent journal records for one task or to-do, newest first.
+
+    With `events_only=True` and `kind="todo"`, include only `todo_event` records for that to-do (matching the UI's
+    history rows) so check or next-choice records cannot crowd them out of `limit`.
+    """
     todo.positive_id(item_id, "Item ID")
     if kind not in ("task", "todo"):
         raise ValueError("History kind must be task or todo")
@@ -2861,9 +2865,11 @@ def item_history(kind, item_id, *, limit=20, before_id=None):
             record = messages[index]
             if kind == "todo":
                 event = record.get("todo_event")
-                matches = (event is not None and (event["id"] or record["id"]) == item_id
-                           or any(check["id"] == item_id for check in _todo_check_entries(record))
-                           or record.get("todo_next", {}).get("todo_id") == item_id)
+                is_event = event is not None and (event["id"] or record["id"]) == item_id
+                matches = is_event if events_only else (
+                    is_event
+                    or any(check["id"] == item_id for check in _todo_check_entries(record))
+                    or record.get("todo_next", {}).get("todo_id") == item_id)
             else:
                 matches = (record["kind"] in ("claim", "release") and record["text"] == task_key
                            or record.get("task_helper", {}).get("task_id") == item_id

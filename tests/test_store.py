@@ -223,6 +223,28 @@ class BoardDataTests(StoreFixture):
         self.assertEqual([row["id"] for row in store.item_history("task", task)],
                          [reclaim["id"], handoff["id"], claim["id"]])
 
+    def test_todo_item_history_events_only_excludes_next_and_check_noise(self):
+        source = self.user("Track a busy item")
+        item = store.add_todo("codex", source["id"], "AGI", "Busy item", "codex", "Step 0")
+        other = store.add_todo("codex", source["id"], "AGI", "Other item", "codex", "Other step")
+        rev = item["revision"]
+        for step in range(1, 8):
+            item = store.update_todo("codex", item["id"], rev, next_action=f"Step {step}")
+            rev = item["revision"]
+        # Alternate next-choice 15 times so 15 todo_next records for item follow the 8 todo_event records.
+        for _ in range(15):
+            store.set_next_todo("user", item["id"])
+            store.set_next_todo("user", other["id"])
+
+        default_rows = store.item_history("todo", item["id"], limit=20)
+        self.assertTrue(any("todo_next" in row for row in default_rows))
+        self.assertLess(sum(1 for row in default_rows if "todo_event" in row), 8)
+
+        event_rows = store.item_history("todo", item["id"], limit=20, events_only=True)
+        self.assertEqual(len(event_rows), 8)
+        self.assertTrue(all("todo_event" in row for row in event_rows))
+        self.assertEqual([row["id"] for row in event_rows], sorted([row["id"] for row in event_rows], reverse=True))
+
     def test_renaming_a_due_todo_keeps_its_delivery_and_next_action(self):
         due = time.time() + 60
         item = store.add_todo("codex", self.user()["id"], "AGI", "Detailed title",
