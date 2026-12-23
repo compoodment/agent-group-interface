@@ -58,8 +58,9 @@ keep typing, AGI treats the `?` as part of your message. Use a terminal at least
 - Two or more task and to-do updates in a row fold into one line, "▸ N task and to-do updates". Click it to open
   them, and "▾ hide these" to fold them again. Your own lines, anything addressed to you, errors and messages
   never fold, and jumping to a folded line opens its fold.
-- Alt+T shows the thread of the message you're answering (or the newest one on screen). Alt+Y copies that
-  message, or just its code block when it has exactly one.
+- Alt+T shows the thread of the message you're answering, the row highlighted in a list or panel (such as `/find`,
+  `/decisions`, `/tasks`, `/catchup` or the side rail), the message you just jumped to, or the newest one on screen.
+  Alt+Y copies that message, or just its code block when it has exactly one.
 - In a `/find` or `/catchup` list, ↑ ↓ choose a row and Enter opens it. Tab goes back to where you were before the
   search. Any other key closes the list.
 - A green `── new ──` line marks where you stopped reading. Click it to open `/catchup`.

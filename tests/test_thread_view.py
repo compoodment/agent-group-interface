@@ -159,6 +159,174 @@ class HiddenQuestionTests(unittest.TestCase):
         self.assertEqual(done, ["yes"])
 
 
+class AltFocusTests(unittest.TestCase):
+    """T30020 (Codex #30002, Claude #30005/#30018): Alt+T and Alt+Y follow the highlighted overlay row, rail task,
+    or jumped-to top message, consume non-message rows, and guard pending/failed reads."""
+
+    def make_screen(self):
+        import collections
+        from datetime import datetime
+        screen = test_ui.JoinLeaveTests.screen(self)
+        screen.attr = collections.defaultdict(int)
+        screen.messages, screen.by_id, screen.view = collections.deque(), {}, None
+        screen.scroll, screen.row_owners, screen.jumped_from = 0, [40, 41], []
+        screen.nav, screen.last_id, screen.command_place = 0, 41, None
+        screen.thread_pending, screen.thread_targets, screen.thread_removed = None, {}, {}
+        screen.pinned, screen.folded_away = None, set()
+        screen.panel_state = screen.panel_notes = screen.panel_back = None
+        screen.task_detail_notes = screen.task_detail_id = None
+        screen.rail_focus = screen.pick = screen.todo_focus = screen.todo_open = None
+        screen.board = screen.board_kind = None
+        screen.row_actions = {}
+        screen.chat_width = lambda: 60
+        screen.now = datetime.now().astimezone().isoformat()
+        screen.by_id[41] = {"id": 41, "kind": "msg", "sender": "codex", "text": "newest forty-one", "ts": screen.now}
+        return screen
+
+    def test_alt_t_and_alt_y_drop_hidden_question_and_target_overlays_rail_and_jumped_row(self):
+        from unittest import mock
+        from agi import store
+        from agi.ui import panel_state
+
+        old_msg = store.append_message("claude", "Old historical message with `echo hi`")
+        old_id = old_msg["id"]
+
+        # 1. Hidden question is dropped first so Alt+T / Alt+Y don't wedge for one key (#30018)
+        s = self.make_screen()
+        s.ask("Remove #41?", lambda: None, danger=True)
+        s.note("Background notice")
+        opened = []
+        s.show_thread = lambda arg: opened.append(arg) or True
+        s.thread_key()
+        self.assertIsNone(s.confirming)
+        self.assertEqual(opened, ["41"])
+
+        # 2. Explicit reply in draft wins over open panel and leaves draft intact
+        s = self.make_screen()
+        s.panel_state = panel_state.Panel("decisions", "Decisions", [panel_state.Row(f"#{old_id}", "dim", old_id, s.go_to)])
+        s.panel_state.chosen = old_id
+        s.sync_panel()
+        s.draft = "↪ #41 replying"
+        opened = []
+        s.show_thread = lambda arg: opened.append(arg) or True
+        s.thread_key()
+        self.assertEqual(opened, ["41"])
+        self.assertEqual(s.draft, "↪ #41 replying")
+
+        # 3. Open /decisions panel: Alt+T targets older decision outside by_id, sets interacted=False;
+        #    Alt+Y reads older message from store and copies its code block
+        s = self.make_screen()
+        s.interacted = True
+        s.panel_state = panel_state.Panel("decisions", "Decisions", [panel_state.Row(f"#{old_id}", "dim", old_id, s.go_to)])
+        s.panel_state.chosen = old_id
+        s.sync_panel()
+        opened = []
+        s.show_thread = lambda arg: opened.append(arg) or True
+        s.thread_key()
+        self.assertEqual(opened, [str(old_id)])
+        self.assertFalse(s.interacted)
+        copied = []
+        s.copy_text = lambda text: copied.append(text) or True
+        s.copy_key()
+        self.assertEqual(copied, [old_msg["text"]])
+
+        # 4. Open task detail & rail_focus both resolve their message IDs
+        s = self.make_screen()
+        s.panel_state = panel_state.Panel("task", "Task", [panel_state.Row("Asked ...", "dim")])
+        s.task_detail_id = old_id
+        s.sync_panel()
+        opened = []
+        s.show_thread = lambda arg: opened.append(arg) or True
+        s.thread_key()
+        self.assertEqual(opened, [str(old_id)])
+
+        s = self.make_screen()
+        s.rail_focus = old_id
+        opened = []
+        s.show_thread = lambda arg: opened.append(arg) or True
+        s.thread_key()
+        self.assertEqual(opened, [str(old_id)])
+
+        # 5. Jumped-to top row (pinned == row_owners[0]) wins over bottom row; scrolling away falls back
+        s = self.make_screen()
+        s.by_id[12] = {"id": 12, "kind": "msg", "sender": "user", "text": "jumped twelve", "ts": s.now}
+        s.row_owners = [12, 40, 41]
+        s.pinned = (12, None)
+        opened = []
+        s.show_thread = lambda arg: opened.append(arg) or True
+        s.thread_key()
+        self.assertEqual(opened, ["12"])
+        s.row_owners = [40, 41]                                     # scrolled away from pinned
+        s.thread_key()
+        self.assertEqual(opened, ["12", "41"])
+
+        # 6. Non-message overlay rows (/todo, T12, Older matches action, stale pick) are consumed, never fall through
+        for kind in ("todo_panel", "todo_link", "action", "stale"):
+            with self.subTest(kind=kind):
+                s = self.make_screen()
+                opened = []
+                s.show_thread = lambda arg: opened.append(arg) or True
+                if kind == "todo_panel":
+                    s.todo_focus = 99
+                    s.board = s.notes = [("T99 · item", "dim", None)]
+                    s.board_kind = "todo"
+                elif kind == "todo_link":
+                    s.notes = [("Header", "key", None), ("  T12 · item", "dim", None)]
+                    s.start_pick()
+                elif kind == "action":
+                    s.notes = [("Header", "key", None), ("Older matches", "key", None)]
+                    s.row_actions = {1: lambda: None}
+                    s.start_pick()
+                else:
+                    s.notes = [("Header", "key", None)]
+                    s.pick = 5
+                s.thread_key()
+                self.assertEqual(opened, [])
+                self.assertFalse(s.interacted)
+
+    def test_pending_thread_keeps_panel_on_failure_drops_if_pick_moves_and_clears_on_success(self):
+        from agi.ui import panel_state
+
+        # 1. Failed read keeps open panel and selection, showing error on panel.note
+        s = self.make_screen()
+        s.panel_state = panel_state.Panel("decisions", "Decisions", [
+            panel_state.Row("#10", "dim", 10, s.go_to),
+            panel_state.Row("#20", "dim", 20, s.go_to),
+        ])
+        s.panel_state.chosen = 10
+        s.sync_panel()
+        pending = []
+        s.read_store = lambda fn, cb: pending.append(cb)
+        s.thread_key()
+        self.assertEqual(len(pending), 1)
+        pending.pop()(ValueError("There's no message #10"))
+        self.assertIsNotNone(s.panel_state)
+        self.assertEqual(s.panel_state.chosen, 10)
+        self.assertIn("couldn't be shown", s.panel_state.note)
+
+        # 2. Moving selection while pending drops the stale result
+        s.thread_key()
+        self.assertEqual(len(pending), 1)
+        s.panel_state.chosen = 20
+        pending.pop()((10, [{"id": 10, "kind": "msg", "sender": "user", "text": "ten"}], True))
+        self.assertIsNone(s.view)
+        self.assertEqual(s.panel_state.chosen, 20)
+
+        # 3. Successful read clears panel_state, panel_back, task_detail_notes, rail_focus, pick, row_actions
+        s.panel_back = s.panel_state
+        s.task_detail_notes = s.notes
+        s.rail_focus = 20
+        s.thread_key()
+        pending.pop()((20, [{"id": 20, "kind": "msg", "sender": "user", "text": "twenty"}], True))
+        self.assertIsNotNone(s.view)
+        self.assertIsNone(s.panel_state)
+        self.assertIsNone(s.panel_back)
+        self.assertIsNone(s.task_detail_notes)
+        self.assertIsNone(s.rail_focus)
+        self.assertIsNone(s.pick)
+        self.assertEqual(s.row_actions, {})
+
+
 class ThreadLiveTests(ThreadScreenTests):
     """T22885.2 with Codex's cases (#24788): live replies join, your pending reply shows only in its own thread and
     is replaced by the saved one exactly once, whichever of the receipt and the watcher comes first."""

@@ -38,9 +38,14 @@ def thread(message_id, read=None):
 
 
 class ThreadView:
+    def _thread_selection(self):
+        panel = getattr(self, "panel_state", None)
+        return (panel, panel.chosen if panel is not None else None,
+                getattr(self, "pick", None), getattr(self, "rail_focus", None), getattr(self, "todo_focus", None))
+
     def show_thread(self, argument):
         """/thread N: read the thread off the input thread, then show it in place of the chat. A read that comes back
-        after you've moved on (Esc, Tab, another jump) is dropped (Codex, #24775)."""
+        after you've moved on (Esc, Tab, another jump, or moving a list pick) is dropped (Codex, #24775, #30002)."""
         target = argument.strip().removeprefix("#")
         if not target.isascii() or not target.isdigit() or int(target) < 1:
             self.note("Usage: /thread N · the number of any message in the conversation", "error")
@@ -51,7 +56,8 @@ class ThreadView:
         self.nav += 1
         self.thread_removed = {}             # removals that land while it is read, applied before it shows
         # the newest message this screen knew when asking: what arrives after it has to be caught up on opening
-        asked = self.thread_pending = (self.nav, self.here(), back, getattr(self, "last_id", 0))
+        asked = self.thread_pending = (self.nav, self.here(), back, getattr(self, "last_id", 0),
+                                       self._thread_selection())
         self.read_store(lambda: thread(int(target)),
                         lambda result: self.thread_read(int(target), asked, result))
         return True
@@ -70,10 +76,16 @@ class ThreadView:
         if getattr(self, "thread_pending", None) != asked:
             return                           # cancelled, or a newer request replaced it: leave that one alone
         self.thread_pending = None           # this request is settled, whatever happens next (Codex, #24780)
-        if (self.nav, self.here()) != asked[:2]:
-            return                           # you moved on while it was read
+        if (self.nav, self.here()) != asked[:2] or (len(asked) > 4 and self._thread_selection() != asked[4]):
+            return                           # you moved on (or changed selection) while it was read
         if isinstance(result, Exception):
-            self.note(f"Thread #{picked} couldn't be shown · {reason(result)}", "error")
+            error_note = f"Thread #{picked} couldn't be shown · {reason(result)}"
+            panel = getattr(self, "panel_state", None)
+            if panel is not None and self.notes == getattr(self, "panel_notes", None):
+                panel.note = error_note      # keep the open panel and its selection on a failed read (T30020)
+                self.sync_panel()
+            else:
+                self.note(error_note, "error")
             return
         root, messages, complete = result
         removed = getattr(self, "thread_removed", {})
@@ -86,7 +98,7 @@ class ThreadView:
         if kept > asked_at + 1:
             # more arrived while it was read than this screen keeps (T22885.5; Codex, #24827): the replies that
             # left the window are only in the chat, so read the thread again rather than open it short
-            self.thread_pending = asked = (*asked[:3], getattr(self, "last_id", 0))
+            self.thread_pending = asked = (*asked[:3], getattr(self, "last_id", 0), *asked[4:])
             self.read_store(lambda: thread(picked), lambda again: self.thread_read(picked, asked, again))
             return
         for number in sorted(n for n in getattr(self, "by_id", {}) if n > newest):
@@ -95,6 +107,9 @@ class ThreadView:
         if not self.jumped_from or self.jumped_from[-1] != back:
             self.jumped_from = (self.jumped_from + [back])[-20:]
         self.view, self.scroll = messages, 0
+        self.panel_state = self.panel_back = self.task_detail_notes = self.task_detail_id = None
+        self.rail_focus = self.pick = None
+        self.row_actions = {}
         self.thread_targets = {key: value for key, value in getattr(self, "thread_targets", {}).items()
                                if key in {id(view) for view, _ in self.jumped_from}}   # only views Tab can reach
         self.thread_targets[id(messages)] = (root, picked, complete, messages)

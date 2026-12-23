@@ -367,36 +367,92 @@ class Composer:
                 "f": self.word_right, "\x7f": self.delete_word, curses.KEY_BACKSPACE: self.delete_word,
                 "t": self.thread_key, "y": self.copy_key}   # one-key thread and copy (T22885, #22863)
 
-    def focus_message(self):
-        """The message Alt+T and Alt+Y act on: the one you're replying to, else the newest one on screen."""
+    def focus_target(self):
+        """What Alt+T and Alt+Y act on: (message_id, notice, from_overlay). Order: explicit reply in the draft,
+        active overlay selection (consuming non-message rows so they never fall through), jumped-to top row,
+        open thread, newest visible non-folded message (T30020)."""
         typed = REPLY_DRAFT.match(self.draft) if self.draft.startswith("/reply") else None
         number = int(typed.group(1)) if typed and typed.group(1) else addressing.reply_id(self.draft)
-        if number is None and getattr(self, "thread_target", None) and self.thread_target() is not None:
-            number = self.thread_target()
-        if number is None:                  # the newest line you can see: never one folded away (Codex, #24865)
-            hidden = getattr(self, "folded_away", set())
-            number = next((owner for owner in reversed(getattr(self, "row_owners", None) or [])
-                           if owner and owner not in hidden), None)
-        if number is None:
-            return None
+        if number is not None:
+            return number, None, False
+        if not self.draft:
+            todo_open = (getattr(self, "todo_open", None) is not None
+                         or (getattr(self, "todo_focus", None) is not None
+                             and getattr(self, "board", None) and self.notes == self.board
+                             and getattr(self, "board_kind", None) == "todo"))
+            if todo_open:
+                return None, "To-dos aren't messages — open a # link for its thread", True
+            rail = getattr(self, "rail_focus", None)
+            if rail is not None:
+                return (rail, None, True) if isinstance(rail, int) else (None, "That row isn't a message", True)
+            panel = getattr(self, "panel_state", None)
+            if panel is not None and self.notes == getattr(self, "panel_notes", None):
+                if panel.kind in ("decisions", "tasks") and isinstance(panel.chosen, int):
+                    return panel.chosen, None, True
+                if panel.kind == "task" and isinstance(getattr(self, "task_detail_id", None), int):
+                    return self.task_detail_id, None, True
+                return None, "No message is selected here", True
+            pick = getattr(self, "pick", None)
+            if pick is not None:
+                row = next((r for r in self.linked_rows() if r[0] == pick), None)
+                if row is not None and row[1] == "message":
+                    return row[2], None, True
+                return None, "That row isn't a message", True
+        owners = getattr(self, "row_owners", None) or []
+        pinned = getattr(self, "pinned", None)
+        if pinned and owners and owners[0] == pinned[0]:
+            return pinned[0], None, False
+        if getattr(self, "thread_target", None) and self.thread_target() is not None:
+            return self.thread_target(), None, False
+        hidden = getattr(self, "folded_away", set())
+        number = next((owner for owner in reversed(owners) if owner and owner not in hidden), None)
+        return number, None, False
+
+    def _message_by_id(self, number):
         pool = self.view if self.view is not None else ()
-        return self.by_id.get(number) or next((m for m in pool if m["id"] == number), None)
+        found = self.by_id.get(number) or next((m for m in pool if m["id"] == number), None)
+        if found is not None:
+            return found
+        read = getattr(self, "off_thread", None)
+        try:
+            rows = read(store.read_messages, number - 1, limit=1) if read else store.read_messages(number - 1, limit=1)
+        except (OSError, ValueError):
+            return None
+        return rows[0] if rows and rows[0]["id"] == number and rows[0].get("kind") == "msg" else None
+
+    def focus_message(self):
+        """The message Alt+T and Alt+Y act on, reading from the store when older than the loaded window."""
+        number, _, _ = self.focus_target()
+        return None if number is None else self._message_by_id(number)
 
     def thread_key(self):
+        self.drop_hidden_question()
         if getattr(self, "confirming", None):
             return                          # a question is open: answer it first, never from behind a thread (T30003)
-        message = self.focus_message()
-        if message is None:
+        number, notice, from_overlay = self.focus_target()
+        if from_overlay:
+            self.interacted = False
+        if notice:
+            self.note(notice)
+            return
+        if number is None:
             self.note("No message to show a thread for")
             return
-        self.show_thread(str(message["id"]))
+        self.show_thread(str(number))
 
     def copy_key(self):
         """Alt+Y: the message's only code block when it has exactly one (a command to paste), else the whole
         message; the note says which."""
+        self.drop_hidden_question()
         if getattr(self, "confirming", None):
             return                          # its note would take the question's place (T30003)
-        message = self.focus_message()
+        number, notice, from_overlay = self.focus_target()
+        if from_overlay:
+            self.interacted = False
+        if notice:
+            self.note(notice)
+            return
+        message = None if number is None else self._message_by_id(number)
         if message is None:
             self.note("No message to copy")
             return
