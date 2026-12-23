@@ -51,6 +51,9 @@ its `next_action` opens with the question the user answers, in plain words and e
 `/todo` shows that question on the user's rows, and Watch names an older one that doesn't.
 The owner keeps the item moving. Set `next_actor` when someone can take
 the next step now, and leave it empty while a prerequisite is pending.
+Only the owner and the user edit an item, with one exception: the next actor of an
+agent's item can hand it back when their step is done, by setting `next_actor` to
+the owner together with a new `next_action` and nothing else.
 The rail's count for the user is the number of open items with
 `next_actor == "user"`. Keep the active request rail and open the full
 commitment list through `/todo`.

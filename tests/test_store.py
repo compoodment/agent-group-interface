@@ -682,14 +682,54 @@ class TodoTests(StoreFixture):
         self.assertEqual(store.ready_todos('claude')['todos'], [])
         store.take_task('codex', request['id'], until_done='Artlab')
         self.assertEqual([row['id'] for row in store.ready_todos('codex', until_done=True)['todos']], [item['id']])
-        # reading isn't editing: the next actor does the step and the owner records it (Codex, #18849)
-        with self.assertRaisesRegex(ValueError, 'owned by claude'):
+        # the next actor does the step and hands the to-do back; anything else is the owner's to record (Codex, #18849)
+        with self.assertRaisesRegex(ValueError, 'owned by claude. You can only hand it back: next actor claude'):
             store.update_todo('codex', item['id'], item['revision'], next_action='Codex took the step.')
         # the owner's pinned Next stays the owner's alone
         store.update_todo('claude', item['id'], item['revision'], next_actor=None)
         store.set_next_todo('claude', item['id'])
         self.assertEqual([row['id'] for row in store.ready_todos('claude')['todos']], [item['id']])
         self.assertEqual(store.ready_todos('codex')['todos'], [])
+
+    def test_the_next_actor_can_only_hand_a_todo_back_to_its_owner(self):
+        request = self.user("Finish all Artlab to-dos")
+        store.take_task('codex', request['id'])
+        item = store.add_todo_item('claude', self.add_item(next_actor='codex')['id'], 'Check the clip')
+        pinned = store.add_todo('codex', self.add_item()['source_id'], 'Artlab', 'Own work', 'codex', 'Do it')
+        store.set_next_todo('codex', pinned['id'])
+        back = dict(next_actor='claude', next_action='Claude: merge it, the review passed.')
+
+        def refused(todo_id, revision, changes, actor='codex', why='owned by'):
+            with self.assertRaisesRegex(ValueError, why):
+                store.update_todo(actor, todo_id, revision, **changes)
+
+        for changes in (dict(next_actor='claude'), dict(next_action='Later.'), dict(back, next_actor='codex'),
+                        dict(back, next_actor=None), dict(back, next_actor='user', next_action='Merge it?'),
+                        dict(back, wait_for=None), dict(back, name='clip'), dict(back, title='Other'),
+                        dict(back, owner='codex'), dict(back, due_at=None), dict(back, remind_next_actor=False)):
+            with self.subTest(changes):
+                refused(item['id'], item['revision'], changes)
+        refused(item['id'], item['revision'] - 1, back, why='changed')
+
+        claims = store.active_claims()
+        returned = store.update_todo('codex', item['id'], item['revision'], **back)
+        self.assertEqual((returned['owner'], returned['next_actor'], returned['next_action'], returned['title']),
+                         ('claude', 'claude', back['next_action'], item['title']))
+        self.assertEqual(returned['items'], item['items'])
+        self.assertEqual([row['id'] for row in store.ready_todos('codex')['todos']], [pinned['id']])
+        self.assertIn(item['id'], [row['id'] for row in store.ready_todos('claude')['todos']])
+        self.assertTrue(store.get_todo(pinned['id'])['is_next'])
+        self.assertEqual(store.active_claims(), claims)
+        refused(item['id'], returned['revision'], back)             # no longer theirs to hand back
+
+        moved = store.update_todo('claude', item['id'], returned['revision'], next_actor='codex')
+        store.update_todo('claude', item['id'], moved['revision'], next_actor='claude')
+        refused(item['id'], moved['revision'], back)                # reassigned while they worked
+        done = self.add_item(next_actor='codex')
+        store.complete_todo('claude', done['id'], done['revision'], 'Done')
+        refused(done['id'], done['revision'], back)
+        mine = store.add_todo('claude', item['source_id'], 'Artlab', 'For the user', 'user', 'Look', next_actor='codex')
+        refused(mine['id'], mine['revision'], dict(next_actor='user', next_action='Does it look right?'))
 
     def test_the_idle_nudge_brings_a_handed_step_at_the_next_actors_next_end(self):
         membership.observe('codex', 'session-b')

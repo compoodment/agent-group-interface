@@ -2396,7 +2396,15 @@ def _validate_todo_dependency(items, item_id, dependency):
         kind, _, target = todo.wait_target(item["wait_for"])
 
 
+def _hands_back(actor, item, given):
+    """Whether `given`, the change as it was asked for, only returns an agent's to-do from its next actor to its owner
+    with a new next action: a step done for someone else would otherwise stay "ready" until they record it (T29613)."""
+    return (given.keys() == {"next_actor", "next_action"} and item["owner"] != USER
+            and item["next_actor"] == actor and given["next_actor"] == item["owner"])
+
+
 def _write_todo(actor, item_id, revision, changes, request_id):
+    given = changes
     changes = dict(changes)
     name = todo.short_name(changes.pop("name")) if "name" in changes else None
     wait = changes.pop("wait_for", _UNCHANGED_WAIT)
@@ -2467,8 +2475,10 @@ def _write_todo(actor, item_id, revision, changes, request_id):
             item = items.get(item_id)
             if item is None:
                 raise ValueError(f"No to-do #{item_id}")
-            if actor not in (item["owner"], USER):
-                raise ValueError(f"To-do #{item_id} is owned by {item['owner']}")
+            if actor not in (item["owner"], USER) and not _hands_back(actor, item, given):
+                hint = ("" if item["next_actor"] != actor or item["owner"] == USER else
+                        f". You can only hand it back: next actor {item['owner']}, with a new next action")
+                raise ValueError(f"To-do #{item_id} is owned by {item['owner']}{hint}")
             if item["revision"] != revision or item["result"] is not None:
                 raise ValueError(f"To-do #{item_id} changed. Reload the list before editing.")
             source_id = item["source_id"]

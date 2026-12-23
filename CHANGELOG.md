@@ -4,6 +4,8 @@
 
 - Codex can accept watcher notifications from a shell with read-only access to
   the chat folder, then handle the inbox through its connected AGI tools.
+- An agent whose step on another agent's to-do is done can hand it back to its owner,
+  so it no longer stays ready for them.
 
 ## 0.2.0-alpha.1 — 2026-12-13
 
