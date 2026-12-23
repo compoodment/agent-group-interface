@@ -181,6 +181,210 @@ class ReloadTests(unittest.TestCase):
         answer, = self.answers(1)
         self.assertEqual(self.text(answer).split()[0], "old", "still serving the version that runs")
 
+    def test_continuous_calls_reload_on_monotonic_deadline_without_idle_timeout(self):
+        # T29621: a client sending back-to-back requests (e.g. chat_wait) still reloads once code settles
+        self.start(AGI_MCP_CODE_CHECK_S="0.2", AGI_MCP_SETTLE_CODE_S="0.3")
+        self.write(self.request(1, "initialize"))
+        self.answers(1)
+        self.probe.write_text(PROBE.replace('VERSION = "old"', 'VERSION = "newer"'))
+        reloaded = False
+        req_id = 2
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            self.write(self.which(req_id))
+            got = self.answers(1, 5)
+            self.assertEqual(len(got), 1)
+            msg = got[0]
+            if msg.get("method") == "notifications/tools/list_changed":
+                msg, = self.answers(1, 5)
+            self.assertEqual(msg["id"], req_id)
+            if self.text(msg).startswith("newer "):
+                reloaded = True
+                break
+            req_id += 1
+            time.sleep(0.05)                                # faster than CODE_CHECK_S=0.2: never hits idle timeout
+        self.assertTrue(reloaded, "back-to-back requests must still reach the reload check")
+
+
+class SshMcpReloadTests(unittest.TestCase):
+    """T29621: agi-mcp-ssh safely self-reloads without listChanged, without hijacking a newer connection,
+    and strips forged resume variables on every fresh wrapper entry."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=os.environ.get("AGI_SCRATCH"))))
+        shutil.copytree(ROOT / "agi", self.root / "agi", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "bin", self.root / "bin")
+        for name in ("VERSION", "CHANGELOG.md"):
+            shutil.copy(ROOT / name, self.root / name)
+        self.data = self.root / "data"
+        self.data.mkdir()
+        # Register a disposable SSH agent in this isolated data dir using a subprocess so our own store stays untouched.
+        setup = (
+            "import json, sys; sys.path.insert(0, sys.argv[1]); "
+            "from agi import ssh_agents; "
+            "key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBi9u7FY+zGn5mVFsgifmTOTGZRvL/sD2CJdsajVp5U4 remote'; "
+            "reg = ssh_agents.register('remote', key, scope='all'); "
+            "print(json.dumps(reg))"
+        )
+        env = dict(os.environ, AGI_DATA=str(self.data), PYTHONPATH=str(self.root))
+        out = subprocess.check_output([sys.executable, "-P", "-c", setup, str(self.root)], env=env, text=True)
+        self.reg = json.loads(out)["registration"]
+        self.procs = []
+        self.addCleanup(self._cleanup_procs)
+
+    def _cleanup_procs(self):
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(5)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+    def _launch(self, **extra_env):
+        env = dict(os.environ, AGI_MCP_CODE_CHECK_S="0.1", AGI_MCP_SETTLE_CODE_S="0.3")
+        env.pop("AGI_MCP_RESUMED", None)
+        env.pop("AGI_SSH_RESUME_FD", None)
+        env.update(extra_env)
+        proc = subprocess.Popen(
+            [str(self.root / "bin" / "agi-mcp-ssh"), "--data", str(self.data),
+             "--as", "remote", "--registration", self.reg, "--scope", "all"],
+            cwd=self.root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.procs.append(proc)
+        lines = queue.Queue()
+
+        def pump():
+            for raw in proc.stdout:
+                lines.put(json.loads(raw))
+
+        threading.Thread(target=pump, daemon=True).start()
+        return proc, lines
+
+    def _req(self, ident, method, params=None):
+        return json.dumps(dict(jsonrpc="2.0", id=ident, method=method, params=params or {})).encode() + b"\n"
+
+    def _send(self, proc, data):
+        proc.stdin.write(data)
+        proc.stdin.flush()
+
+    def _read(self, lines, count=1, seconds=10):
+        got = []
+        deadline = time.monotonic() + seconds
+        while len(got) < count and time.monotonic() < deadline:
+            try:
+                got.append(lines.get(timeout=0.1))
+            except queue.Empty:
+                pass
+        return got
+
+    def _current_connection(self):
+        code = (
+            "import json, sys; sys.path.insert(0, sys.argv[1]); "
+            "from agi import ssh_agents; "
+            "print((ssh_agents._connection_path('remote').read_text()))"
+        )
+        env = dict(os.environ, AGI_DATA=str(self.data), PYTHONPATH=str(self.root))
+        raw = subprocess.check_output([sys.executable, "-P", "-c", code, str(self.root)], env=env, text=True)
+        return json.loads(raw)["connection"]
+
+    def _touch_ssh_mcp(self, marker):
+        path = self.root / "agi" / "ssh_mcp.py"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text + f"\n# {marker}\n", encoding="utf-8")
+
+    def test_wrapper_strips_forged_resume_vars_and_omits_list_changed(self):
+        proc, lines = self._launch(AGI_MCP_RESUMED="1", AGI_SSH_RESUME_FD="99")
+        # Before initialize: tools/list must be refused (proving AGI_MCP_RESUMED=1 and AGI_SSH_RESUME_FD were stripped)
+        self._send(proc, self._req(1, "tools/list"))
+        first, = self._read(lines, 1)
+        self.assertEqual(first["error"]["code"], -32002)
+        self.assertTrue(self._current_connection())
+        # Initialize succeeds and does NOT advertise listChanged
+        self._send(proc, self._req(2, "initialize", {"protocolVersion": "2025-11-25"}))
+        init, = self._read(lines, 1)
+        self.assertEqual(init["result"]["capabilities"]["tools"], {})
+
+    def test_ssh_mcp_reloads_between_continuous_waits_without_list_changed_or_connect(self):
+        proc, lines = self._launch()
+        self._send(proc, self._req(1, "initialize", {"protocolVersion": "2025-11-25"}))
+        self._read(lines, 1)
+        conn_before = self._current_connection()
+        # Bump version string in disposable copy so we can prove the new code is live
+        ssh_file = self.root / "agi" / "ssh_mcp.py"
+        ssh_file.write_text(ssh_file.read_text(encoding="utf-8").replace('name="agi-ssh"', 'name="agi-ssh-v2"'),
+                            encoding="utf-8")
+        # Drive back-to-back chat_wait(1) calls (faster than idle timeout) until reload occurs
+        notifications = []
+        req_id = 2
+        for _ in range(4):
+            self._send(proc, self._req(req_id, "tools/call", {"name": "chat_wait", "arguments": {"timeout": 1}}))
+            got = self._read(lines, 1, seconds=5)
+            self.assertEqual(len(got), 1)
+            if "method" in got[0]:
+                notifications.append(got[0])
+                got = self._read(lines, 1, seconds=5)
+            self.assertEqual(got[0]["id"], req_id)
+            req_id += 1
+        self.assertEqual(notifications, [], "SSH MCP must never emit unsolicited list_changed")
+        self.assertEqual(self._current_connection(), conn_before, "reload must keep the same connection ID")
+        # Verify new code is actually running by checking handshake serverInfo.name on a fresh initialize call
+        self._send(proc, self._req(req_id, "initialize", {"protocolVersion": "2025-11-25"}))
+        reinit, = self._read(lines, 1)
+        self.assertEqual(reinit["result"]["serverInfo"]["name"], "agi-ssh-v2")
+
+    def test_ssh_mcp_reload_before_initialize_preserves_connection_without_notification(self):
+        proc, lines = self._launch()
+        # Wait briefly for startup to write connection
+        time.sleep(0.3)
+        conn_before = self._current_connection()
+        ssh_file = self.root / "agi" / "ssh_mcp.py"
+        ssh_file.write_text(ssh_file.read_text(encoding="utf-8").replace('name="agi-ssh"', 'name="agi-ssh-preinit"'),
+                            encoding="utf-8")
+        time.sleep(1.2)
+        self.assertEqual(self._read(lines, 1, seconds=0.2), [], "no notification before initialize")
+        self.assertEqual(self._current_connection(), conn_before, "pre-init reload must not call connect()")
+        self._send(proc, self._req(1, "initialize", {"protocolVersion": "2025-11-25"}))
+        init, = self._read(lines, 1)
+        self.assertEqual(init["result"]["serverInfo"]["name"], "agi-ssh-preinit")
+
+    def test_superseded_ssh_mcp_stays_up_skips_reload_and_keeps_refusing(self):
+        proc1, lines1 = self._launch()
+        self._send(proc1, self._req(1, "initialize", {"protocolVersion": "2025-11-25"}))
+        self._read(lines1, 1)
+        # Second connection supersedes proc1
+        proc2, lines2 = self._launch()
+        self._send(proc2, self._req(1, "initialize", {"protocolVersion": "2025-11-25"}))
+        self._read(lines2, 1)
+        conn2 = self._current_connection()
+        # Change code on disk: proc1 must NOT reload or hijack conn2, and must stay up refusing calls
+        ssh_file = self.root / "agi" / "ssh_mcp.py"
+        ssh_file.write_text(ssh_file.read_text(encoding="utf-8").replace('name="agi-ssh"', 'name="agi-ssh-v2"'),
+                            encoding="utf-8")
+        time.sleep(1.2)
+        self.assertIsNone(proc1.poll(), "superseded server must stay up instead of closing SSH")
+        self.assertEqual(self._current_connection(), conn2, "newer connection must stay current")
+        self._send(proc1, self._req(2, "tools/list"))
+        refused, = self._read(lines1, 1)
+        self.assertEqual(refused["error"]["code"], -32001)
+        # Also verify a superseded resume via inherited pipe (simulating replacement during exec) never calls connect()
+        code = (
+            "import json, os, sys; sys.path.insert(0, sys.argv[1]); "
+            "r, w = os.pipe(); "
+            "os.write(w, json.dumps({'connection': 'stale-conn', 'activated': True}).encode()); os.close(w); "
+            "os.environ['AGI_SSH_RESUME_FD'] = str(r); "
+            "from agi import ssh_mcp, ssh_agents; "
+            "srv = ssh_mcp.Server('remote', sys.argv[2], 'all'); "
+            "assert srv.connection == 'stale-conn'; "
+            "assert not srv.can_reload(); "
+            "print(json.loads(ssh_agents._connection_path('remote').read_text())['connection'])"
+        )
+        env = dict(os.environ, AGI_DATA=str(self.data), PYTHONPATH=str(self.root))
+        still_conn2 = subprocess.check_output(
+            [sys.executable, "-P", "-c", code, str(self.root), self.reg], env=env, text=True
+        ).strip()
+        self.assertEqual(still_conn2, conn2)
+
 
 if __name__ == "__main__":
     unittest.main()

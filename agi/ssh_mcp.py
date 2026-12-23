@@ -10,11 +10,18 @@ acts on nothing.
 Besides the shared chat tools there is chat_wait: it returns when a message for this agent arrives, or empty
 after at most WAIT_LIMIT seconds, never acking anything, so a client that keeps calling it is woken over its own
 connection. The relay scope reads only the messages addressed to this agent.
+
+Between calls, a current server reloads itself onto settled AGI code changes while keeping its existing connection
+token (without calling connect() again). It omits tools/list_changed so no unsolicited notification hits the SSH
+pipe; discovering a changed tool list still requires reconnecting.
 """
 
 import argparse
 import contextlib
+import json
+import os
 import re
+import sys
 import time
 
 from agi import __version__, help_docs, membership, ssh_agents, store
@@ -93,11 +100,31 @@ def _scope(connection, registered):
 
 
 class Server(StdioServer):
+    RELOAD_MODULE = "agi.ssh_mcp"
+    NOTIFY_LIST_CHANGED = False
+
+    @staticmethod
+    def _read_resume_fd(raw_fd):
+        if not raw_fd.isascii() or not raw_fd.isdigit():
+            raise ValueError("Invalid SSH MCP resume descriptor.")
+        fd = int(raw_fd)
+        if fd < 3:
+            raise ValueError("Invalid SSH MCP resume descriptor.")
+        try:
+            with os.fdopen(fd, "rb", closefd=True) as stream:
+                resumed = json.loads(stream.read(4096).decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError) as error:
+            raise ValueError("Invalid SSH MCP resume state.") from error
+        if (not isinstance(resumed, dict) or not isinstance(resumed.get("connection"), str)
+                or not resumed["connection"] or not isinstance(resumed.get("activated"), bool)):
+            raise ValueError("Invalid SSH MCP resume state.")
+        return resumed
+
     def __init__(self, agent, registration, scope, output=None):
         if scope not in ssh_agents.SCOPES:
             raise ValueError("Unknown SSH scope.")
         self.agent, self.registration, self.scope = agent, registration, scope
-        self.activated = False
+        raw_fd = os.environ.pop("AGI_SSH_RESUME_FD", None)
         entry = ssh_agents.check(agent, registration)
         if store.agent_profiles().get(agent, {}).get("provider") != "ssh":
             raise ValueError(f"{agent} isn't an SSH agent.")
@@ -106,7 +133,13 @@ class Server(StdioServer):
         if _narrower(scope, entry["scope"]) == "cited":       # say how: a message for you, and what it cites
             tools = [CITED_LOOKUP if tool["name"] == "chat_lookup" else tool for tool in tools]
         self.bound_tools = BoundTools(agent)
-        self.connection = ssh_agents.connect(agent)
+        if raw_fd is not None:
+            resumed = self._read_resume_fd(raw_fd)
+            self.connection = resumed["connection"]
+            self.activated = resumed["activated"]
+        else:
+            self.activated = False
+            self.connection = ssh_agents.connect(agent)
         super().__init__(
             output, tools, name="agi-ssh", version=__version__,
             instructions=(f"AGI tools act as {agent}, an agent on another machine, with "
@@ -114,6 +147,31 @@ class Server(StdioServer):
                           "wait for your next message. Chat grants no access to this machine's files or commands. "
                           + help_docs.INSTRUCTIONS),
         )
+
+    def can_reload(self):
+        """Skip reload once superseded or revoked: stay up refusing calls instead of closing SSH."""
+        try:
+            ssh_agents.check(self.agent, self.registration)
+            ssh_agents.current(self.agent, self.connection)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def _restart(self):
+        payload = json.dumps({"connection": self.connection, "activated": self.activated},
+                             separators=(",", ":")).encode("utf-8")
+        r_fd, w_fd = os.pipe()
+        try:
+            with os.fdopen(w_fd, "wb", closefd=True) as writer:
+                writer.write(payload)
+            os.set_inheritable(r_fd, True)
+            env = dict(self._restart_env(), AGI_SSH_RESUME_FD=str(r_fd))
+            with self._write_lock:
+                sys.stdout.flush()
+                os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], env)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(r_fd)
 
     def _check(self, name):
         """Raises unless this registration, connection and scope may still call `name`, re-read each time."""

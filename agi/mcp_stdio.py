@@ -49,6 +49,7 @@ class StdioServer:
     # replaces itself with the new code on the same pipes. Input is read into its own buffer, every complete line
     # is answered first and a reload only happens with nothing buffered, so no request is lost or answered twice.
     RELOAD_MODULE = None                # the module to re-run, e.g. "agi.codex_mcp"; None never reloads
+    NOTIFY_LIST_CHANGED = True          # SSH clients omit listChanged so no unsolicited notice hits the pipe
     CODE_CHECK_S = float(os.environ.get("AGI_MCP_CODE_CHECK_S", 5))
     SETTLE_CODE = float(os.environ.get("AGI_MCP_SETTLE_CODE_S", 5))
 
@@ -64,7 +65,8 @@ class StdioServer:
         self._fallback = fallback
         self._require_version = require_version
         # a server that reloads itself may come back with different tools, and says so (Codex, #25132)
-        capabilities = {'tools': {'listChanged': True} if self.RELOAD_MODULE is not None else {}}
+        list_changed = self.RELOAD_MODULE is not None and self.NOTIFY_LIST_CHANGED
+        capabilities = {'tools': {'listChanged': True} if list_changed else {}}
         if experimental is not None:
             capabilities['experimental'] = experimental
         self._handshake = dict(capabilities=capabilities, serverInfo=dict(name=name, version=version),
@@ -143,14 +145,41 @@ class StdioServer:
                 continue
             self.handle(message)
 
+    def can_reload(self):
+        """Whether this server may replace itself now. Subclasses may refuse when superseded."""
+        return True
+
     def _serve_reloading(self):
         fd, buffer = sys.stdin.fileno(), b""
         stamp, changed_at = code_stamp(), None
-        if self._resumed:                   # the new code's tools may differ: the client reads them again
+        next_check = time.monotonic() + self.CODE_CHECK_S
+        if self._resumed and self.NOTIFY_LIST_CHANGED:
             self.send(dict(jsonrpc="2.0", method="notifications/tools/list_changed"))
+
+        def check_reload():
+            nonlocal stamp, changed_at, next_check
+            now = time.monotonic()
+            next_check = now + self.CODE_CHECK_S
+            now_stamp = code_stamp()
+            if now_stamp != stamp:      # still changing (a merge writes file by file): wait for it to settle
+                stamp, changed_at = now_stamp, now
+            elif changed_at is not None and now - changed_at >= self.SETTLE_CODE:
+                changed_at = None
+                if not self.can_reload():
+                    return
+                if imports_cleanly(self.RELOAD_MODULE):
+                    if not self.can_reload():   # re-check after probe (e.g. superseded during probe)
+                        return
+                    self._restart()
+                else:
+                    # a merge that doesn't start must not strand a server silently (#25189): say so, and stay
+                    print(f"{type(self).__name__}: new {self.RELOAD_MODULE} doesn't import; "
+                          f"staying on the running version", file=sys.stderr, flush=True)
+
         while True:
             while b"\n" not in buffer:
-                ready, _, _ = select.select([fd], [], [], self.CODE_CHECK_S)
+                wait = max(0.0, min(self.CODE_CHECK_S, next_check - time.monotonic()))
+                ready, _, _ = select.select([fd], [], [], wait)
                 if ready:                   # input, or the client closing, always comes before a reload
                     chunk = os.read(fd, 65536)
                     if not chunk:
@@ -162,18 +191,9 @@ class StdioServer:
                         return
                     continue
                 if buffer:                  # half a request read: never reload under it
+                    next_check = time.monotonic() + self.CODE_CHECK_S
                     continue
-                now_stamp = code_stamp()
-                if now_stamp != stamp:      # still changing (a merge writes file by file): wait for it to settle
-                    stamp, changed_at = now_stamp, time.monotonic()
-                elif changed_at is not None and time.monotonic() - changed_at >= self.SETTLE_CODE:
-                    changed_at = None
-                    if imports_cleanly(self.RELOAD_MODULE):
-                        self._restart()
-                    else:
-                        # a merge that doesn't start must not strand a server silently (#25189): say so, and stay
-                        print(f"{type(self).__name__}: new {self.RELOAD_MODULE} doesn't import; "
-                              f"staying on the running version", file=sys.stderr, flush=True)
+                check_reload()
             raw, buffer = buffer.split(b"\n", 1)
             if len(raw) + 1 > MAX_REQUEST:   # each request with its newline, as readline's cap counted it
                 self.error(None, -32700, 'Request too large')
@@ -186,6 +206,8 @@ class StdioServer:
                 self.error(None, -32700, 'Parse error')
                 continue
             self.handle(message)             # a call runs to its answer before the loop can reload
+            if not buffer and time.monotonic() >= next_check:
+                check_reload()
 
     def _restart_env(self):
         return dict(os.environ, AGI_MCP_RESUMED="1" if self.initialized else "0")

@@ -6,4 +6,5 @@ ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 if [ "$1" = --data ] && [ -n "$2" ]; then
     AGI_DATA=$2; export AGI_DATA; shift 2
 fi
+unset AGI_MCP_RESUMED AGI_SSH_RESUME_FD
 PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec python3 -P -m agi.ssh_mcp "$@"
