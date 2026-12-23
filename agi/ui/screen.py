@@ -1444,3 +1444,4 @@ class Screen(Renderer, WhoPanel, TodoPanel, TasksPanel, ThreadView, Composer):
         long it takes; `sticky` keeps it until another note replaces it (a failed send, an export's name)."""
         expires = None if sticky else composer.UNTIL_KEY if until_key else time.monotonic() + NOTE_SECONDS
         self.notes = [(text, kind, expires)]
+        self.pick, self.row_actions = None, {}

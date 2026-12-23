@@ -326,6 +326,39 @@ class AltFocusTests(unittest.TestCase):
         self.assertIsNone(s.pick)
         self.assertEqual(s.row_actions, {})
 
+        # 4. Failed read from a /find pick list keeps the list and pick intact, showing error beside it (#30024)
+        s = self.make_screen()
+        s.notes = [("Found 1 for 'hit' · newest first", "key", None),
+                   ("#10 codex 09:00 · hit ten", "dim", None)]
+        s.found_list_notes = s.notes
+        s.start_pick()
+        self.assertEqual(s.pick, 1)
+        pending = []
+        s.read_store = lambda fn, cb: pending.append(cb)
+        s.thread_key()
+        self.assertEqual(len(pending), 1)
+        pending.pop()(ValueError("There's no message #10"))
+        self.assertEqual(s.pick, 1)
+        self.assertIn("#10 codex 09:00 · hit ten", [t for t, _, _ in s.notes])
+        self.assertIn("couldn't be shown", s.notes[-1][0])
+        self.assertEqual(s.notes, s.found_list_notes)
+
+        # 5. Alt+Y on a /find hit replaces the list with its copied note and clears pick, so Alt+T right after
+        #    doesn't hit a stale pick ("That row isn't a message")
+        s = self.make_screen()
+        s.by_id[10] = {"id": 10, "kind": "msg", "sender": "codex", "text": "hit ten", "ts": s.now}
+        s.notes = [("Found 1 for 'hit' · newest first", "key", None),
+                   ("#10 codex 09:00 · hit ten", "dim", None)]
+        s.start_pick()
+        copied, opened = [], []
+        s.copy_text = lambda text: copied.append(text) or True
+        s.show_thread = lambda arg: opened.append(arg) or True
+        s.copy_key()
+        self.assertEqual(copied, ["hit ten"])
+        self.assertIsNone(s.pick)
+        s.thread_key()
+        self.assertEqual(opened, ["41"])                            # transcript fallback, never stale-pick error
+
 
 class ThreadLiveTests(ThreadScreenTests):
     """T22885.2 with Codex's cases (#24788): live replies join, your pending reply shows only in its own thread and
