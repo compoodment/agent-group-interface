@@ -454,7 +454,7 @@ class Composer:
             return
         message = None if number is None else self._message_by_id(number)
         if message is None:
-            self.note("No message to copy")
+            self.overlay_note("No message to copy")
             return
         from agi.ui.render import code_blocks
         blocks = code_blocks(message["text"])            # the screen's own fence rule (Codex, #24865)
@@ -550,7 +550,7 @@ class Composer:
             return True
         if self.writer:                     # GTK's cold start stays off the keyboard
             self.writer.submit("copy", functools.partial(_copy, said), text)
-            self.note(f"Copying {said}…")
+            self.overlay_note(f"Copying {said}…")
             return True
         try:
             self.copied(_copy(said, text), None)
@@ -563,11 +563,11 @@ class Composer:
         if error:
             if kept is not None and self.selection is None:     # nothing newer selected meanwhile
                 self.selection = kept
-            self.note(f"Not copied · {reason(error)}", "error")
+            self.overlay_note(f"Not copied · {reason(error)}", "error")
         elif sent:                          # OSC 52: the terminal may refuse it, so say only what AGI did (#10515)
-            self.note(f"Sent {sent} to your terminal's clipboard")
+            self.overlay_note(f"Sent {sent} to your terminal's clipboard")
         else:
-            self.note(f"Copied {said}")
+            self.overlay_note(f"Copied {said}")
 
     def paste_clipboard(self):
         """Ctrl+V, or an empty paste (a terminal pastes only text): the clipboard's text into the draft, or its
