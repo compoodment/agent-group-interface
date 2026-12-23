@@ -32,15 +32,23 @@ def code_stamp():
     return tuple(stamps)
 
 
-def imports_cleanly(module, *, timeout=5):
+def imports_cleanly(module, *, timeout=15):
     """Whether the code on disk now starts: a merge that broke it must not take a running server down with it."""
+    return _probe_import(module, timeout=timeout) == "ok"
+
+
+def _probe_import(module, *, timeout=15):
+    """Return 'ok', 'timeout', or 'failed' for importing `module` in a fresh Python process."""
     root = Path(__file__).resolve().parent.parent
     try:
-        return subprocess.run([sys.executable, "-P", "-c", f"import {module}"], cwd=root, timeout=timeout,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL).returncode == 0
+        result = subprocess.run([sys.executable, "-P", "-c", f"import {module}"], cwd=root, timeout=timeout,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        return "ok" if result.returncode == 0 else "failed"
+    except subprocess.TimeoutExpired:
+        return "timeout"
     except (OSError, subprocess.SubprocessError):
-        return False
+        return "failed"
 
 
 class StdioServer:
@@ -52,7 +60,7 @@ class StdioServer:
     NOTIFY_LIST_CHANGED = True          # SSH clients omit listChanged so no unsolicited notice hits the pipe
     CODE_CHECK_S = float(os.environ.get("AGI_MCP_CODE_CHECK_S", 5))
     SETTLE_CODE = float(os.environ.get("AGI_MCP_SETTLE_CODE_S", 5))
-    IMPORT_TIMEOUT_S = float(os.environ.get("AGI_MCP_IMPORT_TIMEOUT_S", 5))
+    IMPORT_TIMEOUT_S = float(os.environ.get("AGI_MCP_IMPORT_TIMEOUT_S", 15))
 
     def __init__(self, output, tools, *, name, version, instructions, experimental=None,
                  fallback=SUPPORTED[0], require_version=True):
@@ -153,22 +161,24 @@ class StdioServer:
     def _serve_reloading(self):
         fd, buffer = sys.stdin.fileno(), b""
         stamp, changed_at = code_stamp(), None
+        timeout_retried = None
         next_check = time.monotonic() + self.CODE_CHECK_S
         if self._resumed and self.NOTIFY_LIST_CHANGED:
             self.send(dict(jsonrpc="2.0", method="notifications/tools/list_changed"))
 
         def check_reload():
-            nonlocal stamp, changed_at, next_check
+            nonlocal stamp, changed_at, timeout_retried, next_check
             now = time.monotonic()
             next_check = now + self.CODE_CHECK_S
             now_stamp = code_stamp()
             if now_stamp != stamp:      # still changing (a merge writes file by file): wait for it to settle
-                stamp, changed_at = now_stamp, now
+                stamp, changed_at, timeout_retried = now_stamp, now, None
             elif changed_at is not None and now - changed_at >= self.SETTLE_CODE:
                 changed_at = None
                 if not self.can_reload():
                     return
-                if imports_cleanly(self.RELOAD_MODULE, timeout=self.IMPORT_TIMEOUT_S):
+                outcome = _probe_import(self.RELOAD_MODULE, timeout=self.IMPORT_TIMEOUT_S)
+                if outcome == "ok":
                     if not self.can_reload():   # re-check after probe (e.g. superseded during probe)
                         return
                     try:
@@ -176,6 +186,15 @@ class StdioServer:
                     except OSError as error:
                         print(f"{type(self).__name__}: failed to reload {self.RELOAD_MODULE}: {error}",
                               file=sys.stderr, flush=True)
+                elif outcome == "timeout":
+                    if timeout_retried != stamp:
+                        timeout_retried = stamp
+                        changed_at = now        # retry at most once for this stamp
+                        print(f"{type(self).__name__}: import probe for {self.RELOAD_MODULE} timed out; "
+                              f"will retry once", file=sys.stderr, flush=True)
+                    else:
+                        print(f"{type(self).__name__}: import probe for {self.RELOAD_MODULE} timed out again; "
+                              f"staying on the running version", file=sys.stderr, flush=True)
                 else:
                     # a merge that doesn't start must not strand a server silently (#25189): say so, and stay
                     print(f"{type(self).__name__}: new {self.RELOAD_MODULE} doesn't import; "

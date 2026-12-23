@@ -182,21 +182,23 @@ class ReloadTests(unittest.TestCase):
         self.assertEqual(self.text(answer).split()[0], "old", "still serving the version that runs")
 
     def test_a_hung_import_probe_times_out_promptly_and_keeps_serving(self):
-        # T29621 (Codex, #29696): a hung import probe must abort within IMPORT_TIMEOUT_S so
-        # reload + chat_wait stays below admin's 44 s client deadline.
+        # T29621 (admin #29714, Codex #29716): a timed-out import logs "timed out", retries at most once
+        # for the same stamp, and keeps serving the running version.
         self.start(RECORD_STDERR=True, AGI_MCP_IMPORT_TIMEOUT_S="0.2")
         self.write(self.request(1, "initialize"))
         self.answers(1)
         self.probe.write_text("import time\ntime.sleep(10)\n")
         logged = b""
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             time.sleep(0.1)
             self.stderr.seek(0)
             logged = self.stderr.read()
-            if b"doesn't import" in logged:
+            if b"timed out again" in logged:
                 break
-        self.assertIn(b"doesn't import", logged)
+        self.assertIn(b"timed out; will retry once", logged)
+        self.assertIn(b"timed out again", logged)
+        self.assertNotIn(b"doesn't import", logged)
         self.write(self.which(2))
         answer, = self.answers(1, 5)
         self.assertEqual(self.text(answer).split()[0], "old")
@@ -416,7 +418,7 @@ class SshMcpReloadTests(unittest.TestCase):
             "with mock.patch.object(sys, 'stdin', os.fdopen(r2, 'rb', closefd=True)), \\\n"
             "     mock.patch.object(sys, 'stderr', stderr_buf), \\\n"
             "     mock.patch.object(mcp_stdio, 'code_stamp', side_effect=fake_stamp), \\\n"
-            "     mock.patch.object(mcp_stdio, 'imports_cleanly', return_value=True), \\\n"
+            "     mock.patch.object(mcp_stdio, '_probe_import', return_value='ok'), \\\n"
             "     mock.patch.object(os, 'execve', side_effect=fail_exec):\n"
             "    def feed():\n"
             "        try:\n"
